@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from launch import Settings, game_at, launch_spec, runtime_at
+from launch import Game, Runtime, Settings, game_at, launch_spec, runtime_at
 
 
 class LauncherTest(unittest.TestCase):
@@ -40,7 +40,7 @@ class LauncherTest(unittest.TestCase):
         flavor.mkdir()
         (flavor / "WowB-ARM64.exe").touch()
         prefix = self.root / "DS Forever prefix"
-        with patch.dict(os.environ, {}, clear=True):
+        with patch.dict(os.environ, {"SteamAppId": "480"}, clear=True):
             command, env = launch_spec(runtime_at(self.root, tools), game_at(self.root), prefix)
         self.assertEqual(command, [str(proton), "waitforexitandrun", str(flavor / "WowB-ARM64.exe"), "-d3d11"])
         self.assertEqual(env["STEAM_COMPAT_DATA_PATH"], str(prefix))
@@ -49,6 +49,22 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(env["SteamAppId"], "0")
         self.assertEqual(env["SteamGameId"], "0")
         self.assertTrue(prefix.is_dir())
+
+    def test_steam_shortcut_keeps_its_identity_and_private_prefix(self):
+        root = self.root / "WoW Forever"
+        game = Game(root, "wowf", root / "_forever_/Wow-ARM64.exe")
+        runtime = Runtime(self.root / "Steam", self.root / "proton")
+        prefix = self.root / "DS Forever prefix"
+        inherited = {
+            "SteamAppId": "2916748573",
+            "SteamGameId": "12527339731723223040",
+            "SDL_GAMECONTROLLERCONFIG": "steam-input-mapping",
+            "LD_PRELOAD": "/steam/gameoverlayrenderer.so",
+        }
+        with patch.dict(os.environ, {**inherited, "STEAM_COMPAT_DATA_PATH": "/steam/compatdata"}, clear=True):
+            _, env = launch_spec(runtime, game, prefix)
+        self.assertEqual({key: env[key] for key in inherited}, inherited)
+        self.assertEqual(env["STEAM_COMPAT_DATA_PATH"], str(prefix))
 
     def test_steam_experimental_uses_the_arm64_runtime(self):
         steam = self.root / ".local/share/Steam"

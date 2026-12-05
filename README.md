@@ -16,6 +16,24 @@ If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./DS-Forever-
 
 The [preview checkpoint](docs/preview-2.md) records what changed and where to resume. The [UI parity gate](docs/ui-parity.md) records the verification required for a stable release. This Linux fork does not build Android or Windows apps. To update it, replace the AppImage. Game data and `WTF/` settings stay outside it.
 
+## Play from Steam Big Picture
+
+1. In Desktop Mode on Armada, move the executable AppImage to a permanent folder such as `~/Applications`. Open it once to choose or install WoW.
+2. In Steam, choose **Games → Add a Non-Steam Game to My Library → Browse** and select the AppImage. Name the shortcut **DS Forever Armada**. Under **Compatibility**, leave **Force the use of a specific Steam Play compatibility tool** unchecked. The AppImage starts ARM64 Proton for WoW.
+3. Open **Big Picture** and launch **DS Forever Armada** from your library. Under the shortcut’s **Controller** settings, enable Steam Input and start with the **Gamepad** layout. Add a **Show Virtual Keyboard** binding to type through the Steam overlay. [Steam Input bindings](https://partner.steamgames.com/doc/features/steam_controller/legacy_mode)
+
+On a single display, the Steam shortcut opens WoW without the companion window. When the session exposes both displays, the companion opens on the second display. Overlay and screenshot support depends on the Steam client and display session.
+
+When you update the AppImage, replace it at the same path to keep using the same Steam shortcut and controller layout. You can use the project icon as the shortcut icon. [DS Forever Armada icon](armada/io.github.JPyke3.DSForeverArmada.png)
+
+If Steam can’t mount the AppImage, use this setting for the shortcut’s **Launch Options**.
+
+```sh
+APPIMAGE_EXTRACT_AND_RUN=1 %command%
+```
+
+To reopen setup from Steam, use `%command% --choose`. Put any ARM64 Proton or graphics environment variables before `%command%`. This AppImage requires AArch64 Armada Linux. [Tested compatibility stack](docs/ui-parity.md#current-thor-checkpoint)
+
 ## Build the AppImage
 
 Build on AArch64 Linux with Bash, curl, Python 3, a C++ compiler, zlib headers, LLVM’s `clang`, `llvm-dlltool`, and `lld-link`, GNU coreutils, and squashfs-tools 4.6 or later. Building GTK4 Layer Shell also requires Meson, GLib and GTK 4 development files, Wayland development files and protocols, and GObject Introspection. The target needs Armada with Python 3, GTK 4, PyGObject, Cairo, Pillow, and ARM64 Proton.
