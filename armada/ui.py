@@ -56,26 +56,12 @@ def install_theme(display, pack=None):
             Gtk.StyleContext.add_provider_for_display(display, skins, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
 
 
-def scene_layer(pack):
-    scenes = sorted((pack / "ui" / "kit").glob("scene_*.png")) if pack else []
-    if not scenes:
-        return Gtk.Box()
-    picture = Gtk.Picture.new_for_filename(str(scenes[0]))
-    picture.set_content_fit(Gtk.ContentFit.COVER)
-    picture.set_can_shrink(True)
-    picture.set_opacity(0.76)
-    return picture
-
-
-def stacked_monitors(display):
-    monitors = display.get_monitors()
-    items = [monitors.get_item(i) for i in range(monitors.get_n_items())]
-    if len(items) < 2:
+def setup_monitors(display):
+    by_position = {(monitor.get_geometry().y, monitor.get_geometry().x): monitor
+                   for monitor in display.get_monitors()}
+    if len(by_position) < 2:
         return None
-    ordered = sorted(items, key=lambda monitor: (monitor.get_geometry().y, monitor.get_geometry().x))
-    if ordered[0].get_geometry().y == ordered[-1].get_geometry().y:
-        return None
-    return ordered[0], ordered[-1]
+    return by_position[min(by_position)], by_position[max(by_position)]
 
 
 def decorate(window, pack=None):

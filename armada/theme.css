@@ -68,16 +68,37 @@
     background: linear-gradient(180deg, #ffe16c, #a66012);
 }
 .ds-screen popover contents { color: @ds_text; background: @ds_field; border: 1px solid @ds_edge; }
-.ds-setup-card { min-height: 52px; }
-.ds-setup-card .ds-heading { font-size: 25px; }
-.ds-check { padding: 5px; }
-.ds-check.done { color: #79cf64; }
+.ds-startup { background: black; }
+.ds-setup-checks, .ds-setup-prompt {
+    background: rgba(14, 11, 8, 0.91);
+    border-color: #9d7843;
+    box-shadow: inset 0 0 0 1px #473014, 0 3px 14px #000;
+    padding: 24px 32px;
+}
+.ds-setup-checks .ds-title { font-size: 36px; }
+.ds-setup-checks .ds-divider { margin: 6px 12px 10px; }
+.ds-setup-checks .ds-check { font-size: 21px; padding: 5px 14px; }
+.ds-check.waiting { color: @ds_dim; }
+.ds-check.done { color: @ds_text; }
 .ds-check.current { color: @ds_gold; }
 .ds-check.failed { color: #ff6344; }
-.ds-scene {
-    background: radial-gradient(ellipse at center, #0e203e, #02050d 39%, #000 81%);
+.ds-setup-status {
+    color: @ds_gold;
+    font-size: 19px;
+    text-shadow: 0 2px 3px black, 0 0 4px black;
 }
-.ds-splash { font-size: 44px; }
+.ds-setup-prompt .ds-heading { font-size: 29px; }
+.ds-setup-prompt .ds-body { font-size: 20px; }
+.ds-startup .ds-setup-card { min-height: 52px; }
+.ds-startup .ds-setup-card:focus-visible {
+    outline: 2px solid #ffdc6d;
+    outline-offset: 2px;
+    box-shadow: 0 0 11px 2px #a67128;
+}
+.ds-startup .ds-setup-card .ds-heading { font-size: 23px; }
+.ds-startup .ds-setup-play { min-width: 300px; min-height: 65px; }
+.ds-startup .ds-setup-menu { min-height: 35px; padding: 2px 16px; }
+.ds-startup .ds-setup-menu .ds-heading { font-size: 17px; }
 
 /* Android Home uses physical pixels. Sizes below target the tested KDE 150% lower output. */
 .ds-screen .companion-home { font-size: 18px; }
