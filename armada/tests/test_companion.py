@@ -194,6 +194,18 @@ class HomeFeedTests(unittest.TestCase):
         self.append(document(2, QUESTS))
         self.assertIn("The Night Watch", dict(self.companion.poll()[1].quests))
 
+    def test_idle_anchor_is_rechecked_when_filesystem_timestamps_do_not_change(self):
+        first = document(1, PLAYER)
+        self.log.write_bytes(first)
+        with patch("armada.companion.monotonic", return_value=10.) as clock:
+            initial = self.companion.poll()
+            before = self.log.stat()
+            self.log.write_bytes(first.replace("Élodie".encode(), "Andréa".encode()))
+            with patch("armada.companion.os.stat", return_value=before):
+                self.assertEqual(self.companion.poll(), initial)
+                clock.return_value = 12.
+                self.assertIn("Andréa", dict(self.companion.poll()[1].character))
+
     def test_backlog_starts_at_line_boundary_and_read_work_is_bounded(self):
         with self.log.open("wb") as stream:
             stream.write(document(1, PARTY))

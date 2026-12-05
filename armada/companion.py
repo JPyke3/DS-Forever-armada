@@ -111,15 +111,16 @@ class LogTail:
         self.offset = 0
         self.anchor = b""
         self.eof_revision = None
+        self.recheck_at = 0.
 
     def read(self):
-        if self.eof_revision is not None:
+        if self.eof_revision is not None and monotonic() < self.recheck_at:
             try:
                 if _log_revision(os.stat(self.path)) == self.eof_revision:
                     return LogRead("")
             except OSError:
                 pass
-            self.eof_revision = None
+        self.eof_revision = None
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
         except FileNotFoundError:
@@ -144,6 +145,7 @@ class LogTail:
             self.identity = identity
             if self.offset == info.st_size:
                 self.eof_revision = _log_revision(info)
+                self.recheck_at = monotonic() + 2.
             return LogRead("", chunk, restarted, skip_line)
         except OSError as exc:
             return LogRead(f"Cannot read General.log: {exc.strerror}")
