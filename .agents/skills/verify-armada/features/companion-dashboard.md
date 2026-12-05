@@ -46,7 +46,7 @@ armada-ui expect label Proofrunner
 armada-ui snapshot 04-character
 armada-ui click button 'Back to Home'
 armada-ui click button Bags
-armada-ui expect label 'Linen Cloth'
+armada-ui expect button 'Linen Cloth'
 armada-ui snapshot 05-bags
 armada-ui click button 'Back to Home'
 armada-ui click button Quests

@@ -4,7 +4,15 @@ from math import ceil, cos, exp, hypot, pi, sin
 from time import monotonic
 
 import cairo
+import gi
+
+gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, Gtk, Pango, PangoCairo
+
+if __package__:
+    from .hud_pages import module_ease
+else:
+    from hud_pages import module_ease
 
 
 NATIVE_WIDTH = 1240
@@ -148,22 +156,6 @@ def _clamp(value):
     return max(0., min(1., value))
 
 
-def _ease(value):
-    # Android's PathInterpolator(0.4, 0, 0.2, 1).
-    x = _clamp(value)
-    if x in (0., 1.):
-        return x
-    lo, hi = 0., 1.
-    for _ in range(12):
-        t = (lo + hi) / 2
-        m = 1 - t
-        if t * (3 * m * (.4 * m + .2 * t) + t * t) < x:
-            lo = t
-        else:
-            hi = t
-    return t * t * (3 - 2 * t)
-
-
 def _label(cr, text, x, y, size, color, alpha=1.):
     cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
     cr.set_font_size(size)
@@ -293,10 +285,10 @@ class _HomeMotion:
     def back(self, now):
         elapsed = now - self.red_at
         if self.red:
-            red = self.red_from + (1 - self.red_from) * _ease(elapsed / .42)
+            red = self.red_from + (1 - self.red_from) * module_ease(elapsed / .42)
             b = self.b_from + (1 - self.b_from) * _clamp((elapsed - .42) / .16)
         else:
-            red = self.red_from * (1 - _ease((elapsed - .10) / .30))
+            red = self.red_from * (1 - module_ease((elapsed - .10) / .30))
             b = self.b_from * (1 - _clamp(elapsed / .10))
         return red, b
 
@@ -308,19 +300,19 @@ class _HomeMotion:
     def gold(self, now):
         elapsed = now - self.focus_at
         if self.focused:
-            gold = self.gold_from + (1 - self.gold_from) * _ease(elapsed / .12)
+            gold = self.gold_from + (1 - self.gold_from) * module_ease(elapsed / .12)
             gain = 1 + .30 * (.5 - .5 * cos(2 * pi * .6 * elapsed))
         else:
-            gold, gain = self.gold_from * (1 - _ease(elapsed / .16)), 1.
+            gold, gain = self.gold_from * (1 - module_ease(elapsed / .16)), 1.
         pressed = now - self.press_at
         if pressed < .80:
-            gold = max(gold, 1 - _ease((pressed - .35) / .45))
+            gold = max(gold, 1 - module_ease((pressed - .35) / .45))
             gain *= 1 + 1.3 * exp(-pressed / .18)
         return gold, gain
 
     def push(self, now):
         elapsed = now - self.press_at
-        return elapsed / .07 if elapsed < .07 else 1 - _ease((elapsed - .07) / .16)
+        return elapsed / .07 if elapsed < .07 else 1 - module_ease((elapsed - .07) / .16)
 
     def moving(self, now):
         return (self.focused or now - self.focus_at < .16 or now - self.press_at < .80
@@ -339,6 +331,7 @@ class HudStrip(Gtk.Overlay):
         self._images = {}
         self._room_art = {}
         self._tracks = ()
+        self._cast = None
         self._active = "home"
         self._motion = _HomeMotion()
         self._next_frame = 0.
@@ -377,8 +370,9 @@ class HudStrip(Gtk.Overlay):
 
     def update(self, frame, active):
         """Render the current companion frame and room key."""
-        if self._tracks != frame.tracks or self._active != active:
+        if self._tracks != frame.tracks or self._active != active or self._cast != frame.cast:
             self._tracks = frame.tracks
+            self._cast = frame.cast
             self._active = active
             self._motion.set_red(active != "home", monotonic())
             self._canvas.queue_draw()
@@ -432,8 +426,13 @@ class HudStrip(Gtk.Overlay):
         now = clock.get_frame_time() / 1_000_000
         if now >= self._next_frame:
             self._canvas.queue_draw()
-            self._next_frame = now + (.032 if self._motion.moving(now) else .065)
+            cast = self._room_cast(now)
+            self._next_frame = now + (.033 if cast or self._motion.moving(now) else .066)
         return True
+
+    def _room_cast(self, now):
+        cast = self._cast
+        return cast if self._active != "home" and cast and cast.ends_at + .1 > now else None
 
     def _kit(self, name):
         if name not in self._images:
@@ -453,15 +452,40 @@ class HudStrip(Gtk.Overlay):
         cr.translate(0, layout.top)
         cr.scale(layout.scale, layout.scale)
         _rect(cr, 0, 0, layout.width, HEIGHT, PANEL)
-        tracks = self._tracks or (None,)
-        lane = TRACKS / len(tracks)
-        for i, track in enumerate(tracks):
-            self._draw_track(cr, layout.width, i * lane, lane, track)
+        now = monotonic()
+        cast = self._room_cast(now)
+        if cast:
+            self._draw_cast(cr, layout.width, cast, now)
+        else:
+            tracks = self._tracks or (None,)
+            lane = TRACKS / len(tracks)
+            for i, track in enumerate(tracks):
+                self._draw_track(cr, layout.width, i * lane, lane, track)
         for index, (_, key, symbol) in enumerate(self._entries):
             if key != "home":
                 x, _, cell, _ = layout.cell(index)
                 self._draw_room(cr, key, symbol, x + cell / 2, cell, layout.icon)
         self._draw_home(cr, layout.center)
+
+    def _draw_cast(self, cr, width, cast, now):
+        height, x, y = 24, 8, 5
+        span = width - x * 2
+        remaining = _clamp((cast.ends_at - now) / cast.duration)
+        progress = remaining if cast.channel else 1 - remaining
+        _rect(cr, x, y, span, height, (8, 6, 4))
+        _rect(cr, x + 2, y + 2, (span - 4) * progress, height - 4,
+              (102, 153, 202) if cast.channel else (193, 155, 83))
+        cr.rectangle(x, y, span, height)
+        cr.set_line_width(1.5)
+        _ink(cr, BRONZE)
+        cr.stroke()
+        name_left, name_right = 22, width / 2 - GAP_HALF - 14
+        if name_right - name_left > height:
+            cr.save()
+            cr.rectangle(name_left, y, name_right - name_left, height)
+            cr.clip()
+            _label(cr, cast.name, (name_left + name_right) / 2, TRACKS / 2, height * .76, (255, 255, 255))
+            cr.restore()
 
     def _draw_track(self, cr, width, y, height, track):
         def at(fraction):

@@ -299,6 +299,12 @@ class BagsView(Gtk.Box):
             matches = item is not None and query in item.name.casefold()
             slot.set_opacity(1 if not query or matches else .28)
 
+    def dismiss_inspection(self):
+        if self.inspection is None:
+            return False
+        self.inspection.popdown()
+        return True
+
     def _inspect(self, button, item):
         if self.inspection:
             self.inspection.popdown()

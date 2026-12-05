@@ -337,7 +337,7 @@ class LoadingScene:
     def _map(self, area, screen):
         self._mapped[area] = screen
         if self._timer is None:
-            self._timer = GLib.timeout_add(_FRAME_MS, self._tick)
+            self._timer = GLib.timeout_add(_FRAME_MS, self._tick, priority=GLib.PRIORITY_DEFAULT_IDLE)
 
     def _unmap(self, area):
         screen = self._mapped.pop(area)

@@ -131,6 +131,12 @@ class CalendarView(Gtk.Box):
         day = self.cells[index]
         self._select_month(day.replace(day=1), day)
 
+    def dismiss_event(self):
+        if self.selection.event is None:
+            return False
+        self._open_event(None)
+        return True
+
     def _open_event(self, key):
         focus_key = key if key is not None else self.selection.event
         self.selection = _Selection(self.selection.month, self.selection.day, key)
