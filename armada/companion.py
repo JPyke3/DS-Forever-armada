@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Read-only WoW Companion dashboard for the Linux launcher."""
+"""Read-only DS Forever lower display for the Linux launcher."""
 
 import argparse
 from dataclasses import dataclass
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import re
 import stat
 import sys
+from time import monotonic
 
 
 READ_BYTES = 256 * 1024
@@ -218,22 +220,215 @@ def location_row(place):
     return join(zone, subzone if subzone != zone else "", coordinates)
 
 
-PAGES = ("Character", "Party", "Quests")
 WAITING = (("Waiting for game data", ""),)
 
 
+def number(value):
+    return value if type(value) in (int, float) and abs(value) < 10**16 and isfinite(value) else None
+
+
+def ratio(value, maximum):
+    value, maximum = number(value), number(maximum)
+    if value is None or maximum is None or maximum <= 0:
+        return None
+    return max(0., min(1., value / maximum))
+
+
+def point(obj):
+    x, y = number(obj.get("x")), number(obj.get("y"))
+    return (x, y) if x is not None and y is not None and 0 <= x <= 1 and 0 <= y <= 1 else None
+
+
+@dataclass(frozen=True)
+class MapState:
+    zone: str = ""
+    location: str = ""
+    pvp: str = ""
+    position: tuple[float, float] | None = None
+    facing: float = 0.
+    markers: tuple[tuple[str, float, float], ...] = ()
+    world: tuple[int, float, float] | None = None
+    rect: tuple[int, float, float, float, float] | None = None
+    indoors: bool = False
+    map_id: int | None = None
+
+
+@dataclass(frozen=True)
+class Action:
+    slot: int
+    kind: str
+    name: str
+    icon: int | None
+    appearance: str
+    selected: bool
+
+
+@dataclass(frozen=True)
+class Cast:
+    name: str
+    channel: bool
+    duration: float
+    ends_at: float
+
+
+@dataclass(frozen=True)
+class Track:
+    kind: str
+    fill: float
+    rested: float = 0.
+
+
+@dataclass(frozen=True)
+class HomeFrame:
+    in_world: bool = False
+    character: tuple = WAITING
+    party: tuple = WAITING
+    quests: tuple = WAITING
+    chat: tuple[tuple[str, str], ...] = ()
+    place: MapState = MapState()
+    focused_quest: tuple[str, str] | None = None
+    party_visible: bool = False
+    party_selection: int | None = None
+    hud_live: bool = False
+    fight: bool = False
+    combat: bool = False
+    layers: tuple[tuple[str, tuple[Action, ...]], ...] = ()
+    toolbar: tuple[str, ...] = ()
+    cast: Cast | None = None
+    tracks: tuple[Track, ...] = ()
+    copper: int | None = None
+    bag_space: tuple[int, int] | None = None
+    bags: tuple = WAITING
+
+
 class Companion:
-    def __init__(self, path):
+    def __init__(self, path, observe=None):
         self.tail = LogTail(path)
         self.wcb = WcbAssembler()
+        self.observe = observe
         self._clear()
 
     def _clear(self):
         self.connected = False
+        self.in_world = False
         self.logged_out = False
         self.party = self.quests = WAITING
         self.player = self.who = ("", "")
-        self.experience = self.location = ""
+        self.experience = ""
+        self.place = MapState()
+        self.map_id = None
+        self.chat = {}
+        self.chat_session = None
+        self.focused_quest = None
+        self.party_visible = False
+        self.party_mode = False
+        self.party_selection = None
+        self.hud = self.hud_state = {}
+        self.toolbar = ()
+        self.cast = None
+        self.xp = self.watch = None
+        self.copper = self.bag_space = None
+        self.bags = WAITING
+
+    def _map(self, place):
+        if not place:
+            return
+        previous = self.place
+        if place.get("ok") is False:
+            self.map_id, self.place = None, MapState()
+            return
+        map_id = number(place.get("mapID"))
+        if map_id is not None and map_id != self.map_id:
+            previous = MapState()
+            self.map_id = map_id
+        markers = []
+        if "pois" in place or "quests" in place:
+            for key in ("pois", "quests"):
+                for marker in rows(place.get(key), 120):
+                    if xy := point(marker):
+                        markers.append((key, *xy))
+        else:
+            markers = previous.markers
+        facing = number(place.get("facing"))
+        continent, north, west = (number(place.get(key)) for key in ("cont", "wx", "wy"))
+        world = (continent, north, west) if type(continent) is int and north is not None and west is not None else None
+        rect = object_at(place, "rect")
+        c, top, bottom, left, right = (number(rect.get(key)) for key in ("c", "t", "b", "l", "r"))
+        bounds = previous.rect
+        if type(c) is int and None not in (top, bottom, left, right) and top > bottom and left > right:
+            bounds = (c, top, bottom, left, right)
+        indoors = place.get("indoors", previous.indoors) is True
+        position = point(place) or previous.position
+        if world is None and bounds and position:
+            c, top, bottom, left, right = bounds
+            world = (c, top - position[1] * (top - bottom), left - position[0] * (left - right))
+        self.place = MapState(text(place.get("subzone")) or text(place.get("zone")) or previous.zone,
+                              location_row(place) or previous.location,
+                              text(place.get("pvp")) if "pvp" in place else previous.pvp,
+                              position, previous.facing if facing is None else facing,
+                              tuple(markers), world, bounds, indoors,
+                              int(self.map_id) if self.map_id is not None else None)
+
+    def _actionbar(self, actionbar):
+        if hud := object_at(actionbar, "hud"):
+            self.hud = hud
+        if not (state := object_at(actionbar, "hudS")):
+            return
+        self.hud_state = state
+        cs = object_at(state, "cs")
+        start, end, now = (number(value) for value in (cs.get("s"), cs.get("e"), state.get("g")))
+        self.cast = None
+        if start is not None and end is not None and now is not None and start <= now < end:
+            self.cast = Cast(text(cs.get("nm")) or "Casting", cs.get("k") == "h", end - start, monotonic() + end - now)
+
+    def _actions(self):
+        state = self.hud_state
+        layouts = object_at(self.hud, "L")
+        states = object_at(state, "L")
+        looks = object_at(state, "F")
+        result = []
+        for key in ("n", "lt", "rt", "lr", "fr", "ho", "sc"):
+            buttons = []
+            by_slot = {row["p"]: row for row in rows(states.get(key), 8)
+                       if type(row.get("p")) is int}
+            for button in rows(layouts.get(key), 8):
+                slot = button.get("p")
+                if type(slot) is not int or not 1 <= slot <= 8:
+                    continue
+                fixed = text(button.get("fx"), 30)
+                kind = text(button.get("k"), 30)
+                st = by_slot.get(slot, {})
+                look = object_at(looks, f"{key}{slot}")
+                icon = look.get("i", button.get("i"))
+                appearance = ("empty" if not kind or look.get("e") == 0 else "range" if st.get("r") == 0
+                              else "power" if st.get("m") == 1 else "dim" if st.get("u") == 0 else "normal")
+                buttons.append(Action(slot, fixed or kind, text(button.get("n"), 80),
+                                      icon if type(icon) is int and 0 < icon < 2**32 else None,
+                                      appearance, st.get("chk") == 1))
+            if buttons:
+                result.append((key, tuple(buttons)))
+        return tuple(result)
+
+    def _chat(self, chat):
+        session = chat.get("s")
+        if type(session) in (int, str) and session != self.chat_session:
+            self.chat.clear()
+            self.chat_session = session
+        for line in rows(chat.get("lines"), 200):
+            index, message = line.get("i"), text(line.get("text"), 800)
+            if type(index) is int and message:
+                self.chat[index] = (text(line.get("ch"), 24), message)
+        self.chat = dict(sorted(self.chat.items())[-160:])
+
+    def _bags(self, bag):
+        if count(bag.get("money")):
+            self.copper = bag["money"]
+        free, total = count(bag.get("free")), count(bag.get("total"))
+        if free and total and bag["free"] <= bag["total"]:
+            self.bag_space = bag["total"] - bag["free"], bag["total"]
+        if isinstance(bag.get("items"), list):
+            self.bags = tuple((text(item.get("name")) or "Unknown item", count(item.get("count")))
+                              for item in rows(bag["items"], 240)) or (("No bag items", ""),)
 
     def _accept(self, doc):
         kind = doc.get("type")
@@ -248,41 +443,77 @@ class Companion:
         if kind in ("full", "pos"):
             player = object_at(doc, "player")
             if kind == "full" and player:
+                self.in_world |= bool(text(player.get("name")))
                 self.player = (text(player.get("name")), join(level(player.get("level")), text(player.get("class"))))
-            place = object_at(doc, "map") or player
-            if place:
-                self.location = location_row(place) or self.location
+            self._map(object_at(doc, "map") or player)
+            self._actionbar(object_at(doc, "actionbar"))
+            self._bags(object_at(doc, "bags"))
+            self.in_world |= bool(self.place.zone) or self.hud.get("ok") is True
+        elif kind == "chat":
+            self._chat(object_at(doc, "chat"))
+        elif kind == "padmap":
+            dpad = object_at(object_at(doc, "m"), "dpad")
+            if dpad:
+                directions = object_at(dpad, "d")
+                self.toolbar = tuple(text(directions.get(str(i)), 24) for i in range(1, 5)) if dpad.get("on") is True else ()
         elif kind == "party":
             party = object_at(doc, "p")
             if isinstance(party.get("m"), list):
                 self.party = party_rows(party)
+                self.party_mode = party.get("on") is True
+                self.party_visible = self.party_mode or party.get("grp") is True
+                selected = party.get("box")
+                self.party_selection = selected if self.party_mode and type(selected) is int else None
+        elif kind == "partybox":
+            selected = doc.get("b")
+            if self.party_mode and type(selected) is int:
+                self.party_selection = selected
         elif kind == "quests":
-            quests = object_at(doc, "q").get("list")
+            quest_log = object_at(doc, "q")
+            quests = quest_log.get("list")
             if isinstance(quests, list):
                 self.quests = quest_rows(quests)
+                focused_id = number(quest_log.get("focus"))
+                focused = next((q for q in rows(quests, 100) if q.get("focus") is True
+                                or (focused_id and q.get("id") == focused_id)), None)
+                self.focused_quest = quest_rows([focused])[0] if focused else None
         elif kind == "character":
             character = object_at(doc, "c")
             if who := object_at(character, "who"):
+                self.in_world |= bool(text(who.get("name")))
                 detail = text(who.get("line")) or join(level(who.get("lvl")), text(who.get("race")), text(who.get("cls")))
                 self.who = (text(who.get("name")), detail)
             if xp := object_at(character, "xp"):
                 cur, maximum = count(xp.get("cur")), count(xp.get("max"))
                 if xp.get("show") is False:
                     self.experience = ""
+                    self.xp = None
                 elif xp.get("show") is True:
                     self.experience = text(xp.get("text")) or (f"{cur} / {maximum}" if cur and maximum else self.experience)
+                    fill = ratio(xp.get("cur"), xp.get("max"))
+                    if fill is not None:
+                        reach = min(1., fill + (ratio(xp.get("rest"), xp.get("max")) or 0.))
+                        self.xp = Track("xp", fill, reach)
+            if "watch" in character:
+                watch = object_at(character, "watch")
+                bar = object_at(watch, "bar")
+                fill = ratio(bar.get("cur"), bar.get("max"))
+                shade = {1: "red", 2: "red", 3: "orange", 4: "yellow", 8: "blue"}.get(number(watch.get("r")), "green")
+                self.watch = Track(shade, fill) if fill is not None and bar.get("p") is True else None
 
     def _character(self):
         name, description = (a or b for a, b in zip(self.who, self.player))
         result = [(name, description)] if name else []
         if self.experience:
             result.append(("Experience", self.experience))
-        if self.location:
-            result.append(("Location", self.location))
+        if self.place.location:
+            result.append(("Location", self.place.location))
         return tuple(result) or WAITING
 
     def poll(self):
         read = self.tail.read()
+        if self.observe:
+            self.observe(read)
         if read.restarted:
             self.wcb = WcbAssembler(read.skip_line)
             self._clear()
@@ -298,7 +529,17 @@ class Companion:
                 status = "Waiting for WoW Companion add-ons. Enter the world in WoW."
             if self.wcb.gaps:
                 status += f" · Sequence gaps: {self.wcb.gaps}"
-        return status, (self._character(), self.party, self.quests)
+        state = self.hud_state
+        combat = state.get("c") is True
+        fight = combat and (state.get("aa") is True or state.get("ar") is True) and not self.party_mode
+        return status, HomeFrame(
+            in_world=self.in_world, character=self._character(), party=self.party, quests=self.quests, chat=tuple(self.chat.values()),
+            place=self.place, focused_quest=self.focused_quest, party_visible=self.party_visible,
+            party_selection=self.party_selection, hud_live=self.hud.get("ok") is True and state.get("bu") != 0,
+            fight=fight, combat=combat, layers=self._actions(), toolbar=self.toolbar, cast=self.cast,
+            tracks=tuple(track for track in (self.watch, self.xp) if track is not None),
+            copper=self.copper, bag_space=self.bag_space, bags=self.bags,
+        )
 
 
 def monitor_index(geometries, display):
@@ -309,13 +550,27 @@ def monitor_index(geometries, display):
     return choose(range(len(geometries)), key=key)
 
 
-def create_application(path, display):
+def create_application(path, display, enable_controls=False):
     import gi
 
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gio, GLib, Gtk, Pango
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk
+    gi.require_foreign("cairo")
+    if __package__:
+        from .companion_home import HomeView, install_home_style
+        from .ui import install_theme
+        from .pad import watch as watch_pad
+        from .terrain_view import TerrainView
+        from .touch.session import session_controls
+    else:
+        from companion_home import HomeView, install_home_style
+        from ui import install_theme
+        from pad import watch as watch_pad
+        from terrain_view import TerrainView
+        from touch.session import session_controls
 
-    if not Gtk.init_check():
+    if not Gtk.init_check() or Gdk.Display.get_default() is None:
         raise RuntimeError("GTK could not connect to a display")
     app = Gtk.Application(application_id="org.dsforever.Companion", flags=Gio.ApplicationFlags.NON_UNIQUE)
 
@@ -323,61 +578,27 @@ def create_application(path, display):
         if window := app.get_active_window():
             window.present()
             return
-        companion = Companion(path)
-        window = Gtk.ApplicationWindow(application=app, title="DS Forever Companion", default_width=620, default_height=420)
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
-                       margin_top=12, margin_bottom=12, margin_start=14, margin_end=14)
-        window.set_child(root)
-
-        toolbar = Gtk.Box(spacing=8)
-        title = Gtk.Label(label="DS Forever Companion", xalign=0, hexpand=True)
-        title.add_css_class("title-3")
-        toolbar.append(title)
+        flavor = path.parent.parent
+        controls = session_controls(flavor) if enable_controls else None
+        companion = Companion(path, controls.observe if controls else None)
+        window = Gtk.ApplicationWindow(application=app, title="DS Forever Companion", default_width=760, default_height=662)
+        install_theme(window.get_display())
+        install_home_style(window.get_display())
+        window.add_css_class("ds-screen")
         choices = ("upper", "lower", "windowed")
         selector = Gtk.DropDown.new_from_strings(["Upper display", "Lower display", "Windowed"])
         selector.set_selected(choices.index(display))
-        toolbar.append(selector)
-        close = Gtk.Button(label="Close")
-        close.connect("clicked", lambda _button: window.close())
-        toolbar.append(close)
-        root.append(toolbar)
-
-        stack = Gtk.Stack(vexpand=True)
-        root.append(Gtk.StackSwitcher(stack=stack, halign=Gtk.Align.CENTER))
-        root.append(stack)
-        pages = []
-        for name in PAGES:
-            scroller = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_end=10)
-            scroller.set_child(page)
-            stack.add_titled(scroller, name.lower(), name)
-            pages.append(page)
-        status = Gtk.Label(xalign=0, wrap=True, tooltip_text=str(path))
-        status.add_css_class("dim-label")
-        root.append(status)
-
-        previous = [None] * len(pages)
+        view = HomeView(window, HomeFrame(), selector, path, controls=controls)
+        watch_pad(window, lambda action: view.pad_pressed(window, action))
+        terrain = None
+        if (Path(__file__).with_name("harvest") / "dsf-casc-read").is_file():
+            terrain = TerrainView(flavor.parent, lambda map_id, image: GLib.idle_add(view.set_terrain, map_id, image))
 
         def refresh():
-            message, panels = companion.poll()
-            if status.get_text() != message:
-                status.set_text(message)
-            for i, (page, panel) in enumerate(zip(pages, panels)):
-                if panel == previous[i]:
-                    continue
-                previous[i] = panel
-                while child := page.get_first_child():
-                    page.remove(child)
-                for heading, detail in panel:
-                    row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-                    label = Gtk.Label(label=heading, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
-                    label.add_css_class("heading")
-                    row.append(label)
-                    if detail:
-                        label = Gtk.Label(label=detail, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
-                        label.add_css_class("dim-label")
-                        row.append(label)
-                    page.append(row)
+            status, frame = companion.poll()
+            view.refresh(status, frame)
+            if terrain and frame.in_world and view.radar.get_mapped():
+                terrain.request_frame(frame.place, view.radar.get_width(), view.radar.get_height())
             return GLib.SOURCE_CONTINUE
 
         monitors = window.get_display().get_monitors()
@@ -398,6 +619,8 @@ def create_application(path, display):
         def cleanup(_app, removed):
             if removed == window:
                 GLib.source_remove(timer)
+                if terrain:
+                    terrain.close()
                 monitors.disconnect(change)
                 app.disconnect(on_removed)
 
@@ -415,12 +638,13 @@ def main(argv=None):
     parser.add_argument("game_flavor", type=Path, metavar="GAME_FLAVOR", help="WoW flavor directory containing Logs/")
     parser.add_argument("--display", choices=("lower", "upper", "windowed"), default="lower",
                         help="screen on a multi-monitor setup (default: lower)")
+    parser.add_argument("--game-controls", action="store_true", help="enable verified game window controls for a launcher-owned session")
     args = parser.parse_args(argv)
     path = args.game_flavor.expanduser() / "Logs" / "General.log"
     try:
-        app = create_application(path, args.display)
+        app = create_application(path, args.display, args.game_controls)
     except (ImportError, ValueError, RuntimeError) as exc:
-        print(f"DS Forever Companion could not start GTK4 with PyGObject: {exc}", file=sys.stderr)
+        print(f"DS Forever Companion could not start GTK4 with PyGObject and Cairo: {exc}", file=sys.stderr)
         return 1
     return app.run([sys.argv[0]])
 

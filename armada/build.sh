@@ -8,6 +8,12 @@ output=$(realpath -m -- "$1")
 if [[ -n ${APPIMAGE_RUNTIME_AARCH64:-} ]]; then
     APPIMAGE_RUNTIME_AARCH64=$(realpath -e -- "$APPIMAGE_RUNTIME_AARCH64")
 fi
+if [[ -n ${APPIMAGE_CASC_HELPER:-} ]]; then
+    APPIMAGE_CASC_HELPER=$(realpath -e -- "$APPIMAGE_CASC_HELPER")
+fi
+if [[ -n ${APPIMAGE_TOUCH_HELPER:-} ]]; then
+    APPIMAGE_TOUCH_HELPER=$(realpath -e -- "$APPIMAGE_TOUCH_HELPER")
+fi
 cd -- "$(dirname -- "$0")/.."
 mkdir -p -- "$(dirname -- "$output")"
 work=$(mktemp -d)
@@ -18,9 +24,29 @@ mkdir -p -- "$app/armada"
 install -m755 armada/AppRun "$app/AppRun"
 install -m644 "armada/$id.desktop" "armada/$id.png" LICENSE THIRD_PARTY_NOTICES "$app/"
 ln -s "$id.png" "$app/.DirIcon"
-install -m644 armada/{addons,client_install,companion,launch,launcher}.py "$app/armada/"
-cp -a -- armada/assets "$app/armada/"
+install -m644 armada/*.py armada/*.css "$app/armada/"
+cp -a -- armada/assets armada/art "$app/armada/"
 cp -a -- armada/notices "$app/"
+mkdir -p -- "$app/armada/harvest"
+install -m644 armada/harvest/{harvest,db2,pixels}.py armada/harvest/kit.json "$app/armada/harvest/"
+install -m644 armada/harvest/LICENSE.CascLib "$app/notices/"
+mkdir -p -- "$app/armada/maps" "$app/armada/touch"
+install -m644 armada/maps/{__init__,_casc}.py armada/maps/worldmap.json "$app/armada/maps/"
+install -m644 armada/touch/{__init__,controls,session,wine}.py "$app/armada/touch/"
+if [[ -n ${APPIMAGE_TOUCH_HELPER:-} ]]; then
+    LC_ALL=C file "$APPIMAGE_TOUCH_HELPER" | grep -q 'PE32+ executable.*ARM64' || {
+        printf 'APPIMAGE_TOUCH_HELPER must be an ARM64 Windows executable.\n' >&2
+        exit 2
+    }
+    install -m644 "$APPIMAGE_TOUCH_HELPER" "$app/armada/touch/post.exe"
+fi
+if [[ -n ${APPIMAGE_CASC_HELPER:-} ]]; then
+    LC_ALL=C readelf -h "$APPIMAGE_CASC_HELPER" | grep -qE 'Machine:[[:space:]]+AArch64' || {
+        printf 'APPIMAGE_CASC_HELPER must be a native AArch64 executable.\n' >&2
+        exit 2
+    }
+    install -m755 "$APPIMAGE_CASC_HELPER" "$app/armada/harvest/dsf-casc-read"
+fi
 if [[ -n ${APPIMAGE_RUNTIME_AARCH64:-} ]]; then
     runtime=$APPIMAGE_RUNTIME_AARCH64
 else

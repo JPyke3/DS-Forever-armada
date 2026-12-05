@@ -7,16 +7,22 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y squashfs-tools
+        run: sudo apt-get update && sudo apt-get install -y squashfs-tools zlib1g-dev python3-pil clang llvm lld
       - name: Test
-        run: python3 -m unittest discover -s armada/tests -v
+        run: |
+          /usr/bin/python3 -m unittest discover -s armada/tests -v
+          /usr/bin/python3 -m unittest discover -s armada/harvest -p 'test_*.py' -v
+          /usr/bin/python3 -m unittest discover -s armada/touch -p 'test_*.py' -v
       - name: Build
         run: |
-          armada/build.sh dist/DS-Forever-Armada-aarch64.AppImage
+          armada/build-casc.sh "$RUNNER_TEMP/dsf-casc-read"
+          bash armada/touch/build-post.sh "$RUNNER_TEMP/post.exe"
+          APPIMAGE_CASC_HELPER="$RUNNER_TEMP/dsf-casc-read" APPIMAGE_TOUCH_HELPER="$RUNNER_TEMP/post.exe" \
+            armada/build.sh dist/DS-Forever-Armada-aarch64.AppImage
           cd dist
           sha256sum DS-Forever-Armada-aarch64.AppImage > SHA256SUMS
       - uses: actions/upload-artifact@v4

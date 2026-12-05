@@ -1,0 +1,88 @@
+.ds-screen .companion-home {
+    background: #0e0b08;
+    color: #e8dcc0;
+    font-size: 13px;
+}
+.companion-home .ds-panel {
+    background: #0d0a07;
+    border: 1px solid #8c7040;
+    border-radius: 5px;
+    box-shadow: inset 0 0 0 1px #302518;
+    padding: 2px;
+}
+.companion-home .home-chat { background: #100c08; }
+.companion-home .home-map { background: radial-gradient(ellipse at 50% 52%, #252218, #110f0b 75%); }
+.companion-home .home-party { background: #181109; }
+.companion-home .home-room { margin: 4px; padding: 7px; }
+.companion-home .home-room-title { font-size: 27px; margin: 10px 3px; }
+.companion-home .home-row { padding: 4px 7px; background: #1c160e; border-radius: 3px; }
+.companion-home .home-picked { box-shadow: inset 0 0 0 1px #ffd100; }
+.companion-home button.home-rail,
+.companion-home button.home-zone,
+.companion-home button.home-calendar {
+    background: linear-gradient(180deg, #3d2c19, #181009 55%, #261a10);
+    border: 1px solid #6c532f;
+    box-shadow: inset 0 1px #8b7044;
+    border-radius: 3px;
+    color: #dfc290;
+    padding: 3px 9px;
+    min-height: 20px;
+}
+.companion-home button.home-zone { color: #ffd100; font-family: Georgia, serif; font-size: 16px; }
+.companion-home button.home-zone.hostile { color: #ff7860; }
+.companion-home button.home-zone.contested { color: #ffcd2e; }
+.companion-home button.home-calendar { min-width: 24px; padding: 2px; }
+.companion-home button.home-rail:hover, .companion-home button.home-zone:hover {
+    background: linear-gradient(180deg, #69502e, #2f2013 65%);
+}
+.companion-home .home-quest {
+    background: linear-gradient(180deg, #21170c, #100b06);
+    border: 1px solid #8b6a37;
+    border-radius: 4px;
+    margin: 3px 3px 0;
+    padding: 5px 7px;
+}
+.companion-home .home-quest > title { font-weight: bold; }
+.companion-home .home-quest > label { padding: 5px 3px 2px; font-size: 12px; }
+.companion-home .home-location { font-size: 11px; padding: 2px 4px; }
+.companion-home .home-strip {
+    background: linear-gradient(180deg, #302314 0%, #15100a 25%, #080604 100%);
+    border-top: 1px solid #7a603a;
+}
+.companion-home button.home-icon {
+    background: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    border-radius: 4px;
+    color: #d1a662;
+    text-shadow: 0 1px #000;
+    font-size: 24px;
+    min-height: 41px;
+    min-width: 0;
+    padding: 1px 0;
+}
+.companion-home button.home-icon:disabled { color: #a08e72; opacity: .52; }
+.companion-home button.home-icon:hover { background: #2e2411; border-color: #5e482b; }
+.companion-home button.home-icon.current { background: #080604; border-color: #796039; }
+.companion-home button.home-disc {
+    background: radial-gradient(circle at center, #182c3f, #171a18 60%, #503821 78%);
+    border: 2px solid #9d7843;
+    border-radius: 50%;
+    color: #8bddff;
+    font-size: 29px;
+    min-width: 54px;
+    min-height: 54px;
+    padding: 0;
+}
+.companion-home button.home-disc.current { border-color: #c8aa6e; }
+.companion-home .home-waiting {
+    background: radial-gradient(ellipse at 51% 28%, #352b20, #191313 45%, #0a0b10 82%);
+}
+.companion-home .home-waiting-strip { margin: 8px 14px 15px; }
+.companion-home .home-waiting-status {
+    background: #1c1414;
+    border: 1px solid #a8947a;
+    border-radius: 4px;
+    padding: 9px;
+    font-weight: bold;
+}

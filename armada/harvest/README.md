@@ -1,0 +1,61 @@
+# Harvest the local DS Forever UI kit
+
+The harvester writes a private pack of the original WoW Forever fonts and UI textures. It reads your game files without downloading, repairing, or modifying them. Do not distribute the pack or its game-derived inputs.
+
+## Build and run
+
+Use Linux, Python 3.10 or newer, and Pillow. To use `--install`, also use a C and C++17 compiler, zlib development files, and a local CascLib Git checkout containing `38a34665624b8775bb875274b36191b21c38d97b`. The build script reads that object, patches a temporary copy, and prints the executable's SHA-256. It does not fetch source. Build on AArch64 for Armada, or set `CC` and `CXX` to cross-compilers with a matching zlib sysroot.
+
+Run these commands from the DS Forever repository root. Use a new output directory outside all source trees.
+
+```sh
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/ds-forever-armada
+mkdir -p "$cache"
+bash armada/harvest/build-native.sh /path/to/local/CascLib "$cache/dsf-casc-read"
+python3 armada/harvest/harvest.py --helper "$cache/dsf-casc-read" \
+    --install /path/to/WoW --out "$cache/kit-build-71309" --allow-missing
+```
+
+- Pass the directory that contains `.build.info` and `Data/`, not `_forever_/`. Close WoW before harvesting or read a snapshot of your game files.
+- Pass `--cache /path/to/casc` to consult an existing loose cache. Its layout is `config/aa/bb/<key>`, `data/aa/bb/<key>`, or `patch/aa/bb/<key>` under the supplied root, matching the upstream Android `cacheDir/casc` layout. The input directory is read-only. Do not point this option at `Data/indices`.
+- Set `--locale MASK` to a numeric CascLib locale mask if you need a locale other than `0x2` for enUS. Only one active `wowf` build row is supported.
+- Use `--fonts-only` to skip the kit and its DB2 tables. Use `--decoded DIR` instead of `--install` to read already decoded objects named by decimal file data ID with no extension. Decoded input has no build ID or CASC integrity claim.
+- The default is strict. `--allow-missing` permits omitted non-core files, listed in `manifest.json`. All three fonts and, in kit mode, all three `button_up` segments are required. The two UI atlas tables must parse in kit mode. Failed runs do not publish a pack. Use a fresh output path when retrying.
+
+## What streamed storage contains
+
+The Armada installer creates `.ds-streamed`, writes `.build.info` and `Data/config`, downloads the Windows client, and stores CDN indexes in `Data/indices`. Those `.index` files describe ranges in Blizzard CDN archives; they do not contain texture bytes. The game creates local `.idx` buckets and `data.NNN` segments as it streams. A local bucket maps the first nine bytes of an encoding key to a segment and offset. A partially resident BLTE may have valid metadata and only some of its frames.
+
+The native reader delegates storage and ID lookup to CascLib. A read follows the root file data ID to a content key, then the encoding table to an encoded BLTE object. Some build paths need VFS root and child tables too. When a local object is absent, the patch looks for the exact encoded object in `--cache`. When a read of a local single-span asset fails, it can retry a loose cached copy. It does not reconstruct objects from CDN indexes, fetch missing tables or archive ranges, fix local indexes, or zero-fill encrypted assets. A bare streamed install is not a complete extraction source. Upstream's `GameFiles.kt` fetches missing tables and VFS parts into the separate cache over HTTPS. This port does not include that downloader.
+
+## Output and consumers
+
+| Path | Content |
+| --- | --- |
+| `fonts/morpheus.ttf` | Upstream title face, file data ID `615962` |
+| `fonts/frizqt__.ttf` | Upstream body face, file data ID `615960` |
+| `fonts/arialn.ttf` | Upstream number face, file data ID `615958` |
+| `fonts.css` | Relative `@font-face` rules for web renderers. The aliases are `DSF Title`, `DSF Body`, and `DSF Numbers`. |
+| `ui/kit/*.png` | Recipe names for textures, atlas cuts, loading scenes, minimap art, and aliases |
+| `ui/*.png` | Bags and paper-doll art |
+| `manifest.json` | Schema `1`. `source` identifies the input kind and, for CASC, the WoW build and CDN keys, `.build.info` SHA-256, and locale. `inputs` is keyed by decimal file data ID. `files` is keyed by relative output path. Both record byte size and SHA-256. CASC inputs also record the verified content key. `missing` maps absent outputs to errors. |
+
+Use only paths recorded in `files`. For web CSS, load `fonts.css` and the fonts from the same pack. For native rendering, register the three files as app-local fonts, for example with Fontconfig's `FcConfigAppFontAddFile` before initializing Pango text. Do not pass web `@font-face` rules to GTK's CSS provider. Read PNGs directly using the output path and optional `dimensions` field. Paths and image dimensions match the ported recipe operations, but byte-for-byte Android PNG equality and renderer parity have not been established.
+
+This port covers the game-derived kit recipe, not the full Android art system. It supports fixed WDC5 atlas tables and top-mip BLP2 palette, DXT1/3/5, and BGRA textures. It skips encrypted DB2 sections when the DB2 blob is readable. It does not produce the separate cast kit, world maps, icon packs, or Android-generated `home_stone_*` composites. `ui/kit/home_stone_tile.png` and `ui/kit/home_stone_cracked.png` are the original game inputs for those composites. The upstream `orig/`, `own/`, and `home.bin.gz` assets are not copied. They are not missing game files.
+
+The native helper's input is one decimal file data ID per line. Invoke `dsf-casc-read INSTALL LOCALE_MASK CACHE` with an empty final argument when no cache is available. The helper writes `ready` after opening the install. A successful request returns `ok SIZE CKEY\n` followed by exactly `SIZE` decoded bytes. A failed request returns `error MESSAGE\n` and no body. The Python CLI verifies the CKey before it uses the bytes.
+
+## Package only the tool
+
+Add `harvest.py`, `db2.py`, `pixels.py`, `kit.json`, `LICENSE.CascLib`, and the built `dsf-casc-read` to `armada/harvest/` in the AppDir. Use an explicit file list. Run the CLI against a user-selected install after deployment. Depend on Python, Pillow, and the native reader's zlib and C++ runtime, or distribute those dependencies with their notices. If you distribute the tool, include the corresponding project source and the pinned CascLib source with patches and license. Do not copy the output pack, `.build.info`, CASC cache, font files, BLPs, or extracted PNGs into an AppImage, release archive, or Git checkout.
+
+`kit.json` is the byte-exact data-free recipe from `91c027c060e8e23276e984baf8b90d6b9f2d8442`, `companion/app/src/main/assets/harvest/kit.json`. The code checks its SHA-256 before it runs. `KitBuild.kt`, `Db2.kt`, `Blp.kt`, `UiKit.kt`, and `companion/tools/harvest` at that revision define the ported behavior. The project code and recipe follow the repository license. CascLib is MIT licensed. This tool grants no rights to distribute Blizzard art or the game fonts.
+
+## Verify on a Linux host
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 armada/harvest/test_harvest.py -v
+```
+
+The test creates synthetic files. It drives the CLI, checks PNG pixels and font bytes, and checks that a bad CASC content key cannot publish a pack. The CASC protocol fixture does not substitute for a native CascLib build or a populated installation.

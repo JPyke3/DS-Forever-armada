@@ -21,9 +21,18 @@ The `AppImage-runtime-source.tar.gz` release asset includes the upstream build
 source and the fuse and squashfuse sources needed to rebuild the runtime.
 See [the pinned runtime build](https://github.com/AppImage/type2-runtime/tree/dd6cebedcbddde9c82f89b011e8e1d40b6e43868) for its Alpine build environment.
 
+## CascLib
+
+The optional game art reader builds CascLib at revision
+[`38a34665624b8775bb875274b36191b21c38d97b`](https://github.com/ladislav-zezula/CascLib/tree/38a34665624b8775bb875274b36191b21c38d97b).
+Its MIT notice is in `notices/LICENSE.CascLib` inside the AppImage. The
+read-only adapter, patches, and build recipe are in `armada/harvest/`.
+The launcher derives art from the player’s own game files and writes it to
+a private cache, not to the AppImage.
+
 ## System and game files
 
-Python, GTK, PyGObject, and Proton come from the installed Armada system.
+Python, GTK, PyGObject, Cairo, Pillow, and Proton come from the installed Armada system.
 The AppImage does not include any of them. The client installer downloads the
 game from Blizzard and does not redistribute game files. World of Warcraft and
 Battle.net are their owners’ marks.

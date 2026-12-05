@@ -1,4 +1,8 @@
 #!/bin/sh
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+if [ "${1:-}" = --companion-only ]; then
+    shift
+    exec /usr/bin/python3 "$here/armada/companion.py" "$@"
+fi
 exec /usr/bin/python3 "$here/armada/launcher.py" "$@"

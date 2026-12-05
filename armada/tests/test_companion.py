@@ -76,7 +76,7 @@ class WcbTests(unittest.TestCase):
         self.assertEqual(list(assembler.feed(document(102 + n, PLAYER))), [PLAYER])
 
 
-class DashboardTests(unittest.TestCase):
+class HomeFeedTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -95,7 +95,9 @@ class DashboardTests(unittest.TestCase):
         quests = json.dumps(QUESTS).encode()
         first = document(1, PLAYER) + document(2, PARTY) + frame(3, quests[:200], 1, 2)
         self.append(first)
-        status, (character, party, pending_quests) = self.companion.poll()
+        status, first = self.companion.poll()
+        character, party, pending_quests = first.character, first.party, first.quests
+        self.assertTrue(first.in_world)
         self.assertIn("Receiving WoW Companion data", status)
         self.assertEqual(character, (("Élodie", "Level 22 · Priest"), ("Location", "Duskwood")))
         self.assertEqual(party, (("Élodie", "You · Level 22 · Priest · Healer"),
@@ -110,18 +112,20 @@ class DashboardTests(unittest.TestCase):
         self.append(document(7, {"type": "full", "bags": {}}) + document(8, {"type": "pos", "map": {
             "zone": "Duskwood", "subzone": "Raven Hill", "x": 0.22, "y": 0.63,
         }}))
-        status, (character, party, quests) = self.companion.poll()
+        status, settled = self.companion.poll()
+        character, party, quests = settled.character, settled.party, settled.quests
         self.assertEqual(character, (("Élodie", "Level 22 Human Priest"), ("Experience", "600 / 3000"),
                                      ("Location", "Duskwood · Raven Hill · 22.0%, 63.0%")))
         self.assertEqual(quests, (("The Night Watch", "Level 22 · Duskwood · Tracked\nSkeletal Warriors · 4/8"),
                                   ("Deliver the Letter", "Focused · Ready to turn in")))
         self.assertEqual(len(party), 2)
-        self.assertEqual(self.companion.poll(), (status, (character, party, quests)))
+        self.assertEqual(self.companion.poll(), (status, settled))
 
         self.append(document(10, {"type": "quests", "q": {"list": []}})
                     + document(11, {"type": "party", "p": {"m": []}})
                     + document(12, {"type": "character", "c": {"xp": {"show": False}}}))
-        status, (character, party, quests) = self.companion.poll()
+        status, settled = self.companion.poll()
+        character, party, quests = settled.character, settled.party, settled.quests
         self.assertIn("Sequence gaps: 1", status)
         self.assertNotIn("Experience", dict(character))
         self.assertEqual(party, (("No party members", ""),))
@@ -129,32 +133,35 @@ class DashboardTests(unittest.TestCase):
 
     def test_logout_and_new_session_clear_old_panes(self):
         self.append(document(1, PLAYER) + document(2, PARTY) + document(3, QUESTS))
-        self.assertIn("Élodie", dict(self.companion.poll()[1][0]))
+        self.assertIn("Élodie", dict(self.companion.poll()[1].character))
         self.append(document(4, {"type": "bye"}) + document(5, {"type": "cap"}))
-        status, panels = self.companion.poll()
+        status, frame = self.companion.poll()
         self.assertIn("Logged out", status)
-        self.assertEqual(panels, ((("Waiting for game data", ""),),) * 3)
+        self.assertFalse(frame.in_world)
+        self.assertEqual(frame.character, (("Waiting for game data", ""),))
+        self.assertIsNone(frame.focused_quest)
+        self.assertFalse(frame.party_visible)
         self.append(document(1, {"type": "hello"}) + document(2, PLAYER))
-        self.assertIn("Élodie", dict(self.companion.poll()[1][0]))
+        self.assertIn("Élodie", dict(self.companion.poll()[1].character))
 
     def test_truncate_regrow_replace_and_missing_log_reset_state(self):
         self.append(document(1, PARTY) + frame(2, b'{"old":', 1, 2))
-        self.assertIn("Alyssa", dict(self.companion.poll()[1][1]))
+        self.assertIn("Alyssa", dict(self.companion.poll()[1].party))
 
         self.log.write_bytes(b"new game\n" * 100 + document(1, PLAYER))
-        _, (character, party, _) = self.companion.poll()
-        self.assertIn("Élodie", dict(character))
-        self.assertNotIn("Alyssa", dict(party))
+        _, snapshot = self.companion.poll()
+        self.assertIn("Élodie", dict(snapshot.character))
+        self.assertNotIn("Alyssa", dict(snapshot.party))
 
         replacement = self.log.with_suffix(".next")
         replacement.write_bytes(document(1, QUESTS))
         replacement.replace(self.log)
-        _, (character, _, quests) = self.companion.poll()
-        self.assertIn("The Night Watch", dict(quests))
-        self.assertNotIn("Élodie", dict(character))
+        _, snapshot = self.companion.poll()
+        self.assertIn("The Night Watch", dict(snapshot.quests))
+        self.assertNotIn("Élodie", dict(snapshot.character))
         self.log.unlink()
         self.assertIn("Waiting for WoW to create", self.companion.poll()[0])
-        self.assertNotIn("The Night Watch", dict(self.companion.poll()[1][2]))
+        self.assertNotIn("The Night Watch", dict(self.companion.poll()[1].quests))
 
     def test_backlog_starts_at_line_boundary_and_read_work_is_bounded(self):
         with self.log.open("wb") as stream:
@@ -165,11 +172,65 @@ class DashboardTests(unittest.TestCase):
             stream.seek(530 + READ_BYTES)
             stream.write(b"\n" + document(4, QUESTS))
             stream.truncate(530 + BACKLOG_BYTES)
-        _, (character, party, quests) = self.companion.poll()
-        self.assertIn("Élodie", dict(character))
-        self.assertNotIn("Alyssa", dict(party))
-        self.assertNotIn("The Night Watch", dict(quests))
-        self.assertIn("The Night Watch", dict(self.companion.poll()[1][2]))
+        _, frame = self.companion.poll()
+        self.assertIn("Élodie", dict(frame.character))
+        self.assertNotIn("Alyssa", dict(frame.party))
+        self.assertNotIn("The Night Watch", dict(frame.quests))
+        self.assertIn("The Night Watch", dict(self.companion.poll()[1].quests))
+
+    def test_home_updates_from_layout_state_and_chat_deltas(self):
+        docs = [PLAYER, PARTY, QUESTS,
+                {"type": "chat", "chat": {"s": 1, "lines": [{"i": 4, "ch": "party", "text": "Meet at the inn"}]}},
+                {"type": "full", "map": {"mapID": 47, "x": .2, "y": .6, "zone": "Duskwood", "facing": .5,
+                                            "cont": 0, "wx": -103, "wy": 205,
+                                            "rect": {"c": 0, "t": 300, "b": 100, "l": 400, "r": 200},
+                                            "pois": [{"x": .21, "y": .63}]},
+                 "bags": {"money": 13421, "free": 10, "total": 26, "items": [{"name": "Linen Cloth", "count": 7}]},
+                 "actionbar": {"hud": {"ok": True, "L": {"n": [{"p": 5, "k": "fixed", "fx": "interact", "i": 111}],
+                                                          "lt": [{"p": 2, "k": "spell", "n": "Heal", "i": 222}]}}}},
+                {"type": "full", "actionbar": {"hudS": {"c": True, "aa": False, "g": 100,
+                                                          "L": {"lt": [{"p": 2, "r": 0}]}, "F": {"n5": {"i": 333, "e": 1}},
+                                                          "cs": {"s": 99, "e": 102, "nm": "Heal", "k": "c"}}}},
+                {"type": "character", "c": {"xp": {"show": True, "cur": 20, "max": 100, "rest": 15},
+                                             "watch": {"r": 5, "bar": {"p": True, "cur": 40, "max": 80}}}},
+                {"type": "padmap", "m": {"dpad": {"on": True, "d": {"1": "map", "2": "radial", "3": "chat", "4": "home"}}}}]
+        self.append(b"".join(document(i, doc) for i, doc in enumerate(docs, 1)))
+        _, frame = self.companion.poll()
+        self.assertTrue(frame.hud_live)
+        self.assertTrue(frame.party_visible)
+        self.assertEqual(frame.chat, (("party", "Meet at the inn"),))
+        self.assertEqual(frame.focused_quest[0], "Deliver the Letter")
+        self.assertEqual(frame.place.markers, (("pois", .21, .63),))
+        self.assertEqual(frame.place.position, (.2, .6))
+        self.assertEqual(frame.place.world, (0, -103, 205))
+        self.assertEqual(frame.toolbar, ("map", "radial", "chat", "home"))
+        self.assertEqual(frame.copper, 13421)
+        self.assertEqual(frame.bag_space, (16, 26))
+        self.assertEqual(frame.bags, (("Linen Cloth", "7"),))
+        self.assertEqual([(track.kind, track.fill, track.rested) for track in frame.tracks],
+                         [("green", .5, 0.), ("xp", .2, .35)])
+        actions = dict(frame.layers)
+        self.assertEqual(actions["n"][0].icon, 333)
+        self.assertEqual(actions["lt"][0].appearance, "range")
+        self.assertEqual(frame.cast.name, "Heal")
+        self.assertFalse(frame.fight)
+        self.append(document(9, {"type": "full", "actionbar": {"hudS": {"c": True, "aa": True}}})
+                    + document(10, {"type": "pos", "map": {"mapID": 47, "x": .25, "y": .75}})
+                    + document(11, docs[3]))
+        _, frame = self.companion.poll()
+        self.assertTrue(frame.fight)
+        self.assertIsNone(frame.cast)
+        self.assertEqual(frame.place.position, (.25, .75))
+        self.assertEqual(frame.place.world, (0, 150, 350))
+        self.assertEqual(frame.place.markers, (("pois", .21, .63),))
+        self.assertEqual(len(frame.chat), 1)
+        self.append(document(12, {"type": "chat", "chat": {"s": 2, "lines": []}})
+                    + document(13, {"type": "pos", "map": {"mapID": 49, "zone": "Redridge Mountains"}}))
+        _, frame = self.companion.poll()
+        self.assertFalse(frame.chat)
+        self.assertFalse(frame.place.markers)
+        self.assertIsNone(frame.place.position)
+        self.assertIsNone(frame.place.world)
 
 
 class DisplayTests(unittest.TestCase):
@@ -192,11 +253,12 @@ class GtkSmokeTest(unittest.TestCase):
             from gi.repository import GLib, Gtk
 
             monitor_count = int(os.environ["ARMADA_GTK_SMOKE"])
-            source = document(1, PLAYER) + document(2, PARTY) + document(3, QUESTS)
-            app.connect("activate", lambda _app: log.write_bytes(source))
+            game_log = document(1, PLAYER) + document(2, PARTY) + document(3, QUESTS)
+            game_log += document(4, {"type": "chat", "chat": {"s": 1, "lines": [{"i": 1, "ch": "guild", "text": "Hello <guild>"}]}})
             expected_displays = ["lower", "upper", "windowed"] if monitor_count == 2 else ["windowed"]
             confirmed = []
             actual = []
+            workflow = []
 
             def descendants(widget):
                 yield widget
@@ -208,7 +270,8 @@ class GtkSmokeTest(unittest.TestCase):
             def inspect():
                 window = app.get_active_window()
                 widgets = list(descendants(window))
-                labels = {w.get_text() for w in widgets if isinstance(w, Gtk.Label)}
+                visible_labels = {w.get_text() for w in widgets if isinstance(w, Gtk.Label) and w.get_mapped()}
+                buttons = {w.get_tooltip_text(): w for w in widgets if isinstance(w, Gtk.Button)}
                 gdk = window.get_display()
                 model = gdk.get_monitors()
                 monitors = [model.get_item(i) for i in range(model.get_n_items())]
@@ -216,28 +279,61 @@ class GtkSmokeTest(unittest.TestCase):
                 index = next((i for i, monitor in enumerate(monitors) if monitor == selected), None)
                 display = expected_displays[len(confirmed)]
                 target = monitor_index([m.get_geometry() for m in monitors], display)
-                has_data = {"Élodie", "Alyssa", "The Night Watch"} <= labels
                 fullscreen = window.is_fullscreen()
-                actual[:] = [fullscreen, len(monitors), index, has_data]
-                if (len(monitors) != monitor_count or not has_data or fullscreen != (display != "windowed")
-                        or (target is not None and index != target)):
+                actual[:] = [fullscreen, len(monitors), index, visible_labels]
+                if not workflow and "Waiting for the world." in visible_labels:
+                    workflow.append(("waiting", not buttons["Keyboard input is not connected to WoW on Linux"].get_sensitive()))
+                    buttons["Menu"].emit("clicked")
+                    return GLib.SOURCE_CONTINUE
+                if (len(monitors) != monitor_count or "Settings" not in visible_labels
+                        or fullscreen != (display != "windowed") or (target is not None and index != target)):
                     return GLib.SOURCE_CONTINUE
                 confirmed.append(display)
                 if len(confirmed) == len(expected_displays):
-                    window.close()
+                    buttons["Back to Home"].emit("clicked")
+                    log.write_bytes(game_log)
                     return GLib.SOURCE_REMOVE
                 selector = next(w for w in widgets if isinstance(w, Gtk.DropDown))
                 selector.set_selected(0 if display == "lower" else 2)
                 return GLib.SOURCE_CONTINUE
 
+            def inspect_world():
+                if len(confirmed) != len(expected_displays):
+                    return GLib.SOURCE_CONTINUE
+                window = app.get_active_window()
+                widgets = list(descendants(window))
+                labels = {w.get_text() for w in widgets if isinstance(w, Gtk.Label) and w.get_mapped()}
+                controls = {w.get_tooltip_text(): w for w in widgets if isinstance(w, Gtk.Button) and w.get_mapped()}
+                stage = len(workflow)
+                if stage == 1 and {"Élodie", "Alyssa", "Hello <guild>", "!   Deliver the Letter", "Duskwood"} <= labels:
+                    disc = controls["Home"]
+                    fits = abs(disc.get_width() - disc.get_height()) <= 4 and disc.get_width() < window.get_width() / 4
+                    unavailable = not controls["Spellbook is not available in the Linux companion"].get_sensitive()
+                    workflow.append(("home", fits and unavailable))
+                    controls["Quests"].emit("clicked")
+                elif stage == 2 and "The Night Watch" in labels and "Hello <guild>" not in labels:
+                    workflow.append(("quests", True))
+                    controls["Home"].emit("clicked")
+                elif stage == 3 and "Hello <guild>" in labels:
+                    workflow.append(("return", True))
+                    with log.open("ab") as stream:
+                        stream.write(document(5, {"type": "bye"}))
+                elif stage == 4 and "Waiting for the world." in labels and "Alyssa" not in labels:
+                    workflow.append(("logout", True))
+                    window.close()
+                    return GLib.SOURCE_REMOVE
+                return GLib.SOURCE_CONTINUE
+
             timeout = GLib.timeout_add(5000, app.quit)
             check = GLib.timeout_add(100, inspect)
+            check_world = GLib.timeout_add(100, inspect_world)
             self.assertEqual(app.run([]), 0)
             context = GLib.MainContext.default()
-            for source in (timeout, check):
+            for source in (timeout, check, check_world):
                 if pending := context.find_source_by_id(source):
                     pending.destroy()
             self.assertEqual(confirmed, expected_displays, actual)
+            self.assertEqual(workflow, [(stage, True) for stage in ("waiting", "home", "quests", "return", "logout")])
             self.assertIsNone(app.get_active_window())
 
 

@@ -1,0 +1,741 @@
+"""The Classic Home rooms and lower-screen controller band."""
+
+from bisect import bisect_left
+from datetime import datetime
+from functools import lru_cache
+from math import pi
+import os
+from pathlib import Path
+from struct import error as StructError, unpack
+from threading import Thread
+from time import monotonic, time
+
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
+import cairo
+
+if __package__:
+    from .touch.controls import Action as TapAction, Refused
+else:
+    from touch.controls import Action as TapAction, Refused
+
+
+ART = Path(__file__).resolve().with_name("art")
+KIT = "ui/kit/"
+ROOMS = (
+    ("Map", "map", "⌖"), ("Quests", "quests", "!"), ("Spellbook", "spellbook", "✦"),
+    ("Talents", "talents", "♧"), ("Professions", "professions", "⚒"), ("Group Finder", "groupfinder", "♟"),
+    ("Home", "home", "◈"), ("Character", "character", "♙"), ("Bags", "bags", "▣"),
+    ("Controller", "controller", "✥"), ("Social", "social", "☷"), ("Macros", "macros", "?"),
+    ("Settings", "settings", "⚙"),
+)
+AVAILABLE = {"map", "quests", "home", "character", "bags", "controller", "settings"}
+SLOTS = ((84, 106, 162), (252, 18, 162), (420, 106, 162), (252, 194, 162),
+         (664, 110, 156), (810, 22, 156), (956, 110, 156), (810, 198, 156))
+ROW = ((160, 14, 100), (266, 14, 100), (478, 14, 100), (372, 14, 100),
+       (662, 14, 100), (768, 14, 100), (980, 14, 100), (874, 14, 100))
+DIRECTIONS = ("left", "up", "right", "down")
+KEYS = ("◀", "▲", "▶", "▼", "Y", "X", "A", "B")
+CONTROLLER_POSITIONS = (1, 2, 3, 4, 6, 5, 8, 7)
+TOOLS = {"chat": "chat", "radial": "controller", "map": "map", "home": "home"}
+FIXED = {"interact": "Interact", "inspect": "Inspect", "back": "Back", "jump": "Jump"}
+TRACK_COLORS = {"xp": "#8156b0", "blue": "#4c7cb1", "green": "#4a913d", "red": "#b93a26",
+                "orange": "#bc6f21", "yellow": "#c1a020"}
+CHAT_COLORS = {"general": "#ffc0a3", "guild": "#40ff40", "officer": "#40c040", "say": "#fff5e1",
+               "party": "#aaaaff", "raid": "#ff803f", "whisper": "#ff80ff", "loot": "#5cff69",
+               "system": "#ffff38", "yell": "#ff5555", "trade": "#ffc0a3"}
+
+
+def label(value="", *classes, **properties):
+    widget = Gtk.Label(label=value, **properties)
+    for css_class in classes:
+        widget.add_css_class(css_class)
+    return widget
+
+
+def panel(css_class):
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, overflow=Gtk.Overflow.HIDDEN)
+    box.add_css_class("ds-panel")
+    box.add_css_class(css_class)
+    return box
+
+
+def button(value, css_class, action, tip=None):
+    widget = Gtk.Button(label=value, tooltip_text=tip or value)
+    widget.add_css_class(css_class)
+    widget.connect("clicked", action)
+    return widget
+
+
+def accessible_name(widget, name):
+    widget.update_property([Gtk.AccessibleProperty.LABEL], [name])
+
+
+def scroller(child):
+    scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+    scroll.set_child(child)
+    return scroll
+
+
+def clear(box):
+    while child := box.get_first_child():
+        box.remove(child)
+
+
+def rgb(code):
+    return tuple(int(code[n:n + 2], 16) / 255 for n in (1, 3, 5))
+
+
+def fill(cr, x, y, width, height, ink):
+    cr.rectangle(x, y, width, height)
+    cr.set_source_rgb(*rgb(ink))
+    cr.fill()
+
+
+def glyph(cr, value, x, y, px, ink="#e8dcc0", max_width=None):
+    cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    cr.set_font_size(px)
+    bearing, _, width, _, _, _ = cr.text_extents(value)
+    if max_width is not None and width > max_width:
+        cr.set_font_size(px * max_width / width)
+        bearing, _, width, _, _, _ = cr.text_extents(value)
+    cr.move_to(x - (width / 2 + bearing), y)
+    cr.set_source_rgb(*rgb(ink))
+    cr.show_text(value)
+
+
+def art_path(relative):
+    if root := os.environ.get("DSF_ART_DIR"):
+        candidate = Path(root) / relative
+        if candidate.is_file():
+            return candidate
+    return ART / relative
+
+
+def install_home_style(display):
+    provider = Gtk.CssProvider()
+    provider.load_from_path(str(Path(__file__).with_name("companion.css")))
+    Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+    if (zone := art_path(KIT + "zone_band.png")).is_file():
+        provider = Gtk.CssProvider()
+        provider.load_from_data(f'.companion-home button.home-zone {{ background-image: url("{zone.resolve().as_uri()}"); background-size: 100% 100%; }}'.encode())
+        Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+
+
+@lru_cache(maxsize=128)
+def texture(relative):
+    try:
+        path = art_path(relative)
+        return GdkPixbuf.Pixbuf.new_from_file(str(path)) if path.is_file() else None
+    except GLib.Error:
+        return None
+
+
+@lru_cache(maxsize=1)
+def icon_index():
+    try:
+        with art_path("icons.pak").open("rb") as stream:
+            magic, size, base = unpack("<4sII", stream.read(12))
+            index_size = 4 * size
+            if magic == b"WCI1" and 0 < size <= 200_000 and base >= 16 + 2 * index_size:
+                return base, unpack(f"<{size}I", stream.read(index_size)), unpack(f"<{size + 1}I", stream.read(index_size + 4))
+    except (OSError, ValueError, StructError):
+        pass
+    return 0, (), ()
+
+
+@lru_cache(maxsize=256)
+def action_icon(icon):
+    base, ids, offsets = icon_index()
+    index = bisect_left(ids, icon)
+    if index == len(ids) or ids[index] != icon:
+        return None
+    size = offsets[index + 1] - offsets[index]
+    if not 0 < size <= 65536:
+        return None
+    try:
+        with art_path("icons.pak").open("rb") as stream:
+            stream.seek(base + offsets[index])
+            data = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(stream.read(size)))
+        return GdkPixbuf.Pixbuf.new_from_stream_at_scale(data, 96, 96, True, None)
+    except (OSError, GLib.Error):
+        return None
+
+
+def paint(cr, pixbuf, x, y, width, height):
+    scale = min(width / pixbuf.get_width(), height / pixbuf.get_height())
+    cr.save()
+    cr.translate(x + (width - pixbuf.get_width() * scale) / 2,
+                 y + (height - pixbuf.get_height() * scale) / 2)
+    cr.scale(scale, scale)
+    Gdk.cairo_set_source_pixbuf(cr, pixbuf, 0, 0)
+    cr.paint()
+    cr.restore()
+
+
+def painted_icon(icon, size):
+    area = Gtk.DrawingArea(content_width=size, content_height=size)
+    area.set_draw_func(lambda _, cr, width, height: paint(cr, icon, 0, 0, width, height))
+    return area
+
+
+def direction_glyph(cr, direction, x, y, size, color):
+    cr.save()
+    cr.translate(x, y)
+    cr.rotate((direction - 1) * pi / 2)
+    cr.move_to(0, -size * .55)
+    cr.line_to(size * .58, size * .42)
+    cr.line_to(-size * .58, size * .42)
+    cr.close_path()
+    cr.set_source_rgb(*rgb(color))
+    cr.fill()
+    cr.restore()
+
+
+def metal(cr, x, y, width, height, shape, selected=False, live=True):
+    cr.new_path()
+    if shape == "round":
+        cr.arc(x + width / 2, y + height / 2, height / 2, 0, 2 * pi)
+    else:
+        corner = min(width, height) * .17
+        cr.move_to(x + corner, y)
+        for pt in ((x + width - corner, y), (x + width, y + corner), (x + width, y + height - corner),
+                   (x + width - corner, y + height), (x + corner, y + height), (x, y + height - corner), (x, y + corner)):
+            cr.line_to(*pt)
+        cr.close_path()
+    gradient = cairo.LinearGradient(x, y, x, y + height)
+    colors = ("#72532e", "#4f3620", "#21150c") if live else ("#39302a", "#2d251e", "#130f0b")
+    for stop, code in zip((0., .3, 1.), colors):
+        gradient.add_color_stop_rgb(stop, *rgb(code))
+    cr.set_source(gradient)
+    cr.fill_preserve()
+    cr.set_line_width(2)
+    cr.set_source_rgb(*rgb("#ffd100" if selected else "#9a7949" if live else "#554334"))
+    cr.stroke()
+
+
+def battery():
+    for supply in Path("/sys/class/power_supply").glob("BAT*/capacity"):
+        try:
+            charge = int(supply.read_text())
+            if 0 <= charge <= 100:
+                return f"▰ {charge}%"
+        except (OSError, ValueError):
+            continue
+    return ""
+
+
+def band_height(frame, thin):
+    return 416 if frame.fight else 138 if thin else 226
+
+
+def band_draw(_area, cr, width, height, frame, thin, clock, charge):
+    height_ref = band_height(frame, thin)
+    cr.scale(width / 1240, height / height_ref)
+    height = height_ref
+    groove_y = 10 if frame.fight else height - 19
+    if frame.combat:
+        gradient = cairo.LinearGradient(0, 0, 0, height)
+        gradient.add_color_stop_rgba(0, .36, .054, .014, .45)
+        gradient.add_color_stop_rgba(1, .36, .054, .014, 0)
+        cr.set_source(gradient)
+        cr.rectangle(0, 0, 1240, height)
+        cr.fill()
+    for x, key in ((14, "L"), (1108, "R")):
+        metal(cr, x, 12, 118, 85, "bevel", live=frame.hud_live)
+        glyph(cr, key, x + 59, 65, 24, "#c8aa6e")
+    if not thin or frame.fight:
+        for x, key in ((73, "ZL"), (1167, "ZR")):
+            metal(cr, x - 33, height - 74, 66, 32, "bevel", live=frame.hud_live)
+            glyph(cr, key, x, height - 52, 17, "#c8aa6e")
+    fill(cr, 8, groove_y, 1224, 12 if not frame.fight else 23, "#080604")
+    fill(cr, 8, groove_y, 1224, 1, "#4a3a1c")
+    cast = frame.cast
+    if cast and (remaining := cast.ends_at - monotonic()) > 0:
+        elapsed = max(0., min(1., remaining / cast.duration))
+        progress = elapsed if cast.channel else 1 - elapsed
+        fill(cr, 8, groove_y + 2, 1224 * progress, 8 if not frame.fight else 19,
+             "#6699ca" if cast.channel else "#c19b53")
+        glyph(cr, cast.name, 620, groove_y - 4 if not frame.fight else groove_y + 39, 21, max_width=268)
+    layers = dict(frame.layers)
+    actions = {action.slot: action for action in layers.get("n", ())}
+    scale = 1. if frame.fight or thin else 200 / 354
+    down = 26 if frame.fight else 0
+    for i, (x, y, size) in enumerate(ROW if thin and not frame.fight else SLOTS):
+        center = 333 if i < 4 else 888
+        x = center + (x - center) * scale
+        y = 8 + down + (y - 10) * scale
+        size *= scale
+        key = KEYS[i]
+        action = actions.get(CONTROLLER_POSITIONS[i])
+        live = frame.hud_live
+        sprite = (f"slot_dpad_{DIRECTIONS[i]}" if i < 4 else
+                  f"slot_face_xbox_{('x', 'y', 'b', 'a')[i - 4]}")
+        if plate := (texture(f"ui/cast/{sprite}.png") if live else None):
+            paint(cr, plate, x, y, size, size)
+            if action and action.selected:
+                cr.set_source_rgb(*rgb("#ffd100"))
+                cr.set_line_width(3)
+                cr.arc(x + size / 2, y + size / 2, size / 2, 0, 2 * pi)
+                cr.stroke()
+        else:
+            metal(cr, x, y, size, size, "bevel" if i < 4 else "round", action and action.selected, live)
+            inset = size * .105
+            metal(cr, x + inset, y + inset, size - 2 * inset, size - 2 * inset,
+                  "bevel" if i < 4 else "round", live=False)
+        color = "#c8aa6e" if live else "#7a6b58"
+        binding = frame.toolbar[i] if i < len(frame.toolbar) and live and not frame.combat else ""
+        if tool := TOOLS.get(binding):
+            icon = texture(KIT + f"ricon_{tool}.png") or (texture("home_logo_base.png") if tool == "home" else None)
+            if icon:
+                paint(cr, icon, x + size * .18, y + size * .12, size * .64, size * .64)
+            else:
+                glyph(cr, binding.title(), x + size / 2, y + size * .49, 16, color, max_width=size * .76)
+        elif action and action.appearance != "empty":
+            cap = action.name or FIXED.get(action.kind) or action.kind.title()
+            color = {"range": "#fa785f", "power": "#8bbcf8", "dim": "#aa9b88"}.get(action.appearance, color)
+            icon = action_icon(action.icon) if action.icon else None
+            if not icon and action.kind in FIXED:
+                icon = texture(KIT + f"fixed_{action.kind}.png")
+            if icon:
+                paint(cr, icon, x + size * .21, y + size * .18, size * .58, size * .58)
+            else:
+                glyph(cr, cap, x + size / 2, y + size * .49, 17, color, max_width=size * .76)
+        if i < 4:
+            direction_glyph(cr, i, x + size / 2, y + size * .72, 12, color)
+        else:
+            glyph(cr, key, x + size / 2, y + size * .79, 19, color)
+    if not frame.fight and not thin:
+        if frame.hud_live:
+            metal(cr, 565, 24, 110, 60, "bevel")
+            glyph(cr, clock, 620, 49, 21, "#ffdb71")
+            if charge:
+                glyph(cr, charge, 620, 70, 16)
+            if frame.copper is not None:
+                gold, change = divmod(frame.copper, 10000)
+                silver, copper = divmod(change, 100)
+                glyph(cr, f"{gold:,}g  {silver:02d}s  {copper:02d}c", 620, 112, 19, "#d5b06b", 143)
+            if frame.bag_space:
+                used, maximum = frame.bag_space
+                glyph(cr, f"Bags   {used}/{maximum}", 620, 147, 17, max_width=143)
+        else:
+            glyph(cr, "Waiting for controller", 620, 80, 18,
+                  "#9e8a6c", max_width=145)
+
+
+def map_draw(_area, cr, width, height, place, terrain=None):
+    center_x, center_y = width / 2, height / 2
+    if terrain:
+        pixbuf, markers = terrain
+        paint(cr, pixbuf, 0, 0, width, height)
+        for kind, x, y in markers:
+            px, py = x * width / pixbuf.get_width(), y * height / pixbuf.get_height()
+            if 0 <= px < width and 0 <= py < height:
+                glyph(cr, "!" if kind == "quests" else "•", px, py + 4, 15, "#ffd100")
+    else:
+        radius = min(width, height) * .35
+        for factor in (.35, .67, 1.):
+            cr.arc(center_x, center_y, radius * factor, 0, 2 * pi)
+            cr.set_source_rgb(*rgb("#2b291b"))
+            cr.set_line_width(1)
+            cr.stroke()
+        glyph(cr, "N", center_x, center_y - radius - 6, 11, "#9e8a6c")
+        if place.position is None:
+            glyph(cr, "Waiting for position", center_x, center_y + 4, 13)
+            return
+        x, y = place.position
+        for kind, px, py in place.markers:
+            dx, dy = (px - x) * radius * 8, (py - y) * radius * 8
+            if dx * dx + dy * dy <= radius * radius:
+                glyph(cr, "!" if kind == "quests" else "•", center_x + dx, center_y + dy + 4, 14,
+                      "#ffd100" if kind == "quests" else "#8baeca")
+    cr.save()
+    cr.translate(center_x, center_y)
+    cr.rotate(-place.facing)
+    cr.move_to(0, -12)
+    cr.line_to(7, 8)
+    cr.line_to(0, 4)
+    cr.line_to(-7, 8)
+    cr.close_path()
+    cr.set_source_rgb(*rgb("#f7d356"))
+    cr.fill()
+    cr.restore()
+
+
+def track_draw(_area, cr, width, height, tracks):
+    lane = height / max(1, len(tracks))
+    for i, track in enumerate(tracks):
+        for seg in range(10):
+            x = width * seg / 10 + 2
+            w = max(0, width / 10 - 4)
+            y = i * lane + 2
+            h = max(0, lane - 3)
+            fill(cr, x, y, w, h, "#31271b")
+            if track.rested:
+                fill(cr, x, y, w * max(0., min(1., track.rested * 10 - seg)), h, "#45699a")
+            fill(cr, x, y, w * max(0., min(1., track.fill * 10 - seg)), h, TRACK_COLORS[track.kind])
+
+
+class HomeView:
+    def __init__(self, window, frame, selector, path, controls=None):
+        self.frame = frame
+        self.terrain = None
+        self.controls = controls
+        self.control_buttons = []
+        self.download_dir = path.parent.parent.parent / "Data/data"
+        self.last_download_check = 0.
+        self.active = "home"
+        self.layer = "n"
+        self.clock = ""
+        self.charge = ""
+        self.chat_follow = True
+        self.thin = True
+        self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.root.add_css_class("companion-home")
+        window.set_child(self.root)
+
+        self.body = Gtk.Stack(vexpand=True, hhomogeneous=False, vhomogeneous=False)
+        self.root.append(self.body)
+        self.waiting = Gtk.Overlay()
+        self.waiting.add_css_class("home-waiting")
+        self.body.add_named(self.waiting, "waiting")
+        scenes = (7963776, 7963775, 7963781, 7963779, 7950679, 7963777, 7963782, 8423398)
+        scene_path = next((path for fid in scenes if (path := art_path(KIT + f"scene_{fid}.png")).is_file()), None)
+        if scene_path:
+            scene = Gtk.Picture.new_for_filename(str(scene_path))
+            scene.set_content_fit(Gtk.ContentFit.COVER)
+            self.waiting.set_child(scene)
+        waiting_strip = Gtk.Box(halign=Gtk.Align.FILL, valign=Gtk.Align.END, spacing=9)
+        waiting_strip.add_css_class("home-waiting-strip")
+        waiting_strip.append(button("Menu", "ds-action", lambda _: self.navigate("settings")))
+        self.waiting_message = label("Waiting for the world.", "home-waiting-status", hexpand=True, wrap=True)
+        waiting_strip.append(self.waiting_message)
+        keyboard = button("Keyboard", "ds-action", lambda _: None, "Keyboard input is not connected to WoW on Linux")
+        keyboard.set_sensitive(False)
+        waiting_strip.append(keyboard)
+        self.waiting.add_overlay(waiting_strip)
+
+        self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.body.add_named(self.page, "world")
+        self.band = Gtk.DrawingArea(content_height=120, hexpand=True, tooltip_text="Live controller HUD (read-only)")
+        self.band.set_draw_func(self.draw_band)
+        self.page.append(self.band)
+        self.root.add_tick_callback(self.resize_band)
+
+        self.party = panel("home-party")
+        self.party.add_css_class("ds-bronze")
+        self.left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.columns = Gtk.Box(spacing=4, homogeneous=True, vexpand=True, margin_start=4, margin_end=4, margin_bottom=4)
+        self.columns.append(self.left)
+        self.columns.append(self.right)
+        self.page.append(self.columns)
+        self.left.append(self.party)
+
+        chat = panel("home-chat")
+        self.left.append(chat)
+        self.chat = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.END, margin_top=8,
+                            margin_bottom=8, margin_start=9, margin_end=9)
+        self.chat_scroll = scroller(self.chat)
+        self.chat_scroll.get_vadjustment().connect("changed", self.scroll_chat)
+        chat.append(self.chat_scroll)
+        chat.append(button("Chat", "home-rail", lambda _: self.navigate("chat"), "Open full chat log"))
+
+        map_panel = panel("home-map")
+        self.right.append(map_panel)
+        map_head = Gtk.Box()
+        self.zone = button("Map", "home-zone", lambda _: self.navigate("map"), "Open full map")
+        self.zone.set_hexpand(True)
+        self.zone.get_child().set_ellipsize(Pango.EllipsizeMode.END)
+        map_head.append(self.zone)
+        calendar = button("▦", "home-calendar", lambda _: None, "Calendar is not available in the Linux companion")
+        calendar.set_sensitive(False)
+        if icon := texture(KIT + "ricon_calendar.png"):
+            calendar.set_child(painted_icon(icon, 18))
+        accessible_name(calendar, "Calendar")
+        map_head.append(calendar)
+        map_panel.append(map_head)
+        self.quest_card = Gtk.Expander(expanded=True)
+        self.quest_card.add_css_class("home-quest")
+        self.quest_title = label("", "ds-gold", xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.quest_card.set_label_widget(self.quest_title)
+        self.quest_detail = label("", xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, lines=3,
+                                  ellipsize=Pango.EllipsizeMode.END)
+        self.quest_card.set_child(self.quest_detail)
+        self.left.prepend(self.quest_card)
+        self.map_panel = map_panel
+        self.map_head = map_head
+        self.radar = Gtk.DrawingArea(hexpand=True, vexpand=True, content_height=48)
+        self.radar.set_draw_func(lambda area, cr, w, h: map_draw(area, cr, w, h, self.frame.place, self.terrain))
+        map_panel.append(self.radar)
+        self.location = label("", "ds-muted", "home-location", ellipsize=Pango.EllipsizeMode.END)
+        map_panel.append(self.location)
+        self.map_note = label("Position and nearby markers · terrain unavailable", "ds-muted", "home-location")
+        map_panel.append(self.map_note)
+
+        self.lists = {}
+        for name in ("Quests", "Character", "Bags", "Controller", "Settings"):
+            key = name.lower()
+            room = panel("home-room")
+            room.append(label(name, "ds-title", "home-room-title"))
+            room.append(button("Back to Home", "home-rail", lambda _: self.navigate("home")))
+            if key == "controller":
+                layer_bar = Gtk.Box(halign=Gtk.Align.CENTER, spacing=6)
+                for title, layer in (("Base", "n"), ("ZL", "lt"), ("ZR", "rt"), ("ZL + ZR", "lr")):
+                    layer_bar.append(button(title, "home-rail", lambda _, k=layer: self.preview(k)))
+                room.append(layer_bar)
+                room.append(label("Read-only layer preview. Buttons do not cast in WoW.", "ds-muted"))
+            content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7, margin_top=9, margin_bottom=9,
+                              margin_start=12, margin_end=12)
+            room.append(scroller(content))
+            self.lists[key] = content
+            self.body.add_named(room, key)
+        settings = self.lists["settings"]
+        settings.append(label("Companion display", "ds-gold", xalign=0))
+        settings.append(selector)
+        thin_row = Gtk.CheckButton(label="Thin controller row", active=self.thin)
+        thin_row.connect("toggled", self.choose_band)
+        settings.append(thin_row)
+        card_above_chat = Gtk.CheckButton(label="Focused quest above chat", active=True)
+        card_above_chat.connect("toggled", self.choose_quest_dock)
+        settings.append(card_above_chat)
+        self.status = label("", "ds-muted", xalign=0, wrap=True, tooltip_text=str(path))
+        settings.append(self.status)
+        if self.controls:
+            for title, action in (("Show player frame", TapAction.SHOW_PLAYER),
+                                  ("Hide player frame", TapAction.HIDE_PLAYER),
+                                  ("Show target frame", TapAction.SHOW_TARGET),
+                                  ("Hide target frame", TapAction.HIDE_TARGET)):
+                control = button(title, "home-rail", lambda _, picked=action: self.activate_tap(picked))
+                control.set_sensitive(False)
+                self.control_buttons.append(control)
+                settings.append(control)
+            self.tap_status = label("", "ds-muted", xalign=0, wrap=True)
+            settings.append(self.tap_status)
+        settings.append(button("Close companion", "home-rail", lambda _: window.close()))
+
+        self.strip = Gtk.Overlay()
+        self.strip.add_css_class("home-strip")
+        self.root.append(self.strip)
+        strip_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.strip.set_child(strip_body)
+        self.tracks = Gtk.DrawingArea(content_height=14, hexpand=True)
+        self.tracks.set_draw_func(lambda area, cr, w, h: track_draw(area, cr, w, h, self.frame.tracks))
+        strip_body.append(self.tracks)
+        strip = Gtk.Box(homogeneous=True)
+        strip_body.append(strip)
+        self.rooms = {}
+        for title, key, symbol in ROOMS:
+            control = button(symbol, "home-icon", lambda _, name=key: self.navigate(name), title)
+            accessible_name(control, title)
+            if key == "home":
+                control.add_css_class("home-disc")
+                self.strip.add_overlay(control)
+                control.set_halign(Gtk.Align.CENTER)
+                control.set_valign(Gtk.Align.CENTER)
+                strip.append(Gtk.Box())
+                icon = texture(KIT + "home_live_base.png") or texture("home_logo_base.png")
+            else:
+                strip.append(control)
+                icon = texture(KIT + f"ricon_{key}.png") or texture(KIT + f"icon_{key}.png")
+            if icon:
+                control.set_child(painted_icon(icon, 49 if key == "home" else 34))
+            self.rooms[key] = control
+            if key not in AVAILABLE:
+                control.set_sensitive(False)
+                control.set_tooltip_text(f"{title} is not available in the Linux companion")
+        self.key_controller = Gtk.EventControllerKey()
+        self.key_controller.connect("key-pressed", self.key)
+        window.add_controller(self.key_controller)
+        self.previous = {}
+        self.navigate("home")
+
+    def navigate(self, target):
+        if target == self.active and target != "home":
+            target = "home"
+        self.active = target
+        world = target in ("home", "map", "chat")
+        self.strip.set_visible(self.frame.in_world)
+        self.band.set_visible(target == "home")
+        self.left.set_visible(target != "map")
+        self.right.set_visible(target != "chat")
+        self.party.set_visible(self.frame.party_visible and target == "home")
+        self.body.set_visible_child_name(("world" if self.frame.in_world else "waiting") if world else target)
+        for name, room in self.rooms.items():
+            (room.add_css_class if name == target else room.remove_css_class)("current")
+
+    def key(self, _controller, key, _code, state):
+        if key in (Gdk.KEY_Escape, Gdk.KEY_BackSpace) and self.active != "home":
+            self.navigate("home")
+            return True
+        if self.frame.in_world and state & Gdk.ModifierType.ALT_MASK:
+            target = {Gdk.KEY_Left: "chat", Gdk.KEY_Right: "map", Gdk.KEY_Down: "home"}.get(key)
+            if target:
+                self.navigate(target)
+                return True
+        return False
+
+    def choose_band(self, checkbox):
+        self.thin = checkbox.get_active()
+        self.band.queue_draw()
+
+    def choose_quest_dock(self, checkbox):
+        self.quest_card.get_parent().remove(self.quest_card)
+        if checkbox.get_active():
+            self.left.prepend(self.quest_card)
+        else:
+            self.map_panel.insert_child_after(self.quest_card, self.map_head)
+
+    def resize_band(self, _widget, _clock):
+        if self.active == "home" and self.frame.in_world:
+            ratio = band_height(self.frame, self.thin)
+            height = max(57, min(int(self.root.get_width() * ratio / 1240), int(self.root.get_height() * .42)))
+            if height != self.band.get_content_height():
+                self.band.set_content_height(height)
+        return GLib.SOURCE_CONTINUE
+
+    def draw_band(self, area, cr, width, height):
+        band_draw(area, cr, width, height, self.frame, self.thin, self.clock, self.charge)
+
+    def scroll_chat(self, adjustment):
+        if self.chat_follow:
+            adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+
+    def set_rows(self, key, box, records, selection=None):
+        if self.previous.get(key) == (records, selection):
+            return
+        self.previous[key] = (records, selection)
+        clear(box)
+        for i, (title, detail) in enumerate(records, 1):
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+            row.add_css_class("home-row")
+            if i == selection:
+                row.add_css_class("home-picked")
+            row.append(label(title, "ds-gold", xalign=0, ellipsize=Pango.EllipsizeMode.END))
+            if detail:
+                row.append(label(detail, "ds-muted", xalign=0, wrap=key != "party", ellipsize=Pango.EllipsizeMode.END,
+                                 wrap_mode=Pango.WrapMode.WORD_CHAR))
+            box.append(row)
+
+    def preview(self, layer):
+        self.layer = layer
+        self.update_preview()
+
+    def update_preview(self):
+        actions = dict(self.frame.layers).get(self.layer, ())
+        values = {action.slot: action for action in actions if action.appearance != "empty"}
+        records = tuple((key, action.name or FIXED.get(action.kind, action.kind.title())) if (action := values.get(i))
+                        else (key, "Unassigned" if self.frame.hud_live else "Waiting for controller data")
+                        for i, key in zip(CONTROLLER_POSITIONS, KEYS))
+        self.set_rows("controller", self.lists["controller"], records)
+
+    def pad_pressed(self, window, action):
+        if action == "back":
+            self.navigate("home")
+        elif action in ("up", "left", "down", "right"):
+            direction = Gtk.DirectionType.TAB_BACKWARD if action in ("up", "left") else Gtk.DirectionType.TAB_FORWARD
+            window.child_focus(direction)
+            window.set_focus_visible(True)
+        elif action == "accept" and (focused := window.get_focus()):
+            focused.activate()
+
+    def set_terrain(self, map_id, image):
+        place = self.frame.place
+        if not self.frame.in_world or place.indoors or map_id != place.map_id:
+            return GLib.SOURCE_REMOVE
+        if image:
+            pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(image.rgba), GdkPixbuf.Colorspace.RGB, True,
+                                                    8, image.width, image.height, image.width * 4)
+            self.terrain = pixbuf, image.markers
+            self.map_note.set_label("Local game terrain")
+        else:
+            self.terrain = None
+            self.map_note.set_label("Position and nearby markers · terrain unavailable")
+        self.radar.queue_draw()
+        return GLib.SOURCE_REMOVE
+
+    def activate_tap(self, action):
+        if not self.controls or not self.frame.in_world:
+            return
+
+        def post():
+            try:
+                self.controls.press(action)
+                message = "Request sent. Check the game’s player or target frame."
+            except Refused as exc:
+                message = str(exc)
+            GLib.idle_add(self.tap_status.set_text, message)
+
+        Thread(target=post, daemon=True).start()
+
+    def refresh(self, status, frame):
+        previous = self.frame
+        self.frame = frame
+        if previous.place.map_id != frame.place.map_id or frame.place.indoors or not frame.in_world:
+            if self.terrain:
+                self.terrain = None
+                self.map_note.set_label("Position and nearby markers · terrain unavailable")
+        if previous.in_world != frame.in_world or previous.combat != frame.combat:
+            for control in self.control_buttons:
+                control.set_sensitive(frame.in_world and not frame.combat)
+        if previous.in_world != frame.in_world and self.active != "settings":
+            self.navigate("home")
+        elif previous.in_world != frame.in_world:
+            self.strip.set_visible(frame.in_world)
+        self.waiting_message.set_tooltip_text(status)
+        if not frame.in_world and monotonic() - self.last_download_check > 2:
+            self.last_download_check = monotonic()
+            now = time()
+            downloading = False
+            for blob in self.download_dir.glob("data.[0-9][0-9][0-9]"):
+                try:
+                    if now - blob.stat().st_mtime < 12:
+                        downloading = True
+                        break
+                except OSError:
+                    continue
+            self.waiting_message.set_label("WoW is downloading required game data." if downloading else "Waiting for the world.")
+        if self.status.get_text() != status:
+            self.status.set_text(status)
+        self.band.set_tooltip_text(status + "\nController HUD is read-only")
+        clock = datetime.now().strftime("%I:%M %p").lstrip("0")
+        changed = self.clock != clock
+        if changed:
+            self.clock, self.charge = clock, battery()
+        if changed or frame != previous or (frame.cast and frame.cast.ends_at > monotonic() - .25):
+            self.band.queue_draw()
+        if previous.tracks != frame.tracks:
+            self.tracks.queue_draw()
+        if previous.place != frame.place or "map" not in self.previous:
+            self.previous["map"] = frame.place
+            self.zone.set_label(frame.place.zone or "Waiting for map data")
+            self.zone.remove_css_class("contested")
+            self.zone.remove_css_class("hostile")
+            if frame.place.pvp in ("contested", "hostile"):
+                self.zone.add_css_class(frame.place.pvp)
+            self.location.set_text(frame.place.location)
+            self.radar.queue_draw()
+        self.quest_card.set_visible(frame.focused_quest is not None)
+        if frame.focused_quest and frame.focused_quest != self.previous.get("focused"):
+            title, detail = frame.focused_quest
+            self.quest_title.set_text(f"!   {title}")
+            self.quest_detail.set_text(detail)
+            if not self.previous.get("focused") or self.previous["focused"][0] != title:
+                self.quest_card.set_expanded(True)
+        self.previous["focused"] = frame.focused_quest
+        self.party.set_visible(frame.party_visible and self.active == "home")
+        self.set_rows("party", self.party, frame.party, frame.party_selection)
+        if self.previous.get("chat") != frame.chat:
+            adjust = self.chat_scroll.get_vadjustment()
+            self.chat_follow = adjust.get_value() + adjust.get_page_size() >= adjust.get_upper() - 4
+            self.previous["chat"] = frame.chat
+            clear(self.chat)
+            for channel, message in frame.chat:
+                line = label("", xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+                color = CHAT_COLORS.get(channel, "#e8dcc0")
+                line.set_markup(f'<span foreground="{color}">{GLib.markup_escape_text(message)}</span>')
+                self.chat.append(line)
+            if not frame.chat:
+                self.chat.append(label("Waiting for chat", "ds-muted", xalign=0))
+        for key in ("character", "quests", "bags"):
+            self.set_rows(key, self.lists[key], getattr(frame, key))
+        self.update_preview()

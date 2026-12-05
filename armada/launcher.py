@@ -12,13 +12,18 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 import addons
+from game_art import cached_art, prepare_art
 from launch import Settings, game_at, launch_spec, runtime_at
+from login import LoginCredentials, LoginError, stage_login
+from pad import watch as watch_pad
+from ui import decorate, emblem, install_fonts, scene_layer, stacked_monitors, text
 
 
 APP_ID = "io.github.JPyke3.DSForeverArmada"
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 REGIONS = ("us", "eu", "kr", "tw")
+CHECKS = ("Armada Proton", "WoW Forever client", "Game art", "DS Forever add-ons", "Start World of Warcraft")
 
 
 def storage(variable, fallback):
@@ -35,7 +40,13 @@ class Launcher(Gtk.Application):
         self.state = storage("XDG_STATE_HOME", ".local/state")
         self.settings = self.config / "settings.json"
         self.window = None
+        self.top = None
+        self.checks = []
+        self.stage = -1
         self.chooser = None
+        self.credentials = None
+        self.art = None
+        self.art_ready = False
         self.busy = False
         self.cancelled = threading.Event()
 
@@ -46,46 +57,203 @@ class Launcher(Gtk.Application):
             return
         for directory in (self.data, self.config, self.state):
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.window = Gtk.ApplicationWindow(application=self, title="DS Forever Armada", default_width=550)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        for side in ("top", "bottom", "start", "end"):
-            getattr(box, f"set_margin_{side}")(24)
-        self.window.set_child(box)
-        title = Gtk.Label(label="DS Forever Armada", xalign=0)
-        title.add_css_class("title-1")
-        box.append(title)
-        self.status = Gtk.Label(xalign=0, wrap=True, selectable=True)
-        box.append(self.status)
-        controls = Gtk.Box(spacing=10)
-        box.append(controls)
-        self.region = Gtk.DropDown.new_from_strings(list(REGIONS))
-        if self.options.region:
-            self.region.set_selected(REGIONS.index(self.options.region))
-        controls.append(self.region)
-        self.install = Gtk.Button(label="Download game")
-        self.install.add_css_class("suggested-action")
-        self.install.connect("clicked", lambda _: self.start(self.data / "game", True))
-        controls.append(self.install)
-        self.choose = Gtk.Button(label="Use existing folder")
-        self.choose.connect("clicked", self.choose_folder)
-        controls.append(self.choose)
-        self.window.connect("close-request", self.close_requested)
+        settings = Settings.read(self.settings)
+        root = self.options.game_root or (settings.root if settings else self.data / "game")
+        self.art = cached_art(root.expanduser())
+        if self.art and "DSF_ART_DIR" not in os.environ:
+            install_fonts(self.art)
+        display = self.setup_windows()
+        if display:
+            self.top.fullscreen_on_monitor(display[0])
+            self.top.present()
+            self.window.fullscreen_on_monitor(display[1])
         self.window.present()
-        self.show("Download World of Warcraft: Forever from Blizzard, or choose your existing Windows client folder. Sign in to the game with your own Battle.net account.")
+        self.install.grab_focus()
+        self.window.set_focus_visible(True)
+        self.show("Install the game from Blizzard, or choose the WoW Forever folder with .build.info and Data.")
         if self.options.game_root:
             self.start(self.options.game_root, self.options.download)
         elif self.options.download:
             self.start(self.data / "game", True)
-        elif not self.options.choose:
-            settings = Settings.read(self.settings)
-            if settings:
-                if not self.options.region and settings.region in REGIONS:
-                    self.region.set_selected(REGIONS.index(settings.region))
+        elif settings:
+            if not self.options.region and settings.region in REGIONS:
+                self.region.set_selected(REGIONS.index(settings.region))
+            if not self.options.choose:
                 self.start(settings.root, False)
+            else:
+                self.add_play(settings.root)
+
+    def setup_windows(self):
+        self.window = Gtk.ApplicationWindow(application=self, title="DS Forever Armada", default_width=680, default_height=560)
+        self.window.connect("close-request", self.close_requested)
+        watch_pad(self.window, self.pad_pressed)
+        decorate(self.window)
+        display = stacked_monitors(self.window.get_display())
+        page = Gtk.Overlay()
+        self.window.set_child(page)
+        if display:
+            page.set_child(scene_layer(self.art))
+        main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER,
+                       valign=Gtk.Align.END if display else Gtk.Align.CENTER)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(main, f"set_margin_{side}")(24)
+        if display:
+            page.add_overlay(main)
+        else:
+            page.set_child(main)
+            main.append(emblem(96))
+            main.append(text("DS Forever", "ds-title"))
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.add_css_class("ds-panel")
+        card.set_size_request(544, -1)
+        main.append(card)
+        self.heading = text("Where is WoW Forever?", "ds-heading")
+        card.append(self.heading)
+        self.status = text("", "ds-body", wrap=True, max_width_chars=49, justify=Gtk.Justification.CENTER)
+        card.append(self.status)
+        self.progress_bar = Gtk.ProgressBar(visible=False)
+        card.append(self.progress_bar)
+        region_row = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
+        region_row.append(text("Game region", "ds-muted"))
+        self.region = Gtk.DropDown.new_from_strings(["US", "EU", "Korea", "Taiwan"])
+        if self.options.region:
+            self.region.set_selected(REGIONS.index(self.options.region))
+        region_row.append(self.region)
+        card.append(region_row)
+        controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9, homogeneous=True)
+        card.append(controls)
+        self.install = self.setup_choice("Install directly")
+        self.install.connect("clicked", lambda _: self.start(self.data / "game", True))
+        self.choose = self.setup_choice("Choose folder")
+        self.choose.connect("clicked", self.choose_folder)
+        self.controls = controls
+        self.play_button = None
+        controls.append(self.install)
+        controls.append(self.choose)
+        self.login_button = Gtk.Button(label="Configure Login", halign=Gtk.Align.CENTER)
+        self.login_button.add_css_class("ds-action")
+        self.login_button.connect("clicked", self.configure_login)
+        card.append(self.login_button)
+        self.cancel = Gtk.Button(label="Cancel", halign=Gtk.Align.CENTER, visible=False)
+        self.cancel.add_css_class("ds-action")
+        self.cancel.connect("clicked", lambda _: self.close_requested(self.window))
+        card.append(self.cancel)
+        main.append(text("Sign in with your Battle.net account in the game.", "ds-muted"))
+        if display:
+            self.top = Gtk.ApplicationWindow(application=self, title="DS Forever startup checks", decorated=False)
+            self.top.add_css_class("ds-screen")
+            self.top.add_css_class("ds-scene")
+            self.top.connect("close-request", self.close_requested)
+            splash = Gtk.Overlay()
+            splash.set_child(scene_layer(self.art))
+            self.top.set_child(splash)
+            panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+            panel.add_css_class("ds-panel")
+            splash.add_overlay(panel)
+            panel.append(text("Startup checks", "ds-title"))
+            divider = Gtk.Separator()
+            divider.add_css_class("ds-divider")
+            panel.append(divider)
+            for check in CHECKS:
+                row = text(f"◇   {check}", "ds-check", "ds-body", xalign=0)
+                self.checks.append(row)
+                panel.append(row)
+        return display
+
+    @staticmethod
+    def setup_choice(title):
+        button = Gtk.Button()
+        button.add_css_class("ds-action")
+        button.add_css_class("ds-setup-card")
+        button.set_child(text(title, "ds-heading"))
+        return button
+
+    def pad_pressed(self, action):
+        if self.busy:
+            if action == "back" and self.cancel.get_visible():
+                self.close_requested(self.window)
+            return
+        if action in ("up", "left", "down", "right"):
+            direction = Gtk.DirectionType.TAB_BACKWARD if action in ("up", "left") else Gtk.DirectionType.TAB_FORWARD
+            self.window.child_focus(direction)
+            self.window.set_focus_visible(True)
+        elif action == "accept" and (focused := self.window.get_focus()):
+            focused.activate()
+
+    def add_play(self, root):
+        self.play_button = self.setup_choice("Play")
+        self.play_button.connect("clicked", lambda _: self.start(root, False))
+        self.controls.prepend(self.play_button)
+        self.play_button.grab_focus()
+        self.heading.set_label("WoW Forever is installed")
+        self.show("Play your configured game or choose another installation.")
+
+    def configure_login(self, _):
+        prompt = Gtk.Dialog(title="Configure Login", transient_for=self.window, modal=True)
+        prompt.add_css_class("ds-screen")
+        prompt.add_button("Use game sign-in", Gtk.ResponseType.CANCEL).add_css_class("ds-action")
+        prompt.add_button("Use once", Gtk.ResponseType.ACCEPT).add_css_class("ds-action")
+        prompt.set_default_response(Gtk.ResponseType.ACCEPT)
+        form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        form.add_css_class("ds-panel")
+        prompt.get_content_area().append(form)
+        form.append(text("Battle.net login", "ds-heading"))
+        notice = text("Use this login for the next launch only. DS Forever will not save your password.", "ds-muted", wrap=True, max_width_chars=44)
+        form.append(notice)
+        email = Gtk.Entry(placeholder_text="Battle.net email", input_purpose=Gtk.InputPurpose.EMAIL)
+        form.append(email)
+        password = Gtk.PasswordEntry(placeholder_text="Password", show_peek_icon=True)
+        form.append(password)
+
+        def finish(dialog, response):
+            if response == Gtk.ResponseType.ACCEPT:
+                try:
+                    self.credentials = LoginCredentials(email.get_text(), password.get_text())
+                except LoginError as exc:
+                    notice.set_label(str(exc))
+                    return
+                self.login_button.set_label("Login configured for next launch")
+            elif response == Gtk.ResponseType.CANCEL:
+                self.credentials = None
+                self.login_button.set_label("Configure Login")
+            password.set_text("")
+            email.set_text("")
+            dialog.destroy()
+
+        prompt.connect("response", finish)
+        prompt.present()
+        email.grab_focus()
+
+    def art_checked(self, ready):
+        self.art_ready = ready
+        return self.set_stage(3)
+
+    def set_stage(self, step, failed=False):
+        self.stage = step
+        for index, label in enumerate(self.checks):
+            state, glyph = ("done", "✓") if index < step else ("current", "◆") if index == step else ("waiting", "◇")
+            title = CHECKS[index]
+            if index == 2 and step > 2 and not self.art_ready:
+                state, glyph = "waiting", "◇"
+                title = "Game art (not cached)"
+            if failed and index == step:
+                state, glyph = "failed", "×"
+            label.set_css_classes(["ds-check", "ds-body", state])
+            label.set_label(f"{glyph}   {title}")
+        if step >= 0:
+            self.progress_bar.set_fraction(step / len(CHECKS))
+        return GLib.SOURCE_REMOVE
+
+    def hide_setup(self):
+        if self.top:
+            self.top.set_visible(False)
+        self.window.set_visible(False)
+        return GLib.SOURCE_REMOVE
 
     def close_requested(self, _):
         if not self.busy:
-            return False
+            self.quit()
+            return True
         self.cancelled.set()
         self.show("Stopping setup. Downloaded data is kept for the next attempt.")
         return True
@@ -120,11 +288,20 @@ class Launcher(Gtk.Application):
         self.install.set_sensitive(False)
         self.choose.set_sensitive(False)
         self.region.set_sensitive(False)
+        self.login_button.set_sensitive(False)
+        if self.play_button:
+            self.play_button.set_sensitive(False)
+        self.cancel.set_visible(True)
+        self.heading.set_label("Preparing WoW Forever")
+        self.progress_bar.set_visible(True)
+        self.set_stage(0)
         self.show("Checking Armada’s Proton and the game files…")
         region = REGIONS[self.region.get_selected()]
-        threading.Thread(target=self.play, args=(root, region, download), daemon=True).start()
+        credentials, self.credentials = self.credentials, None
+        self.login_button.set_label("Configure Login")
+        threading.Thread(target=self.play, args=(root, region, download, credentials), daemon=True).start()
 
-    def play(self, root, region, download):
+    def play(self, root, region, download, credentials):
         companion = None
         error = None
         try:
@@ -135,6 +312,7 @@ class Launcher(Gtk.Application):
                     raise RuntimeError("DS Forever is already running.") from None
                 runtime = runtime_at(HOME)
                 root = root.expanduser().resolve()
+                GLib.idle_add(self.set_stage, 1)
                 if download:
                     import client_install
 
@@ -142,14 +320,27 @@ class Launcher(Gtk.Application):
                 game = game_at(root)
                 if not game:
                     raise RuntimeError("Choose the folder that contains .build.info, Data, and the Windows ARM64 Forever client.")
+                GLib.idle_add(self.set_stage, 2)
+                self.progress("Preparing the game’s local art…")
+                pack = prepare_art(game.root)
+                GLib.idle_add(self.art_checked, pack is not None)
+                self.progress("Installing the DS Forever add-ons…")
                 addons.prepare(game.flavor, HERE / "assets", product=game.product, region=region)
                 Settings(game.root, region).write(self.settings)
                 command, env = launch_spec(runtime, game, self.data / "compatdata")
+                GLib.idle_add(self.set_stage, 4)
                 self.progress("Starting World of Warcraft with Armada’s Proton…")
-                with (self.state / "session.log").open("w", encoding="utf-8") as log:
+                companion_env = os.environ.copy()
+                if pack:
+                    companion_env["DSF_ART_DIR"] = str(pack)
+                with stage_login(game.executable, credentials), (self.state / "session.log").open("w", encoding="utf-8") as log:
+                    credentials = None
                     with subprocess.Popen(command, cwd=game.flavor, env=env, stdout=log, stderr=subprocess.STDOUT) as process:
-                        companion = subprocess.Popen([sys.executable, str(HERE / "companion.py"), str(game.flavor)], stdout=log, stderr=subprocess.STDOUT)
-                        GLib.idle_add(self.window.set_visible, False)
+                        companion = subprocess.Popen(
+                            [sys.executable, str(HERE / "companion.py"), str(game.flavor), "--game-controls"],
+                            env=companion_env, stdout=log, stderr=subprocess.STDOUT,
+                        )
+                        GLib.idle_add(self.hide_setup)
                         if result := process.wait():
                             raise RuntimeError(f"Proton exited with status {result}. See {self.state / 'session.log'}.")
         except Exception as exc:
@@ -174,6 +365,14 @@ class Launcher(Gtk.Application):
             self.install.set_sensitive(True)
             self.choose.set_sensitive(True)
             self.region.set_sensitive(True)
+            self.login_button.set_sensitive(True)
+            if self.play_button:
+                self.play_button.set_sensitive(True)
+            self.cancel.set_visible(False)
+            self.heading.set_label("WoW Forever couldn’t start")
+            self.set_stage(self.stage, True)
+            if self.top:
+                self.top.present()
             self.window.present()
         return GLib.SOURCE_REMOVE
 

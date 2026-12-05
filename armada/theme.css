@@ -1,0 +1,78 @@
+@define-color ds_ink #0e0b08;
+@define-color ds_field #141009;
+@define-color ds_panel #17120c;
+@define-color ds_raised #1b1610;
+@define-color ds_selected #2e2411;
+@define-color ds_gold #ffd100;
+@define-color ds_edge #c8aa6e;
+@define-color ds_edge_dim #4a3a1c;
+@define-color ds_text #e8dcc0;
+@define-color ds_dim #b3a48a;
+
+.ds-screen {
+    color: @ds_text;
+    background: radial-gradient(ellipse at 50% 36%, #17202a 0%, @ds_ink 66%, #000 100%);
+    font-size: 15px;
+}
+.ds-panel {
+    background: linear-gradient(180deg, @ds_raised, @ds_panel 34%, @ds_ink);
+    border: 2px solid @ds_edge_dim;
+    border-radius: 5px;
+    box-shadow: inset 0 0 0 1px #66502c, 0 6px 22px #000;
+    padding: 16px;
+}
+.ds-title {
+    color: @ds_gold;
+    font-family: Morpheus, Georgia, serif;
+    font-size: 32px;
+    font-weight: bold;
+    text-shadow: 0 2px 3px #000;
+}
+.ds-heading {
+    color: @ds_gold;
+    font-family: Morpheus, Georgia, serif;
+    font-size: 22px;
+    font-weight: bold;
+    text-shadow: 0 2px 3px #000;
+}
+.ds-body { font-family: "Friz Quadrata TT", Georgia, serif; }
+.ds-muted { color: @ds_dim; }
+.ds-gold { color: @ds_gold; }
+.ds-bronze { color: @ds_edge; }
+.ds-divider { background: linear-gradient(90deg, transparent, @ds_edge, transparent); min-height: 1px; }
+.ds-screen button.ds-action, .ds-screen dropdown button {
+    color: @ds_gold;
+    border: 1px solid @ds_edge;
+    border-radius: 4px;
+    background: linear-gradient(180deg, #9c261b, #6b100a 45%, #390c06 94%);
+    box-shadow: inset 0 0 0 1px #362014, inset 0 1px 2px #e4aa6d, 0 2px 4px #000;
+    padding: 8px 14px;
+}
+.ds-screen button.ds-action:hover, .ds-screen button.ds-action:checked {
+    background: linear-gradient(180deg, #c74425, #8c1a0e 55%, #4d2e12);
+}
+.ds-screen button:focus-visible, .ds-screen dropdown button:focus-visible {
+    outline: 2px solid @ds_gold;
+    outline-offset: 2px;
+}
+.ds-screen button:disabled { color: @ds_dim; opacity: 0.62; }
+.ds-screen progressbar trough {
+    min-height: 12px;
+    background: @ds_ink;
+    border: 1px solid @ds_edge_dim;
+}
+.ds-screen progressbar progress {
+    min-height: 12px;
+    background: linear-gradient(180deg, #ffe16c, #a66012);
+}
+.ds-screen popover contents { color: @ds_text; background: @ds_field; border: 1px solid @ds_edge; }
+.ds-setup-card { min-height: 52px; }
+.ds-setup-card .ds-heading { font-size: 25px; }
+.ds-check { padding: 5px; }
+.ds-check.done { color: #79cf64; }
+.ds-check.current { color: @ds_gold; }
+.ds-check.failed { color: #ff6344; }
+.ds-scene {
+    background: radial-gradient(ellipse at center, #0e203e, #02050d 39%, #000 81%);
+}
+.ds-splash { font-size: 44px; }
