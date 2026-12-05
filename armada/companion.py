@@ -192,22 +192,136 @@ def party_rows(party):
     return tuple(result) or (("No party members", ""),)
 
 
+@dataclass(frozen=True)
+class QuestObjective:
+    title: str
+    have: int | None
+    need: int
+    done: bool
+
+    @property
+    def line(self):
+        progress = f"{self.have}/{self.need}" if self.have is not None and self.need else ""
+        return join(self.title, progress if progress not in self.title else "")
+
+
+@dataclass(frozen=True)
+class QuestReward:
+    name: str
+    icon: int
+    quantity: int
+    quality: int
+    usable: bool
+
+
+@dataclass(frozen=True)
+class QuestRewards:
+    choices: tuple[QuestReward, ...]
+    items: tuple[QuestReward, ...]
+    spells: tuple[QuestReward, ...]
+    money: int
+    xp: int
+    honor: int
+
+
+@dataclass(frozen=True)
+class Quest:
+    key: int
+    title: str
+    zone: str
+    level: int
+    trivial: bool
+    tracked: bool
+    focused: bool
+    status: str
+    waypoint: str
+    description: str
+    objectives: tuple[QuestObjective, ...]
+    rewards: QuestRewards | None
+
+    @property
+    def progress(self):
+        if not self.objectives:
+            return None
+        have = sum(min(obj.have or 0, obj.need) if obj.need else obj.done for obj in self.objectives)
+        need = sum(obj.need or 1 for obj in self.objectives)
+        return have / need
+
+
+@dataclass(frozen=True)
+class QuestLog:
+    entries: tuple[Quest, ...]
+    capacity: int
+    player_level: int
+    trivial_range: int
+
+
+def _quest_int(value, default=0):
+    digits = count(value)
+    return int(digits) if digits else default
+
+
+def _quest_rewards(rewards):
+    def group(key):
+        result = []
+        for reward in rows(rewards.get(key), 4 if key == "sp" else 10):
+            name = text(reward.get("n"))
+            if not name and (key == "sp" or not _quest_int(reward.get("id"))):
+                continue
+            result.append(QuestReward(name or "…", _quest_int(reward.get("ic")),
+                                      max(1, _quest_int(reward.get("c"))), _quest_int(reward.get("q"), 1),
+                                      reward.get("u") is not False))
+        return tuple(result)
+
+    groups = (group("ch"), group("it"), group("sp"))
+    amounts = tuple(_quest_int(rewards.get(key)) for key in ("m", "xp", "hon"))
+    return QuestRewards(*groups, *amounts) if any(groups) or any(amounts) else None
+
+
+def _quest_log(document):
+    entries = tuple(rows(document["list"], 100))
+    focus_id = _quest_int(document.get("focus"))
+    focus = next((i for i, q in enumerate(entries) if focus_id and _quest_int(q.get("id")) == focus_id), None)
+    if focus is None:
+        focus = next((i for i, q in enumerate(entries) if q.get("focus") is True), None)
+    quests = []
+    seen = set()
+    for i, quest in enumerate(entries):
+        quest_id = _quest_int(quest.get("id"))
+        key = quest_id if quest_id and quest_id not in seen else -i - 1
+        seen.add(quest_id)
+        status = next((label for flag, label in (("failed", "Failed"), ("ready", "Ready to turn in"),
+                                                ("done", "Complete")) if quest.get(flag) is True), "")
+        objectives = tuple(QuestObjective(text(obj.get("t")), _quest_int(obj.get("have"), None),
+                                          _quest_int(obj.get("need")), obj.get("f") is True)
+                           for obj in rows(quest.get("obj"), 32))
+        description = quest.get("desc")
+        lines = description[:4000].splitlines() if isinstance(description, str) else ()
+        quests.append(Quest(
+            key=key,
+            title=text(quest.get("title")) or "Untitled quest",
+            zone=text(quest.get("zone")),
+            level=_quest_int(quest.get("lv")),
+            trivial=quest.get("trivial") is True,
+            tracked=bool(count(quest.get("watch"))),
+            focused=i == focus,
+            status=status,
+            waypoint=text(quest.get("wp")),
+            description="\n".join(text(line, 4000) for line in lines),
+            objectives=objectives,
+            rewards=_quest_rewards(object_at(quest, "rw")),
+        ))
+    return QuestLog(tuple(quests), _quest_int(document.get("maxQ")), _quest_int(document.get("plv")),
+                    _quest_int(document.get("trivRange"), 5))
+
+
 def quest_rows(quests):
     result = []
-    for quest in rows(quests, 100):
-        title = text(quest.get("title")) or "Untitled quest"
-        status = next((label for key, label in (("failed", "Failed"), ("ready", "Ready to turn in"),
-                                                ("done", "Complete")) if quest.get(key) is True), "")
-        tracked = "Focused" if quest.get("focus") is True else "Tracked" if count(quest.get("watch")) else ""
-        details = [join(level(quest.get("lv")), text(quest.get("zone")), tracked, status)]
-        for objective in rows(quest.get("obj"), 8):
-            label = text(objective.get("t"))
-            have, need = count(objective.get("have")), count(objective.get("need"))
-            progress = f"{have}/{need}" if have and need not in ("", "0") else ""
-            if label or progress:
-                details.append(join(label, progress if progress not in label else "",
-                                    "Done" if objective.get("f") is True else ""))
-        result.append((title, "\n".join(filter(None, details))))
+    for quest in quests:
+        tracked = "Focused" if quest.focused else "Tracked" if quest.tracked else ""
+        details = [join(level(quest.level), quest.zone, tracked, quest.status)]
+        details.extend(join(obj.line, "Done" if obj.done else "") for obj in quest.objectives[:8] if obj.line)
+        result.append((quest.title, "\n".join(filter(None, details))))
     return tuple(result) or (("No quests in the quest log", ""),)
 
 
@@ -372,6 +486,7 @@ class HomeFrame:
     chat: tuple[tuple[str, str], ...] = ()
     place: MapState = MapState()
     focused_quest: tuple[str, str] | None = None
+    quest_log: QuestLog | None = None
     party_visible: bool = False
     party_selection: int | None = None
     hud_live: bool = False
@@ -413,6 +528,7 @@ class Companion:
         self.chat = {}
         self.chat_session = None
         self.focused_quest = None
+        self.quest_log = None
         self.party_visible = False
         self.party_mode = False
         self.party_selection = None
@@ -566,13 +682,11 @@ class Companion:
                 self.party_selection = selected
         elif kind == "quests":
             quest_log = object_at(doc, "q")
-            quests = quest_log.get("list")
-            if isinstance(quests, list):
-                self.quests = quest_rows(quests)
-                focused_id = number(quest_log.get("focus"))
-                focused = next((q for q in rows(quests, 100) if q.get("focus") is True
-                                or (focused_id and q.get("id") == focused_id)), None)
-                self.focused_quest = quest_rows([focused])[0] if focused else None
+            if isinstance(quest_log.get("list"), list):
+                self.quest_log = _quest_log(quest_log)
+                self.quests = quest_rows(self.quest_log.entries)
+                self.focused_quest = next((row for quest, row in zip(self.quest_log.entries, self.quests)
+                                           if quest.focused), None)
         elif kind == "character":
             character = object_at(doc, "c")
             if who := object_at(character, "who"):
@@ -631,7 +745,8 @@ class Companion:
         fight = combat and (state.get("aa") is True or state.get("ar") is True) and not self.party_mode
         return status, HomeFrame(
             in_world=self.in_world, character=self._character(), party=self.party, quests=self.quests, chat=tuple(self.chat.values()),
-            place=self.place, focused_quest=self.focused_quest, party_visible=self.party_visible,
+            place=self.place, focused_quest=self.focused_quest, quest_log=self.quest_log,
+            party_visible=self.party_visible,
             party_selection=self.party_selection, hud_live=self.hud.get("ok") is True and state.get("bu") != 0,
             fight=fight, combat=combat, layers=self._actions(), toolbar=self.toolbar, cast=self.cast,
             tracks=tuple(track for track in (self.watch, self.xp) if track is not None),
