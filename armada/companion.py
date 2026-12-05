@@ -529,12 +529,14 @@ class HomeFrame:
     bags: tuple = WAITING
     rooms: tuple = ()
     bag_inventory: tuple[Bag, ...] | None = None
+    active_layer: str = "n"
 
     def controller_band(self, now):
-        actions = next((actions for layer, actions in self.layers if layer == "n"), ())
+        actions = next((actions for layer, actions in self.layers if layer == self.active_layer), ())
+        toolbar = self.toolbar if self.active_layer == "n" else ()
         cast = self.cast if self.cast and self.cast.ends_at > now else None
         return ControllerBand(self.fight, self.combat, self.hud_live, actions,
-                              self.toolbar, cast, self.copper, self.bag_space)
+                              toolbar, cast, self.copper, self.bag_space)
 
 
 class Companion:
@@ -567,6 +569,7 @@ class Companion:
         self.party_mode = False
         self.party_selection = None
         self.hud = self.hud_state = {}
+        self.active_layer = "n"
         self.toolbar = ()
         self.cast = None
         self.xp = self.watch = None
@@ -616,6 +619,9 @@ class Companion:
     def _actionbar(self, actionbar):
         if hud := object_at(actionbar, "hud"):
             self.hud = hud
+        layer = actionbar.get("activeLayer")
+        if layer in ("n", "lt", "rt", "lr"):
+            self.active_layer = layer
         if not (state := object_at(actionbar, "hudS")):
             return
         self.hud_state = state
@@ -787,6 +793,7 @@ class Companion:
             copper=self.copper, bag_space=self.bag_space, bags=self.bags,
             rooms=tuple(self.rooms.snapshot().items()),
             bag_inventory=self.bag_inventory,
+            active_layer=self.active_layer,
         )
 
 

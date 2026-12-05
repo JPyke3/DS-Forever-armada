@@ -1,5 +1,5 @@
 set 455
-aedc15d6a1b7228a3d2d08b5e23bf606  WowCompanion/ActionBar.lua
+18e61e42695e1b8d7c145149300a5c42  WowCompanion/ActionBar.lua
 9dcab72be984c5bad44960ea66ffa394  WowCompanion/Bags.lua
 46f82d8e20a3c731f5f0b8983c8d2820  WowCompanion/Chat.lua
 737413c5fe597fe3a9182316cea7ad04  WowCompanion/Coords.lua

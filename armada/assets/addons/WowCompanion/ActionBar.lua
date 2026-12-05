@@ -2702,6 +2702,7 @@ local function buildState()
 end
 
 local lastStateKey, lastStateAt = nil, -1e9
+local activeLayer
 local trailingArmed, forcePending, stateQueued = false, false, false
 WC.hudStateEmits = 0
 
@@ -2731,7 +2732,7 @@ local function emitState(force)
     st.g = now
     lastStateKey, lastStateAt = key, now
     WC.hudStateEmits = WC.hudStateEmits + 1
-    WC.send(WC.encode({ type = "full", v = WC.VERSION, actionbar = { hudS = st } }))
+    WC.send(WC.encode({ type = "full", v = WC.VERSION, actionbar = { hudS = st, activeLayer = activeLayer } }))
     WC.push()
     return true
 end
@@ -3708,16 +3709,31 @@ function NB.padIdx(name)
     local v = num(S(gp.ButtonBindingToIndex, name))
     return (v and v >= 0) and math.floor(v) + 1 or nil
 end
-function NB.heldSet()
+function NB.padButtons()
     local gp = rawget(_G, "C_GamePad")
-    if type(gp) ~= "table" or type(gp.GetDeviceMappedState) ~= "function" then return 1 end
+    if type(gp) ~= "table" or type(gp.GetDeviceMappedState) ~= "function" then return nil end
     local dev = nil
     if type(gp.GetActiveDeviceID) == "function" then dev = num(S(gp.GetActiveDeviceID)) end
     if dev == nil and type(gp.GetCombinedDeviceID) == "function" then dev = num(S(gp.GetCombinedDeviceID)) end
     local ok, st = pcall(gp.GetDeviceMappedState, dev)
-    if not ok or type(st) ~= "table" or not WC.isPlain(st) then return 1 end
+    if not ok or type(st) ~= "table" or not WC.isPlain(st) then return nil end
     local bt = field(st, "buttons")
-    if type(bt) ~= "table" or not WC.isPlain(bt) then return 1 end
+    if type(bt) == "table" and WC.isPlain(bt) then return bt end
+end
+
+function NB.triggerSet(bt)
+    if not bt then return 1 end
+    local li, ri = NB.padIdx("PADLTRIGGER"), NB.padIdx("PADRTRIGGER")
+    if not li or not ri then return 1 end
+    local lt = S(function() return bt[li] end) == true
+    local rt = S(function() return bt[ri] end) == true
+    if lt and rt then return 4 elseif lt then return 2 elseif rt then return 3 end
+    return 1
+end
+
+function NB.heldSet()
+    local bt = NB.padButtons()
+    if not bt then return 1 end
     -- nbar11: the eight buttons' own held state too (the ring's pressed look; the same plain read, indices looked up once)
     local held = 0
     NB.idx = NB.idx or {}
@@ -3734,12 +3750,7 @@ function NB.heldSet()
     end
     local lbI, rbI = NB.idx.PADLSHOULDER, NB.idx.PADRSHOULDER
     NB.sh = { l = lbI ~= false and S(function() return bt[lbI] end) == true, r = rbI ~= false and S(function() return bt[rbI] end) == true }
-    local li, ri = NB.padIdx("PADLTRIGGER"), NB.padIdx("PADRTRIGGER")
-    if not li or not ri then return 1 end
-    local lt = S(function() return bt[li] end) == true
-    local rt = S(function() return bt[ri] end) == true
-    if lt and rt then return 4 elseif lt then return 2 elseif rt then return 3 end
-    return 1
+    return NB.triggerSet(bt)
 end
 
 -- a texture value (a file id, "atlas:<name>", "tex:<path>") onto a texture; false = nothing to show
@@ -7198,8 +7209,8 @@ local function wrapHeartbeat()
     end
 end
 
--- Poll barsUsable (one read-only method call) every 0.1 s; a change asks for a state doc, which the 0.5 s
--- budget still paces. Opening and closing a window are rare, so this costs flushes only when it happens.
+-- The companion follows trigger changes even when the in-game HUD is hidden.
+-- Send just the layer on a change so the full HUD state's budget does not delay it.
 local lastBU, buTicker = nil, nil
 local function startBarsPoll()
     if buTicker or type(C_Timer.NewTicker) ~= "function" then return end
@@ -7207,6 +7218,12 @@ local function startBarsPoll()
     buTicker = C_Timer.NewTicker(0.1, function()
         local bu = barsUsable()
         if bu ~= lastBU then lastBU = bu; requestState() end
+        local set = (bu == false) and 1 or NB.triggerSet(NB.padButtons())
+        local layer = NB.LAYER_OF[set]
+        if layer ~= activeLayer then
+            activeLayer = layer
+            WC.emit({ type = "full", v = WC.VERSION, actionbar = { activeLayer = layer } })
+        end
     end)
 end
 
