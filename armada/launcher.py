@@ -43,7 +43,6 @@ class Launcher(Gtk.Application):
         self.state = storage("XDG_STATE_HOME", ".local/state")
         self.settings = self.config / "settings.json"
         self.saved_login_marker = self.config / "use-saved-login"
-        self.skip_saved_login = False
         self.window = None
         self.top = None
         self.checks = []
@@ -211,8 +210,7 @@ class Launcher(Gtk.Application):
         prompt.add_css_class("ds-screen")
         prompt.add_button("Use game sign-in", Gtk.ResponseType.CANCEL).add_css_class("ds-action")
         prompt.add_button("Use once", Gtk.ResponseType.ACCEPT).add_css_class("ds-action")
-        remember_response, forget_response = 10, 11
-        prompt.add_button("Remember login", remember_response).add_css_class("ds-action")
+        forget_response = 11
         if self.saved_login_marker.is_file():
             prompt.add_button("Forget saved login", forget_response).add_css_class("ds-action")
         prompt.set_default_response(Gtk.ResponseType.ACCEPT)
@@ -220,7 +218,8 @@ class Launcher(Gtk.Application):
         form.add_css_class("ds-panel")
         prompt.get_content_area().append(form)
         form.append(text("Battle.net login", "ds-heading"))
-        notice = text("Use this login once, or save it in Armada’s password storage for later launches.", "ds-muted", wrap=True, max_width_chars=50)
+        notice = text("Use this login once. The launcher writes a temporary login.txt beside the chosen client.",
+                      "ds-muted", wrap=True, max_width_chars=50)
         form.append(notice)
         email = Gtk.Entry(placeholder_text="Battle.net email", input_purpose=Gtk.InputPurpose.EMAIL)
         form.append(email)
@@ -235,60 +234,51 @@ class Launcher(Gtk.Application):
             email.set_text("")
             dialog.destroy()
 
-        def done(saved, error):
+        def done(error):
             nonlocal busy
             busy = False
             if error:
                 notice.set_label(error)
-                for response in (Gtk.ResponseType.CANCEL, Gtk.ResponseType.ACCEPT, remember_response, forget_response):
+                for response in (Gtk.ResponseType.CANCEL, Gtk.ResponseType.ACCEPT, forget_response):
                     if prompt.get_widget_for_response(response):
                         prompt.set_response_sensitive(response, True)
             else:
-                self.skip_saved_login = not saved
-                self.login_button.set_label("Saved login configured" if saved else "Configure Login")
+                self.login_button.set_label("Configure Login")
                 close_prompt(prompt)
             return GLib.SOURCE_REMOVE
 
-        def store(picked):
+        def forget_saved():
             try:
-                if picked is None:
-                    keyring.forget()
-                    self.saved_login_marker.unlink(missing_ok=True)
-                else:
-                    keyring.remember(picked)
-                    self.saved_login_marker.touch(mode=0o600)
+                keyring.forget()
+                self.saved_login_marker.unlink(missing_ok=True)
             except LoginError as exc:
-                GLib.idle_add(done, False, str(exc))
+                GLib.idle_add(done, str(exc))
             except OSError:
-                GLib.idle_add(done, False, "Could not update the saved sign-in setting.")
+                GLib.idle_add(done, "Could not clear the saved sign-in setting.")
             else:
-                GLib.idle_add(done, picked is not None, None)
+                GLib.idle_add(done, None)
 
         def finish(dialog, response):
             nonlocal busy, forget_armed
             if busy:
                 return
-            if response in (Gtk.ResponseType.ACCEPT, remember_response):
+            if response == Gtk.ResponseType.ACCEPT:
                 try:
-                    picked = LoginCredentials(email.get_text(), password.get_text())
+                    self.credentials = LoginCredentials(email.get_text(), password.get_text())
                 except LoginError as exc:
                     notice.set_label(str(exc))
                     return
-                if response == Gtk.ResponseType.ACCEPT:
-                    self.credentials = picked
-                    self.login_button.set_label("Login configured for next launch")
-                    close_prompt(dialog)
-                    return
+                self.login_button.set_label("Login configured for next launch")
+                close_prompt(dialog)
+                return
             elif response == forget_response:
                 if not forget_armed:
                     forget_armed = True
                     notice.set_label("Press Forget saved login again to remove it from Armada’s password storage.")
                     return
-                picked = None
             else:
                 if response == Gtk.ResponseType.CANCEL:
                     self.credentials = None
-                    self.skip_saved_login = True
                     self.login_button.set_label("Configure Login")
                 close_prompt(dialog)
                 return
@@ -296,11 +286,11 @@ class Launcher(Gtk.Application):
             password.set_text("")
             email.set_text("")
             busy = True
-            for choice in (Gtk.ResponseType.CANCEL, Gtk.ResponseType.ACCEPT, remember_response, forget_response):
+            for choice in (Gtk.ResponseType.CANCEL, Gtk.ResponseType.ACCEPT, forget_response):
                 if dialog.get_widget_for_response(choice):
                     dialog.set_response_sensitive(choice, False)
             notice.set_label("Opening Armada’s password storage…")
-            threading.Thread(target=store, args=(picked,), daemon=True).start()
+            threading.Thread(target=forget_saved, daemon=True).start()
 
         prompt.connect("response", finish)
         prompt.present()
@@ -384,10 +374,10 @@ class Launcher(Gtk.Application):
         region = REGIONS[self.region.get_selected()]
         credentials, self.credentials = self.credentials, None
         self.login_button.set_label("Configure Login")
-        use_saved = not self.skip_saved_login and self.saved_login_marker.is_file()
-        threading.Thread(target=self.play, args=(root, region, download, update, credentials, self.polestar.get_active(), use_saved), daemon=True).start()
+        threading.Thread(target=self.play, args=(root, region, download, update, credentials, self.polestar.get_active()),
+                         daemon=True).start()
 
-    def play(self, root, region, download, update, credentials, polestar, use_saved):
+    def play(self, root, region, download, update, credentials, polestar):
         companion = None
         error = None
         try:
@@ -433,12 +423,6 @@ class Launcher(Gtk.Application):
                         print("Optional add-ons could not be prepared. Continuing without them.", file=sys.stderr)
                 Settings(game.root, region, polestar).write(self.settings)
                 command, env = launch_spec(runtime, game, self.data / "compatdata")
-                if use_saved and credentials is None:
-                    self.progress("Reading the saved login from Armada’s password storage…")
-                    try:
-                        credentials = keyring.lookup()
-                    except LoginError as exc:
-                        print(str(exc), file=sys.stderr, flush=True)
                 GLib.idle_add(self.set_stage, 4)
                 self.progress("Starting World of Warcraft with Armada’s Proton…")
                 companion_env = os.environ.copy()

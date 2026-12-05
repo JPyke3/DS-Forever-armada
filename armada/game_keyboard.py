@@ -1,3 +1,5 @@
+"""Standalone Plasma keyboard diagnostic. The companion uses ds_keyboard instead."""
+
 import ctypes as C
 from os import fsdecode
 from pathlib import Path

@@ -39,7 +39,7 @@ Install the test runtime and driver separately using the linked project’s inst
 
 ## Input and layout gates
 
-- **Keyboard.** Port the custom `ChatKeyboard` and `ChatKeys` sign-in layout from Android’s `StreamSignIn.kt`. Linux uses this layout for the companion’s Keyboard button and sends one key at a time to the local WoW window. Android uses its system keyboard for the separate native authenticator path. Compare letters, symbols, shift, touch, controller navigation and close behavior. Then verify text editing in WoW without recording credentials.
+- **Keyboard.** Port the custom `ChatKeyboard` and `ChatKeys` sign-in layout from Android’s `StreamSignIn.kt`. Linux uses this layout for the companion’s Keyboard button and posts one key message at a time to the selected WoW window. Acceptance by the live game is unverified. Android uses its system keyboard for the separate native authenticator path. Compare letters, symbols, shift, touch, controller navigation and close behavior. Then verify text editing in WoW without recording credentials.
 - **Controller.** The APK and AppImage carry the same `PadMap.lua` and add-on manifest. Android routes hardware through `WinHandler` and `evshim` to a virtual Xbox controller. That transport does not replace the bindings in `PadMap.lua`. On Thor, verify button and axis input reaches WoW, then verify live `padmap`, `barcmd`, `facecast` and `holdcast` events and the matching game or companion response. Controller enumeration alone is not a pass.
 - **Scale.** `RenderSize.kt` defaults to a 1280×720 game render size, independent of `gxWindowedResolution`. Do not substitute a fixed `uiScale` for that behavior. Record the game’s render size and `TapPad` geometry alongside the matched top and bottom screenshots.
 

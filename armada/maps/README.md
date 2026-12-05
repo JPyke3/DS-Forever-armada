@@ -1,10 +1,10 @@
 # Local minimap terrain
 
-`armada/maps/` draws a player-centered, north-up view of the original WoW Forever minimap. It reads your install through `armada/harvest/dsf-casc-read` and decodes visible tiles with Pillow. The API writes no files. Keep game files, the optional loose CASC cache, and any saved frames private.
+`armada/maps/` draws a player-centered, north-up view of the original WoW Forever minimap. It reads your install through `armada/harvest/dsf-casc-read` and decodes visible tiles with Pillow. The API reads the game install without changing it. Keep the game files, the loose CASC cache, and any saved frames private.
 
 ## Use the runtime API
 
-Build the native helper using `armada/harvest/build-native.sh`. Pass `open_terrain()` the directory containing `.build.info` and `Data/`, not `_forever_/`. The helper defaults to `armada/harvest/dsf-casc-read`. Pass `helper=` to use a different location. The optional `cache=` points to an existing loose CASC cache, not `Data/indices`. The tool does not download missing objects. A streamed install can have a valid CASC root without the files needed for terrain.
+Build the native helper using `armada/harvest/build-native.sh`. Pass `open_terrain()` the directory containing `.build.info` and `Data/`, not `_forever_/`. The helper defaults to `armada/harvest/dsf-casc-read`. Pass `helper=` to use a different location. The optional `cache=` points to an existing loose CASC cache, not `Data/indices`. The default API does not download missing objects. The companion enables `fetch_missing=True` to retrieve supported objects into the private loose CASC cache. A streamed install can still be missing the files needed for terrain.
 
 Pass the bundled DS Forever `worldmap.json` as `recipe=` to use `MapState.map_id` with `MapState.position`. The recipe contains map IDs and coordinates, not terrain. The companion reads terrain from the selected game installation.
 

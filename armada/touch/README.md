@@ -1,6 +1,6 @@
 # Armada TapPad transport
 
-`Controls` maps four explicit button presses to WoW Forever's existing `uisw` row. The buttons show or hide the player and target frames. This port does not expose other rows, raw mouse coordinates, key presses, batches, retries, or game-driven actions.
+`Controls` maps four explicit button presses to WoW Forever's existing `uisw` row. The buttons show or hide the player and target frames. `Controls` does not expose other rows, arbitrary mouse coordinates, batches, retries, or game-driven actions. The same native helper also posts individual key messages for the separate DS Forever sign-in keyboard. Both paths use a private FIFO and target the selected WoW executable.
 
 ## Integration contract
 
@@ -17,6 +17,6 @@ The Proton helper needs the existing `_forever_` ARM64 game process, prefix, and
 
 ## Verification boundary
 
-SSH inspection found ARM64 Proton Experimental and its active private-prefix Wine server. WoW loaded `winex11`, but the compositor did not list a WoW window. The active `General.log` was empty even with `developerLog` enabled. No helper or click ran on Thor.
+An isolated ARM64 Wine field on the Thor received test characters through the helper. That did not verify input in WoW. No live `uisw` click has been confirmed on the Thor.
 
 The local tests exercise the add-on's encoder and Sink with a synthetic Hub document, the Python launcher request, and the native helper against fake Win32 APIs. They do not establish whether the actual Game client accepts posted mouse messages. Verify on a working client with a fresh Hub document and one explicit tap. Check for `hub.rx.last` reporting `uisw:<column>` and the matching `hub.sw.player` or `hub.sw.target` state. Packaging, PID discovery, and GTK wiring are outside this directory.

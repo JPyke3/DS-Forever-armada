@@ -8,7 +8,7 @@ DS Forever Armada is a launcher and second-screen companion for World of Warcraf
 2. Switch to Desktop Mode. Download the AArch64 AppImage from [Releases](https://github.com/JPyke3/DS-Forever-armada/releases).
 3. Make the AppImage executable in your file manager or run `chmod +x DS-Forever-Armada-*.AppImage`. Open it.
 4. Select your region and choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`. The launcher does not use the Windows x86-64 executable.
-5. Sign in with your own entitled Battle.net account. Use WoW’s sign-in screen, or choose **Configure Login** before starting. **Use once** does not save your password. **Remember login** saves it to Armada’s password storage. The temporary game login expires, so use WoW’s sign-in screen if a first boot takes too long.
+5. Sign in with your own entitled Battle.net account. Prefer WoW’s sign-in screen. **Configure Login** and **Use once** write credentials to a temporary `login.txt` beside the selected client. Use this option only with a client you trust. The file expires. This preview does not reuse saved credentials.
 
 The launcher installs the bundled add-ons, enables their game log, and starts WoW. During initial setup the upper display shows startup checks and the lower display shows the active prompt. The companion uses the lower display while WoW runs. The current source build extracts supported fonts and textures from your own game files. A streamed install may not have the art yet. Run with `--choose` to pick another folder, configure sign-in, or choose **Update and Play** for an installation created by DS Forever. The launcher downloads QuestieDB from its publisher. Polestar is optional.
 

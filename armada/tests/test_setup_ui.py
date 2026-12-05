@@ -35,16 +35,23 @@ class SetupUiTest(unittest.TestCase):
             with patch.object(app, "start") as start:
                 app.install.emit("clicked")
                 start.assert_called_once_with(home / "ds-forever-armada" / "game", True)
+            app.saved_login_marker.parent.mkdir(parents=True, exist_ok=True)
+            app.saved_login_marker.touch()
             app.login_button.emit("clicked")
             from gi.repository import Gtk
             dialog = next(window for window in Gtk.Window.list_toplevels() if isinstance(window, Gtk.Dialog)
                           and window.get_title() == "Configure Login")
+            self.assertIsNone(dialog.get_widget_for_response(10))
+            self.assertEqual(dialog.get_widget_for_response(11).get_label(), "Forget saved login")
             dialog.response(Gtk.ResponseType.CANCEL)
             self.assertIsNone(app.credentials)
             app.choose.emit("clicked")
             self.assertTrue(app.chooser.get_visible())
             app.chooser.emit("response", -6)
             self.assertIsNone(app.chooser)
+            with patch("launcher.threading.Thread") as thread:
+                app.start(home / "different-game", False)
+            self.assertEqual(thread.call_args.kwargs["args"], (home / "different-game", "eu", False, False, None, False))
 
 
 if __name__ == "__main__":

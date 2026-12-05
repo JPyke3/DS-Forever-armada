@@ -79,7 +79,7 @@
 }
 .ds-splash { font-size: 44px; }
 
-/* Android Home uses physical pixels. Thor's lower output is at 150% in KDE. */
+/* Android Home uses physical pixels. Sizes below target the tested KDE 150% lower output. */
 .ds-screen .companion-home { font-size: 18px; }
 .companion-home button.home-zone,
 .companion-home button.home-calendar {
