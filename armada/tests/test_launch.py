@@ -1,4 +1,5 @@
 import os
+import socket
 import sys
 import tempfile
 import unittest
@@ -6,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from gaming_mode import bottom_display, bottom_environment
 from launch import Game, Runtime, Settings, game_at, launch_spec, runtime_at
 
 
@@ -65,6 +67,29 @@ class LauncherTest(unittest.TestCase):
             _, env = launch_spec(runtime, game, prefix)
         self.assertEqual({key: env[key] for key in inherited}, inherited)
         self.assertEqual(env["STEAM_COMPAT_DATA_PATH"], str(prefix))
+
+    def test_armada_bottom_display_requires_a_live_gamescope_socket(self):
+        secondary = self.root / "gamescope-secondary"
+        env = {"XDG_RUNTIME_DIR": str(self.root), "GAMESCOPE_WAYLAND_DISPLAY": "gamescope-0"}
+        with patch("gaming_mode.PLASMA_SESSION", Path(__file__)), socket.socket(socket.AF_UNIX) as server:
+            secondary.touch()
+            self.assertIsNone(bottom_display(env))
+            secondary.unlink()
+            server.bind(str(secondary))
+            self.assertEqual(bottom_display(env), secondary)
+            self.assertIsNone(bottom_display({"XDG_RUNTIME_DIR": str(self.root)}))
+
+    def test_steam_overlay_is_reserved_for_the_game_on_the_upper_display(self):
+        env = {"LD_PRELOAD": "/usr/lib/libXrandr.so.2:/steam/gameoverlayrenderer.so",
+               "WAYLAND_SOCKET": "9", "SteamOverlayGameId": "123", "SteamGameId": "123"}
+        secondary = self.root / "gamescope-secondary"
+        companion = bottom_environment(env, secondary)
+        self.assertEqual(companion["WAYLAND_DISPLAY"], str(secondary))
+        self.assertEqual(companion["LD_PRELOAD"], "/usr/lib/libXrandr.so.2")
+        self.assertEqual(companion["SteamGameId"], "123")
+        self.assertNotIn("SteamOverlayGameId", companion)
+        self.assertNotIn("WAYLAND_SOCKET", companion)
+        self.assertEqual(env["SteamOverlayGameId"], "123")
 
     def test_steam_experimental_uses_the_arm64_runtime(self):
         steam = self.root / ".local/share/Steam"
