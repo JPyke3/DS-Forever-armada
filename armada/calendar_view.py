@@ -7,7 +7,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gdk, Gtk, Pango
+from gi.repository import Gtk, Pango
 
 if __package__:
     from .rooms import CalendarState
@@ -144,8 +144,8 @@ class CalendarView(Gtk.Box):
         self._render_day(month, focus_key)
 
     def _icon(self, icon, size):
-        if icon and self.texture and (pixbuf := self.texture(f"ui/kit/fid_{icon}.png")) is not None:
-            image = Gtk.Image.new_from_paintable(Gdk.Texture.new_for_pixbuf(pixbuf))
+        if icon and self.texture and (texture := self.texture(f"ui/kit/fid_{icon}.png")) is not None:
+            image = Gtk.Image.new_from_paintable(texture)
             image.set_pixel_size(size)
             return image
         return None

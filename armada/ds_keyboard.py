@@ -3,14 +3,13 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto
-from math import pi
 from typing import Literal, NamedTuple
 
-import cairo
-import gi
-
-gi.require_versions({"Gtk": "4.0", "PangoCairo": "1.0"})
-from gi.repository import GLib, Gtk, Pango, PangoCairo
+if __package__:
+    from .rendering import color, fill, gradient, point, rect
+else:
+    from rendering import color, fill, gradient, point, rect
+from gi.repository import GLib, Gsk, Gtk, Pango
 
 
 Action = Literal["backspace", "tab", "enter"]
@@ -109,43 +108,27 @@ def _centres(row):
         x += key.units
 
 
-def _rgb(color):
-    return tuple(((color >> shift) & 255) / 255 for shift in (16, 8, 0))
+def _rounded(box, radius):
+    outline = Gsk.RoundedRect()
+    outline.init_from_rect(rect(*box), radius)
+    return outline
 
 
-def _rounded(cr, rect, radius):
-    x, y, w, h = rect
-    cr.new_path()
-    cr.arc(x + w - radius, y + radius, radius, -pi / 2, 0)
-    cr.arc(x + w - radius, y + h - radius, radius, 0, pi / 2)
-    cr.arc(x + radius, y + h - radius, radius, pi / 2, pi)
-    cr.arc(x + radius, y + radius, radius, pi, 3 * pi / 2)
-    cr.close_path()
+def _plate(snapshot, box, radius, top, bottom, edge, alpha=1, line=2):
+    snapshot.push_rounded_clip(_rounded(box, radius))
+    gradient(snapshot, *box, [(0., color(top)), (1., color(bottom))])
+    snapshot.pop()
+    _outline(snapshot, box, radius, edge, alpha, line)
 
 
-def _plate(cr, rect, radius, top, bottom, edge, alpha=1, line=2):
-    _rounded(cr, rect, radius)
-    gradient = cairo.LinearGradient(0, rect.y, 0, rect.y + rect.h)
-    gradient.add_color_stop_rgb(0, *_rgb(top))
-    gradient.add_color_stop_rgb(1, *_rgb(bottom))
-    cr.set_source(gradient)
-    cr.fill_preserve()
-    cr.set_source_rgba(*_rgb(edge), alpha)
-    cr.set_line_width(line)
-    cr.stroke()
+def _outline(snapshot, box, radius, ink, alpha, line):
+    outline = _rounded(box.inset(-line / 2), radius + line / 2)
+    snapshot.append_border(outline, [line] * 4, [color(ink, alpha)] * 4)
 
 
-def _outline(cr, rect, radius, color, alpha, line):
-    _rounded(cr, rect, radius)
-    cr.set_source_rgba(*_rgb(color), alpha)
-    cr.set_line_width(line)
-    cr.stroke()
-
-
-def _label(cr, text, rect, size, color, glyph=None):
-    layout = PangoCairo.create_layout(cr)
+def _label(widget, snapshot, text, rect, size, ink, glyph=None):
+    layout = widget.create_pango_layout(text)
     font = Pango.FontDescription.from_string("Friz Quadrata TT, Sans")
-    layout.set_text(text, -1)
     badge = rect.h * 0.40 if glyph else 0
     gap = 8 if glyph else 0
     while True:
@@ -158,54 +141,50 @@ def _label(cr, text, rect, size, color, glyph=None):
     x = rect.x + (rect.w - w - badge - gap) / 2
     if glyph:
         cap = _Rect(x, rect.y + (rect.h - badge) / 2, badge, badge)
-        _plate(cr, cap.inset(2), badge * 0.23, 0x292725, 0x101010, 0xbdb4a5, 0.8)
-        _label(cr, glyph, cap, badge * 0.42, 0xe8dcc0)
+        _plate(snapshot, cap.inset(2), badge * 0.23, 0x292725, 0x101010, 0xbdb4a5, 0.8)
+        _label(widget, snapshot, glyph, cap, badge * 0.42, 0xe8dcc0)
     y = rect.y + (rect.h - h) / 2
-    cr.move_to(x + badge + gap + 1, y + 2)
-    cr.set_source_rgba(0, 0, 0, 0.75)
-    PangoCairo.show_layout(cr, layout)
-    cr.move_to(x + badge + gap, y)
-    cr.set_source_rgb(*_rgb(color))
-    PangoCairo.show_layout(cr, layout)
+    snapshot.save()
+    snapshot.translate(point(x + badge + gap, y))
+    snapshot.save()
+    snapshot.translate(point(1, 2))
+    snapshot.append_layout(layout, color(0, .75))
+    snapshot.restore()
+    snapshot.append_layout(layout, color(ink))
+    snapshot.restore()
 
 
-def _keycap(cr, rect, text, mod=False, on=False, down=False, glyph=None, locked=False):
-    radius = rect.h * 0.14
-    _rounded(cr, rect._replace(y=rect.y + 4), radius)
-    cr.set_source_rgb(*_rgb(0x080808))
-    cr.fill()
+def _keycap(widget, snapshot, box, text, mod=False, on=False, down=False, glyph=None, locked=False):
+    radius = box.h * 0.14
+    shadow = box._replace(y=box.y + 4)
+    snapshot.push_rounded_clip(_rounded(shadow, radius))
+    fill(snapshot, *shadow, 0x080808)
+    snapshot.pop()
     if down:
-        rect = rect._replace(y=rect.y + 3, h=rect.h - 3)
+        box = box._replace(y=box.y + 3, h=box.h - 3)
     top, bottom = (0x282624, 0x1a1918) if mod else (0x3e3c3a, 0x2c2a28)
-    _plate(cr, rect, radius, top, bottom, 0xffffff, 70 / 255)
-    cr.move_to(rect.x + radius, rect.y + 1.5)
-    cr.line_to(rect.x + rect.w - radius, rect.y + 1.5)
-    cr.stroke()
+    _plate(snapshot, box, radius, top, bottom, 0xffffff, 70 / 255)
+    snapshot.append_color(color(0xffffff, 70 / 255), rect(box.x + radius, box.y + .5, box.w - 2 * radius, 2))
     ink = _GOLD if on else 0xffffff
     if text == "Enter":
-        _label(cr, "↵", rect._replace(h=rect.h * 0.9), rect.h * 0.39, ink, glyph)
-        _label(cr, text, _Rect(rect.x, rect.y + rect.h * 0.72, rect.w, rect.h * 0.25), rect.h * 0.20, ink)
+        _label(widget, snapshot, "↵", box._replace(h=box.h * 0.9), box.h * 0.39, ink, glyph)
+        _label(widget, snapshot, text, _Rect(box.x, box.y + box.h * 0.72, box.w, box.h * 0.25), box.h * 0.20, ink)
     elif text:
-        size = rect.h * (0.44 if len(text) == 1 else 0.30)
-        _label(cr, text, rect, size, ink, glyph)
+        size = box.h * (0.44 if len(text) == 1 else 0.30)
+        _label(widget, snapshot, text, box, size, ink, glyph)
     if locked:
-        cr.set_source_rgb(*_rgb(_GOLD))
-        cr.rectangle(rect.x + rect.w * 0.45, rect.y + rect.h * 0.68, rect.w * 0.34, 3)
-        cr.fill()
+        fill(snapshot, box.x + box.w * 0.45, box.y + box.h * 0.68, box.w * 0.34, 3, _GOLD)
 
 
-def _focus(cr, rect):
-    _rounded(cr, rect, rect.h * 0.14)
-    glow = cairo.LinearGradient(0, rect.y, 0, rect.y + rect.h)
-    for stop, alpha in ((0, 0.04), (0.5, 0.32), (1, 0.04)):
-        glow.add_color_stop_rgba(stop, *_rgb(0xe2aa50), alpha)
-    cr.set_source(glow)
-    cr.fill()
-    _outline(cr, rect.inset(-5), 8, _GOLD, 70 / 255, 8)
-    _outline(cr, rect.inset(-5), 8, _GOLD, 1, 3.5)
+def _focus(snapshot, box):
+    snapshot.push_rounded_clip(_rounded(box, box.h * 0.14))
+    gradient(snapshot, *box, [(stop, color(0xe2aa50, alpha)) for stop, alpha in ((0, .04), (.5, .32), (1, .04))])
+    snapshot.pop()
+    _outline(snapshot, box.inset(-5), 8, _GOLD, 70 / 255, 8)
+    _outline(snapshot, box.inset(-5), 8, _GOLD, 1, 3.5)
 
 
-class DSKeyboard(Gtk.DrawingArea):
+class DSKeyboard(Gtk.Widget):
     """Place on the lower display. The host handles transport and removes it on close.
 
     on_text receives one Unicode str per printable key, including Space. The
@@ -225,7 +204,6 @@ class DSKeyboard(Gtk.DrawingArea):
         self._held = None
         self._flash = None
         self._flash_serial = 0
-        self.set_draw_func(self._draw)
         drag = Gtk.GestureDrag(button=1)
         drag.connect("drag-begin", self._drag_begin)
         drag.connect("drag-update", self._drag_update)
@@ -328,8 +306,10 @@ class DSKeyboard(Gtk.DrawingArea):
         return None
 
     def _drag_update(self, _, dx, dy):
-        self._held = self._drag_hit(dx, dy)
-        self.queue_draw()
+        hit = self._drag_hit(dx, dy)
+        if hit != self._held:
+            self._held = hit
+            self.queue_draw()
 
     def _drag_end(self, _, dx, dy):
         hit = self._drag_hit(dx, dy)
@@ -344,29 +324,29 @@ class DSKeyboard(Gtk.DrawingArea):
         self._held = None
         self.queue_draw()
 
-    def _draw(self, _, cr, width, height):
+    def do_snapshot(self, snapshot):
+        width, height = self.get_width(), self.get_height()
         geometry = _geometry(width, height, self._rows)
         if geometry is None:
             return
         scale, board, tab, close, places = geometry
-        cr.set_source_rgb(*_rgb(_INK))
-        cr.paint()
-        cr.scale(scale, scale)
-        _plate(cr, tab, 8, 0x382c1a, 0x211a11, 0xc8aa6e)
-        _label(cr, "Keyboard", tab, 32, _GOLD)
+        fill(snapshot, 0, 0, width, height, _INK)
+        snapshot.scale(scale, scale)
+        _plate(snapshot, tab, 8, 0x382c1a, 0x211a11, 0xc8aa6e)
+        _label(self, snapshot, "Keyboard", tab, 32, _GOLD)
         down = self._held == "close"
-        _plate(cr, close, 8, 0x6b100a if down else 0x9c261b, 0x390c06, 0xc8aa6e)
-        _label(cr, "Close", close, 32, _GOLD)
+        _plate(snapshot, close, 8, 0x6b100a if down else 0x9c261b, 0x390c06, 0xc8aa6e)
+        _label(self, snapshot, "Close", close, 32, _GOLD)
         if self._count:
-            _label(cr, "•" * min(self._count, 32), _Rect(0, 116, width / scale, board.y - 116), 44, _GOLD)
-        _plate(cr, board, 14, 0x060606, 0x060606, 0x3c3428)
+            _label(self, snapshot, "•" * min(self._count, 32), _Rect(0, 116, width / scale, board.y - 116), 44, _GOLD)
+        _plate(snapshot, board, 14, 0x060606, 0x060606, 0x3c3428)
         flash, text = self._flash or (None, "")
         if isinstance(self._held, tuple):
             value = self._at(self._held)
             if isinstance(value, str) and len(value) == 1 and value != " ":
                 flash, text = self._held, self._typed(value)
         for row, rects in enumerate(places):
-            for col, rect in enumerate(rects):
+            for col, box in enumerate(rects):
                 pos = row, col
                 value = self._at(pos)
                 locked = value == _Mode.SHIFT and self._shift == _Shift.LOCK
@@ -380,9 +360,9 @@ class DSKeyboard(Gtk.DrawingArea):
                 else:
                     label = _ACTION_KEYS.get(value, self._typed(value))
                 mod = isinstance(value, _Mode) or value in _ACTION_KEYS
-                _keycap(cr, rect, label, mod, on, pos == flash or pos == self._held, _GLYPHS.get(value), locked)
+                _keycap(self, snapshot, box, label, mod, on, pos == flash or pos == self._held, _GLYPHS.get(value), locked)
                 if pos == self._cursor:
-                    _focus(cr, rect)
+                    _focus(snapshot, box)
         if flash is not None:
             row, col = flash
             key = places[row][col]
@@ -390,9 +370,10 @@ class DSKeyboard(Gtk.DrawingArea):
             x = max(board.x + 4, min(key.x + (key.w - w) / 2, board.x + board.w - 4 - w))
             y = max(board.y + 2, key.y - h + key.h * 0.30)
             bubble = _Rect(x, y, w, h)
-            _rounded(cr, bubble._replace(x=x + 3, y=y + 6), h * 0.16)
-            cr.set_source_rgba(0, 0, 0, 150 / 255)
-            cr.fill()
-            _keycap(cr, bubble, "")
-            _outline(cr, bubble, h * 0.14, _GOLD, 1, 3)
-            _label(cr, text, bubble, h * 0.52, 0xffffff)
+            shadow = bubble._replace(x=x + 3, y=y + 6)
+            snapshot.push_rounded_clip(_rounded(shadow, h * 0.16))
+            snapshot.append_color(color(0, 150 / 255), rect(*shadow))
+            snapshot.pop()
+            _keycap(self, snapshot, bubble, "")
+            _outline(snapshot, bubble, h * 0.14, _GOLD, 1, 3)
+            _label(self, snapshot, text, bubble, h * 0.52, 0xffffff)

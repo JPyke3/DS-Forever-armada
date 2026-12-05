@@ -881,7 +881,7 @@ class RoomStore:
 def open_room(title, key, *, icon_lookup=None):
     """Build an embeddable GTK4 room; call its update(snapshot) on the GTK thread.
 
-    If provided, icon_lookup resolves a WoW file ID to a GdkPixbuf.Pixbuf or None.
+    If provided, icon_lookup resolves a WoW file ID to a Gdk.Texture or None.
     """
     if key not in ROOM_KEYS:
         raise ValueError(f"Unknown room: {key}")
@@ -894,8 +894,7 @@ def open_room(title, key, *, icon_lookup=None):
 
     import gi
     gi.require_version("Gtk", "4.0")
-    gi.require_version("Gdk", "4.0")
-    from gi.repository import Gdk, Gtk, Pango
+    from gi.repository import Gtk, Pango
 
     def label(text="", css=None):
         widget = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
@@ -913,7 +912,7 @@ def open_room(title, key, *, icon_lookup=None):
             if row.highlighted:
                 tile.add_css_class("home-picked")
             if icon_lookup and row.icon and (icon := icon_lookup(row.icon)) is not None:
-                image = Gtk.Image.new_from_paintable(Gdk.Texture.new_for_pixbuf(icon))
+                image = Gtk.Image.new_from_paintable(icon)
                 image.set_pixel_size(28)
                 tile.append(image)
             text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)

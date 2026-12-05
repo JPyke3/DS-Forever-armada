@@ -55,10 +55,35 @@ class TerrainFrame:
 
     def pixel(self, point: WorldPoint) -> tuple[float, float] | None:
         """Return north-up frame coordinates, even offscreen, or None for another continent."""
-        if point.continent != self.center.continent:
-            return None
-        return (self.image.width / 2 + (self.center.west - point.west) / self.yards_per_pixel,
-                self.image.height / 2 + (self.center.north - point.north) / self.yards_per_pixel)
+        return _pixel(self.image.size, self.center, self.yards_per_pixel, point)
+
+
+@dataclass(frozen=True)
+class MapTile:
+    fid: int
+    image: Image.Image
+    x: int
+    y: int
+
+
+@dataclass(frozen=True)
+class TerrainViewport:
+    size: tuple[int, int]
+    center: WorldPoint
+    yards_per_pixel: float
+    crop: tuple[float, float, float, float]
+    tiles: tuple[MapTile, ...]
+
+    def pixel(self, point: WorldPoint) -> tuple[float, float] | None:
+        return _pixel(self.size, self.center, self.yards_per_pixel, point)
+
+
+def _pixel(size, center, yards_per_pixel, point):
+    if point.continent != center.continent:
+        return None
+    width, height = size
+    return (width / 2 + (center.west - point.west) / yards_per_pixel,
+            height / 2 + (center.north - point.north) / yards_per_pixel)
 
 
 def _load_rects(path):
@@ -161,7 +186,20 @@ class Terrain:
 
     def render_world(self, center: WorldPoint, size: tuple[int, int], *,
                      yards_across: float = 400) -> TerrainFrame | None:
-        """Read visible tiles into an RGBA frame. Missing tiles are transparent; no art returns None."""
+        """Export an RGBA frame. Missing tiles are transparent; no art returns None."""
+        viewport = self.viewport(center, size, yards_across=yards_across)
+        if viewport is None:
+            return None
+        _, _, right, bottom = viewport.crop
+        canvas = Image.new("RGBA", (ceil(right / TILE_PX) * TILE_PX, ceil(bottom / TILE_PX) * TILE_PX))
+        for tile in viewport.tiles:
+            canvas.paste(tile.image, (tile.x, tile.y))
+        image = canvas.transform(size, Image.Transform.EXTENT, viewport.crop, Image.Resampling.BILINEAR)
+        return TerrainFrame(image, center, viewport.yards_per_pixel)
+
+    def viewport(self, center: WorldPoint, size: tuple[int, int], *,
+                 yards_across: float = 400) -> TerrainViewport | None:
+        """Resolve the decoded tiles and crop for a north-up viewport."""
         width, height = size
         if any(type(n) is not int or not 1 <= n <= 2048 for n in size):
             raise ValueError("viewport dimensions must be integers in 1..2048")
@@ -176,19 +214,16 @@ class Terrain:
         c0, r0 = floor(left), floor(top)
         c1, r1 = ceil(right), ceil(bottom)
         index = self._index(center.continent)
-        canvas = None
+        tiles = []
         for r in range(max(0, r0), min(GRID, r1)):
             for c in range(max(0, c0), min(GRID, c1)):
                 if (fid := index.get((c, r))) is None or (tile := self._tile(fid)) is None:
                     continue
-                if canvas is None:
-                    canvas = Image.new("RGBA", ((c1 - c0) * TILE_PX, (r1 - r0) * TILE_PX))
-                canvas.paste(tile, ((c - c0) * TILE_PX, (r - r0) * TILE_PX))
-        if canvas is None:
+                tiles.append(MapTile(fid, tile, (c - c0) * TILE_PX, (r - r0) * TILE_PX))
+        if not tiles:
             return None
-        box = tuple(v * TILE_PX for v in (left - c0, top - r0, right - c0, bottom - r0))
-        image = canvas.transform(size, Image.Transform.EXTENT, box, Image.Resampling.BILINEAR)
-        return TerrainFrame(image, center, scale)
+        crop = tuple(v * TILE_PX for v in (left - c0, top - r0, right - c0, bottom - r0))
+        return TerrainViewport(size, center, scale, crop, tuple(tiles))
 
 
 @contextmanager

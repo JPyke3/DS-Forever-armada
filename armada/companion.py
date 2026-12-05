@@ -827,7 +827,8 @@ def create_application(path, display, enable_controls=False):
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gio, GLib, Gtk
-    gi.require_foreign("cairo")
+    if Gtk.check_version(4, 14, 0):
+        raise RuntimeError("The companion needs GTK 4.14 or later.")
     if __package__:
         from .companion_home import HomeView, install_home_style
         from .ui import install_theme
@@ -981,7 +982,7 @@ def main(argv=None):
     try:
         app = create_application(path, args.display, args.game_controls)
     except (ImportError, ValueError, RuntimeError) as exc:
-        print(f"DS Forever Companion could not start GTK4 with PyGObject and Cairo: {exc}", file=sys.stderr)
+        print(f"DS Forever Companion could not start GTK4 with PyGObject: {exc}", file=sys.stderr)
         return 1
     return app.run([sys.argv[0]])
 
