@@ -22,9 +22,8 @@ local WC = _G.WowCompanion
 local SAMPLE_DT = 1 / 30
 local MAX_SAMPLES = 90              -- 3 s of history; a drain normally takes 3
 
-local ring, count = {}, 0
+local ring, count, head = {}, 0, 1
 local acc = 0
-local lastT = nil
 local mapID = nil
 
 local f = CreateFrame("Frame")
@@ -39,13 +38,17 @@ f:SetScript("OnUpdate", function(_, elapsed)
     local x, y = p:GetXY()
     if not x then return end
     if count >= MAX_SAMPLES then
-        -- Drop the OLDEST, never the newest: if the app has stopped reading we would rather
-        -- hand it a short recent history than a long stale one.
-        table.remove(ring, 1)
-        count = count - 1
+        head = head % MAX_SAMPLES + 1
+    else
+        count = count + 1
     end
-    count = count + 1
-    ring[count] = { dt = dt, x = x, y = y, f = GetPlayerFacing() or 0 }
+    local index = (head + count - 2) % MAX_SAMPLES + 1
+    local sample = ring[index]
+    if not sample then
+        sample = {}
+        ring[index] = sample
+    end
+    sample.dt, sample.x, sample.y, sample.f = dt, x, y, GetPlayerFacing() or 0
 end)
 
 --- The map the sampler should ask about. Set from the position ticker, which already knows.
@@ -61,15 +64,14 @@ function WC.drainTrail()
     if count == 0 then return nil end
     local parts = {}
     for i = 1, count do
-        local s = ring[i]
+        local s = ring[(head + i - 2) % MAX_SAMPLES + 1]
         parts[i] = string.format("%d,%d,%d,%d",
             math.floor(s.dt * 1000 + 0.5),
             math.floor(s.x * 10000 + 0.5),
             math.floor(s.y * 10000 + 0.5),
             math.floor((s.f or 0) * 1000 + 0.5))
-        ring[i] = nil
     end
-    count = 0
+    count, head = 0, 1
     return table.concat(parts, ";")
 end
 
@@ -6158,12 +6160,15 @@ do
     local function strataOf(ref) return ref:GetFrameStrata() end
     local function levelOf(ref) return ref:GetFrameLevel() end
     local seen = {}                                                  -- at11: kept, wiped each tick
+    local inactive = false
     local function wipe(t) for k in pairs(t) do t[k] = nil end end
 
     function R.tick(dt)
         local rec = A and A.last
         R.full = nil
         local on = R.wanted() and rec and type(rec.m) == "table" and not A.off
+        if not on and inactive then return end
+        if on then inactive = false end
         wipe(seen)
         R.n = 0
         if type(R.why) == "table" then wipe(R.why) else R.why = {} end
@@ -6197,6 +6202,7 @@ do
                     local r = R.radius(num(m.lv), plv)
                     e.st = R.state(e.d, r, e.st)
                     local o = tint(m.s)
+                    o.active = true
                     -- at7 (the user: "The aggro tint is still showing hovering over targeted mobs instead of on the target frame"): the
                     -- TARGET's tint goes round Hub's target bar while it shows (the same HUD bar outline), never over its plate
                     local okT, isT = pcall(isTargetUnit, st.tok)
@@ -6275,13 +6281,15 @@ do
             end
         end
         for s, o in pairs(R.list) do
-            if not seen[s] then
+            if not seen[s] and o.active then
                 if o.f:IsShown() then o.f:Hide() end
                 o.a, o.plate = 0, nil
                 o.f:ClearAllPoints()
                 R.est[s] = nil
+                o.active = false
             end
         end
+        inactive = not on
     end
 
     -- at11: at most every TICK_S, with the time since the last tick (so its smoothing and fade keep their speed)

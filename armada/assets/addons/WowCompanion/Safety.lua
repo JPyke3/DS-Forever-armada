@@ -19,6 +19,12 @@ local ADDON = ...
 local WC = _G.WowCompanion or {}
 _G.WowCompanion = WC
 
+function WC.registerUnitEvent(frame, event, ...)
+    local ok, registered = pcall(frame.RegisterUnitEvent, frame, event, ...)
+    if not ok or registered == false then return pcall(frame.RegisterEvent, frame, event) end
+    return ok, registered
+end
+
 -- Control characters, NOT "?" / "-" / "!". A real keybind of "-" or "=" exists on the action
 -- bar, and "?" is a plausible string anywhere, so printable sentinels collide with real data.
 -- The first build reported a genuine "-" keybind as "no bind" for exactly this reason.

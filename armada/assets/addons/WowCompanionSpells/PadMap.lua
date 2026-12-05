@@ -7041,9 +7041,13 @@ function OV.smartApply()
     end
 end
 OV.smartF = CreateFrame("Frame")
-for _, e in ipairs({ "BAG_UPDATE_DELAYED", "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_AURA",
+WC.registerUnitEvent(OV.smartF, "UNIT_HEALTH", "player", "pet")
+for _, e in ipairs({ "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_AURA", "UNIT_PET" }) do
+    WC.registerUnitEvent(OV.smartF, e, "player")
+end
+for _, e in ipairs({ "BAG_UPDATE_DELAYED",
                      "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "PLAYER_TARGET_CHANGED", "PLAYER_LEVEL_UP",
-                     "PLAYER_ENTERING_WORLD", "GET_ITEM_INFO_RECEIVED", "UNIT_PET", "PLAYER_MOUNT_DISPLAY_CHANGED" }) do
+                     "PLAYER_ENTERING_WORLD", "GET_ITEM_INFO_RECEIVED", "PLAYER_MOUNT_DISPLAY_CHANGED" }) do
     pcall(function() OV.smartF:RegisterEvent(e) end)
 end
 OV.smartF:SetScript("OnEvent", function(_, e, unit)

@@ -88,9 +88,11 @@ class LauncherTest(unittest.TestCase):
     def test_settings_survive_image_replacement(self):
         path = self.root / "settings.json"
         self.assertIsNone(Settings.read(path))
-        settings = Settings(self.root / "WoW Forever", "eu")
+        settings = Settings(self.root / "WoW Forever", "eu", smart_graphics=True)
         settings.write(path)
         self.assertEqual(Settings.read(path), settings)
+        path.write_text('{"game_root": "/game", "region": "eu", "polestar": true}')
+        self.assertEqual(Settings.read(path), Settings(Path("/game"), "eu", polestar=True))
         path.write_text("{invalid JSON}")
         self.assertIsNone(Settings.read(path))
 

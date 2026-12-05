@@ -1,5 +1,5 @@
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, IntEnum
 import fcntl
 import os
@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 from zipfile import BadZipFile
@@ -121,6 +122,7 @@ class Launcher(Gtk.Application):
         self.setup_windows()
         if settings:
             self.polestar.set_active(settings.polestar)
+            self.smart_graphics.set_active(settings.smart_graphics)
             if not self.options.region and settings.region in REGIONS:
                 self.region.set_selected(REGIONS.index(settings.region))
         self.present_setup()
@@ -198,6 +200,8 @@ class Launcher(Gtk.Application):
         self.preferences.append(region_row)
         self.polestar = Gtk.CheckButton(label="Install the Polestar quest guide", halign=Gtk.Align.CENTER)
         self.preferences.append(self.polestar)
+        self.smart_graphics = Gtk.CheckButton(label="Install Forever Smart Graphics", halign=Gtk.Align.CENTER)
+        self.preferences.append(self.smart_graphics)
 
         actions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         self.card.append(actions)
@@ -557,9 +561,9 @@ class Launcher(Gtk.Application):
         self.show("")
         region = REGIONS[self.region.get_selected()]
         credentials = self.credentials if request.play else None
-        polestar = self.polestar.get_active()
+        settings = Settings(request.root, region, self.polestar.get_active(), self.smart_graphics.get_active())
         monitor_count = self.window.get_display().get_monitors().get_n_items()
-        threading.Thread(target=self.run_setup, args=(request, region, credentials, polestar, monitor_count),
+        threading.Thread(target=self.run_setup, args=(request, settings, credentials, monitor_count),
                          daemon=True).start()
 
     def tick(self):
@@ -567,7 +571,41 @@ class Launcher(Gtk.Application):
             self.progress_bar.pulse()
         return self.render_status()
 
-    def run_setup(self, request, region, credentials, polestar, monitor_count):
+    def prepare_game(self, game, settings, play):
+        import client_install
+
+        GLib.idle_add(self.set_stage, Step.ART)
+        self.progress("Preparing the game’s local art…")
+        stop_art = threading.Event()
+
+        def art_cancelled():
+            return stop_art.is_set() or self.cancelled.is_set()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            art = pool.submit(prepare_art, game.root, art_cancelled)
+            try:
+                GLib.idle_add(self.set_stage, Step.RUNTIME)
+                self.progress("Checking Armada’s ARM64 Proton…")
+                runtime = runtime_at(HOME)
+                if play:
+                    GLib.idle_add(self.set_stage, Step.ADDONS)
+                    self.progress("Installing the DS Forever add-ons…")
+                    addons.prepare(game.flavor, HERE / "assets", product=game.product, region=settings.region)
+                    if game.product == "wowf":
+                        try:
+                            install_dependencies(game.flavor, settings.polestar, self.progress,
+                                                 smart_graphics=settings.smart_graphics)
+                        except InterruptedError:
+                            raise
+                        except (OSError, BadZipFile, ValueError, client_install.InstallError):
+                            print("Optional add-ons could not be prepared. Continuing without them.", file=sys.stderr)
+                pack = art.result()
+            finally:
+                stop_art.set()
+        GLib.idle_add(self.art_checked, pack)
+        return runtime, pack
+
+    def run_setup(self, request, settings, credentials, monitor_count):
         game = None
         launched = False
         error = None
@@ -578,10 +616,11 @@ class Launcher(Gtk.Application):
                 except BlockingIOError:
                     raise RuntimeError("DS Forever is already running.") from None
                 root = request.root.resolve()
+                region = settings.region
                 import client_install
 
                 if request.operation is Operation.INSTALL:
-                    client_install.install(root, region, self.progress)
+                    client_install.install(root, region, self.progress, cancelled=self.cancelled)
                 game = game_at(root)
                 if game is None:
                     if request.missing_ok and request.operation is Operation.CHECK:
@@ -590,7 +629,7 @@ class Launcher(Gtk.Application):
 
                 GLib.idle_add(self.set_stage, Step.BUILD)
                 if request.operation is Operation.UPDATE:
-                    client_install.update(root, region, self.progress)
+                    client_install.update(root, region, self.progress, cancelled=self.cancelled)
                 elif (root / ".ds-streamed").is_file() and request.operation is not Operation.INSTALL:
                     self.progress("Checking Blizzard’s WoW Forever build…")
                     try:
@@ -604,27 +643,9 @@ class Launcher(Gtk.Application):
                                    if version.local_version != version.remote_version else "Updated game files are available.")
                         raise UpdateRequired(message)
 
-                GLib.idle_add(self.set_stage, Step.ART)
-                self.progress("Preparing the game’s local art…")
-                pack = prepare_art(game.root)
-                GLib.idle_add(self.art_checked, pack)
+                runtime, pack = self.prepare_game(game, settings, request.play)
                 self.check_cancelled()
-                GLib.idle_add(self.set_stage, Step.RUNTIME)
-                self.progress("Checking Armada’s ARM64 Proton…")
-                runtime = runtime_at(HOME)
-                if request.play:
-                    GLib.idle_add(self.set_stage, Step.ADDONS)
-                    self.progress("Installing the DS Forever add-ons…")
-                    addons.prepare(game.flavor, HERE / "assets", product=game.product, region=region)
-                    if game.product == "wowf":
-                        try:
-                            install_dependencies(game.flavor, polestar, self.progress)
-                        except InterruptedError:
-                            raise
-                        except (OSError, BadZipFile, ValueError, client_install.InstallError):
-                            print("Optional add-ons could not be prepared. Continuing without them.", file=sys.stderr)
-                self.check_cancelled()
-                Settings(game.root, region, polestar).write(self.settings)
+                replace(settings, root=game.root).write(self.settings)
                 if request.play:
                     launched = True
                     self.play_game(game, runtime, pack, credentials, monitor_count)

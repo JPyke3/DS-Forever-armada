@@ -1021,7 +1021,12 @@ f:SetScript("OnEvent", function(_, e, unit)
 end)
 local missing = {}
 for e in pairs(EVENTS) do
-    local ok, registered = pcall(function() return f:RegisterEvent(e) end)
+    local ok, registered
+    if UNIT_EVENT[e] and e:sub(1, 5) == "UNIT_" and e ~= "UNIT_PET" then
+        ok, registered = WC.registerUnitEvent(f, e, "player", "pet")
+    else
+        ok, registered = pcall(f.RegisterEvent, f, e)
+    end
     if not ok or registered == false then missing[#missing + 1] = e end
 end
 table.sort(missing)
