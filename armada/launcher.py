@@ -576,24 +576,32 @@ class Launcher(Gtk.Application):
 
         GLib.idle_add(self.set_stage, Step.ART)
         self.progress("Preparing the game’s local art…")
+        stop_art = threading.Event()
+
+        def art_cancelled():
+            return stop_art.is_set() or self.cancelled.is_set()
+
         with ThreadPoolExecutor(max_workers=1) as pool:
-            art = pool.submit(prepare_art, game.root)
-            GLib.idle_add(self.set_stage, Step.RUNTIME)
-            self.progress("Checking Armada’s ARM64 Proton…")
-            runtime = runtime_at(HOME)
-            if play:
-                GLib.idle_add(self.set_stage, Step.ADDONS)
-                self.progress("Installing the DS Forever add-ons…")
-                addons.prepare(game.flavor, HERE / "assets", product=game.product, region=settings.region)
-                if game.product == "wowf":
-                    try:
-                        install_dependencies(game.flavor, settings.polestar, self.progress,
-                                             smart_graphics=settings.smart_graphics)
-                    except InterruptedError:
-                        raise
-                    except (OSError, BadZipFile, ValueError, client_install.InstallError):
-                        print("Optional add-ons could not be prepared. Continuing without them.", file=sys.stderr)
-            pack = art.result()
+            art = pool.submit(prepare_art, game.root, art_cancelled)
+            try:
+                GLib.idle_add(self.set_stage, Step.RUNTIME)
+                self.progress("Checking Armada’s ARM64 Proton…")
+                runtime = runtime_at(HOME)
+                if play:
+                    GLib.idle_add(self.set_stage, Step.ADDONS)
+                    self.progress("Installing the DS Forever add-ons…")
+                    addons.prepare(game.flavor, HERE / "assets", product=game.product, region=settings.region)
+                    if game.product == "wowf":
+                        try:
+                            install_dependencies(game.flavor, settings.polestar, self.progress,
+                                                 smart_graphics=settings.smart_graphics)
+                        except InterruptedError:
+                            raise
+                        except (OSError, BadZipFile, ValueError, client_install.InstallError):
+                            print("Optional add-ons could not be prepared. Continuing without them.", file=sys.stderr)
+                pack = art.result()
+            finally:
+                stop_art.set()
         GLib.idle_add(self.art_checked, pack)
         return runtime, pack
 
@@ -612,7 +620,7 @@ class Launcher(Gtk.Application):
                 import client_install
 
                 if request.operation is Operation.INSTALL:
-                    client_install.install(root, region, self.progress)
+                    client_install.install(root, region, self.progress, cancelled=self.cancelled)
                 game = game_at(root)
                 if game is None:
                     if request.missing_ok and request.operation is Operation.CHECK:
@@ -621,7 +629,7 @@ class Launcher(Gtk.Application):
 
                 GLib.idle_add(self.set_stage, Step.BUILD)
                 if request.operation is Operation.UPDATE:
-                    client_install.update(root, region, self.progress)
+                    client_install.update(root, region, self.progress, cancelled=self.cancelled)
                 elif (root / ".ds-streamed").is_file() and request.operation is not Operation.INSTALL:
                     self.progress("Checking Blizzard’s WoW Forever build…")
                     try:

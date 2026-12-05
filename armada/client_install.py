@@ -14,10 +14,12 @@ import zlib
 from bisect import bisect_right
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from dataclasses import dataclass
 from http.client import HTTPException
 from itertools import islice
 from pathlib import Path
+from threading import Event
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -74,7 +76,7 @@ def _key(value, label):
     return value.lower()
 
 
-def _get(opener, url, out, limit, span=None):
+def _get(opener, url, out, limit, span=None, check_cancelled=None):
     headers = {"Accept-Encoding": "identity"}
     if span is not None:
         offset, length = span
@@ -95,7 +97,12 @@ def _get(opener, url, out, limit, span=None):
             raise InstallError("Invalid or oversized CDN Content-Length")
         expected = limit if span is not None else (int(size) if size is not None else None)
         count = 0
-        while block := response.read(min(_BUFFER, limit - count + 1)):
+        while True:
+            if check_cancelled is not None:
+                check_cancelled()
+            block = response.read1(min(_BUFFER, limit - count + 1))
+            if not block:
+                break
             count += len(block)
             if count > limit:
                 raise InstallError("CDN response exceeded its size limit")
@@ -181,23 +188,31 @@ def _target(opener, region):
 
 
 class _Cdn:
-    def __init__(self, opener, build):
+    def __init__(self, opener, build, cancelled=None):
         self.opener = opener
         self.bases = [f"https://{host}/{build.path}" for host in build.mirrors]
         self.untrusted = {}
+        self.cancelled = cancelled
+        self.aborted = Event()
+
+    def check_cancelled(self):
+        if self.aborted.is_set() or (self.cancelled is not None and self.cancelled.is_set()):
+            raise InterruptedError("Setup cancelled.")
 
     def fetch(self, kind, key, out, limit, *, span=None, verify=None, optional=False):
         errors = []
         tls_errors = []
         missing = False
         for base in self.bases:
+            self.check_cancelled()
             if failure := self.untrusted.get(base):
                 tls_errors.append(failure)
                 continue
             out.seek(0)
             out.truncate()
             try:
-                _get(self.opener, f"{base}/{kind}/{key[:2]}/{key[2:4]}/{key}", out, limit, span)
+                _get(self.opener, f"{base}/{kind}/{key[:2]}/{key[2:4]}/{key}", out, limit, span, self.check_cancelled)
+                self.check_cancelled()
                 if verify is not None:
                     verify(out)
                     out.seek(0)
@@ -214,6 +229,8 @@ class _Cdn:
                     tls_errors.append(self.untrusted.setdefault(base, failure))
                 else:
                     errors.append(failure)
+            except InterruptedError:
+                raise
             except (OSError, HTTPException, InstallError) as exc:
                 errors.append(f"{base}: {exc}")
         if errors or not missing:
@@ -587,16 +604,29 @@ def _local_config(root, cdn, key):
     return _config(path.read_bytes())
 
 
-def _download_results(pool, fetch, items, workers):
+def _download_results(cdn, pool, fetch, items, workers):
+    cdn.check_cancelled()
     remaining = iter(items)
     pending = {pool.submit(fetch, item): item for item in islice(remaining, workers)}
     while pending:
-        done, _ = wait(pending, return_when=FIRST_COMPLETED)
-        for future in done:
-            item = pending.pop(future)
-            yield item, future.result()
+        cdn.check_cancelled()
+        done, _ = wait(pending, timeout=.1, return_when=FIRST_COMPLETED)
+        completed = [(pending.pop(future), future.result()) for future in done]
+        for item, result in completed:
+            cdn.check_cancelled()
+            yield item, result
             if (next_item := next(remaining, None)) is not None:
                 pending[pool.submit(fetch, next_item)] = next_item
+
+
+@contextmanager
+def _downloads(cdn, fetch, items, workers):
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        try:
+            yield _download_results(cdn, pool, fetch, items, workers)
+        except BaseException:
+            cdn.aborted.set()
+            raise
 
 
 def _indices(root, cdn, config, progress):
@@ -632,9 +662,8 @@ def _indices(root, cdn, config, progress):
     specs = list(by_key.values())
     if specs:
         progress(f"Checking {len(specs)} CDN indexes...")
-        workers = 8
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for number, ((_, key, _), available) in enumerate(_download_results(pool, sync, specs, workers), 1):
+        with _downloads(cdn, sync, specs, 8) as results:
+            for number, ((_, key, _), available) in enumerate(results, 1):
                 if not available:
                     progress(f"Group index {key} is unavailable; using individual indexes.")
                 if number == len(specs) or number % 50 == 0:
@@ -683,11 +712,10 @@ def _stage_client_files(cdn, staged, keys, progress, locations=None):
 
     entries = list(staged)
     missing = {}
-    workers = 4
     label = "client files" if locations is None else "client files from archives"
     progress(f"Downloading {len(entries)} {label}...")
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for number, (entry, available) in enumerate(_download_results(pool, fetch, entries, workers), 1):
+    with _downloads(cdn, fetch, entries, 4) as results:
+        for number, (entry, available) in enumerate(results, 1):
             if not available:
                 missing[entry] = staged[entry]
             progress(f"Checked {label} ({number}/{len(entries)}): {entry.path}")
@@ -907,7 +935,7 @@ def _manifest(cdn, config, region):
     return _client_files(manifest.getvalue(), region), ekey, len(encoded)
 
 
-def _install(root, region, progress, local=None):
+def _install(root, region, progress, local=None, *, cancelled=None):
     marker = _path(root, Path(".build.info"))
     opener = build_opener(_HttpsOnly())
     progress(f"Checking Blizzard's WoW Forever build for {region.upper()}...")
@@ -923,7 +951,7 @@ def _install(root, region, progress, local=None):
         prefix = f"{_HEADER}\n{region}|1|{build.build_key}|{build.cdn_key}|".encode()
         if not existing.startswith(prefix):
             raise InstallError(conflict)
-    cdn = _Cdn(opener, build)
+    cdn = _Cdn(opener, build, cancelled)
     progress(f"Fetching the Windows ARM64 manifest for {build.version}...")
     bc = _local_config(root, cdn, build.build_key)
     cc = _local_config(root, cdn, build.cdn_key)
@@ -958,6 +986,8 @@ def _install(root, region, progress, local=None):
                 os.fsync(out.fileno())
         if local is not None:
             _sync_dirs(root, [indices, *(root / _config_path(key).parent for key in (build.build_key, build.cdn_key))])
+        cdn.check_cancelled()
+        if local is not None:
             _commit_update(root, scratch, pending.values(), local.record, record)
         else:
             for entry, path in pending.items():
@@ -990,7 +1020,7 @@ def check_version(root: Path, region: str | None = None) -> VersionCheck:
         raise InstallError(f"Could not check the game version at {root}: {exc}") from exc
 
 
-def update(root: Path, region: str, progress: Callable[[str], None]) -> None:
+def update(root: Path, region: str, progress: Callable[[str], None], *, cancelled: Event | None = None) -> None:
     """Explicitly update a single DS-managed wowf ARM64 install in its installed region.
 
     The caller must keep the game closed and serialize game launches and installer
@@ -1002,12 +1032,12 @@ def update(root: Path, region: str, progress: Callable[[str], None]) -> None:
         root = root.resolve()
         local = _installed(root, region)
         _recover_update(root)
-        _install(root, local.region, progress, local)
+        _install(root, local.region, progress, local, cancelled=cancelled)
     except (OSError, UnicodeError) as exc:
         raise InstallError(f"Could not update the game folder {root}: {exc}") from exc
 
 
-def install(root: Path, region: str, progress: Callable[[str], None]) -> None:
+def install(root: Path, region: str, progress: Callable[[str], None], *, cancelled: Event | None = None) -> None:
     """Install into a dedicated game root, or retry an interrupted first run.
 
     This does not update an existing install of another build or manage login.
@@ -1020,7 +1050,7 @@ def install(root: Path, region: str, progress: Callable[[str], None]) -> None:
         root = root.resolve()
         root.mkdir(parents=True, exist_ok=True)
         _require_settled(root)
-        _install(root, region, progress)
+        _install(root, region, progress, cancelled=cancelled)
     except OSError as exc:
         raise InstallError(f"Could not prepare the game folder {root}: {exc}") from exc
     except UnicodeError as exc:

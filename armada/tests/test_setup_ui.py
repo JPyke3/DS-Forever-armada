@@ -4,7 +4,7 @@ import os
 import tempfile
 import sys
 import time
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -75,10 +75,11 @@ class SetupUiTest(unittest.TestCase):
         game = Game(root, "wowf", root / "_forever_/Wow-arm64.exe")
         settings = launcher.Settings(root, "us", smart_graphics=True)
         ready = []
-        app = SimpleNamespace(progress=lambda _: None, set_stage=lambda _: None, art_checked=ready.append)
+        app = SimpleNamespace(progress=lambda _: None, set_stage=lambda _: None, art_checked=ready.append,
+                              cancelled=Event())
         runtime = object()
 
-        def extract(_root):
+        def extract(_root, _cancelled):
             both_started.wait()
             return pack
 

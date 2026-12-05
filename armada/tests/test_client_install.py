@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
 from threading import Barrier, Event, Lock
 from unittest.mock import patch
@@ -599,6 +600,49 @@ class ClientInstallTest(unittest.TestCase):
         self.assertFalse(self.check(new).update_available)
         self.assertEqual((self.root / "_forever_/Wow-arm64.exe").read_bytes(), new.wow)
         self.assertEqual((self.root / "_forever_/Utils/Voice.dll").read_bytes(), new.dll)
+
+    def test_cancelling_download_drains_workers_and_preserves_current_build(self):
+        cdn = Blizzard()
+        self.install(cdn)
+        old_files = self.snapshot()
+        newer = self.new_build(cdn)
+        open_request = newer.open
+        slow_started, release_slow, cancelled = Event(), Event(), Event()
+
+        def open_with_slow_executable(request, *, timeout):
+            url = urlsplit(request.full_url)
+            if url.hostname == "level3.ssl.blizzard.com" and url.path.endswith(newer.exe_key):
+                slow_started.set()
+                self.assertTrue(release_slow.wait(3))
+                raise URLError(TimeoutError("Fixture disconnected"))
+            return open_request(request, timeout=timeout)
+
+        def progress(message):
+            if message.startswith("Checked client files"):
+                self.assertTrue(slow_started.wait(3))
+                cancelled.set()
+
+        with (patch.object(newer, "open", side_effect=open_with_slow_executable),
+              patch.object(client, "build_opener", return_value=newer),
+              ThreadPoolExecutor(max_workers=1) as runner):
+            update = runner.submit(client.update, self.root, "us", progress, cancelled=cancelled)
+            try:
+                self.assertTrue(cancelled.wait(3))
+                with self.assertRaises(FutureTimeout):
+                    update.result(.1)
+            finally:
+                release_slow.set()
+            with self.assertRaises(client.InstallError) as error:
+                update.result(3)
+            self.assertIsInstance(error.exception.__cause__, InterruptedError)
+
+        for relative, content in old_files.items():
+            if content is not None:
+                self.assertEqual((self.root / relative).read_bytes(), content)
+        self.assertFalse(tuple(self.root.glob(".dsf-install-*")))
+        self.assertNotIn(("mirror.test", newer.path("data", newer.exe_key), None), newer.requests)
+        self.update(newer)
+        self.assertEqual((self.root / "_forever_/Wow-arm64.exe").read_bytes(), newer.wow)
 
     def test_bad_config_content_is_not_saved(self):
         cdn = Blizzard()
