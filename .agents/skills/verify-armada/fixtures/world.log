@@ -1,0 +1,5 @@
+[N][Lua] WCB1|1|1/1|{"type":"hello"}
+[N][Lua] WCB1|2|1/1|{"type":"full","player":{"name":"Proofrunner","level":22,"class":"Priest"},"map":{"zone":"Duskwood","subzone":"Raven Hill","mapID":47,"x":0.25,"y":0.60},"bags":{"money":13421,"free":10,"total":26,"items":[{"name":"Linen Cloth","count":7}]},"actionbar":{"hud":{"ok":true,"L":{"n":[{"p":5,"k":"fixed","fx":"interact"}],"lt":[{"p":2,"k":"spell","n":"Heal"}]}}}}
+[N][Lua] WCB1|3|1/1|{"type":"party","p":{"grp":true,"m":[{"u":"party1","n":"Trailkeeper","lv":24,"c":"MAGE"}]}}
+[N][Lua] WCB1|4|1/1|{"type":"quests","q":{"focus":101,"list":[{"id":101,"title":"Deliver the Letter","lv":20,"focus":true,"obj":[{"t":"Letter delivered","have":0,"need":1}]}]}}
+[N][Lua] WCB1|5|1/1|{"type":"chat","chat":{"s":1,"lines":[{"i":1,"ch":"party","text":"Meet at the inn"}]}}
