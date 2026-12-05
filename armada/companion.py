@@ -572,6 +572,7 @@ def create_application(path, display, enable_controls=False):
         from .pad import watch as watch_pad
         from .terrain_view import TerrainView
         from .icon_view import IconView
+        from .touch.controls import HUD_CLOSE_SECONDS
         from .touch.session import session_controls
     else:
         from companion_home import HomeView, install_home_style
@@ -579,6 +580,7 @@ def create_application(path, display, enable_controls=False):
         from pad import watch as watch_pad
         from terrain_view import TerrainView
         from icon_view import IconView
+        from touch.controls import HUD_CLOSE_SECONDS
         from touch.session import session_controls
 
     if not Gtk.init_check() or Gdk.Display.get_default() is None:
@@ -602,13 +604,23 @@ def create_application(path, display, enable_controls=False):
         view = HomeView(window, HomeFrame(), selector, path, controls=controls)
         watch_pad(window, lambda action: view.pad_pressed(window, action))
         terrain = icons = None
+        closing_at = None
         if (Path(__file__).with_name("harvest") / "dsf-casc-read").is_file():
             terrain = TerrainView(flavor.parent, lambda map_id, image: GLib.idle_add(view.set_terrain, map_id, image))
             icons = IconView(flavor.parent, lambda fid, rgba: GLib.idle_add(view.set_icon, fid, rgba))
 
         def refresh():
             status, frame = companion.poll()
+            if closing_at is not None:
+                if controls.sync_hud(False) or monotonic() >= closing_at:
+                    window.destroy()
+                    return GLib.SOURCE_REMOVE
+                return GLib.SOURCE_CONTINUE
             view.refresh(status, frame)
+            if controls:
+                lower_visible = (selector.get_selected() == choices.index("lower") and monitors.get_n_items() > 1
+                                 and view.band.get_mapped() and window.is_fullscreen() and not window.is_suspended())
+                controls.sync_hud(bool(lower_visible and frame.in_world and frame.hud_live and frame.layers))
             if terrain and frame.in_world and view.radar.get_mapped():
                 terrain.request_frame(frame.place, view.radar.get_width(), view.radar.get_height())
             if icons and frame.in_world:
@@ -626,6 +638,16 @@ def create_application(path, display, enable_controls=False):
             else:
                 window.fullscreen_on_monitor(available[index])
 
+        def close_request(_window):
+            nonlocal closing_at
+            if not controls or controls.sync_hud(False):
+                return False
+            if closing_at is None:
+                closing_at = monotonic() + HUD_CLOSE_SECONDS
+                window.set_visible(False)
+            return True
+
+        window.connect("close-request", close_request)
         selector.connect("notify::selected", place)
         change = monitors.connect("items-changed", place)
         timer = GLib.timeout_add(150, refresh)

@@ -53,7 +53,7 @@ class WineTests(unittest.TestCase):
     def receive(self, command, **call):
         self.assertEqual(command[:-1], (*self.command[:3], "runinprefix", str(self.helper)))
         self.assertEqual(call["env"], self.env)
-        self.assertEqual(call["timeout"], 1.5)
+        self.assertEqual(call["timeout"], 3)
         self.assertNotIn("input", call)
         channel = Path(command[-1][2:].replace("\\", "/"))
         self.assertTrue(channel.is_fifo())
@@ -104,7 +104,7 @@ class WineTests(unittest.TestCase):
     def test_timeout_is_not_retried(self):
         self.serve()
         wine = self.bind()
-        with patch("armada.touch.wine.subprocess.run", side_effect=subprocess.TimeoutExpired([], 1.5)) as run:
+        with patch("armada.touch.wine.subprocess.run", side_effect=subprocess.TimeoutExpired([], 3)) as run:
             with self.assertRaises(Refused):
                 wine.post(self.aim, 1000, 1001)
         run.assert_called_once()
