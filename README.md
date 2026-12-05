@@ -16,6 +16,8 @@ If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./DS-Forever-
 
 The [preview checkpoint](docs/preview-2.md) records what changed and where to resume. The [UI parity gate](docs/ui-parity.md) records the verification required for a stable release. This Linux fork does not build Android or Windows apps. To update it, replace the AppImage. Game data and `WTF/` settings stay outside it.
 
+To add in-game graphics tuning, open **Menu** and select **Install Forever Smart Graphics**. Open `/fsg` in WoW to choose a target FPS and enable Smart mode. The launcher keeps any existing copy of the add-on. The [fork catalogue](docs/forever-forks.md) and [optimization review](docs/fork-optimizations.md) record the upstream performance work.
+
 ## Play from Steam Big Picture
 
 1. In Desktop Mode on Armada, move the executable AppImage to a permanent folder such as `~/Applications`. Open it once to choose or install WoW.
