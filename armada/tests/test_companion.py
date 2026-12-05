@@ -275,6 +275,28 @@ class HomeFeedTests(unittest.TestCase):
         self.assertIsNone(frame.place.position)
         self.assertIsNone(frame.place.world)
 
+    def test_live_hotbar_follows_trigger_changes_without_a_new_layout(self):
+        layout = {layer: [{"p": 5, "k": "spell", "n": name}]
+                  for layer, name in (("n", "Smite"), ("lt", "Heal"), ("rt", "Renew"), ("lr", "Fade"))}
+        bar = {"hud": {"ok": True, "L": layout}, "hudS": {"c": True, "aa": True}}
+        self.append(document(1, {"type": "full", "actionbar": bar}))
+        _, frame = self.companion.poll()
+        self.assertEqual(frame.controller_band(0).actions[0].name, "Smite")
+
+        changes = (("lt", "Heal"), ("lr", "Fade"), ("rt", "Renew"), ("n", "Smite"),
+                   ("lt", "Heal"), ([], "Heal"))
+        for seq, (layer, expected) in enumerate(changes, 2):
+            self.append(document(seq, {"type": "full", "actionbar": {"activeLayer": layer}}))
+            _, frame = self.companion.poll()
+            with self.subTest(layer=layer):
+                band = frame.controller_band(0)
+                self.assertEqual(band.actions[0].name, expected)
+                self.assertTrue(band.fight)
+
+        self.append(document(8, {"type": "hello"}) + document(9, {"type": "full", "actionbar": bar}))
+        _, frame = self.companion.poll()
+        self.assertEqual(frame.controller_band(0).actions[0].name, "Smite")
+
 
 class DisplayTests(unittest.TestCase):
     def test_monitor_choice_uses_geometry_and_single_monitor_stays_windowed(self):
