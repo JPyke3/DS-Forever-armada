@@ -3,7 +3,7 @@
 from bisect import bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass
-from functools import cache, lru_cache
+from functools import cache, cached_property, lru_cache
 from math import cos, sin, tau
 from pathlib import Path
 from random import getrandbits
@@ -17,8 +17,11 @@ import gi
 from PIL import Image, ImageStat
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("Gsk", "4.0")
+gi.require_version("Graphene", "1.0")
 gi.require_foreign("cairo")
-from gi.repository import GLib, Gtk
+from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk
 
 
 # The two windows look onto one canvas. The hinge is part of that canvas.
@@ -26,7 +29,8 @@ _TOP = (0, 0, 1920, 1080)
 _BOTTOM = (340, 1220, 1240, 1080)
 _SOLO = (0, 0, 1240, 1080)
 _CANVAS = (1920, 2300)
-_FRAME_MS = 33
+_FIELD_MS = 33
+_NATIVE = hasattr(Gtk.Snapshot, "push_mask") and hasattr(Gsk.Transform, "matrix_2d")
 _TOP_GAP = 0.4
 _PATTERN_SCALE = 4000 / 280
 _SOLO_SCALE = 0.55
@@ -143,6 +147,10 @@ class _Fields:
         pixels = bytearray(self.archive.read(f"{kind}/{frame}"))
         return cairo.ImageSurface.create_for_data(pixels, cairo.FORMAT_A8, self.size, self.size)
 
+    @lru_cache(maxsize=8)
+    def texture(self, kind, frame):
+        return _texture(self.mask(kind, frame), Gdk.MemoryFormat.A8)
+
     def pattern(self, p, kind, frame):
         pattern = cairo.SurfacePattern(self.mask(kind, frame))
         matrix = cairo.Matrix(*p.to_virtual)
@@ -173,6 +181,22 @@ class _Picture:
     tint: tuple[float, float, float]
 
 
+    @cached_property
+    def texture(self):
+        return _rgb_texture(self.image)
+
+
+def _texture(surface, fmt):
+    surface.flush()
+    pixels = GLib.Bytes.new(bytes(surface.get_data()))
+    return Gdk.MemoryTexture.new(surface.get_width(), surface.get_height(), fmt, pixels, surface.get_stride())
+
+
+def _rgb_texture(surface):
+    fmt = Gdk.MemoryFormat.B8G8R8X8 if byteorder == "little" else Gdk.MemoryFormat.X8R8G8B8
+    return _texture(surface, fmt)
+
+
 def _read_picture(path):
     try:
         with Image.open(path, formats=("PNG",)) as source:
@@ -197,6 +221,7 @@ def _read_picture(path):
 class _Kept:
     image: cairo.ImageSurface
     through: int = -1
+    texture: Gdk.Texture | None = None
 
 
 @dataclass(frozen=True)
@@ -214,29 +239,34 @@ def _view(cr, region, width, height):
     cr.translate(-left, -top)
 
 
+def _picture_bounds(layer):
+    canvas_w, canvas_h = _SOLO[2:] if layer.pass_.solo else _CANVAS
+    image = layer.picture.image
+    fit = max(canvas_w / image.get_width(), canvas_h / image.get_height())
+    w, h = image.get_width() * fit, image.get_height() * fit
+    return (canvas_w - w) / 2, (canvas_h - h) / 2, w, h
+
+
+def _light_frame(layer):
+    return _fields().last_light if layer.elapsed >= _SETTLED else round(layer.elapsed * 1000 / _FIELD_MS)
+
+
 def _paint(cr, layer, region, width, height):
     cr.save()
     _view(cr, region, width, height)
-    p = layer.pass_
-    canvas_w, canvas_h = _SOLO[2:] if p.solo else _CANVAS
+    x, y, w, h = _picture_bounds(layer)
     image = layer.picture.image
-    iw, ih = image.get_width(), image.get_height()
-    fit = max(canvas_w / iw, canvas_h / ih)
+    sx, sy = image.get_width() / w, image.get_height() / h
     source = cairo.SurfacePattern(image)
-    source.set_matrix(cairo.Matrix(xx=1 / fit, yy=1 / fit, x0=(iw - canvas_w / fit) / 2, y0=(ih - canvas_h / fit) / 2))
+    source.set_matrix(cairo.Matrix(xx=sx, yy=sy, x0=-x * sx, y0=-y * sy))
     source.set_extend(cairo.EXTEND_PAD)
     source.set_filter(cairo.FILTER_BILINEAR)
     cr.set_source(source)
-    fields = _fields()
-    frame = fields.last_light if layer.elapsed >= _SETTLED else round(layer.elapsed * 1000 / _FRAME_MS)
-    cr.mask(fields.pattern(p, "light", frame))
+    cr.mask(_fields().pattern(layer.pass_, "light", _light_frame(layer)))
     cr.restore()
 
 
-def _radial(cr, region, y_scale, x, y, radius, stops):
-    left, top, w, h = region
-    if not (left - radius < x < left + w + radius and top - radius * y_scale < y < top + h + radius * y_scale):
-        return
+def _radial(cr, x, y, radius, y_scale, stops):
     cr.save()
     cr.translate(x, y)
     cr.scale(1, y_scale)
@@ -250,13 +280,18 @@ def _radial(cr, region, y_scale, x, y, radius, stops):
     cr.restore()
 
 
-def _spark(cr, layer, region, width, height):
+def _effects(layer, region, width, height, shadow, tail, shine):
     p, t = layer.pass_, layer.elapsed
     if t > _JOURNEY + _MOTE_LIFE:
         return
-    cr.save()
-    _view(cr, region, width, height)
     y_scale = (width / region[2]) / (height / region[3])
+    left, top, w, h = region
+
+    def radial(draw, x, y, radius, stops):
+        ry = radius * y_scale
+        if left - radius < x < left + w + radius and top - ry < y < top + h + ry:
+            draw(x, y, radius, y_scale, stops)
+
     tint = layer.picture.tint if layer.picture else _BLUE
     fields = _fields()
     has_head = t <= _JOURNEY
@@ -264,18 +299,16 @@ def _spark(cr, layer, region, width, height):
         q = _along(t)
         x, y = fields.position(p, q)
         halo = (150 + 170 * q) * p.scale
-        _radial(cr, region, y_scale, x, y, halo, ((0, _BLACK, 150 / 255), (0.45, _BLACK, 100 / 255)))
+        radial(shadow, x, y, halo, ((0, _BLACK, 150 / 255), (0.45, _BLACK, 100 / 255)))
 
-    cr.set_operator(cairo.OPERATOR_ADD)
     if t <= _JOURNEY + _TAIL:
-        frame = min(fields.last_tail, round(t * 1000 / _FRAME_MS))
-        cr.set_source_rgba(*tint, 128 / 255)
-        cr.mask(fields.pattern(p, "tail", frame))
+        frame = min(fields.last_tail, round(t * 1000 / _FIELD_MS))
+        tail(p, frame, tint)
     if has_head:
         radius = (210 + 280 * q) * p.scale
         glow = tuple(0.35 * channel + 0.3 for channel in tint)
-        _radial(cr, region, y_scale, x, y, radius, ((0, glow, 1), (0.25, glow, 120 / 255)))
-        _radial(cr, region, y_scale, x, y, radius * 0.16, ((0, _WHITE, 235 / 255), (0.4, _WHITE, 110 / 255)))
+        radial(shine, x, y, radius, ((0, glow, 1), (0.25, glow, 120 / 255)))
+        radial(shine, x, y, radius * 0.16, ((0, _WHITE, 235 / 255), (0.4, _WHITE, 110 / 255)))
 
     first = max(0, int((t - _MOTE_LIFE) * _MOTES_PER_SECOND))
     last = int(min(t, _JOURNEY) * _MOTES_PER_SECOND)
@@ -293,8 +326,82 @@ def _spark(cr, layer, region, width, height):
         strength = 1 - age / _MOTE_LIFE
         radius = (25 * strength + 3) * 2.5 * p.scale
         alpha = 0.6 * strength
-        _radial(cr, region, y_scale, x, y, radius, ((0, _WHITE, alpha), (0.35, tint, alpha / 2)))
+        radial(shine, x, y, radius, ((0, _WHITE, alpha), (0.35, tint, alpha / 2)))
+
+
+def _spark(cr, layer, region, width, height):
+    def shadow(*args):
+        cr.set_operator(cairo.OPERATOR_OVER)
+        _radial(cr, *args)
+        cr.set_operator(cairo.OPERATOR_ADD)
+
+    def tail(p, frame, tint):
+        cr.set_source_rgba(*tint, 128 / 255)
+        cr.mask(_fields().pattern(p, "tail", frame))
+
+    cr.save()
+    _view(cr, region, width, height)
+    cr.set_operator(cairo.OPERATOR_ADD)
+    _effects(layer, region, width, height, shadow, tail, lambda *args: _radial(cr, *args))
     cr.restore()
+
+
+def _rect(x, y, w, h):
+    return Graphene.Rect().init(x, y, w, h)
+
+
+def _color(rgb, alpha):
+    color = Gdk.RGBA()
+    color.red, color.green, color.blue, color.alpha = *rgb, alpha
+    return color
+
+
+def _gradient(snapshot, x, y, radius, y_scale, stops):
+    colors = []
+    for offset, rgb, alpha in (*stops, (1, stops[-1][1], 0)):
+        stop = Gsk.ColorStop()
+        stop.offset = offset
+        stop.color = _color(rgb, alpha)
+        colors.append(stop)
+    ry = radius * y_scale
+    snapshot.append_radial_gradient(_rect(x - radius, y - ry, 2 * radius, 2 * ry),
+                                    Graphene.Point().init(x, y), radius, ry, 0, 1, colors)
+
+
+def _snapshot_view(snapshot, region, width, height):
+    left, top, w, h = region
+    snapshot.save()
+    snapshot.scale(width / w, height / h)
+    snapshot.translate(Graphene.Point().init(-left, -top))
+
+
+def _mask(snapshot, p, kind, frame):
+    fields = _fields()
+    snapshot.push_mask(Gsk.MaskMode.ALPHA)
+    snapshot.save()
+    snapshot.transform(Gsk.Transform.new().matrix_2d(*p.to_virtual))
+    offset = -0.5 if kind == "light" else 0
+    snapshot.append_texture(fields.texture(kind, frame), _rect(offset, offset, fields.size, fields.size))
+    snapshot.restore()
+    snapshot.pop()
+
+
+class _SceneWidget(Gtk.Widget):
+    def __init__(self, scene, screen):
+        super().__init__(hexpand=True, vexpand=True, can_target=False)
+        self.scene = scene
+        self.screen = screen
+        self.accelerated = False
+
+    def do_snapshot(self, snapshot):
+        width, height = self.get_width(), self.get_height()
+        if width <= 0 or height <= 0:
+            return
+        if self.accelerated:
+            self.scene._snapshot(snapshot, width, height, self.screen)
+        else:
+            bounds = _rect(0, 0, width, height)
+            self.scene._draw(self, snapshot.append_cairo(bounds), width, height, self.screen)
 
 
 class LoadingScene:
@@ -315,8 +422,11 @@ class LoadingScene:
         """Create a background for the top, bottom, or single-window launcher."""
         if screen not in ("top", "bottom", "single"):
             raise ValueError(f"unknown loading screen {screen!r}")
-        area = Gtk.DrawingArea(hexpand=True, vexpand=True, can_target=False)
-        area.set_draw_func(self._draw, screen)
+        if _NATIVE:
+            area = _SceneWidget(self, screen)
+        else:
+            area = Gtk.DrawingArea(hexpand=True, vexpand=True, can_target=False)
+            area.set_draw_func(self._draw, screen)
         area.connect("map", self._map, screen)
         area.connect("unmap", self._unmap)
         return area
@@ -336,8 +446,12 @@ class LoadingScene:
 
     def _map(self, area, screen):
         self._mapped[area] = screen
+        if isinstance(area, _SceneWidget):
+            renderer = area.get_native().get_renderer()
+            area.accelerated = renderer is not None and not isinstance(renderer, Gsk.CairoRenderer)
         if self._timer is None:
-            self._timer = GLib.timeout_add(_FRAME_MS, self._tick, priority=GLib.PRIORITY_DEFAULT_IDLE)
+            interval = 16 if getattr(area, "accelerated", False) else _FIELD_MS
+            self._timer = GLib.timeout_add(interval, self._tick, priority=GLib.PRIORITY_DEFAULT_IDLE)
 
     def _unmap(self, area):
         screen = self._mapped.pop(area)
@@ -382,13 +496,9 @@ class LoadingScene:
         passes = self._schedule.at(elapsed, solo)[-3:]
         self._frame = tuple(_Layer(p, elapsed - p.start, self._picture(p)) for p in passes)
 
-    def _draw(self, _area, cr, width, height, screen):
-        if width <= 0 or height <= 0:
-            return
+    def _layers(self, screen, kept_format):
         if self._frame is None:
             self._sample()
-        cr.set_source_rgb(*_BLACK)
-        cr.paint()
         kept = self._kept.get(screen)
         shown = [(layer, layer.pass_.region(screen)) for layer in self._frame]
         active = []
@@ -400,12 +510,21 @@ class LoadingScene:
                 continue
             if kept is None:
                 _, _, w, h = _TOP if screen == "top" else _BOTTOM
-                kept = _Kept(cairo.ImageSurface(cairo.FORMAT_RGB16_565, 1240, round(h * 1240 / w)))
+                kept = _Kept(cairo.ImageSurface(kept_format, 1240, round(h * 1240 / w)))
                 self._kept[screen] = kept
             image = kept.image
             _paint(cairo.Context(image), layer, region, image.get_width(), image.get_height())
             kept.through = layer.pass_.number
+            kept.texture = None
+        active = [(layer, region) for layer, region in active if kept is None or layer.pass_.number > kept.through]
+        return kept, active, shown
 
+    def _draw(self, _area, cr, width, height, screen):
+        if width <= 0 or height <= 0:
+            return
+        kept, active, shown = self._layers(screen, cairo.FORMAT_RGB16_565)
+        cr.set_source_rgb(*_BLACK)
+        cr.paint()
         if kept is not None:
             cr.save()
             cr.scale(width / kept.image.get_width(), height / kept.image.get_height())
@@ -413,8 +532,53 @@ class LoadingScene:
             cr.paint()
             cr.restore()
         for layer, region in active:
-            if kept is None or layer.pass_.number > kept.through:
-                _paint(cr, layer, region, width, height)
+            _paint(cr, layer, region, width, height)
         for layer, region in shown:
             if region is not None:
                 _spark(cr, layer, region, width, height)
+
+    def _snapshot(self, snapshot, width, height, screen):
+        if width <= 0 or height <= 0:
+            return
+        kept, active, shown = self._layers(screen, cairo.FORMAT_RGB24)
+        bounds = _rect(0, 0, width, height)
+        snapshot.push_clip(bounds)
+        sparks = [(layer, region) for layer, region in shown
+                  if region is not None and layer.elapsed <= _JOURNEY + _MOTE_LIFE]
+        if sparks:
+            snapshot.push_blend(Gsk.BlendMode.SCREEN)
+        if kept is None:
+            snapshot.append_color(_color(_BLACK, 1), bounds)
+        else:
+            if kept.texture is None:
+                kept.texture = _rgb_texture(kept.image)
+            snapshot.append_texture(kept.texture, bounds)
+        for layer, region in active:
+            _snapshot_view(snapshot, region, width, height)
+            _mask(snapshot, layer.pass_, "light", _light_frame(layer))
+            snapshot.append_texture(layer.picture.texture, _rect(*_picture_bounds(layer)))
+            snapshot.pop()
+            snapshot.restore()
+
+        if sparks:
+            lights = Gtk.Snapshot.new()
+            for layer, region in sparks:
+                _snapshot_view(snapshot, region, width, height)
+                _snapshot_view(lights, region, width, height)
+
+                def tail(p, frame, tint):
+                    _mask(lights, p, "tail", frame)
+                    lights.append_color(_color(tint, 128 / 255), _rect(*region))
+                    lights.pop()
+
+                _effects(layer, region, width, height,
+                         lambda *args: _gradient(snapshot, *args), tail,
+                         lambda *args: _gradient(lights, *args))
+                lights.restore()
+                snapshot.restore()
+            snapshot.pop()
+            node = lights.to_node()
+            if node is not None:
+                snapshot.append_node(node)
+            snapshot.pop()
+        snapshot.pop()
