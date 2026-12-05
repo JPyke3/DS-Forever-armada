@@ -300,28 +300,34 @@ class GtkSmokeTest(unittest.TestCase):
         view = HomeView(initial, Gtk.DropDown(), Path("/game/_forever_/Logs/General.log"))
         with (patch("armada.companion_home.datetime") as clock,
               patch("armada.companion_home.monotonic", return_value=1.) as now,
-              patch.object(view.band, "queue_draw") as redraw):
+              patch.object(view.band_controls, "queue_draw") as redraw_controls,
+              patch.object(view.cast, "queue_draw") as redraw_cast):
             clock.now.return_value = datetime(2026, 12, 5, 12, 0)
             view.refresh("Playing", initial)
-            redraw.reset_mock()
+            redraw_controls.reset_mock()
+            redraw_cast.reset_mock()
 
             walking = replace(initial, place=MapState(zone="Duskwood"), chat=(("guild", "Hello"),))
             view.refresh("Playing", walking)
             self.assertEqual(view.zone.get_label(), "Duskwood")
             self.assertEqual(view.chat.get_first_child().get_text(), "Hello")
-            redraw.assert_not_called()
+            redraw_controls.assert_not_called()
+            redraw_cast.assert_not_called()
 
             casting = replace(walking, cast=Cast("Heal", False, 2., 3.))
             view.refresh("Playing", casting)
             view.refresh("Playing", casting)
-            self.assertEqual(redraw.call_count, 2)
+            redraw_cast.assert_called_once_with()
+            redraw_controls.assert_not_called()
             now.return_value = 4.
             view.refresh("Playing", casting)
             view.refresh("Playing", casting)
-            self.assertEqual(redraw.call_count, 3)
+            self.assertEqual(redraw_cast.call_count, 2)
+            redraw_controls.assert_not_called()
 
             view.refresh("Playing", replace(walking, toolbar=("map",)))
-            self.assertEqual(redraw.call_count, 4)
+            redraw_controls.assert_called_once_with()
+            self.assertEqual(redraw_cast.call_count, 2)
 
     def test_real_window_refresh_and_display_choice(self):
         with TemporaryDirectory() as tmp:
