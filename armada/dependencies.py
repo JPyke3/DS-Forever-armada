@@ -6,12 +6,12 @@ import shutil
 import stat
 from tempfile import TemporaryDirectory
 from urllib.request import build_opener, Request
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 if __package__:
-    from .client_install import _HttpsOnly
+    from .client_install import InstallError, _HttpsOnly
 else:
-    from client_install import _HttpsOnly
+    from client_install import InstallError, _HttpsOnly
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,9 @@ QUESTIEDB = Addon(("QuestieDB",),
 POLESTAR = Addon(("Polestar", "Polestar_Nav"),
     "https://github.com/fitzforge/polestar/releases/download/v0.4.4.2/Polestar-0.4.4.2.zip",
     96_185_201, "def673c031fddb5f36ef5943f252b413b8376e4a2375759114ad10c421aab9ec")
+SMART_GRAPHICS = Addon(("ForeverSmartGraphics",),
+    "https://github.com/racha/forever-smart-graphics/releases/download/v1.1.0/ForeverSmartGraphics-v1.1.0.zip",
+    220_654, "c92a8a374c94d78d7aec61e018351fe27a5bfc626b2bb37bbd55984c1a8d7d7e")
 LIMIT = 512 << 20
 
 
@@ -79,20 +82,33 @@ def unpack(addon, archive, stage):
             raise ValueError("QuestieDB does not advertise contract 1")
 
 
-def install_dependencies(flavor, polestar, progress):
+def install_dependencies(flavor, polestar, progress, *, smart_graphics=False):
     addons = flavor / "Interface/AddOns"
     if any(part.is_symlink() for part in (addons.parent, addons)) or not addons.is_dir():
         return
-    for addon in (QUESTIEDB, POLESTAR) if polestar else (QUESTIEDB,):
+    requested = [QUESTIEDB]
+    if polestar:
+        requested.append(POLESTAR)
+    if smart_graphics:
+        requested.append(SMART_GRAPHICS)
+    errors = []
+    for addon in requested:
         if any((addons / folder).exists() or (addons / folder).is_symlink() for folder in addon.folders):
             continue
         progress(f"Downloading {addon.folders[0]}…")
-        with TemporaryDirectory(prefix=".dsf-dependency-", dir=addons) as work:
-            stage = Path(work)
-            archive = stage / "download.zip"
-            download(addon, archive)
-            unpack(addon, archive, stage)
-            if any((addons / folder).exists() or (addons / folder).is_symlink() for folder in addon.folders):
-                continue
-            for folder in addon.folders:
-                (stage / folder).rename(addons / folder)
+        try:
+            with TemporaryDirectory(prefix=".dsf-dependency-", dir=addons) as work:
+                stage = Path(work)
+                archive = stage / "download.zip"
+                download(addon, archive)
+                unpack(addon, archive, stage)
+                if any((addons / folder).exists() or (addons / folder).is_symlink() for folder in addon.folders):
+                    continue
+                for folder in addon.folders:
+                    (stage / folder).rename(addons / folder)
+        except InterruptedError:
+            raise
+        except (OSError, BadZipFile, InstallError, ValueError) as exc:
+            errors.append(exc)
+    if errors:
+        raise errors[0]

@@ -137,16 +137,20 @@ class Settings:
     root: Path
     region: str
     polestar: bool = False
+    smart_graphics: bool = False
 
     @classmethod
     def read(cls, path: Path) -> "Settings | None":
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
-            return cls(Path(doc["game_root"]), doc["region"], doc.get("polestar") is True)
+            return cls(Path(doc["game_root"]), doc["region"],
+                       doc.get("polestar") is True, doc.get("smart_graphics") is True)
         except (FileNotFoundError, ValueError, TypeError, KeyError):
             return None
 
     def write(self, path: Path) -> None:
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"game_root": str(self.root), "region": self.region, "polestar": self.polestar}) + "\n", encoding="utf-8")
+        temporary.write_text(json.dumps({"game_root": str(self.root), "region": self.region,
+                                         "polestar": self.polestar, "smart_graphics": self.smart_graphics}) + "\n",
+                             encoding="utf-8")
         temporary.replace(path)

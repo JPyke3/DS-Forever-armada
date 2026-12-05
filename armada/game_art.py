@@ -17,8 +17,9 @@ def cache_root():
 def art_location(game_root):
     if override := os.environ.get("DSF_ART_DIR"):
         return Path(override).expanduser().resolve()
-    digest = hashlib.sha256((game_root / ".build.info").read_bytes()).hexdigest()[:24]
-    return cache_root() / digest
+    digest = hashlib.sha256((game_root / ".build.info").read_bytes())
+    digest.update(hashlib.sha256((HARVEST / "kit.json").read_bytes()).digest())
+    return cache_root() / digest.hexdigest()[:24]
 
 
 def cached_art(game_root):

@@ -42,3 +42,10 @@ Python, GTK, PyGObject, Cairo, Pillow, and Proton come from the installed Armada
 The AppImage does not include any of them. The client installer downloads the
 game from Blizzard and does not redistribute game files. World of Warcraft and
 Battle.net are their owners’ marks.
+
+## Forever Smart Graphics
+
+The setup option downloads HouseLegend’s MIT-licensed
+[Forever Smart Graphics v1.1.0](https://github.com/racha/forever-smart-graphics/releases/tag/v1.1.0).
+The add-on is distributed by its publisher. The launcher verifies the archive
+against its pinned SHA-256 and installs the author’s license with the add-on.

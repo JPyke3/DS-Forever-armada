@@ -4,6 +4,8 @@ import os
 import tempfile
 import sys
 import time
+from threading import Barrier
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -54,11 +56,43 @@ class SetupUiTest(unittest.TestCase):
             self.assertTrue(app.chooser.get_visible())
             app.chooser.emit("response", -6)
             self.assertIsNone(app.chooser)
+            self.assertFalse(app.smart_graphics.get_active())
+            app.smart_graphics.set_active(True)
             monitor_count = app.window.get_display().get_monitors().get_n_items()
             with patch("launcher.threading.Thread") as thread:
                 app.start(home / "different-game", False)
             request = launcher.SetupRequest(home / "different-game", launcher.Operation.CHECK)
-            self.assertEqual(thread.call_args.kwargs["args"], (request, "eu", None, False, monitor_count))
+            settings = launcher.Settings(request.root, "eu", smart_graphics=True)
+            self.assertEqual(thread.call_args.kwargs["args"], (request, settings, None, monitor_count))
+
+    def test_cold_art_generation_overlaps_addon_preparation(self):
+        import launcher
+        from launch import Game
+
+        both_started = Barrier(2, timeout=2)
+        pack = Path("/private/art")
+        root = Path("/game")
+        game = Game(root, "wowf", root / "_forever_/Wow-arm64.exe")
+        settings = launcher.Settings(root, "us", smart_graphics=True)
+        ready = []
+        app = SimpleNamespace(progress=lambda _: None, set_stage=lambda _: None, art_checked=ready.append)
+        runtime = object()
+
+        def extract(_root):
+            both_started.wait()
+            return pack
+
+        def install(*_args, **_kwargs):
+            both_started.wait()
+
+        with (patch("launcher.prepare_art", side_effect=extract),
+              patch("launcher.addons.prepare", side_effect=install),
+              patch("launcher.runtime_at", return_value=runtime),
+              patch("launcher.install_dependencies") as dependencies,
+              patch("launcher.GLib.idle_add", side_effect=lambda callback, *args: callback(*args))):
+            self.assertEqual(launcher.Launcher.prepare_game(app, game, settings, True), (runtime, pack))
+        dependencies.assert_called_once_with(game.flavor, False, app.progress, smart_graphics=True)
+        self.assertEqual(ready, [pack])
 
 
 if __name__ == "__main__":
