@@ -13,9 +13,10 @@ import tempfile
 import zlib
 from bisect import bisect_right
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from http.client import HTTPException
+from itertools import islice
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -183,12 +184,16 @@ class _Cdn:
     def __init__(self, opener, build):
         self.opener = opener
         self.bases = [f"https://{host}/{build.path}" for host in build.mirrors]
+        self.untrusted = {}
 
     def fetch(self, kind, key, out, limit, *, span=None, verify=None, optional=False):
         errors = []
         tls_errors = []
         missing = False
         for base in self.bases:
+            if failure := self.untrusted.get(base):
+                tls_errors.append(failure)
+                continue
             out.seek(0)
             out.truncate()
             try:
@@ -204,8 +209,11 @@ class _Cdn:
                 else:
                     errors.append(f"{base}: HTTP {exc.code}")
             except URLError as exc:
-                failures = tls_errors if isinstance(exc.reason, ssl.SSLCertVerificationError) else errors
-                failures.append(f"{base}: {exc.reason}")
+                failure = f"{base}: {exc.reason}"
+                if isinstance(exc.reason, ssl.SSLCertVerificationError):
+                    tls_errors.append(self.untrusted.setdefault(base, failure))
+                else:
+                    errors.append(failure)
             except (OSError, HTTPException, InstallError) as exc:
                 errors.append(f"{base}: {exc}")
         if errors or not missing:
@@ -579,6 +587,18 @@ def _local_config(root, cdn, key):
     return _config(path.read_bytes())
 
 
+def _download_results(pool, fetch, items, workers):
+    remaining = iter(items)
+    pending = {pool.submit(fetch, item): item for item in islice(remaining, workers)}
+    while pending:
+        done, _ = wait(pending, return_when=FIRST_COMPLETED)
+        for future in done:
+            item = pending.pop(future)
+            yield item, future.result()
+            if (next_item := next(remaining, None)) is not None:
+                pending[pool.submit(fetch, next_item)] = next_item
+
+
 def _indices(root, cdn, config, progress):
     by_key = {}
     for kind, prefix in (("data", ""), ("patch", "patch-")):
@@ -614,13 +634,11 @@ def _indices(root, cdn, config, progress):
         progress(f"Checking {len(specs)} CDN indexes...")
         workers = 8
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for start in range(0, len(specs), workers):
-                batch = specs[start:start + workers]
-                for number, available in enumerate(pool.map(sync, batch), start + 1):
-                    if not available:
-                        progress(f"Group index {specs[number - 1][1]} is unavailable; using individual indexes.")
-                    if number == len(specs) or number % 50 == 0:
-                        progress(f"Checked CDN indexes ({number}/{len(specs)})...")
+            for number, ((_, key, _), available) in enumerate(_download_results(pool, sync, specs, workers), 1):
+                if not available:
+                    progress(f"Group index {key} is unavailable; using individual indexes.")
+                if number == len(specs) or number % 50 == 0:
+                    progress(f"Checked CDN indexes ({number}/{len(specs)})...")
     return dir_path, archives
 
 
@@ -648,6 +666,32 @@ def _client_file(cdn, entry, ekey, out, archive=None):
             return cdn.fetch("data", key, encoded, size, span=(offset, size), verify=verify)
         except InstallError as exc:
             raise InstallError(f"{entry.path}: {exc}") from exc
+
+
+def _stage_client_files(cdn, staged, keys, progress, locations=None):
+    def fetch(entry):
+        key = keys.get(entry.ckey)
+        if key is None:
+            raise InstallError(f"{entry.path} is missing from the TACT encoding table")
+        archive = None
+        if locations is not None:
+            archive = locations.get(key)
+            if archive is None:
+                raise InstallError(f"{entry.path} is missing from the CDN and its archives")
+        with staged[entry].open("w+b") as out:
+            return _client_file(cdn, entry, key, out, archive)
+
+    entries = list(staged)
+    missing = {}
+    workers = 4
+    label = "client files" if locations is None else "client files from archives"
+    progress(f"Downloading {len(entries)} {label}...")
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for number, (entry, available) in enumerate(_download_results(pool, fetch, entries, workers), 1):
+            if not available:
+                missing[entry] = staged[entry]
+            progress(f"Checked {label} ({number}/{len(entries)}): {entry.path}")
+    return missing
 
 
 @dataclass(frozen=True)
@@ -896,30 +940,19 @@ def _install(root, region, progress, local=None):
     with tempfile.TemporaryDirectory(prefix=".dsf-install-", dir=root) as directory:
         scratch = Path(directory)
         staged = {entry: scratch / f"new-{number}" for number, entry in enumerate(pending)}
-        missing = []
+        missing = {}
         keys = {}
         if pending:
             progress("Looking up Windows client files...")
             _, encoding = _config_keys(bc, "encoding")
             keys = _encoding_keys(cdn, encoding, {entry.ckey for entry in pending})
-            for number, entry in enumerate(pending, 1):
-                if entry.ckey not in keys:
-                    raise InstallError(f"{entry.path} is missing from the TACT encoding table")
-                progress(f"Downloading {entry.path} ({number}/{len(pending)})...")
-                with staged[entry].open("w+b") as out:
-                    if not _client_file(cdn, entry, keys[entry.ckey], out):
-                        missing.append(entry)
+            missing = _stage_client_files(cdn, staged, keys, progress)
         indices, archives = _indices(root, cdn, cc, progress)
         if missing:
             progress("Looking up files stored in CDN archives...")
             locations = _archive_locations(indices, archives, {keys[entry.ckey] for entry in missing})
-            for entry in missing:
-                key = keys[entry.ckey]
-                if key not in locations:
-                    raise InstallError(f"{entry.path} is missing from the CDN and its archives")
-                progress(f"Downloading {entry.path} from its archive...")
-                with staged[entry].open("w+b") as out:
-                    _client_file(cdn, entry, key, out, locations[key])
+            _stage_client_files(cdn, missing, keys, progress, locations)
+        progress("Saving the WoW Forever client...")
         for source in staged.values():
             with source.open("rb") as out:
                 os.fsync(out.fileno())

@@ -1,14 +1,16 @@
 import hashlib
 import io
 import os
+import ssl
 import struct
 import sys
 import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from threading import Barrier, Event, Lock
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -138,6 +140,8 @@ class Blizzard:
         span = request.get_header("Range")
         self.requests.append((url.hostname, url.path, span))
         body = self.overrides.get((url.hostname, url.path), self.objects.get(url.path, 404))
+        if isinstance(body, OSError):
+            raise body
         if isinstance(body, int):
             raise HTTPError(request.full_url, body, "fake CDN", {}, io.BytesIO())
         if span:
@@ -202,6 +206,51 @@ class ClientInstallTest(unittest.TestCase):
         self.assertEqual({path.rsplit("/", 1)[-1] for _, path, _ in cdn.requests},
                          {"versions", "cdns", cdn.install_key, cdn.group + ".index", cdn.patch_group + ".index"})
 
+    def test_independent_client_downloads_overlap_before_install_is_published(self):
+        cdn = Blizzard()
+        both_downloads = Barrier(2, timeout=2)
+        open_request = cdn.open
+
+        def open_with_delayed_client(request, *, timeout):
+            url = urlsplit(request.full_url)
+            if url.hostname == "level3.ssl.blizzard.com" and url.path.endswith((cdn.exe_key, cdn.dll_key)):
+                self.assertFalse((self.root / ".build.info").exists())
+                both_downloads.wait()
+            return open_request(request, timeout=timeout)
+
+        with patch.object(cdn, "open", side_effect=open_with_delayed_client):
+            self.install(cdn)
+        flavor = self.root / "_forever_"
+        self.assertEqual((flavor / "Wow-arm64.exe").read_bytes(), cdn.wow)
+        self.assertEqual((flavor / "Utils/Voice.dll").read_bytes(), cdn.dll)
+        self.assertTrue((self.root / ".build.info").exists())
+
+    def test_completed_client_downloads_free_slots_while_one_is_slow(self):
+        utilities = tuple(f"Utils\\Extra{number}.dll" for number in range(4))
+        cdn = Blizzard(extra_paths=utilities)
+        open_request = cdn.open
+        gate = Event()
+        lock = Lock()
+        started = 0
+
+        def open_with_one_slow_utility(request, *, timeout):
+            nonlocal started
+            url = urlsplit(request.full_url)
+            if url.hostname == "level3.ssl.blizzard.com" and url.path.endswith(cdn.dll_key):
+                with lock:
+                    started += 1
+                    number = started
+                if number == 5:
+                    gate.set()
+                if number == 1:
+                    self.assertTrue(gate.wait(2), "a completed request should free a slot while another waits")
+            return open_request(request, timeout=timeout)
+
+        with patch.object(cdn, "open", side_effect=open_with_one_slow_utility):
+            self.install(cdn)
+        for name in utilities:
+            self.assertEqual((self.root / "_forever_" / name.replace("\\", "/")).read_bytes(), cdn.dll)
+
     def test_mixed_case_directory_aliases_share_one_path_on_install_and_retry(self):
         cdn = Blizzard(extra_paths=(r"UTILS\Proxy.dll", r"UTILS\Nested\first.dll", r"Utils\NESTED\second.dll",
                                      r"locales\enUS.txt", r"LOCALES\enGB.txt"))
@@ -229,6 +278,29 @@ class ClientInstallTest(unittest.TestCase):
         cdn.overrides[("level3.ssl.blizzard.com", cdn.path("data", cdn.exe_key))] = b"a portal page"
         self.install(cdn)
         self.assertEqual((self.root / "_forever_/Wow-arm64.exe").read_bytes(), cdn.wow)
+
+    def test_install_skips_untrusted_mirror_until_next_operation(self):
+        cdn = Blizzard()
+        primary = "level3.ssl.blizzard.com"
+        for path in cdn.objects:
+            cdn.overrides[primary, path] = URLError(ssl.SSLCertVerificationError("expired certificate"))
+        self.install(cdn)
+        self.assertEqual((self.root / "_forever_/Wow-arm64.exe").read_bytes(), cdn.wow)
+        self.assertEqual([path for host, path, _ in cdn.requests if host == primary],
+                         [cdn.path("config", cdn.build_key)])
+
+        cdn.overrides.clear()
+        cdn.requests.clear()
+        self.install(cdn)
+        self.assertIn((primary, cdn.path("data", cdn.install_key), None), cdn.requests)
+
+    def test_install_retries_mirror_after_transient_failure(self):
+        cdn = Blizzard()
+        primary = "level3.ssl.blizzard.com"
+        cdn.overrides[primary, cdn.path("config", cdn.build_key)] = URLError(TimeoutError("connection timed out"))
+        self.install(cdn)
+        self.assertEqual((self.root / "_forever_/Wow-arm64.exe").read_bytes(), cdn.wow)
+        self.assertIn((primary, cdn.path("data", cdn.exe_key), None), cdn.requests)
 
     def test_damaged_client_does_not_publish_build_or_executable(self):
         cdn = Blizzard()
