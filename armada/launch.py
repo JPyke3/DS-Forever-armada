@@ -1,9 +1,12 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic, sleep
 
 
 FLAVORS = {"_forever_": ("wowf", "Wow-arm64.exe"), "_classic_beta_": ("wow_classic_beta", "WowB-ARM64.exe")}
@@ -93,6 +96,40 @@ def launch_spec(runtime: Runtime, game: Game, prefix: Path) -> tuple[list[str], 
         env["STEAM_COMPAT_TOOL_PATHS"] = os.pathsep.join(map(str, (runtime.proton.parent, runtime.container.parent)))
         command = [str(runtime.container), "--", *command]
     return command, env
+
+
+def wait_for_game_window(process, game: Game, prefix: Path) -> bool:
+    """Wait until the compositor manages this Proton session's WoW window."""
+    xprop = shutil.which("xprop")
+    if not xprop or not os.environ.get("DISPLAY"):
+        return process.poll() is None
+
+    def property_value(*args):
+        try:
+            return subprocess.run([xprop, "-notype", *args], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, timeout=1, check=True).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    prefix_entry = b"STEAM_COMPAT_DATA_PATH=" + os.fsencode(prefix)
+    until = monotonic() + 55
+    while process.poll() is None and monotonic() < until:
+        clients = property_value("-root", "_NET_CLIENT_LIST")
+        if clients is None:
+            break
+        for window in re.findall(rb"0x[0-9a-f]+", clients):
+            value = property_value("-id", window.decode("ascii"), "_NET_WM_PID") or b""
+            if match := re.fullmatch(rb"_NET_WM_PID = ([1-9][0-9]*)\s*", value):
+                proc = Path("/proc") / match[1].decode("ascii")
+                try:
+                    if (proc / "comm").read_text(errors="replace").strip().casefold() != game.executable.name.casefold():
+                        continue
+                    if prefix_entry in (proc / "environ").read_bytes().split(b"\0"):
+                        return True
+                except OSError:
+                    continue
+        sleep(.35)
+    return process.poll() is None
 
 
 @dataclass(frozen=True)

@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import tempfile
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -25,8 +26,12 @@ class SetupUiTest(unittest.TestCase):
             self.addCleanup(app.window.destroy)
             if app.top:
                 self.addCleanup(app.top.destroy)
-            while GLib.MainContext.default().pending():
-                GLib.MainContext.default().iteration(False)
+            until = time.monotonic() + 5
+            while app.busy and time.monotonic() < until:
+                while GLib.MainContext.default().pending():
+                    GLib.MainContext.default().iteration(False)
+                time.sleep(.01)
+            self.assertFalse(app.busy)
             self.assertTrue(app.window.get_visible())
             self.assertEqual(app.heading.get_text(), "Where is WoW Forever?")
             self.assertEqual(app.region.get_selected_item().get_string(), "EU")
@@ -37,7 +42,7 @@ class SetupUiTest(unittest.TestCase):
                 start.assert_called_once_with(home / "ds-forever-armada" / "game", True)
             app.saved_login_marker.parent.mkdir(parents=True, exist_ok=True)
             app.saved_login_marker.touch()
-            app.login_button.emit("clicked")
+            app.configure_login(None)
             from gi.repository import Gtk
             dialog = next(window for window in Gtk.Window.list_toplevels() if isinstance(window, Gtk.Dialog)
                           and window.get_title() == "Configure Login")
@@ -52,10 +57,8 @@ class SetupUiTest(unittest.TestCase):
             monitor_count = app.window.get_display().get_monitors().get_n_items()
             with patch("launcher.threading.Thread") as thread:
                 app.start(home / "different-game", False)
-            self.assertEqual(
-                thread.call_args.kwargs["args"],
-                (home / "different-game", "eu", False, False, None, False, monitor_count),
-            )
+            request = launcher.SetupRequest(home / "different-game", launcher.Operation.CHECK)
+            self.assertEqual(thread.call_args.kwargs["args"], (request, "eu", None, False, monitor_count))
 
 
 if __name__ == "__main__":
