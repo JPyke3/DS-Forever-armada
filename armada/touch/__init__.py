@@ -1,4 +1,4 @@
-"""Armada's user-triggered WoW TapPad controls."""
+"""Armada's WoW TapPad controls."""
 
 from .controls import Action, Controls, Refused
 from .wine import WinePost

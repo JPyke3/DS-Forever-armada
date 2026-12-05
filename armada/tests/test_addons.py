@@ -149,6 +149,31 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), expected)
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o640)
 
+    def test_launch_reenables_bundled_addons_at_account_and_character_scope(self):
+        self.bundle({"WowCompanion/WowCompanion.toc": b"core",
+                     "WowCompanionHub/WowCompanionHub.toc": b"hub"})
+        account = self.flavor / "WTF/Account/A"
+        wide = account / "AddOns.txt"
+        character = account / "Realm/Name/AddOns.txt"
+        outside = self.root / "Other/AddOns.txt"
+        for path, data in (
+            (wide, b"\xef\xbb\xbfWowCompanion : disabled  \r\nOtherAddon: disabled\r\n"),
+            (character, b"WowCompanionHub: disabled\nWowCompanionExtra: disabled"),
+            (outside, b"WowCompanion: disabled\n"),
+        ):
+            self.write(path, data)
+        (account / "Realm/Linked").symlink_to(outside.parent, target_is_directory=True)
+        wide.chmod(0o640)
+
+        prepare(self.flavor, self.assets)
+        self.assertEqual(wide.read_bytes(), b"\xef\xbb\xbfWowCompanion : enabled  \r\nOtherAddon: disabled\r\n")
+        self.assertEqual(character.read_bytes(), b"WowCompanionHub: enabled\nWowCompanionExtra: disabled")
+        self.assertEqual(outside.read_bytes(), b"WowCompanion: disabled\n")
+        self.assertEqual(wide.stat().st_mode & 0o777, 0o640)
+        marked = {path: self.mark(path) for path in (wide, character, outside)}
+        prepare(self.flavor, self.assets)
+        self.assertEqual({path: self.identity(path) for path in marked}, marked)
+
     def test_appends_setting_with_existing_line_endings(self):
         self.bundle({"WowCompanion/WowCompanion.toc": b"addon"})
         for existing, suffix in (

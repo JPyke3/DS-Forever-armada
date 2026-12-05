@@ -5,7 +5,7 @@ import struct
 import subprocess
 from tempfile import TemporaryDirectory
 
-from .controls import Refused
+from .controls import POST_SECONDS, Refused
 
 
 _WINDOWS_EPOCH = 116444736000000000
@@ -33,7 +33,7 @@ def _submit_packet(command, env, directory, request):
                 raise OSError("Incomplete WoW input packet")
             path = "Z:" + str(pipe).replace("/", "\\")
             result = subprocess.run((*command, path), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, timeout=1.5, check=False)
+                                    stderr=subprocess.DEVNULL, timeout=POST_SECONDS, check=False)
             return result.returncode
         finally:
             os.close(channel)

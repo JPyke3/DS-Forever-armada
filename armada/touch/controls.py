@@ -2,7 +2,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 import re
-from threading import Lock
+import sys
+from threading import Lock, Thread
 from time import monotonic, time
 
 if __package__ == "touch":
@@ -35,6 +36,18 @@ class Aim:
 LOG_TIME = re.compile(rb"^(\d{1,2})/(\d{1,2}) +(\d\d):(\d\d):(\d\d)\.(\d{3}) +\[N\]\[Lua\] +WCB1\|")
 FRESH_SECONDS = 20
 COOLDOWN_SECONDS = 0.30
+POST_SECONDS = 3
+HUD_SETTLE_SECONDS = 3
+HUD_REPLY_SECONDS = 20
+HUD_CLOSE_SECONDS = 2 * HUD_REPLY_SECONDS + POST_SECONDS
+HUD_BIT = 1
+
+
+@dataclass
+class HudAttempt:
+    hidden: bool
+    count: int
+    reply_by: float
 
 
 def _stamp(line, now):
@@ -71,15 +84,8 @@ def _number(n, first, last):
     return type(n) in (int, float) and first <= n <= last
 
 
-def _aim(hub, action):
-    pad, sw = _object(hub, "pad"), _object(hub, "sw")
-    if hub.get("typing") is not False or hub.get("combat") is not False:
-        raise Refused("WoW is typing or in combat")
-    row = "uisw"
-    key, col = action.value
-    cols = _object(sw, "cols")
-    if sw.get("row") != row or not _integer(cols.get(key), col, col):
-        raise Refused("WoW did not advertise this control")
+def _aim(hub, row, col):
+    pad = _object(hub, "pad")
     rows, sizes = _object(pad, "rows"), _object(pad, "sizes")
     index, size, total = rows.get(row), sizes.get(row), pad.get("cols")
     if (pad.get("v") != "pad27" or not _integer(index, 0, 55)
@@ -103,6 +109,41 @@ def _aim(hub, action):
     return Aim(pw, ph, left, top, left + cw, top + ch)
 
 
+def _hud_mask(hub):
+    """Read Hub.lua's five-bit layout and its split HUD state."""
+    hs, pad = _object(hub, "hs"), _object(hub, "pad")
+    if (hub.get("row") != "ui" or not _integer(_object(pad, "rows").get("ui"), 1, 1)
+            or not _integer(_object(pad, "sizes").get("ui"), 32, 40)
+            or hs.get("v") != "hs2" or "c" in hs
+            or type(hs.get("ch", False)) is not bool
+            or hub.get("pending") is not False):
+        return None
+    elements = hub.get("els")
+    if not isinstance(elements, list) or not 1 <= len(elements) <= 5:
+        return None
+    bits = set()
+    mask = 0
+    hud = False
+    for element in elements:
+        if not isinstance(element, dict):
+            return None
+        bit, hidden = element.get("bit"), element.get("hidden")
+        if not _integer(bit, 0, 4) or bit in bits or type(hidden) is not bool:
+            return None
+        bits.add(bit)
+        if element.get("id") == "hud":
+            if bit != HUD_BIT or hidden != hs.get("ch", False):
+                return None
+            hud = True
+        if hidden:
+            mask |= 1 << bit
+    want = hub.get("want", mask)
+    # A layout tap reapplies all five bits. Wait until the other elements have settled.
+    if not hud or not _integer(want, 0, 31) or (want ^ mask) & ~(1 << HUD_BIT):
+        return None
+    return mask
+
+
 class Controls:
     """Feed this instance the selected game's LogRead values before calling press from a button."""
 
@@ -117,13 +158,22 @@ class Controls:
         self._wcb = _StampedWcb()
         self._hub = None
         self._logged_out = False
+        self._boot = None
+        self._hud_attempt = None
+        self._loading = False
+        self._settled_at = float("-inf")
+
+    def _clear_pad(self):
+        self._hub = None
+        self._loading = False
+        self._settled_at = float("-inf")
 
     def observe(self, read):
         with self._lock:
             now = self._clock()
             if read.restarted:
                 self._wcb = _StampedWcb(read.skip_line)
-                self._hub = None
+                self._clear_pad()
                 self._logged_out = False
             if read.status:
                 self._hub = None
@@ -136,15 +186,36 @@ class Controls:
                 stamp = _stamp(line, now)
                 kind = doc.get("type")
                 if kind in ("hello", "bye"):
-                    self._hub = None
+                    self._clear_pad()
                     self._logged_out = kind == "bye"
+                    if self._logged_out and doc.get("boot") == self._boot:
+                        self._hud_attempt = None
+                    if kind == "hello" and stamp is not None and self._started <= stamp <= now:
+                        self._settled_at = self._steady() + HUD_SETTLE_SECONDS
+                elif kind == "load" and type(doc.get("on")) is bool:
+                    self._loading = doc["on"]
+                    self._hub = None
+                    if not self._loading and stamp is not None and self._started <= stamp <= now:
+                        self._settled_at = self._steady() + HUD_SETTLE_SECONDS
                 elif kind == "hub":
                     self._hub = None
                     if (not self._logged_out and stamp is not None and self._started <= stamp <= now
                             and now - stamp < FRESH_SECONDS):
-                        self._hub = stamp, self._steady() + FRESH_SECONDS - (now - stamp), _object(doc, "hub")
+                        hub = _object(doc, "hub")
+                        boot = hub.get("boot")
+                        if _integer(boot, 0, 2**30 - 1) and self._boot != boot:
+                            self._boot = boot
+                            self._hud_attempt = None
+                        self._hub = stamp, self._steady() + FRESH_SECONDS - (now - stamp), hub
             if self._wcb.gaps != gaps:
                 self._hub = None
+
+    def _fresh_hub(self, now, steady):
+        if self._hub is not None and not self._loading:
+            stamp, expires, hub = self._hub
+            if steady < expires and 0 <= now - stamp < FRESH_SECONDS:
+                return stamp, min(now + POST_SECONDS, now + expires - steady, stamp + FRESH_SECONDS), hub
+        raise Refused("Waiting for fresh WoW TapPad data")
 
     def press(self, action):
         """Post one click or raise Refused. A post is not a game acknowledgement."""
@@ -153,15 +224,63 @@ class Controls:
         try:
             with self._lock:
                 now, steady = self._clock(), self._steady()
-                if self._hub is None:
-                    raise Refused("Waiting for fresh WoW TapPad data")
-                stamp, expires, hub = self._hub
-                if steady >= expires or not 0 <= now - stamp < FRESH_SECONDS:
-                    raise Refused("Waiting for fresh WoW TapPad data")
-                aim = _aim(hub, action)
+                stamp, deadline, hub = self._fresh_hub(now, steady)
+                key, col = action.value
+                sw = _object(hub, "sw")
+                if hub.get("typing") is not False or hub.get("combat") is not False:
+                    raise Refused("WoW is typing or in combat")
+                if sw.get("row") != "uisw" or not _integer(_object(sw, "cols").get(key), col, col):
+                    raise Refused("WoW did not advertise this control")
+                aim = _aim(hub, "uisw", col)
                 if steady < self._next:
                     raise Refused("Touch transport is cooling down")
                 self._next = steady + COOLDOWN_SECONDS
-            self._transport.post(aim, stamp, min(now + 1, now + expires - steady, stamp + FRESH_SECONDS))
+            self._transport.post(aim, stamp, deadline)
+        finally:
+            self._press.release()
+
+    def sync_hud(self, hide):
+        """Match the controller HUD to the lower display, with one retry per transition."""
+        with self._lock:
+            attempt = self._hud_attempt
+            if not hide and attempt is None:
+                return True
+            now, steady = self._clock(), self._steady()
+            if steady < self._settled_at or self._press.locked():
+                return False
+            try:
+                stamp, deadline, hub = self._fresh_hub(now, steady)
+                mask = _hud_mask(hub)
+                if mask is None or hub.get("boot") != self._boot or self._boot is None:
+                    return False
+                bit = 1 << HUD_BIT
+                hidden = bool(mask & bit)
+                # Let a posted change land before sending its opposite or retrying.
+                if attempt and hidden != attempt.hidden and steady < attempt.reply_by:
+                    return False
+                if hidden == hide:
+                    if not hide:
+                        self._hud_attempt = None
+                    return True
+                retries = attempt.count if attempt and attempt.hidden == hide else 0
+                if retries >= 2 or steady < self._next:
+                    return False
+                col = mask | bit if hide else mask & ~bit
+                # Hub.lua's HUD bit changes alpha and its layout click works while typing.
+                aim = _aim(hub, "ui", col)
+            except Refused:
+                return False
+            if not self._press.acquire(blocking=False):
+                return False
+            self._hud_attempt = HudAttempt(hide, retries + 1, steady + HUD_REPLY_SECONDS)
+            self._next = steady + COOLDOWN_SECONDS
+            Thread(target=self._post_hud, args=(aim, stamp, deadline), daemon=True).start()
+            return False
+
+    def _post_hud(self, aim, stamp, deadline):
+        try:
+            self._transport.post(aim, stamp, deadline)
+        except Refused as exc:
+            print(f"DS Forever controller HUD: {exc}", file=sys.stderr)
         finally:
             self._press.release()

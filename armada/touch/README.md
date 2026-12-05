@@ -1,6 +1,6 @@
 # Armada TapPad transport
 
-`Controls` maps four explicit button presses to WoW Forever's existing `uisw` row. The buttons show or hide the player and target frames. `Controls` does not expose other rows, arbitrary mouse coordinates, batches, retries, or game-driven actions. The same native helper also posts individual key messages for the separate DS Forever sign-in keyboard. Both paths use a private FIFO and target the selected WoW executable.
+`Controls` maps four buttons to the game's `uisw` row for the player and target frames. The companion also uses the add-on's `ui` row to change the controller HUD layout bit while the mirrored HUD is available on the lower display. The same native helper posts individual key messages for the DS Forever keyboard. Both paths use a private FIFO and target the selected WoW executable.
 
 ## Integration contract
 
@@ -8,6 +8,7 @@
 - Construct `WinePost` with the actual command and environment from `launch_spec`, the Linux PID of the game's PE process, and the packaged helper path. Do not pass the Proton wrapper PID. Construct a new `Controls` instance around it after each game launch.
 - Pass the selected game's `LogRead` values to `Controls.observe`. Pass every read, including errors and rotations, before updating controls. Do not feed `HomeFrame` or WCB documents with stripped timestamps.
 - Call `Controls.press` with an `Action` once per explicit button activation. Run it off the GTK main loop with no queued presses. Show `Refused` to the user and do not retry. A successful return means Wine accepted the messages for posting. It does not mean WoW acted on them.
+- The companion calls `Controls.sync_hud` after reading the live HUD. It changes only the HUD bit in the reported layout, which covers the stock gamepad bar, button legend, and their default buff and XP groups. It waits for the add-on's reply and can retry once. It asks to restore an owned hide when the lower companion goes away. Logging out or reloading clears that session's hide.
 
 ## Wire and window checks
 
@@ -17,6 +18,6 @@ The Proton helper needs the existing `_forever_` ARM64 game process, prefix, and
 
 ## Verification boundary
 
-An isolated ARM64 Wine field on the Thor received test characters through the helper. That did not verify input in WoW. No live `uisw` click has been confirmed on the Thor.
+An isolated ARM64 Wine field on the Thor received test characters through the helper. On a live WoW Forever session, the Thor's add-on acknowledged `ui:2` and `ui:0` and reported the controller HUD hidden and restored.
 
-The local tests exercise the add-on's encoder and Sink with a synthetic Hub document, the Python launcher request, and the native helper against fake Win32 APIs. They do not establish whether the actual Game client accepts posted mouse messages. Verify on a working client with a fresh Hub document and one explicit tap. Check for `hub.rx.last` reporting `uisw:<column>` and the matching `hub.sw.player` or `hub.sw.target` state. Packaging, PID discovery, and GTK wiring are outside this directory.
+The local tests exercise the add-on's encoder and Sink with a synthetic Hub document, the Python launcher request, and the native helper against fake Win32 APIs. To check a player or target frame on a working client, activate its button and look for `hub.rx.last` reporting `uisw:<column>` and the matching `hub.sw.player` or `hub.sw.target` state.
