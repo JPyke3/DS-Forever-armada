@@ -1,13 +1,16 @@
 import json
 import os
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from armada.companion import (
     BACKLOG_BYTES, MAX_DOCUMENT_BYTES, MAX_LINE_BYTES, MAX_PENDING, READ_BYTES,
-    Companion, WcbAssembler, create_application, monitor_index,
+    Cast, Companion, HomeFrame, MapState, WcbAssembler, create_application, monitor_index,
 )
 
 
@@ -174,6 +177,23 @@ class HomeFeedTests(unittest.TestCase):
         self.assertIn("Waiting for WoW to create", self.companion.poll()[0])
         self.assertNotIn("The Night Watch", dict(self.companion.poll()[1].quests))
 
+    def test_idle_poll_skips_reopen_but_reads_append_and_same_size_rewrite(self):
+        first = document(1, PLAYER)
+        self.log.write_bytes(first)
+        initial = self.companion.poll()
+        with patch("armada.companion.os.open", wraps=os.open) as open_log:
+            self.assertEqual(self.companion.poll(), initial)
+            open_log.assert_not_called()
+
+        replacement = first.replace("Élodie".encode(), "Andréa".encode())
+        self.assertEqual(len(first), len(replacement))
+        timestamps = self.log.stat()
+        self.log.write_bytes(replacement)
+        os.utime(self.log, ns=(timestamps.st_atime_ns, timestamps.st_mtime_ns))
+        self.assertIn("Andréa", dict(self.companion.poll()[1].character))
+        self.append(document(2, QUESTS))
+        self.assertIn("The Night Watch", dict(self.companion.poll()[1].quests))
+
     def test_backlog_starts_at_line_boundary_and_read_work_is_bounded(self):
         with self.log.open("wb") as stream:
             stream.write(document(1, PARTY))
@@ -257,6 +277,40 @@ class DisplayTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("ARMADA_GTK_SMOKE"), "Needs a compositor with 1 or 2 test monitors")
 class GtkSmokeTest(unittest.TestCase):
+    def test_only_visible_hud_changes_invalidate_the_controller_band(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+        from armada.companion_home import HomeView
+
+        initial = HomeFrame(in_world=True, hud_live=True)
+        view = HomeView(initial, Gtk.DropDown(), Path("/game/_forever_/Logs/General.log"))
+        with (patch("armada.companion_home.datetime") as clock,
+              patch("armada.companion_home.monotonic", return_value=1.) as now,
+              patch.object(view.band, "queue_draw") as redraw):
+            clock.now.return_value = datetime(2026, 12, 5, 12, 0)
+            view.refresh("Playing", initial)
+            redraw.reset_mock()
+
+            walking = replace(initial, place=MapState(zone="Duskwood"), chat=(("guild", "Hello"),))
+            view.refresh("Playing", walking)
+            self.assertEqual(view.zone.get_label(), "Duskwood")
+            self.assertEqual(view.chat.get_first_child().get_text(), "Hello")
+            redraw.assert_not_called()
+
+            casting = replace(walking, cast=Cast("Heal", False, 2., 3.))
+            view.refresh("Playing", casting)
+            view.refresh("Playing", casting)
+            self.assertEqual(redraw.call_count, 2)
+            now.return_value = 4.
+            view.refresh("Playing", casting)
+            view.refresh("Playing", casting)
+            self.assertEqual(redraw.call_count, 3)
+
+            view.refresh("Playing", replace(walking, toolbar=("map",)))
+            self.assertEqual(redraw.call_count, 4)
+
     def test_real_window_refresh_and_display_choice(self):
         with TemporaryDirectory() as tmp:
             log = Path(tmp) / "General.log"

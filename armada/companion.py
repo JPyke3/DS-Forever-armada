@@ -100,14 +100,26 @@ class LogRead:
     skip_line: bool = False
 
 
+def _log_revision(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 class LogTail:
     def __init__(self, path):
         self.path = path
         self.identity = None
         self.offset = 0
         self.anchor = b""
+        self.eof_revision = None
 
     def read(self):
+        if self.eof_revision is not None:
+            try:
+                if _log_revision(os.stat(self.path)) == self.eof_revision:
+                    return LogRead("")
+            except OSError:
+                pass
+            self.eof_revision = None
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
         except FileNotFoundError:
@@ -130,6 +142,8 @@ class LogTail:
             self.anchor = ((b"" if restarted else self.anchor) + chunk[-ANCHOR_BYTES:])[-ANCHOR_BYTES:]
             self.offset = offset + len(chunk)
             self.identity = identity
+            if self.offset == info.st_size:
+                self.eof_revision = _log_revision(info)
             return LogRead("", chunk, restarted, skip_line)
         except OSError as exc:
             return LogRead(f"Cannot read General.log: {exc.strerror}")
@@ -478,6 +492,18 @@ def decode_bags(document, entries):
 
 
 @dataclass(frozen=True)
+class ControllerBand:
+    fight: bool
+    combat: bool
+    live: bool
+    actions: tuple[Action, ...]
+    toolbar: tuple[str, ...]
+    cast: Cast | None
+    copper: int | None
+    bag_space: tuple[int, int] | None
+
+
+@dataclass(frozen=True)
 class HomeFrame:
     in_world: bool = False
     character: tuple = WAITING
@@ -501,6 +527,12 @@ class HomeFrame:
     bags: tuple = WAITING
     rooms: tuple = ()
     bag_inventory: tuple[Bag, ...] | None = None
+
+    def controller_band(self, now):
+        actions = next((actions for layer, actions in self.layers if layer == "n"), ())
+        cast = self.cast if self.cast and self.cast.ends_at > now else None
+        return ControllerBand(self.fight, self.combat, self.hud_live, actions,
+                              self.toolbar, cast, self.copper, self.bag_space)
 
 
 class Companion:

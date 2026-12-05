@@ -239,16 +239,16 @@ def battery():
     return ""
 
 
-def band_height(frame, thin):
-    return 416 if frame.fight else 138 if thin else 226
+def band_height(band, thin):
+    return 416 if band.fight else 138 if thin else 226
 
 
-def band_draw(_area, cr, width, height, frame, thin, clock, charge, live_icons):
-    height_ref = band_height(frame, thin)
+def band_draw(_area, cr, width, height, band, thin, clock, charge, live_icons):
+    height_ref = band_height(band, thin)
     cr.scale(width / 1240, height / height_ref)
     height = height_ref
-    groove_y = 10 if frame.fight else height - 19
-    if frame.combat:
+    groove_y = 10 if band.fight else height - 19
+    if band.combat:
         gradient = cairo.LinearGradient(0, 0, 0, height)
         gradient.add_color_stop_rgba(0, .36, .054, .014, .45)
         gradient.add_color_stop_rgba(1, .36, .054, .014, 0)
@@ -256,33 +256,32 @@ def band_draw(_area, cr, width, height, frame, thin, clock, charge, live_icons):
         cr.rectangle(0, 0, 1240, height)
         cr.fill()
     for x, key in ((14, "L"), (1108, "R")):
-        metal(cr, x, 12, 118, 85, "bevel", live=frame.hud_live)
+        metal(cr, x, 12, 118, 85, "bevel", live=band.live)
         glyph(cr, key, x + 59, 65, 24, "#c8aa6e")
-    if not thin or frame.fight:
+    if not thin or band.fight:
         for x, key in ((73, "ZL"), (1167, "ZR")):
-            metal(cr, x - 33, height - 74, 66, 32, "bevel", live=frame.hud_live)
+            metal(cr, x - 33, height - 74, 66, 32, "bevel", live=band.live)
             glyph(cr, key, x, height - 52, 17, "#c8aa6e")
-    fill(cr, 8, groove_y, 1224, 12 if not frame.fight else 23, "#080604")
+    fill(cr, 8, groove_y, 1224, 12 if not band.fight else 23, "#080604")
     fill(cr, 8, groove_y, 1224, 1, "#4a3a1c")
-    cast = frame.cast
+    cast = band.cast
     if cast and (remaining := cast.ends_at - monotonic()) > 0:
         elapsed = max(0., min(1., remaining / cast.duration))
         progress = elapsed if cast.channel else 1 - elapsed
-        fill(cr, 8, groove_y + 2, 1224 * progress, 8 if not frame.fight else 19,
+        fill(cr, 8, groove_y + 2, 1224 * progress, 8 if not band.fight else 19,
              "#6699ca" if cast.channel else "#c19b53")
-        glyph(cr, cast.name, 620, groove_y - 4 if not frame.fight else groove_y + 39, 21, max_width=268)
-    layers = dict(frame.layers)
-    actions = {action.slot: action for action in layers.get("n", ())}
-    scale = 380 / 354 if frame.fight else 1. if thin else 200 / 354
-    down = 26 if frame.fight else 0
-    for i, (x, y, size) in enumerate(ROW if thin and not frame.fight else SLOTS):
+        glyph(cr, cast.name, 620, groove_y - 4 if not band.fight else groove_y + 39, 21, max_width=268)
+    actions = {action.slot: action for action in band.actions}
+    scale = 380 / 354 if band.fight else 1. if thin else 200 / 354
+    down = 26 if band.fight else 0
+    for i, (x, y, size) in enumerate(ROW if thin and not band.fight else SLOTS):
         center = 333 if i < 4 else 888
         x = center + (x - center) * scale
         y = 8 + down + (y - 10) * scale
         size *= scale
         key = KEYS[i]
         action = actions.get(CONTROLLER_POSITIONS[i])
-        live = frame.hud_live
+        live = band.live
         sprite = (f"slot_dpad_{DIRECTIONS[i]}" if i < 4 else
                   f"slot_face_xbox_{('x', 'y', 'b', 'a')[i - 4]}")
         if plate := (texture(f"ui/cast/{sprite}.png") if live else None):
@@ -298,7 +297,7 @@ def band_draw(_area, cr, width, height, frame, thin, clock, charge, live_icons):
             metal(cr, x + inset, y + inset, size - 2 * inset, size - 2 * inset,
                   "bevel" if i < 4 else "round", live=False)
         color = "#c8aa6e" if live else "#7a6b58"
-        binding = frame.toolbar[i] if i < len(frame.toolbar) and live and not frame.combat else ""
+        binding = band.toolbar[i] if i < len(band.toolbar) and live and not band.combat else ""
         if tool := TOOLS.get(binding):
             icon = texture(KIT + f"ricon_{tool}.png") or (texture("home_logo_base.png") if tool == "home" else None)
             if icon:
@@ -319,18 +318,18 @@ def band_draw(_area, cr, width, height, frame, thin, clock, charge, live_icons):
             direction_glyph(cr, i, x + size / 2, y + size * .72, 12, color)
         else:
             glyph(cr, key, x + size / 2, y + size * .79, 19, color)
-    if not frame.fight and not thin:
-        if frame.hud_live:
+    if not band.fight and not thin:
+        if band.live:
             metal(cr, 565, 24, 110, 60, "bevel")
             glyph(cr, clock, 620, 49, 21, "#ffdb71")
             if charge:
                 glyph(cr, charge, 620, 70, 16)
-            if frame.copper is not None:
-                gold, change = divmod(frame.copper, 10000)
+            if band.copper is not None:
+                gold, change = divmod(band.copper, 10000)
                 silver, copper = divmod(change, 100)
                 glyph(cr, f"{gold:,}g  {silver:02d}s  {copper:02d}c", 620, 112, 19, "#d5b06b", 143)
-            if frame.bag_space:
-                used, maximum = frame.bag_space
+            if band.bag_space:
+                used, maximum = band.bag_space
                 glyph(cr, f"Bags   {used}/{maximum}", 620, 147, 17, max_width=143)
         else:
             glyph(cr, "Waiting for controller", 620, 80, 18,
@@ -379,6 +378,7 @@ def map_draw(_area, cr, width, height, place, terrain=None):
 class HomeView:
     def __init__(self, frame, selector, path, controls=None):
         self.frame = frame
+        self.band_frame = frame.controller_band(monotonic())
         self.terrain = None
         self.live_icons = {}
         self.controls = controls
@@ -658,8 +658,8 @@ class HomeView:
             return GLib.SOURCE_CONTINUE
 
         scale = min(self.root.get_width() / 1240, self.root.get_height() / 1080)
-        band = band_height(self.frame, self.thin)
-        pad = 10 if self.frame.fight else 8
+        band = band_height(self.band_frame, self.thin)
+        pad = 10 if self.band_frame.fight else 8
         inset = round(pad * scale)
         target = max(1, round(band * scale) - inset)
         now = clock.get_frame_time() / 1000
@@ -687,7 +687,7 @@ class HomeView:
         return GLib.SOURCE_CONTINUE
 
     def draw_band(self, area, cr, width, height):
-        band_draw(area, cr, width, height, self.frame, self.thin, self.clock, self.charge, self.live_icons)
+        band_draw(area, cr, width, height, self.band_frame, self.thin, self.clock, self.charge, self.live_icons)
 
     def scroll_chat(self, adjustment):
         if self.chat_follow:
@@ -883,7 +883,9 @@ class HomeView:
         changed = self.clock != clock
         if changed:
             self.clock, self.charge = clock, battery()
-        if changed or frame != previous or (frame.cast and frame.cast.ends_at > monotonic() - .25):
+        band = frame.controller_band(monotonic())
+        if changed or band != self.band_frame or band.cast:
+            self.band_frame = band
             self.band.queue_draw()
         self.strip.update(frame, self.active)
         if previous.place != frame.place or "map" not in self.previous:
