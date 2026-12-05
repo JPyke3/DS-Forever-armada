@@ -18,13 +18,15 @@ The [preview checkpoint](docs/preview-2.md) records what changed and where to re
 
 To add in-game graphics tuning, open **Menu** and select **Install Forever Smart Graphics**. Open `/fsg` in WoW to choose a target FPS and enable Smart mode. The launcher keeps any existing copy of the add-on. The [fork catalogue](docs/forever-forks.md) and [optimization review](docs/fork-optimizations.md) record the upstream performance work.
 
-## Play from Steam Big Picture
+## Play from Steam Gaming Mode
 
 1. In Desktop Mode on Armada, move the executable AppImage to a permanent folder such as `~/Applications`. Open it once to choose or install WoW.
 2. In Steam, choose **Games → Add a Non-Steam Game to My Library → Browse** and select the AppImage. Name the shortcut **DS Forever Armada**. Under **Compatibility**, leave **Force the use of a specific Steam Play compatibility tool** unchecked. The AppImage starts ARM64 Proton for WoW.
-3. Open **Big Picture** and launch **DS Forever Armada** from your library. Under the shortcut’s **Controller** settings, enable Steam Input and start with the **Gamepad** layout. Add a **Show Virtual Keyboard** binding to type through the Steam overlay. [Steam Input bindings](https://partner.steamgames.com/doc/features/steam_controller/legacy_mode)
+3. Switch to Gaming Mode and launch **DS Forever Armada** from your library. Under the shortcut’s **Controller** settings, enable Steam Input and start with the **Gamepad** layout. Add a **Show Virtual Keyboard** binding to type through the Steam overlay. [Steam Input bindings](https://partner.steamgames.com/doc/features/steam_controller/legacy_mode)
 
-On a single display, the Steam shortcut opens WoW without the companion window. When the session exposes both displays, the companion opens on the second display. Overlay and screenshot support depends on the Steam client and display session.
+On the Thor, Gamescope runs WoW on the top panel and the companion uses Armada’s bottom display. The bottom screen shell returns when the companion exits. On a single-display Steam session, the shortcut opens WoW on its own.
+
+Use Steam’s **Performance Overlay Level** to show MangoHud. For Armada’s per-game tweaks, including Auto HDR, set the shortcut’s **Launch Options** to `/usr/libexec/armada/armada-game-launch %command%` and choose the HDR mode in Armada Control.
 
 When you update the AppImage, replace it at the same path to keep using the same Steam shortcut and controller layout. You can use the project icon as the shortcut icon. [DS Forever Armada icon](armada/io.github.JPyke3.DSForeverArmada.png)
 

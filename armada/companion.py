@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 from time import monotonic
 
@@ -830,7 +831,8 @@ def load_layer_shell():
 def create_application(path, display, enable_controls=False):
     import gi
 
-    layer_shell = load_layer_shell() if enable_controls else None
+    gaming_mode = display == "gaming-mode"
+    layer_shell = load_layer_shell() if enable_controls and not gaming_mode else None
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gio, GLib, Gtk
@@ -874,7 +876,7 @@ def create_application(path, display, enable_controls=False):
         install_home_style(gdk_display)
         choices = ("upper", "lower", "windowed")
         selector = Gtk.DropDown.new_from_strings(["Upper display", "Lower display", "Windowed"])
-        selector.set_selected(choices.index(display))
+        selector.set_selected(choices.index("lower" if gaming_mode else display))
         view = HomeView(HomeFrame(), selector, path, controls=controls)
         terrain = icons = None
         closing_at = None
@@ -892,7 +894,7 @@ def create_application(path, display, enable_controls=False):
             view.refresh(status, frame)
             if controls:
                 fullscreen = window.is_fullscreen() or (layer_shell is not None and layer_shell.is_layer_window(window))
-                lower_visible = (selector.get_selected() == choices.index("lower") and monitors.get_n_items() > 1
+                lower_visible = (selector.get_selected() == choices.index("lower") and (gaming_mode or monitors.get_n_items() > 1)
                                  and view.band.get_mapped() and fullscreen and not window.is_suspended())
                 controls.sync_hud(bool(lower_visible and frame.in_world and frame.hud_live and frame.layers))
             if terrain and frame.in_world and view.radar.get_mapped():
@@ -911,7 +913,7 @@ def create_application(path, display, enable_controls=False):
             if closing_at is not None:
                 return
             available = [monitors.get_item(i) for i in range(monitors.get_n_items())]
-            selector.set_visible(len(available) > 1)
+            selector.set_visible(not gaming_mode and len(available) > 1)
             index = monitor_index([monitor.get_geometry() for monitor in available], choices[selector.get_selected()])
             use_layer = layer_shell is not None and index is not None
             replace = window is None or (layer_shell is not None and layer_shell.is_layer_window(window) != use_layer)
@@ -928,7 +930,7 @@ def create_application(path, display, enable_controls=False):
                     layer_shell.set_exclusive_zone(window, -1)
                     for edge in (layer_shell.Edge.TOP, layer_shell.Edge.BOTTOM, layer_shell.Edge.LEFT, layer_shell.Edge.RIGHT):
                         layer_shell.set_anchor(window, edge, True)
-                else:
+                elif not gaming_mode:
                     watch_pad(window, view.pad_pressed)
                 if previous is not None:
                     previous.set_child(None)
@@ -937,6 +939,8 @@ def create_application(path, display, enable_controls=False):
             if use_layer:
                 layer_shell.set_monitor(window, available[index])
                 window.set_visible(True)
+            elif gaming_mode:
+                window.fullscreen()
             elif index is None:
                 window.unfullscreen()
             else:
@@ -981,15 +985,18 @@ def create_application(path, display, enable_controls=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game_flavor", type=Path, metavar="GAME_FLAVOR", help="WoW flavor directory containing Logs/")
-    parser.add_argument("--display", choices=("lower", "upper", "windowed"), default="lower",
+    parser.add_argument("--display", choices=("lower", "upper", "windowed", "gaming-mode"), default="lower",
                         help="screen on a multi-monitor setup (default: lower)")
     parser.add_argument("--game-controls", action="store_true", help="enable verified game window controls for a launcher-owned session")
     args = parser.parse_args(argv)
     path = args.game_flavor.expanduser() / "Logs" / "General.log"
     try:
         app = create_application(path, args.display, args.game_controls)
-    except (ImportError, ValueError, RuntimeError) as exc:
-        print(f"DS Forever Companion could not start GTK4 with PyGObject: {exc}", file=sys.stderr)
+        if args.display == "gaming-mode":
+            from gaming_mode import pause_bottom_shell
+            pause_bottom_shell()
+    except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"DS Forever Companion could not start: {exc}", file=sys.stderr)
         return 1
     return app.run([sys.argv[0]])
 

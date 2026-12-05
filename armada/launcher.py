@@ -20,6 +20,7 @@ from gi.repository import GLib, Gtk, Pango
 import addons
 from dependencies import install_dependencies
 from game_art import cached_art, prepare_art
+from gaming_mode import bottom_display, bottom_environment
 import keyring
 from launch import Settings, game_at, launch_spec, launched_by_steam, runtime_at, wait_for_game_window
 from loading_scene import LoadingScene
@@ -657,24 +658,28 @@ class Launcher(Gtk.Application):
     def play_game(self, game, runtime, pack, credentials, monitor_count):
         prefix = self.data / "compatdata"
         command, env = launch_spec(runtime, game, prefix)
+        bottom = bottom_display(env) if self.steam_launch else None
         GLib.idle_add(self.set_stage, Step.GAME)
         self.progress("Starting World of Warcraft with Armada’s Proton…")
         GLib.idle_add(self.launch_wait)
+        companion_command = [sys.executable, str(HERE / "companion.py"), str(game.flavor), "--game-controls"]
         companion_env = os.environ.copy()
         if pack:
             companion_env["DSF_ART_DIR"] = str(pack)
+        if bottom:
+            companion_command.extend(["--display", "gaming-mode"])
+            companion_env = bottom_environment(companion_env, bottom)
         companion = None
-        show_companion = not self.steam_launch or monitor_count > 1
+        show_companion = bool(bottom) or not self.steam_launch or monitor_count > 1
         gamepad = nullcontext() if self.steam_launch else desktop_gamepad()
         try:
             with (gamepad, stage_login(game.executable, credentials),
                   (self.state / "session.log").open("w", encoding="utf-8") as log):
                 with subprocess.Popen(command, cwd=game.flavor, env=env, stdout=log, stderr=subprocess.STDOUT) as process:
-                    if not show_companion or wait_for_game_window(process, game, prefix):
+                    if bottom or not show_companion or wait_for_game_window(process, game, prefix):
                         if show_companion and process.poll() is None:
                             companion = subprocess.Popen(
-                                [sys.executable, str(HERE / "companion.py"), str(game.flavor), "--game-controls"],
-                                env=companion_env, stdout=log, stderr=subprocess.STDOUT,
+                                companion_command, env=companion_env, stdout=log, stderr=subprocess.STDOUT,
                             )
                         GLib.idle_add(self.hide_setup)
                     if result := process.wait():
