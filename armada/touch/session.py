@@ -1,10 +1,11 @@
+from contextlib import ExitStack
 from pathlib import Path
 from queue import Empty, Full, Queue
 from tempfile import NamedTemporaryFile
 from threading import Event, Thread
 from time import time
 
-from .controls import Controls, Refused
+from .controls import POST_SECONDS, Controls, Refused
 from .wine import WinePost
 
 if __package__ == "touch":
@@ -96,25 +97,29 @@ class GameKeys:
                 return
 
     def _run(self):
-        while not self.closed.is_set():
+        with ExitStack() as keyboard:
             try:
-                text, action, pressed = self.pending.get(timeout=.25)
-            except Empty:
-                continue
-            if self.closed.is_set():
-                return
-            try:
-                if self.session.bound is None:
-                    self.session.bound = self.session.bind()
-                if pressed + 3 < time():
-                    raise Refused("WoW’s keyboard did not respond in time")
+                send_key = keyboard.enter_context(self.session.bind().keyboard())
+            except (OSError, RuntimeError, ValueError, IndexError):
+                # The companion can open the keyboard before WoW is ready.
+                send_key = None
+            while not self.closed.is_set():
+                try:
+                    text, action, pressed = self.pending.get(timeout=.25)
+                except Empty:
+                    continue
                 if self.closed.is_set():
                     return
-                self.session.bound.key(text, action, pressed, pressed + 3)
-            except (Refused, OSError, RuntimeError, ValueError):
-                self.close()
-                self.failed("The game keyboard could not reach the running WoW window.")
-                return
+                try:
+                    if send_key is None:
+                        send_key = keyboard.enter_context(self.session.bind().keyboard())
+                    if self.closed.is_set():
+                        return
+                    send_key(text, action, pressed, pressed + POST_SECONDS)
+                except (OSError, RuntimeError, ValueError, IndexError):
+                    self.close()
+                    self.failed("The game keyboard could not reach the running WoW window.")
+                    return
 
 
 def session_controls(flavor):

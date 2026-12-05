@@ -17,6 +17,7 @@ IMPORT Handle GetStdHandle(Dword);
 IMPORT const Wide *GetCommandLineW(void);
 IMPORT Handle CreateFileW(const Wide *, Dword, Dword, void *, Dword, Dword, Handle);
 IMPORT int ReadFile(Handle, void *, Dword, Dword *, void *);
+IMPORT int WriteFile(Handle, const void *, Dword, Dword *, void *);
 IMPORT void ExitProcess(Dword);
 IMPORT void GetSystemTimeAsFileTime(FileTime *);
 IMPORT Handle OpenProcess(Dword, int, Dword);
@@ -191,7 +192,7 @@ static int key(const KeyRequest *r) {
 }
 
 #ifdef _WIN32
-static Handle input_channel(void) {
+static Handle input_channel(Wide *name) {
     const Wide *p = GetCommandLineW();
     if (*p == '"') { ++p; while (*p && *p != '"') ++p; if (*p) ++p; }
     else while (*p && *p != ' ') ++p;
@@ -199,7 +200,6 @@ static Handle input_channel(void) {
     if (!*p) return GetStdHandle((Dword)-10);
     int quoted = *p == '"';
     if (quoted) ++p;
-    Wide name[PATH_CHARS];
     unsigned n = 0;
     while (*p && !(quoted ? *p == '"' : *p == ' ') && n < PATH_CHARS - 1) name[n++] = *p++;
     if (quoted && *p++ != '"') ExitProcess(9);
@@ -209,16 +209,42 @@ static Handle input_channel(void) {
     return CreateFileW(name, 0x80000000u, 1, 0, 3, 0, 0);
 }
 
-void entry(void) {
-    union { Request tap; KeyRequest key; } request;
-    Handle input = input_channel();
-    unsigned char *buf = (unsigned char *)&request;
+static int read_packet(Handle input, void *packet, Dword size) {
+    unsigned char *buf = packet;
     Dword total = 0, count;
-    while (total < sizeof(request)) {
-        if (!ReadFile(input, buf + total, (Dword)sizeof(request) - total, &count, 0) || !count) ExitProcess(9);
+    while (total < size) {
+        if (!ReadFile(input, buf + total, size - total, &count, 0) || !count) return 0;
         total += count;
     }
+    return 1;
+}
+
+static int keyboard(Handle input, Wide *name, KeyRequest *request) {
+    static const Wide suffix[] = u".ack";
+    unsigned n = 0;
+    while (name[n]) ++n;
+    if (!n || n + sizeof(suffix) / sizeof(*suffix) > PATH_CHARS) return 9;
+    for (unsigned i = 0; i < sizeof(suffix) / sizeof(*suffix); ++i) name[n + i] = suffix[i];
+    Handle replies = CreateFileW(name, 0x40000000u, 1, 0, 3, 0, 0);
+    if (replies == (Handle)(intptr_t)-1) return 9;
+    unsigned char status;
+    do {
+        status = request->tag == KEYBOARD_TAG ? key(request) : 2;
+        Dword written;
+        if (!WriteFile(replies, &status, 1, &written, 0) || written != 1) status = 9;
+    } while (!status && read_packet(input, request, sizeof(*request)));
+    CloseHandle(replies);
+    return status;
+}
+
+void entry(void) {
+    union { Request tap; KeyRequest key; } request;
+    static Wide name[PATH_CHARS];
+    Handle input = input_channel(name);
+    Dword status = 9;
+    if (read_packet(input, &request, sizeof(request)))
+        status = request.key.tag == KEYBOARD_TAG ? keyboard(input, name, &request.key) : click(&request.tap);
     CloseHandle(input);
-    ExitProcess(request.key.tag == KEYBOARD_TAG ? key(&request.key) : click(&request.tap));
+    ExitProcess(status);
 }
 #endif

@@ -3,6 +3,7 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -74,18 +75,51 @@ class WineTests(unittest.TestCase):
                          (116444746000000000, 116444746010000000, 960, 540, 360, 12, 366, 14))
         self.assertEqual(self.packet[56:].decode("utf-16-le").rstrip("\0"), self.path)
 
-    def test_only_delivers_one_key_to_the_bound_prefix_over_a_private_fifo(self):
+    def test_delivers_ordered_keys_through_one_private_helper_session(self):
         self.serve()
-        with patch("armada.touch.wine.subprocess.run", side_effect=self.receive) as run:
-            wine = self.bind()
+        capture = self.root / "received"
+        popen = subprocess.Popen
+        receiver = """
+from pathlib import Path
+import sys
+
+pipe, capture = map(Path, sys.argv[1:])
+with pipe.open("rb") as keys, pipe.with_suffix(".ack").open("wb", buffering=0) as replies, capture.open("wb") as out:
+    while packet := keys.read(2104):
+        out.write(packet)
+        replies.write(b"\\0")
+"""
+
+        def start(command, **call):
+            self.assertEqual(command[:-1], (*self.command[:3], "runinprefix", str(self.helper)))
+            self.assertEqual(call["env"], self.env)
+            pipe = Path(command[-1][2:].replace("\\", "/"))
+            self.assertEqual(pipe.parent.parent, self.root)
+            for path in (pipe, pipe.with_suffix(".ack")):
+                self.assertTrue(path.is_fifo())
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            return popen([sys.executable, "-c", receiver, str(pipe), str(capture)], **call)
+
+        with patch("armada.touch.wine.time", return_value=1000), \
+             patch("armada.touch.wine.subprocess.Popen", side_effect=start) as run, self.bind().keyboard() as send:
             with self.assertRaises(Refused):
-                wine.key("not one key", None, 1000, 1001)
-            wine.key("é", None, 1000, 1001)
+                send("not one key", None, 1000, 1001)
+            with self.assertRaises(Refused):
+                send("X", None, 997, 999)
+            send("é", None, 1000, 1001)
+            send(None, "backspace", 1000, 1001)
+            self.set_process(51)
+            with self.assertRaises(Refused):
+                send("X", None, 1000, 1001)
         run.assert_called_once()
         self.assertFalse(list(self.root.glob(".dsf-input-*")))
-        packet = self.packet
-        self.assertEqual(struct.unpack_from("<QQIII", packet), (116444746000000000, 116444746010000000, 0x44534B42, 0, 233))
-        self.assertEqual(packet[56:].decode("utf-16-le").rstrip("\0"), self.path)
+        packets = capture.read_bytes()
+        self.assertEqual(len(packets), 2 * 2104)
+        for offset, kind, value in ((0, 0, 233), (2104, 1, 8)):
+            packet = packets[offset:offset + 2104]
+            self.assertEqual(struct.unpack_from("<QQIII", packet),
+                             (116444746000000000, 116444746010000000, 0x44534B42, kind, value))
+            self.assertEqual(packet[56:].decode("utf-16-le").rstrip("\0"), self.path)
 
     def test_no_runner_on_wrong_prefix_missing_server_or_reused_pid(self):
         wine = self.bind()

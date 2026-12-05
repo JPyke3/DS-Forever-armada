@@ -1,9 +1,13 @@
+from contextlib import ExitStack, contextmanager, suppress
 import os
 from pathlib import Path
+from select import select
+from signal import SIGKILL
 import stat
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
+from time import time
 
 from .controls import POST_SECONDS, Refused
 
@@ -23,6 +27,10 @@ def _process_start(proc):
     return (proc / "stat").read_bytes().rpartition(b") ")[2].split()[19]
 
 
+def _windows_path(path):
+    return "Z:" + str(path).replace("/", "\\")
+
+
 def _submit_packet(command, env, directory, request):
     with TemporaryDirectory(dir=directory, prefix=".dsf-input-") as tmp:
         pipe = Path(tmp) / "input"
@@ -31,12 +39,36 @@ def _submit_packet(command, env, directory, request):
         try:
             if os.write(channel, request) != len(request):
                 raise OSError("Incomplete WoW input packet")
-            path = "Z:" + str(pipe).replace("/", "\\")
-            result = subprocess.run((*command, path), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, timeout=POST_SECONDS, check=False)
+            result = subprocess.run((*command, _windows_path(pipe)), env=env, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=POST_SECONDS, check=False)
             return result.returncode
         finally:
             os.close(channel)
+
+
+@contextmanager
+def _key_channel(command, env, directory):
+    with TemporaryDirectory(dir=directory, prefix=".dsf-input-") as tmp, ExitStack() as channels:
+        pipe = Path(tmp) / "input"
+        fds = []
+        for path in (pipe, pipe.with_suffix(".ack")):
+            os.mkfifo(path, mode=0o600)
+            # Open both ends so the first key can queue while Proton starts.
+            fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+            channels.callback(os.close, fd)
+            fds.append(fd)
+        helper = subprocess.Popen((*command, _windows_path(pipe)), env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            yield tuple(fds)
+        finally:
+            channels.close()
+            try:
+                helper.wait(timeout=POST_SECONDS)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(helper.pid, SIGKILL)
+                helper.wait()
 
 
 class WinePost:
@@ -96,23 +128,37 @@ class WinePost:
                 return True
         return False
 
-    def key(self, text, action, published_at, expires_at):
-        if action in _KEY_ACTIONS and text is None:
-            kind, value = 1, _KEY_ACTIONS[action]
-        elif action is None and isinstance(text, str) and len(text) == 1 and text.isprintable():
-            kind, value = 0, ord(text)
-        else:
-            raise Refused("Unsupported keyboard key")
-        packet = struct.pack("<QQIII28x", _filetime(published_at), _filetime(expires_at), _KEYBOARD_TAG, kind, value)
-        packet += self._path.ljust(_PATH_CHARS * 2, b"\0")
-        try:
-            if not self._running():
-                raise Refused("WoW's Proton session has closed")
-            result = _submit_packet(self._command, self._env, self._prefix.parent, packet)
-        except (OSError, IndexError, subprocess.TimeoutExpired):
-            raise Refused("The game keyboard could not reach WoW") from None
-        if result != 0:
-            raise Refused("WoW’s keyboard target was not available")
+    @contextmanager
+    def keyboard(self):
+        if not self._running():
+            raise Refused("WoW's Proton session has closed")
+        path = self._path.ljust(_PATH_CHARS * 2, b"\0")
+        with _key_channel(self._command, self._env, self._prefix.parent) as (channel, replies):
+            def send(text, action, published_at, expires_at):
+                if action in _KEY_ACTIONS and text is None:
+                    kind, value = 1, _KEY_ACTIONS[action]
+                elif action is None and isinstance(text, str) and len(text) == 1 and text.isprintable():
+                    kind, value = 0, ord(text)
+                else:
+                    raise Refused("Unsupported keyboard key")
+                try:
+                    if not self._running():
+                        raise Refused("WoW's Proton session has closed")
+                    if time() >= expires_at:
+                        raise Refused("WoW’s keyboard did not respond in time")
+                    packet = struct.pack("<QQIII28x", _filetime(published_at), _filetime(expires_at),
+                                         _KEYBOARD_TAG, kind, value) + path
+                    if os.write(channel, packet) != len(packet):
+                        raise OSError("Incomplete WoW input packet")
+                    ready, _, _ = select([replies], [], [], max(0, expires_at - time()))
+                    if not ready:
+                        raise Refused("WoW’s keyboard did not respond in time")
+                    if os.read(replies, 1) != b"\0":
+                        raise Refused("WoW’s keyboard target was not available")
+                except (OSError, IndexError):
+                    raise Refused("The game keyboard could not reach WoW") from None
+
+            yield send
 
     def post(self, aim, published_at, expires_at):
         try:
