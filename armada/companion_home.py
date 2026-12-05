@@ -14,10 +14,22 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 import cairo
 
 if __package__:
+    from .bags_view import BagsView
+    from .calendar_view import CalendarView
+    from .hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
+    from .hud_strip import HudStrip
+    from .loading_scene import LoadingScene
+    from .quests_view import QuestsView
     from .rooms import ROOM_KEYS, open_room
     from .touch.controls import Action as TapAction, Refused
     from .touch.session import GameKeys, POST_HELPER
 else:
+    from bags_view import BagsView
+    from calendar_view import CalendarView
+    from hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
+    from hud_strip import HudStrip
+    from loading_scene import LoadingScene
+    from quests_view import QuestsView
     from rooms import ROOM_KEYS, open_room
     from touch.controls import Action as TapAction, Refused
     from touch.session import GameKeys, POST_HELPER
@@ -29,10 +41,11 @@ ROOMS = (
     ("Map", "map", "⌖"), ("Quests", "quests", "!"), ("Spellbook", "spellbook", "✦"),
     ("Talents", "talents", "♧"), ("Professions", "professions", "⚒"), ("Group Finder", "groupfinder", "♟"),
     ("Home", "home", "◈"), ("Character", "character", "♙"), ("Bags", "bags", "▣"),
-    ("Controller", "controller", "✥"), ("Social", "social", "☷"), ("Macros", "macros", "?"),
+    ("Controller", "controller", "✥"), ("Chat", "chat", "☰"), ("Social", "social", "☷"),
+    ("Calendar", "calendar", "▦"), ("Macros", "macros", "?"),
     ("Settings", "settings", "⚙"),
 )
-AVAILABLE = {"map", "quests", "home", "character", "bags", "controller", "settings"} | ROOM_KEYS
+STRIP_ROOMS = tuple(room for room in ROOMS if room[1] not in ("chat", "calendar"))
 KEYBOARD_PAD = {"accept": "PAD1", "back": "PAD2", "up": "PADDUP", "down": "PADDDOWN",
                 "left": "PADDLEFT", "right": "PADDRIGHT"}
 SLOTS = ((84, 106, 162), (252, 18, 162), (420, 106, 162), (252, 194, 162),
@@ -44,11 +57,10 @@ KEYS = ("◀", "▲", "▶", "▼", "Y", "X", "A", "B")
 CONTROLLER_POSITIONS = (1, 2, 3, 4, 6, 5, 8, 7)
 TOOLS = {"chat": "chat", "radial": "controller", "map": "map", "home": "home"}
 FIXED = {"interact": "Interact", "inspect": "Inspect", "back": "Back", "jump": "Jump"}
-TRACK_COLORS = {"xp": "#8156b0", "blue": "#4c7cb1", "green": "#4a913d", "red": "#b93a26",
-                "orange": "#bc6f21", "yellow": "#c1a020"}
 CHAT_COLORS = {"general": "#ffc0a3", "guild": "#40ff40", "officer": "#40c040", "say": "#fff5e1",
                "party": "#aaaaff", "raid": "#ff803f", "whisper": "#ff80ff", "loot": "#5cff69",
                "system": "#ffff38", "yell": "#ff5555", "trade": "#ffc0a3"}
+ROOM_ORDER = tuple(key for _, key, _ in ROOMS if key != "home")
 
 
 def label(value="", *classes, **properties):
@@ -261,7 +273,7 @@ def band_draw(_area, cr, width, height, frame, thin, clock, charge, live_icons):
         glyph(cr, cast.name, 620, groove_y - 4 if not frame.fight else groove_y + 39, 21, max_width=268)
     layers = dict(frame.layers)
     actions = {action.slot: action for action in layers.get("n", ())}
-    scale = 1. if frame.fight or thin else 200 / 354
+    scale = 380 / 354 if frame.fight else 1. if thin else 200 / 354
     down = 26 if frame.fight else 0
     for i, (x, y, size) in enumerate(ROW if thin and not frame.fight else SLOTS):
         center = 333 if i < 4 else 888
@@ -364,20 +376,6 @@ def map_draw(_area, cr, width, height, place, terrain=None):
     cr.restore()
 
 
-def track_draw(_area, cr, width, height, tracks):
-    lane = height / max(1, len(tracks))
-    for i, track in enumerate(tracks):
-        for seg in range(10):
-            x = width * seg / 10 + 2
-            w = max(0, width / 10 - 4)
-            y = i * lane + 2
-            h = max(0, lane - 3)
-            fill(cr, x, y, w, h, "#31271b")
-            if track.rested:
-                fill(cr, x, y, w * max(0., min(1., track.rested * 10 - seg)), h, "#45699a")
-            fill(cr, x, y, w * max(0., min(1., track.fill * 10 - seg)), h, TRACK_COLORS[track.kind])
-
-
 class HomeView:
     def __init__(self, frame, selector, path, controls=None):
         self.frame = frame
@@ -392,28 +390,31 @@ class HomeView:
         self.keyboard = None
         self.keyboard_route = None
         self.active = "home"
+        self.world_page = "home"
+        self.menu_open = False
         self.layer = "n"
         self.clock = ""
         self.charge = ""
         self.chat_follow = True
         self.thin = False
+        self.band_resize = None
+        self.band_target = None
         self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.root.add_css_class("companion-home")
 
-        self.body = Gtk.Stack(vexpand=True, hhomogeneous=False, vhomogeneous=False)
+        self.body = HudPages()
         self.root.append(self.body)
         self.waiting = Gtk.Overlay()
         self.waiting.add_css_class("home-waiting")
         self.body.add_named(self.waiting, "waiting")
-        scenes = (7963776, 7963775, 7963781, 7963779, 7950679, 7963777, 7963782, 8423398)
-        scene_path = next((path for fid in scenes if (path := art_path(KIT + f"scene_{fid}.png")).is_file()), None)
-        if scene_path:
-            scene = Gtk.Picture.new_for_filename(str(scene_path))
-            scene.set_content_fit(Gtk.ContentFit.COVER)
-            self.waiting.set_child(scene)
+        self.waiting.set_child(LoadingScene(os.environ.get("DSF_ART_DIR")).widget("single"))
+        self.menu_slot = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        self.menu_slot.add_css_class("start-menu")
+        self.waiting.add_overlay(self.menu_slot)
+        self.menu_slot.set_visible(False)
         self.waiting_strip = Gtk.Box(halign=Gtk.Align.FILL, valign=Gtk.Align.END)
         self.waiting_strip.add_css_class("home-waiting-strip")
-        menu = button("Menu", "ds-action", lambda _: self.navigate("settings"))
+        menu = button("Menu", "ds-action", lambda _: self.show_menu(not self.menu_open))
         self.waiting_strip.append(menu)
         self.waiting_message = label("Waiting for the world.", "home-waiting-status", hexpand=True,
                                      ellipsize=Pango.EllipsizeMode.END)
@@ -423,9 +424,10 @@ class HomeView:
         self.waiting.add_overlay(self.waiting_strip)
         self.waiting_buttons = menu, keyboard
         self.waiting_size = None
+        self.waiting_text = None
         self.waiting.add_tick_callback(self.resize_waiting)
 
-        self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.body.add_named(self.page, "world")
         self.band = Gtk.DrawingArea(content_height=120, hexpand=True, tooltip_text="Live controller HUD (read-only)")
         self.band.set_draw_func(self.draw_band)
@@ -434,9 +436,9 @@ class HomeView:
 
         self.party = panel("home-party")
         self.party.add_css_class("ds-bronze")
-        self.left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.columns = Gtk.Box(spacing=4, homogeneous=True, vexpand=True, margin_start=4, margin_end=4, margin_bottom=4)
+        self.left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.columns = Gtk.Box(spacing=8, homogeneous=True, vexpand=True, margin_start=8, margin_end=8, margin_bottom=8)
         self.columns.append(self.left)
         self.columns.append(self.right)
         self.page.append(self.columns)
@@ -452,14 +454,15 @@ class HomeView:
         chat.append(button("Chat", "home-rail", lambda _: self.navigate("chat"), "Open full chat log"))
 
         map_panel = panel("home-map")
-        self.right.append(map_panel)
+        self.map_module = Gtk.Overlay()
+        self.map_module.set_child(map_panel)
+        self.right.append(self.map_module)
         map_head = Gtk.Box()
         self.zone = button("Map", "home-zone", lambda _: self.navigate("map"), "Open full map")
         self.zone.set_hexpand(True)
         self.zone.get_child().set_ellipsize(Pango.EllipsizeMode.END)
         map_head.append(self.zone)
-        calendar = button("▦", "home-calendar", lambda _: None, "Calendar is not available in the Linux companion")
-        calendar.set_sensitive(False)
+        calendar = button("▦", "home-calendar", lambda _: self.navigate("calendar"), "Calendar")
         if icon := texture(KIT + "ricon_calendar.png"):
             calendar.set_child(painted_icon(icon, 30))
         accessible_name(calendar, "Calendar")
@@ -472,9 +475,11 @@ class HomeView:
         self.quest_detail = label("", "home-quest-detail", xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, lines=3,
                                   ellipsize=Pango.EllipsizeMode.END)
         self.quest_card.set_child(self.quest_detail)
-        self.left.prepend(self.quest_card)
-        self.map_panel = map_panel
-        self.map_head = map_head
+        self.quest_card.set_valign(Gtk.Align.START)
+        self.quest_card.set_margin_start(8)
+        self.quest_card.set_margin_end(8)
+        self.quest_card.set_margin_top(76)
+        self.map_module.add_overlay(self.quest_card)
         self.radar = Gtk.DrawingArea(hexpand=True, vexpand=True, content_height=48)
         self.radar.set_draw_func(lambda area, cr, w, h: map_draw(area, cr, w, h, self.frame.place, self.terrain))
         map_panel.append(self.radar)
@@ -486,13 +491,22 @@ class HomeView:
 
         self.lists = {}
         self.aux_rooms = {}
+        self.bags_view = BagsView(texture, lambda fid: self.live_icons.get(fid) or action_icon(fid),
+                                  lambda: self.navigate("home"))
+        self.body.add_named(self.bags_view, "bags")
+        self.quests_view = QuestsView(texture, lambda: self.navigate("home"))
+        self.body.add_named(self.quests_view, "quests")
         for title, key, _ in ROOMS:
-            if key in ROOM_KEYS:
+            if key == "calendar":
+                room = CalendarView(texture, lambda: self.navigate("home"))
+            elif key in ROOM_KEYS:
                 room = open_room(title, key, icon_lookup=lambda fid: self.live_icons.get(fid) or action_icon(fid))
                 room.prepend(button("Back to Home", "home-rail", lambda _: self.navigate("home")))
-                self.body.add_named(room, key)
-                self.aux_rooms[key] = room
-        for name in ("Quests", "Character", "Bags", "Controller", "Settings"):
+            else:
+                continue
+            self.body.add_named(room, key)
+            self.aux_rooms[key] = room
+        for name in ("Character", "Controller", "Settings"):
             key = name.lower()
             room = panel("home-room")
             room.append(label(name, "ds-title", "home-room-title"))
@@ -508,13 +522,15 @@ class HomeView:
             room.append(scroller(content))
             self.lists[key] = content
             self.body.add_named(room, key)
+            if key == "settings":
+                self.settings_page = room
         settings = self.lists["settings"]
         settings.append(label("Companion display", "ds-gold", xalign=0))
         settings.append(selector)
         thin_row = Gtk.CheckButton(label="Thin controller row", active=self.thin)
         thin_row.connect("toggled", self.choose_band)
         settings.append(thin_row)
-        card_above_chat = Gtk.CheckButton(label="Focused quest above chat", active=True)
+        card_above_chat = Gtk.CheckButton(label="Focused quest above chat")
         card_above_chat.connect("toggled", self.choose_quest_dock)
         settings.append(card_above_chat)
         self.status = label("", "ds-muted", xalign=0, wrap=True, tooltip_text=str(path))
@@ -532,42 +548,8 @@ class HomeView:
             settings.append(self.tap_status)
         settings.append(button("Close companion", "home-rail", lambda control: control.get_root().close()))
 
-        self.strip = Gtk.Overlay()
-        self.strip.add_css_class("home-strip")
+        self.strip = HudStrip(STRIP_ROOMS, self.navigate, texture)
         self.root.append(self.strip)
-        strip_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.strip.set_child(strip_body)
-        self.tracks = Gtk.DrawingArea(content_height=23, hexpand=True)
-        self.tracks.set_draw_func(lambda area, cr, w, h: track_draw(area, cr, w, h, self.frame.tracks))
-        strip_body.append(self.tracks)
-        strip = Gtk.CenterBox()
-        strip_body.append(strip)
-        left_rooms = Gtk.Box(homogeneous=True, hexpand=True)
-        right_rooms = Gtk.Box(homogeneous=True, hexpand=True)
-        strip.set_start_widget(left_rooms)
-        strip.set_center_widget(Gtk.Box(width_request=89))
-        strip.set_end_widget(right_rooms)
-        rooms = left_rooms
-        self.rooms = {}
-        for title, key, symbol in ROOMS:
-            control = button(symbol, "home-icon", lambda _, name=key: self.navigate(name), title)
-            accessible_name(control, title)
-            if key == "home":
-                control.add_css_class("home-disc")
-                self.strip.add_overlay(control)
-                control.set_halign(Gtk.Align.CENTER)
-                control.set_valign(Gtk.Align.CENTER)
-                rooms = right_rooms
-                icon = texture(KIT + "home_live_base.png") or texture("home_logo_base.png")
-            else:
-                rooms.append(control)
-                icon = texture(KIT + f"ricon_{key}.png") or texture(KIT + f"icon_{key}.png")
-            if icon:
-                control.set_child(painted_icon(icon, 81 if key == "home" else 48))
-            self.rooms[key] = control
-            if key not in AVAILABLE:
-                control.set_sensitive(False)
-                control.set_tooltip_text(f"{title} is not available in the Linux companion")
         self.key_controller = Gtk.EventControllerKey()
         self.key_controller.connect("key-pressed", self.key)
         self.root.add_controller(self.key_controller)
@@ -576,18 +558,54 @@ class HomeView:
 
     def navigate(self, target):
         self.close_keyboard()
+        self.show_menu(False)
         if target == self.active and target != "home":
             target = "home"
+        previous = self.active
+        if previous == "bags" and target != "bags":
+            self.bags_view.dismiss_inspection()
         self.active = target
         world = target in ("home", "map", "chat")
         self.strip.set_visible(self.frame.in_world)
-        self.band.set_visible(target == "home")
-        self.left.set_visible(target != "map")
-        self.right.set_visible(target != "chat")
-        self.party.set_visible(self.frame.party_visible and target == "home")
-        self.body.set_visible_child_name(("world" if self.frame.in_world else "waiting") if world else target)
-        for name, room in self.rooms.items():
-            (room.add_css_class if name == target else room.remove_css_class)("current")
+        if world:
+            self.world_page = target
+            self.band.set_visible(target == "home")
+            self.left.set_visible(target != "map")
+            self.right.set_visible(target != "chat")
+            self.party.set_visible(self.frame.party_visible and target == "home")
+        page = ("world" if self.frame.in_world else "waiting") if world else target
+        direction = (0, 0)
+        if self.frame.in_world and self.body.current_name == "world" and not world:
+            direction = (0, 1)
+        elif self.frame.in_world and self.body.current_name not in (None, "waiting", "world") and target != previous:
+            if previous not in ROOM_ORDER:
+                direction = (0, 1)
+            elif target not in ROOM_ORDER:
+                direction = (0, -1)
+            elif ROOM_ORDER.index(target) > ROOM_ORDER.index(previous):
+                direction = (1, 0)
+            else:
+                direction = (-1, 0)
+        duration = (MODULE_CLOSE_MS if target == "home" else MODULE_OPEN_MS) if direction != (0, 0) else 0
+        self.body.show_page(page, direction, duration)
+        self.strip.update(self.frame, target)
+
+    def show_menu(self, open_):
+        if self.menu_open == open_:
+            return
+        self.menu_open = open_
+        menu = self.waiting_buttons[0]
+        if open_:
+            self.body.remove(self.settings_page)
+            self.menu_slot.append(self.settings_page)
+        else:
+            self.menu_slot.remove(self.settings_page)
+            self.body.add_named(self.settings_page, "settings")
+        self.menu_slot.set_visible(open_)
+        menu.set_label("X" if open_ else "Menu")
+        menu.set_tooltip_text("Close Menu" if open_ else "Menu")
+        self.waiting_size = None
+        self.resize_waiting(self.waiting, None)
 
     def key(self, _controller, key, _code, state):
         if self.keyboard is not None:
@@ -595,9 +613,10 @@ class HomeView:
                    Gdk.KEY_Up: "PADDUP", Gdk.KEY_Down: "PADDDOWN", Gdk.KEY_Return: "PAD1"}.get(key)
             if pad:
                 return self.keyboard.press(pad)
-        if key in (Gdk.KEY_Escape, Gdk.KEY_BackSpace) and self.active != "home":
-            self.navigate("home")
-            return True
+        if key == Gdk.KEY_Escape:
+            return self.back()
+        if key == Gdk.KEY_BackSpace and not isinstance(self.root.get_root().get_focus(), Gtk.Editable):
+            return self.back()
         if self.frame.in_world and state & Gdk.ModifierType.ALT_MASK:
             target = {Gdk.KEY_Left: "chat", Gdk.KEY_Right: "map", Gdk.KEY_Down: "home"}.get(key)
             if target:
@@ -605,23 +624,66 @@ class HomeView:
                 return True
         return False
 
+    def back(self):
+        if self.active == "home" and not self.menu_open:
+            return False
+        if self.active == "bags" and self.bags_view.dismiss_inspection():
+            return True
+        if self.active == "calendar" and self.aux_rooms["calendar"].dismiss_event():
+            return True
+        self.navigate("home")
+        return True
+
     def choose_band(self, checkbox):
         self.thin = checkbox.get_active()
         self.band.queue_draw()
 
     def choose_quest_dock(self, checkbox):
-        self.quest_card.get_parent().remove(self.quest_card)
         if checkbox.get_active():
+            self.map_module.remove_overlay(self.quest_card)
+            self.quest_card.set_margin_start(0)
+            self.quest_card.set_margin_end(0)
+            self.quest_card.set_margin_top(0)
             self.left.prepend(self.quest_card)
         else:
-            self.map_panel.insert_child_after(self.quest_card, self.map_head)
+            self.left.remove(self.quest_card)
+            self.quest_card.set_margin_start(8)
+            self.quest_card.set_margin_end(8)
+            self.quest_card.set_margin_top(76)
+            self.map_module.add_overlay(self.quest_card)
 
-    def resize_band(self, _widget, _clock):
-        if self.active == "home" and self.frame.in_world:
-            ratio = band_height(self.frame, self.thin)
-            height = max(57, min(int(self.root.get_width() * ratio / 1240), int(self.root.get_height() * .42)))
-            if height != self.band.get_content_height():
-                self.band.set_content_height(height)
+    def resize_band(self, _widget, clock):
+        if self.active != "home" or not self.frame.in_world:
+            self.band_resize = self.band_target = None
+            return GLib.SOURCE_CONTINUE
+
+        scale = min(self.root.get_width() / 1240, self.root.get_height() / 1080)
+        band = band_height(self.frame, self.thin)
+        pad = 10 if self.frame.fight else 8
+        inset = round(pad * scale)
+        target = max(1, round(band * scale) - inset)
+        now = clock.get_frame_time() / 1000
+        if self.band_target != (scale, band):
+            previous = self.band_target
+            self.band_target = scale, band
+            self.band_resize = None
+            if (previous and previous[0] == scale and self.root.get_settings().get_property("gtk-enable-animations")):
+                duration = MODULE_OPEN_MS if band > previous[1] else MODULE_CLOSE_MS
+                self.band_resize = now, self.band.get_content_height(), self.band.get_margin_top(), duration
+        height = target
+        if self.band_resize:
+            start, from_height, from_inset, duration = self.band_resize
+            progress = (now - start) / duration
+            if progress < 1:
+                eased = module_ease(progress)
+                height = round(from_height + (target - from_height) * eased)
+                inset = round(from_inset + (inset - from_inset) * eased)
+            else:
+                self.band_resize = None
+        if inset != self.band.get_margin_top():
+            self.band.set_margin_top(inset)
+        if height != self.band.get_content_height():
+            self.band.set_content_height(height)
         return GLib.SOURCE_CONTINUE
 
     def draw_band(self, area, cr, width, height):
@@ -670,19 +732,37 @@ class HomeView:
             self.waiting_strip.set_margin_bottom(inset)
             self.waiting_strip.set_spacing(gap)
             self.waiting_strip.set_size_request(-1, height)
-            font = Pango.AttrList()
-            font.insert(Pango.attr_size_new_absolute(round(34 * scale * Pango.SCALE)))
-            self.waiting_message.set_attributes(font)
+            self.menu_slot.set_size_request(round(1000 * scale), -1)
+            self.menu_slot.set_margin_bottom(height + inset + gap)
             for control in self.waiting_buttons:
                 control.set_size_request(width, height)
                 child = control.get_child()
                 if isinstance(child, Gtk.Label):
+                    font = Pango.AttrList()
+                    font.insert(Pango.attr_size_new_absolute(round(34 * scale * Pango.SCALE)))
                     child.set_attributes(font)
+        message = self.waiting_message.get_text()
+        if min(size) > 0 and (size, message) != self.waiting_text:
+            self.waiting_text = size, message
+            self.fit_waiting_message(size, message)
         return GLib.SOURCE_CONTINUE
+
+    def fit_waiting_message(self, size, message):
+        scale = min(size[0] / 1240, size[1] / 1080)
+        available = size[0] - round(608 * scale)
+        layout = self.waiting_message.create_pango_layout(message)
+        for px in range(34, 21, -1):
+            attrs = Pango.AttrList()
+            attrs.insert(Pango.attr_size_new_absolute(round(px * scale * Pango.SCALE)))
+            layout.set_attributes(attrs)
+            if layout.get_pixel_size()[0] <= available:
+                break
+        self.waiting_message.set_attributes(attrs)
 
     def open_keyboard(self, _control):
         if self.keyboard is not None or self.frame.in_world:
             return
+        self.show_menu(False)
         if not POST_HELPER.is_file():
             self.keyboard_error_until = monotonic() + 6
             self.waiting_message.set_label("This build does not include the WoW keyboard transport.")
@@ -704,7 +784,7 @@ class HomeView:
         self.keyboard = DSKeyboard(lambda text: route.send(text=text), lambda action: route.send(action=action),
                                    self.close_keyboard)
         self.body.add_named(self.keyboard, "keyboard")
-        self.body.set_visible_child(self.keyboard)
+        self.body.show_page("keyboard")
 
     def close_keyboard(self):
         if self.keyboard_route is not None:
@@ -712,7 +792,7 @@ class HomeView:
             self.keyboard_route = None
         if self.keyboard is not None:
             board, self.keyboard = self.keyboard, None
-            self.body.set_visible_child(self.waiting)
+            self.body.show_page("waiting")
             self.body.remove(board)
 
     def pad_pressed(self, action):
@@ -722,7 +802,7 @@ class HomeView:
                 self.keyboard.press(KEYBOARD_PAD[action])
             return
         if action == "back":
-            self.navigate("home")
+            self.back()
         elif action in ("up", "left", "down", "right"):
             direction = Gtk.DirectionType.TAB_BACKWARD if action in ("up", "left") else Gtk.DirectionType.TAB_FORWARD
             window.child_focus(direction)
@@ -805,8 +885,7 @@ class HomeView:
             self.clock, self.charge = clock, battery()
         if changed or frame != previous or (frame.cast and frame.cast.ends_at > monotonic() - .25):
             self.band.queue_draw()
-        if previous.tracks != frame.tracks:
-            self.tracks.queue_draw()
+        self.strip.update(frame, self.active)
         if previous.place != frame.place or "map" not in self.previous:
             self.previous["map"] = frame.place
             self.zone.set_label(frame.place.zone or "Waiting for map data")
@@ -824,7 +903,7 @@ class HomeView:
             if not self.previous.get("focused") or self.previous["focused"][0] != title:
                 self.quest_card.set_expanded(True)
         self.previous["focused"] = frame.focused_quest
-        self.party.set_visible(frame.party_visible and self.active == "home")
+        self.party.set_visible(frame.party_visible and self.world_page == "home")
         self.set_rows("party", self.party, frame.party, frame.party_selection)
         if self.previous.get("chat") != frame.chat:
             adjust = self.chat_scroll.get_vadjustment()
@@ -838,6 +917,7 @@ class HomeView:
                 self.chat.append(line)
             if not frame.chat:
                 self.chat.append(label("Waiting for chat", "ds-muted", xalign=0))
-        for key in ("character", "quests", "bags"):
-            self.set_rows(key, self.lists[key], getattr(frame, key))
+        self.bags_view.update(frame)
+        self.quests_view.update(frame)
+        self.set_rows("character", self.lists["character"], frame.character)
         self.update_preview()

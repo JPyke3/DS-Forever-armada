@@ -2,7 +2,7 @@
 
 ## DS Forever
 
-This project includes DS Forever’s bundled Lua add-ons and launcher icon from
+This project includes DS Forever’s bundled Lua add-ons, launcher icon, and original Home button art from
 [DS Forever at 91c027c060e8e23276e984baf8b90d6b9f2d8442](https://github.com/Jreese702/DS-Forever/tree/91c027c060e8e23276e984baf8b90d6b9f2d8442).
 The Linux ports of setup, client download, and companion log processing also
 reference that source. See `LICENSE` for GPL-3.0. Copyright notices in the

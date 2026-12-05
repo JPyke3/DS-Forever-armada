@@ -192,22 +192,136 @@ def party_rows(party):
     return tuple(result) or (("No party members", ""),)
 
 
+@dataclass(frozen=True)
+class QuestObjective:
+    title: str
+    have: int | None
+    need: int
+    done: bool
+
+    @property
+    def line(self):
+        progress = f"{self.have}/{self.need}" if self.have is not None and self.need else ""
+        return join(self.title, progress if progress not in self.title else "")
+
+
+@dataclass(frozen=True)
+class QuestReward:
+    name: str
+    icon: int
+    quantity: int
+    quality: int
+    usable: bool
+
+
+@dataclass(frozen=True)
+class QuestRewards:
+    choices: tuple[QuestReward, ...]
+    items: tuple[QuestReward, ...]
+    spells: tuple[QuestReward, ...]
+    money: int
+    xp: int
+    honor: int
+
+
+@dataclass(frozen=True)
+class Quest:
+    key: int
+    title: str
+    zone: str
+    level: int
+    trivial: bool
+    tracked: bool
+    focused: bool
+    status: str
+    waypoint: str
+    description: str
+    objectives: tuple[QuestObjective, ...]
+    rewards: QuestRewards | None
+
+    @property
+    def progress(self):
+        if not self.objectives:
+            return None
+        have = sum(min(obj.have or 0, obj.need) if obj.need else obj.done for obj in self.objectives)
+        need = sum(obj.need or 1 for obj in self.objectives)
+        return have / need
+
+
+@dataclass(frozen=True)
+class QuestLog:
+    entries: tuple[Quest, ...]
+    capacity: int
+    player_level: int
+    trivial_range: int
+
+
+def _quest_int(value, default=0):
+    digits = count(value)
+    return int(digits) if digits else default
+
+
+def _quest_rewards(rewards):
+    def group(key):
+        result = []
+        for reward in rows(rewards.get(key), 4 if key == "sp" else 10):
+            name = text(reward.get("n"))
+            if not name and (key == "sp" or not _quest_int(reward.get("id"))):
+                continue
+            result.append(QuestReward(name or "…", _quest_int(reward.get("ic")),
+                                      max(1, _quest_int(reward.get("c"))), _quest_int(reward.get("q"), 1),
+                                      reward.get("u") is not False))
+        return tuple(result)
+
+    groups = (group("ch"), group("it"), group("sp"))
+    amounts = tuple(_quest_int(rewards.get(key)) for key in ("m", "xp", "hon"))
+    return QuestRewards(*groups, *amounts) if any(groups) or any(amounts) else None
+
+
+def _quest_log(document):
+    entries = tuple(rows(document["list"], 100))
+    focus_id = _quest_int(document.get("focus"))
+    focus = next((i for i, q in enumerate(entries) if focus_id and _quest_int(q.get("id")) == focus_id), None)
+    if focus is None:
+        focus = next((i for i, q in enumerate(entries) if q.get("focus") is True), None)
+    quests = []
+    seen = set()
+    for i, quest in enumerate(entries):
+        quest_id = _quest_int(quest.get("id"))
+        key = quest_id if quest_id and quest_id not in seen else -i - 1
+        seen.add(quest_id)
+        status = next((label for flag, label in (("failed", "Failed"), ("ready", "Ready to turn in"),
+                                                ("done", "Complete")) if quest.get(flag) is True), "")
+        objectives = tuple(QuestObjective(text(obj.get("t")), _quest_int(obj.get("have"), None),
+                                          _quest_int(obj.get("need")), obj.get("f") is True)
+                           for obj in rows(quest.get("obj"), 32))
+        description = quest.get("desc")
+        lines = description[:4000].splitlines() if isinstance(description, str) else ()
+        quests.append(Quest(
+            key=key,
+            title=text(quest.get("title")) or "Untitled quest",
+            zone=text(quest.get("zone")),
+            level=_quest_int(quest.get("lv")),
+            trivial=quest.get("trivial") is True,
+            tracked=bool(count(quest.get("watch"))),
+            focused=i == focus,
+            status=status,
+            waypoint=text(quest.get("wp")),
+            description="\n".join(text(line, 4000) for line in lines),
+            objectives=objectives,
+            rewards=_quest_rewards(object_at(quest, "rw")),
+        ))
+    return QuestLog(tuple(quests), _quest_int(document.get("maxQ")), _quest_int(document.get("plv")),
+                    _quest_int(document.get("trivRange"), 5))
+
+
 def quest_rows(quests):
     result = []
-    for quest in rows(quests, 100):
-        title = text(quest.get("title")) or "Untitled quest"
-        status = next((label for key, label in (("failed", "Failed"), ("ready", "Ready to turn in"),
-                                                ("done", "Complete")) if quest.get(key) is True), "")
-        tracked = "Focused" if quest.get("focus") is True else "Tracked" if count(quest.get("watch")) else ""
-        details = [join(level(quest.get("lv")), text(quest.get("zone")), tracked, status)]
-        for objective in rows(quest.get("obj"), 8):
-            label = text(objective.get("t"))
-            have, need = count(objective.get("have")), count(objective.get("need"))
-            progress = f"{have}/{need}" if have and need not in ("", "0") else ""
-            if label or progress:
-                details.append(join(label, progress if progress not in label else "",
-                                    "Done" if objective.get("f") is True else ""))
-        result.append((title, "\n".join(filter(None, details))))
+    for quest in quests:
+        tracked = "Focused" if quest.focused else "Tracked" if quest.tracked else ""
+        details = [join(level(quest.level), quest.zone, tracked, quest.status)]
+        details.extend(join(obj.line, "Done" if obj.done else "") for obj in quest.objectives[:8] if obj.line)
+        result.append((quest.title, "\n".join(filter(None, details))))
     return tuple(result) or (("No quests in the quest log", ""),)
 
 
@@ -279,6 +393,91 @@ class Track:
 
 
 @dataclass(frozen=True)
+class BagItem:
+    id: int | None
+    name: str
+    icon: int | None
+    count: int | None
+    quality: int | None
+    kind: str
+    subtype: str
+    item_level: int | None
+    quest: bool
+
+
+@dataclass(frozen=True)
+class Bag:
+    id: int
+    name: str
+    icon: int | None
+    free: int | None
+    slots: tuple[BagItem | None, ...]
+
+
+MAX_BAG_SLOTS = 240
+
+
+def bag_int(value, minimum, maximum):
+    return value if type(value) is int and minimum <= value <= maximum else None
+
+
+def decode_bags(document, entries):
+    contents = {}
+    loose = []
+    for entry in entries:
+        item = BagItem(
+            id=bag_int(entry.get("id"), 1, 2**32 - 1),
+            name=text(entry.get("name")) or "Unknown item",
+            icon=bag_int(entry.get("icon"), 1, 2**32 - 1),
+            count=bag_int(entry.get("count"), 0, 10**16 - 1),
+            quality=bag_int(entry.get("quality"), 0, 8),
+            kind=text(entry.get("itype")),
+            subtype=text(entry.get("isub")),
+            item_level=bag_int(entry.get("ilvl"), 1, 10000),
+            quest=entry.get("cls") == 12 or entry.get("itype") == "Quest",
+        )
+        bag = bag_int(entry.get("bag"), 0, 5)
+        slot = bag_int(entry.get("slot"), 1, MAX_BAG_SLOTS)
+        if bag is not None and slot is not None:
+            contents.setdefault(bag, {})[slot] = item
+        elif "bag" not in entry and "slot" not in entry:
+            loose.append(item)
+
+    containers = {}
+    for row in rows(document.get("bags"), MAX_BAG_SLOTS):
+        bag = bag_int(row.get("bag"), 0, 5)
+        size = bag_int(row.get("slots"), 1, MAX_BAG_SLOTS)
+        if bag is not None and size is not None:
+            containers[bag] = (row, size)
+
+    if not containers:
+        # Older logs can carry a flat item list and only the overall capacity.
+        backpack = contents.setdefault(0, {})
+        empty_slots = (slot for slot in range(1, MAX_BAG_SLOTS + 1) if slot not in backpack)
+        backpack.update(zip(empty_slots, loose))
+        total = bag_int(document.get("total"), 0, MAX_BAG_SLOTS) or 0
+        used_by_other_bags = sum(max(slots) for bag, slots in contents.items() if bag)
+        for bag, slots in contents.items():
+            size = max(slots, default=0)
+            if bag == 0:
+                size = max(size, total - used_by_other_bags)
+            if size:
+                containers[bag] = ({"free": document.get("free")} if not used_by_other_bags else {}, size)
+
+    inventory = []
+    for bag, (row, size) in sorted(containers.items()):
+        slots = contents.get(bag, {})
+        inventory.append(Bag(
+            id=bag,
+            name=text(row.get("name")) or ("Backpack" if bag == 0 else f"Bag {bag}"),
+            icon=bag_int(row.get("icon"), 1, 2**32 - 1),
+            free=bag_int(row.get("free"), 0, size),
+            slots=tuple(slots.get(slot) for slot in range(1, size + 1)),
+        ))
+    return tuple(inventory)
+
+
+@dataclass(frozen=True)
 class HomeFrame:
     in_world: bool = False
     character: tuple = WAITING
@@ -287,6 +486,7 @@ class HomeFrame:
     chat: tuple[tuple[str, str], ...] = ()
     place: MapState = MapState()
     focused_quest: tuple[str, str] | None = None
+    quest_log: QuestLog | None = None
     party_visible: bool = False
     party_selection: int | None = None
     hud_live: bool = False
@@ -300,6 +500,7 @@ class HomeFrame:
     bag_space: tuple[int, int] | None = None
     bags: tuple = WAITING
     rooms: tuple = ()
+    bag_inventory: tuple[Bag, ...] | None = None
 
 
 class Companion:
@@ -327,6 +528,7 @@ class Companion:
         self.chat = {}
         self.chat_session = None
         self.focused_quest = None
+        self.quest_log = None
         self.party_visible = False
         self.party_mode = False
         self.party_selection = None
@@ -336,6 +538,7 @@ class Companion:
         self.xp = self.watch = None
         self.copper = self.bag_space = None
         self.bags = WAITING
+        self.bag_inventory = None
 
     def _map(self, place):
         if not place:
@@ -434,8 +637,10 @@ class Companion:
         if free and total and bag["free"] <= bag["total"]:
             self.bag_space = bag["total"] - bag["free"], bag["total"]
         if isinstance(bag.get("items"), list):
+            entries = tuple(rows(bag["items"], MAX_BAG_SLOTS))
             self.bags = tuple((text(item.get("name")) or "Unknown item", count(item.get("count")))
-                              for item in rows(bag["items"], 240)) or (("No bag items", ""),)
+                              for item in entries) or (("No bag items", ""),)
+            self.bag_inventory = decode_bags(bag, entries)
 
     def _accept(self, doc):
         kind = doc.get("type")
@@ -477,13 +682,11 @@ class Companion:
                 self.party_selection = selected
         elif kind == "quests":
             quest_log = object_at(doc, "q")
-            quests = quest_log.get("list")
-            if isinstance(quests, list):
-                self.quests = quest_rows(quests)
-                focused_id = number(quest_log.get("focus"))
-                focused = next((q for q in rows(quests, 100) if q.get("focus") is True
-                                or (focused_id and q.get("id") == focused_id)), None)
-                self.focused_quest = quest_rows([focused])[0] if focused else None
+            if isinstance(quest_log.get("list"), list):
+                self.quest_log = _quest_log(quest_log)
+                self.quests = quest_rows(self.quest_log.entries)
+                self.focused_quest = next((row for quest, row in zip(self.quest_log.entries, self.quests)
+                                           if quest.focused), None)
         elif kind == "character":
             character = object_at(doc, "c")
             if who := object_at(character, "who"):
@@ -542,12 +745,14 @@ class Companion:
         fight = combat and (state.get("aa") is True or state.get("ar") is True) and not self.party_mode
         return status, HomeFrame(
             in_world=self.in_world, character=self._character(), party=self.party, quests=self.quests, chat=tuple(self.chat.values()),
-            place=self.place, focused_quest=self.focused_quest, party_visible=self.party_visible,
+            place=self.place, focused_quest=self.focused_quest, quest_log=self.quest_log,
+            party_visible=self.party_visible,
             party_selection=self.party_selection, hud_live=self.hud.get("ok") is True and state.get("bu") != 0,
             fight=fight, combat=combat, layers=self._actions(), toolbar=self.toolbar, cast=self.cast,
             tracks=tuple(track for track in (self.watch, self.xp) if track is not None),
             copper=self.copper, bag_space=self.bag_space, bags=self.bags,
             rooms=tuple(self.rooms.snapshot().items()),
+            bag_inventory=self.bag_inventory,
         )
 
 
@@ -652,6 +857,9 @@ def create_application(path, display, enable_controls=False):
                 terrain.request_frame(frame.place, view.radar.get_width(), view.radar.get_height())
             if icons and frame.in_world:
                 icons.request(frame.layers)
+                if view.active == "bags" and frame.bag_inventory:
+                    bag_art = (entry for bag in frame.bag_inventory for entry in (bag, *bag.slots) if entry is not None)
+                    icons.request((("bags", bag_art),))
             return GLib.SOURCE_CONTINUE
 
         monitors = gdk_display.get_monitors()
