@@ -1,4 +1,4 @@
 * text=auto eol=lf
 *.png binary
 armada/assets/** -text
-armada/harvest/LICENSE.CascLib -text
+armada/harvest/LICENSE.CascLib -text whitespace=cr-at-eol

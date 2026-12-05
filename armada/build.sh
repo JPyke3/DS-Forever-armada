@@ -34,10 +34,15 @@ mkdir -p -- "$app/armada/maps" "$app/armada/touch"
 install -m644 armada/maps/{__init__,_casc}.py armada/maps/worldmap.json "$app/armada/maps/"
 install -m644 armada/touch/{__init__,controls,session,wine}.py "$app/armada/touch/"
 if [[ -n ${APPIMAGE_TOUCH_HELPER:-} ]]; then
-    LC_ALL=C file "$APPIMAGE_TOUCH_HELPER" | grep -q 'PE32+ executable.*ARM64' || {
-        printf 'APPIMAGE_TOUCH_HELPER must be an ARM64 Windows executable.\n' >&2
-        exit 2
-    }
+    python3 - "$APPIMAGE_TOUCH_HELPER" <<'PY'
+import sys
+from pathlib import Path
+
+data = Path(sys.argv[1]).read_bytes()
+pe = int.from_bytes(data[60:64], "little")
+if data[:2] != b"MZ" or data[pe:pe + 6] != b"PE\0\0\x64\xaa" or data[pe + 24:pe + 26] != b"\x0b\x02":
+    sys.exit("APPIMAGE_TOUCH_HELPER must be an ARM64 Windows executable.")
+PY
     install -m644 "$APPIMAGE_TOUCH_HELPER" "$app/armada/touch/post.exe"
 fi
 if [[ -n ${APPIMAGE_CASC_HELPER:-} ]]; then
