@@ -1,12 +1,14 @@
 """Read-only views of the room documents in WoW Companion's WCB1 stream."""
 
-from dataclasses import dataclass, replace
+from calendar import monthrange
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta
 import re
 from types import MappingProxyType
 from typing import Mapping
 
 
-ROOM_KEYS = frozenset({"spellbook", "talents", "professions", "groupfinder", "social", "macros"})
+ROOM_KEYS = frozenset({"spellbook", "talents", "professions", "groupfinder", "social", "macros", "calendar"})
 
 
 @dataclass(frozen=True)
@@ -34,7 +36,81 @@ class RoomState:
     initial_section: str = ""
 
 
+@dataclass(frozen=True)
+class CalendarEvent:
+    key: tuple
+    title: str
+    details: tuple[str, ...]
+    icon: int | None
+    actions: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CalendarEntry:
+    event: CalendarEvent
+    title: str
+    subtitle: str
+    icon: int | None
+
+
+@dataclass(frozen=True)
+class CalendarDay:
+    entries: tuple[CalendarEntry, ...] = ()
+    ongoing: tuple[CalendarEntry, ...] = ()
+    marks: tuple[int | None, ...] = ()
+    banner: int | None = None
+    invited: bool = False
+
+
+@dataclass(frozen=True)
+class CalendarMonth:
+    start: date
+    weekday: int
+    days: tuple[CalendarDay, ...]
+
+    def grid(self, first):
+        lead = (self.weekday - first) % 7
+        return tuple(self.start + timedelta(days=i - lead) for i in range(42))
+
+
+@dataclass(frozen=True)
+class CalendarState:
+    months: tuple[CalendarMonth, ...] = ()
+    today: date | None = None
+    first: int = 1
+    message: str = "Waiting for the calendar from WoW."
+    words: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    month_names: tuple[str, ...] = ()
+    weekday_names: tuple[str, ...] = ()
+    military: bool = False
+
+    def word(self, key, fallback):
+        return self.words.get(key) or fallback
+
+    def format(self, key, fallback, *args):
+        return _calendar_format(self.word(key, fallback), args) or _calendar_format(fallback, args)
+
+    def month_name(self, month):
+        return (self.month_names[month - 1] if self.month_names else "") or _CALENDAR_MONTHS[month - 1]
+
+    def weekday_name(self, weekday):
+        return (self.weekday_names[weekday - 1] if self.weekday_names else "") or _CALENDAR_WEEKDAYS[weekday - 1]
+
+    def full_date(self, day):
+        return self.format("FULLDATE", "%s, %s %d %d", self.weekday_name((day.weekday() + 1) % 7 + 1),
+                           self.month_name(day.month), day.day, day.year)
+
+    @property
+    def home_month(self):
+        if self.today is not None:
+            current = self.today.replace(day=1)
+            if any(m.start == current for m in self.months):
+                return current
+        return self.months[min(1, len(self.months) - 1)].start if self.months else None
+
+
 _WAITING = RoomState(message="Waiting for this room's data from WoW.")
+_CALENDAR_WAITING = CalendarState()
 _MARKUP = re.compile(r"\|c[0-9a-fA-F]{8}|\|cn[A-Z0-9_]+:|\|r|\|[TA][^|]*\|[ta]|\|H[^|]*\|h([^|]*)\|h")
 
 
@@ -415,6 +491,245 @@ def _macros(doc):
     return RoomState(tuple(sections), initial_section=active)
 
 
+# WowCompanionCalendar c15 and Android CalendarModel at 91c027c06.
+_CALENDAR_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+                    "September", "October", "November", "December")
+_CALENDAR_WEEKDAYS = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+_CALENDAR_STATUS = ("Invited", "Accepted", "Declined", "Confirmed", "Out", "Standby",
+                    "Signed Up", "Not Signed Up", "Tentative")
+_CALENDAR_KINDS = ("Raid", "Dungeon", "PvP", "Meeting", "Other")
+_CALENDAR_PLAYER = {"PLAYER", "GUILD_EVENT", "COMMUNITY_EVENT", "GUILD_ANNOUNCEMENT"}
+_CALENDAR_ACTIONS = (("acc", "ACCEPT", "Accept"), ("ten", "CALENDAR_VIEW_EVENT_TENTATIVE", "Tentative"),
+                     ("dec", "DECLINE", "Decline"), ("sig", "CALENDAR_SIGNUP", "Sign Up"),
+                     ("rem", "CALENDAR_VIEW_EVENT_REMOVE", "Remove"))
+_CALENDAR_FORMAT = re.compile(r"%%|%(?:([1-9])\$)?(s|d|02d)")
+
+
+def _calendar_format(template, args):
+    position = 0
+
+    def substitute(match):
+        nonlocal position
+        if match[0] == "%%":
+            return "%"
+        index = int(match[1]) - 1 if match[1] else position
+        position += match[1] is None
+        value = args[index]
+        if match[2] == "s":
+            return str(value)
+        return format(value, "02d" if match[2] == "02d" else "d")
+
+    try:
+        return _CALENDAR_FORMAT.sub(substitute, template)
+    except (IndexError, ValueError):
+        return ""
+
+
+def _calendar_text(value, limit=256):
+    return _text(value.replace("|n", "\n") if isinstance(value, str) else value, limit)
+
+
+def _calendar_date(obj, day):
+    y, m = _number(obj.get("y"), 2, 9998), _number(obj.get("m"), 1, 12)
+    if y is None or m is None or day is None or day > monthrange(y, m)[1]:
+        return None
+    return date(y, m, day)
+
+
+def _calendar_time(value):
+    obj = _object(value)
+    day = _calendar_date(obj, _number(obj.get("d"), 1, 31))
+    if day is None:
+        return None
+    return datetime(day.year, day.month, day.day, _number(obj.get("h"), 0, 23) or 0,
+                    _number(obj.get("mi"), 0, 59) or 0)
+
+
+def _calendar_clock(state, time):
+    if time is None:
+        return ""
+    if state.military:
+        return state.format("TIMEMANAGER_TICKER_24HOUR", "%02d:%02d", time.hour, time.minute)
+    am_pm = state.word("TIMEMANAGER_AM", "AM") if time.hour < 12 else state.word("TIMEMANAGER_PM", "PM")
+    return state.format("TIMEMANAGER_TICKER_12HOUR", "%d:%02d", time.hour % 12 or 12, time.minute) + " " + am_pm
+
+
+def _calendar_short_date(state, time):
+    return state.format("SHORTDATENOYEAR", "%2$d/%1$02d", time.day, time.month)
+
+
+def _calendar_status(state, status):
+    index = _number(status, 0, len(_CALENDAR_STATUS) - 1)
+    if index is None:
+        return ""
+    name = _CALENDAR_STATUS[index]
+    key = "NOT_SIGNEDUP" if index == 7 else name.replace(" ", "").upper()
+    return state.word("CALENDAR_STATUS_" + key, name)
+
+
+def _calendar_invited_by(state, raw, kind, me):
+    by = _calendar_text(raw.get("by"))
+    if by and by == me:
+        key, label = {
+            "GUILD_EVENT": ("CALENDAR_GUILDEVENT_INVITEDBY_YOURSELF", "This is your guild event"),
+            "COMMUNITY_EVENT": ("CALENDAR_COMMUNITYEVENT_INVITEDBY_YOURSELF", "This is your community event"),
+            "GUILD_ANNOUNCEMENT": ("CALENDAR_ANNOUNCEMENT_CREATEDBY_YOURSELF", "This is your announcement"),
+        }.get(kind, ("CALENDAR_EVENT_INVITEDBY_YOURSELF", "This is your event"))
+        return state.word(key, label)
+    if kind in ("GUILD_EVENT", "COMMUNITY_EVENT") and raw.get("it") == 1:
+        status = _calendar_status(state, raw.get("inv"))
+        return (state.format("CALENDAR_SIGNEDUP_FOR_GUILDEVENT_WITH_STATUS", "Signed up (%s)", status)
+                if raw.get("inv") not in (6, 7) and status else status)
+    if by:
+        if kind == "GUILD_ANNOUNCEMENT":
+            return state.format("CALENDAR_ANNOUNCEMENT_CREATEDBY_PLAYER", "Created by %s", by)
+        return state.format("CALENDAR_EVENT_INVITEDBY_PLAYER", "Invited by %s", by)
+    return ""
+
+
+def _calendar_event(state, raw, doc, title, kind, start, end, byline):
+    key = _calendar_text(raw.get("k"))
+    event_id = _number(raw.get("id"), 0, 2**64 - 1)
+    identity = (kind, key) if key else (kind, event_id, title, start)
+    icon = _number(raw.get("icon"), 1)
+    details = []
+    actions = ()
+    if kind == "HOLIDAY":
+        holiday = _object(_object(doc.get("hol")).get(str(event_id)))
+        title = _calendar_text(holiday.get("name")) or title
+        desc = _calendar_text(holiday.get("desc"), 2000)
+        if desc:
+            details.append(desc)
+        begins_ends = state.word("CALENDAR_HOLIDAYFRAME_BEGINSENDS", "").split("\n")
+        labels = [s.partition("%")[0].strip() for s in begins_ends if "%" in s and not s.startswith("%")]
+        for time, label in zip((start, end), labels if len(labels) == 2 else ("Begins:", "Ends:")):
+            if time:
+                details.append(f"{label} {_calendar_short_date(state, time)}  {_calendar_clock(state, time)}")
+        icon = _number(holiday.get("tex"), 1) or icon
+    elif kind in ("RAID_LOCKOUT", "RAID_RESET"):
+        if start:
+            reset = kind == "RAID_RESET"
+            details.append(state.format(
+                "CALENDAR_RAID_RESET_DESCRIPTION" if reset else "CALENDAR_RAID_LOCKOUT_DESCRIPTION",
+                "%s resets at %s." if reset else "Your %s instance unlocks at %s.", title, _calendar_clock(state, start)))
+    else:
+        page = _object(_object(doc.get("det")).get(key))
+        dungeon = _object(page.get("dun"))
+        icon = _number(dungeon.get("icon"), 1) or icon
+        event_type = _number(page.get("et", raw.get("et")), 0, len(_CALENDAR_KINDS) - 1)
+        type_name = _CALENDAR_KINDS[event_type] if event_type is not None else ""
+        if type_name:
+            type_name = state.word("CALENDAR_TYPE_" + type_name.upper(), type_name)
+        venue = _calendar_text(dungeon.get("t"))
+        if type_name and venue:
+            details.append(state.format("CALENDAR_VIEW_EVENTTYPE", "%s - %s", type_name, venue))
+        elif type_name or venue:
+            details.append(type_name or venue)
+        if start:
+            details.append(_join(state.full_date(start), _calendar_clock(state, start)))
+        details.extend(filter(None, (byline, _calendar_status(state, raw.get("inv")) if kind in _CALENDAR_PLAYER else "",
+                                     _calendar_text(page.get("desc"), 2000))))
+        if kind in _CALENDAR_PLAYER and kind != "GUILD_ANNOUNCEMENT":
+            if not page:
+                details.append(state.word("RETRIEVING_INVITE_LIST", "Retrieving invite list"))
+            for invite in _rows(page.get("inv"), 100):
+                name = _calendar_text(invite.get("n")) or "?"
+                role = _calendar_text(invite.get("mod"))
+                if role in ("CREATOR", "MODERATOR"):
+                    name = state.format("CALENDAR_INVITELIST_" + role + "NAME", f"%s ({role.title()})", name)
+                details.append(_join(name, _calendar_status(state, invite.get("s"))))
+        if raw.get("lock") is True:
+            title = state.format("CALENDAR_VIEW_EVENTTITLE_LOCKED", "%s (Locked)", title)
+        offered = _object(raw.get("ans"))
+        actions = tuple(state.word(label, fallback) for op, label, fallback in _CALENDAR_ACTIONS
+                        if _number(offered.get(op), 1, 38) is not None)
+    return CalendarEvent(identity, title, tuple(details), icon, actions)
+
+
+def _calendar_month(state, raw_month, doc, month):
+    days = _number(raw_month.get("n"), 1, monthrange(month.year, month.month)[1])
+    if days is None:
+        return None
+    weekday = _number(raw_month.get("wd1"), 1, 7) or ((month.weekday() + 1) % 7 + 1)
+    entries = [[] for _ in range(days)]
+    ongoing = [[] for _ in range(days)]
+    banners = [[] for _ in range(days)]
+    invitations = [False] * days
+    me = _calendar_text(doc.get("me"))
+    for raw in _rows(raw_month.get("ev"), days * 60):
+        if not (title := _calendar_text(raw.get("t"))) or not (kind := _calendar_text(raw.get("ct"))):
+            continue
+        start, end = _calendar_time(raw.get("st")), _calendar_time(raw.get("en"))
+        byline = _calendar_invited_by(state, raw, kind, me) if kind in _CALENDAR_PLAYER else ""
+        if kind in ("RAID_LOCKOUT", "RAID_RESET") and (difficulty := _calendar_text(raw.get("diff"))):
+            title = state.format("DUNGEON_NAME_WITH_DIFFICULTY", "%s (%s)", title, difficulty)
+        event = _calendar_event(state, raw, doc, title, kind, start, end, byline)
+        for ref in _list(raw.get("on"), days):
+            if not isinstance(ref, list) or len(ref) < 4:
+                continue
+            day, index = _number(ref[0], 1, days), _number(ref[1], 1, 60)
+            if day is None or index is None:
+                continue
+            slot = day - 1
+            seq, picture = ref[2], _number(ref[3], 1)
+            if kind == "HOLIDAY":
+                banner = picture if _number(raw.get("nSeq"), 3) and raw.get("nb") is not True else None
+                banners[slot].append((index, banner))
+            if seq == "ONGOING":
+                span = (state.format("CALENDAR_TOOLTIP_DATE_RANGE", "%s - %s", _calendar_short_date(state, start),
+                                     _calendar_short_date(state, end)) if start and end else "")
+                ongoing[slot].append((start.date() if start else date.min, CalendarEntry(event, title, span, picture)))
+                continue
+            if seq == "END" and raw.get("ne") is True:
+                continue
+            label = title
+            if kind == "HOLIDAY" and seq in ("START", "END"):
+                label = state.format(f"CALENDAR_EVENTNAME_FORMAT_{seq}", "%s Begins" if seq == "START" else "%s Ends", title)
+            elif kind in ("RAID_LOCKOUT", "RAID_RESET"):
+                label = state.format(f"CALENDAR_EVENTNAME_FORMAT_{kind}", "%s Resets" if kind == "RAID_RESET" else "%s Unlocks", title)
+            time = end if seq == "END" else start
+            subtitle = _join(_calendar_clock(state, time), byline)
+            icon = picture or (_number(raw.get("icon"), 1) if kind in _CALENDAR_PLAYER else None)
+            entries[slot].append((index, time.hour if time else 0, time.minute if time else 0,
+                                  CalendarEntry(event, label, subtitle, icon)))
+            invitations[slot] |= kind in _CALENDAR_PLAYER and kind != "GUILD_ANNOUNCEMENT" and _number(raw.get("inv"), 0, 0) == 0
+    normalized = []
+    for day_entries, day_ongoing, day_banners, invited in zip(entries, ongoing, banners, invitations):
+        banner = min(day_banners, key=lambda x: x[0])[1] if day_banners else None
+        marks = tuple(x[3].icon if x[3].icon != banner else None
+                      for x in sorted(day_entries, key=lambda x: x[0])[:4])
+        normalized.append(CalendarDay(
+            tuple(x[3] for x in sorted(day_entries, key=lambda x: (x[1], x[2], x[0]))),
+            tuple(x[1] for x in sorted(day_ongoing, key=lambda x: x[0])),
+            marks, banner, invited))
+    return CalendarMonth(month, weekday, tuple(normalized))
+
+
+def _calendar(doc, previous):
+    if doc.get("off") is True:
+        return CalendarState(message="The calendar is switched off on this realm.")
+    if doc.get("api") is False:
+        return CalendarState(message="The calendar is unavailable in this WoW client.")
+    now = _calendar_time(doc.get("now"))
+    if doc.get("secret") is True:
+        return replace(previous, today=now.date() if now else previous.today,
+                       message="WoW has temporarily hidden the calendar. Showing the last available data." if previous.months
+                       else "WoW has temporarily hidden the calendar.")
+    words = _object(doc.get("str"))
+    months = tuple(_calendar_text(s) for s in _list(words.get("months"), 12))
+    weekdays = tuple(_calendar_text(s) for s in _list(words.get("weekdays"), 7))
+    state = CalendarState(today=now.date() if now else None, first=_number(doc.get("first"), 1, 7) or 1,
+                          words=MappingProxyType({k: _calendar_text(v, 512) for k, v in words.items() if isinstance(v, str)}),
+                          month_names=months + ("",) * (12 - len(months)),
+                          weekday_names=weekdays + ("",) * (7 - len(weekdays)), military=doc.get("mil") is True)
+    received = {}
+    for raw in _rows(doc.get("months"), 4):
+        if (key := _calendar_date(raw, 1)) and (month := _calendar_month(state, raw, doc, key)):
+            received[key] = month
+    return replace(state, months=tuple(received[key] for key in sorted(received)),
+                   message="" if received else state.message)
+
+
 class RoomStore:
     """Accept decoded documents on the polling thread; snapshot values never change."""
 
@@ -423,6 +738,7 @@ class RoomStore:
 
     def clear(self) -> None:
         self._views = dict.fromkeys(ROOM_KEYS, _WAITING)
+        self._views["calendar"] = _CALENDAR_WAITING
         self._logged_out = False
         self._tree = _WAITING
         self._tree_identity = None
@@ -434,7 +750,7 @@ class RoomStore:
         self._social = {}
         self._social_message = ""
 
-    def snapshot(self) -> Mapping[str, RoomState]:
+    def snapshot(self) -> Mapping[str, RoomState | CalendarState]:
         return MappingProxyType(self._views.copy())
 
     def accept(self, doc) -> None:
@@ -485,6 +801,9 @@ class RoomStore:
         elif kind == "macros" and (macros := _object(doc.get("m"))):
             if macros.get("tab") in ("g", "c") or any(type(macros.get(k)) is bool for k in ("ready", "off")):
                 self._views["macros"] = _macros(macros)
+        elif kind == "calendar" and (calendar := _object(doc.get("c"))):
+            if isinstance(calendar.get("months"), list) or any(type(calendar.get(k)) is bool for k in ("api", "off", "secret")):
+                self._views["calendar"] = _calendar(calendar, self._views["calendar"])
 
     def _update_talents(self):
         if self._detail:
@@ -566,6 +885,12 @@ def open_room(title, key, *, icon_lookup=None):
     """
     if key not in ROOM_KEYS:
         raise ValueError(f"Unknown room: {key}")
+    if key == "calendar":
+        if __package__:
+            from .calendar_view import CalendarView
+        else:
+            from calendar_view import CalendarView
+        return CalendarView(None, None)
 
     import gi
     gi.require_version("Gtk", "4.0")
