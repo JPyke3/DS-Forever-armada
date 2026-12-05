@@ -279,6 +279,91 @@ class Track:
 
 
 @dataclass(frozen=True)
+class BagItem:
+    id: int | None
+    name: str
+    icon: int | None
+    count: int | None
+    quality: int | None
+    kind: str
+    subtype: str
+    item_level: int | None
+    quest: bool
+
+
+@dataclass(frozen=True)
+class Bag:
+    id: int
+    name: str
+    icon: int | None
+    free: int | None
+    slots: tuple[BagItem | None, ...]
+
+
+MAX_BAG_SLOTS = 240
+
+
+def bag_int(value, minimum, maximum):
+    return value if type(value) is int and minimum <= value <= maximum else None
+
+
+def decode_bags(document, entries):
+    contents = {}
+    loose = []
+    for entry in entries:
+        item = BagItem(
+            id=bag_int(entry.get("id"), 1, 2**32 - 1),
+            name=text(entry.get("name")) or "Unknown item",
+            icon=bag_int(entry.get("icon"), 1, 2**32 - 1),
+            count=bag_int(entry.get("count"), 0, 10**16 - 1),
+            quality=bag_int(entry.get("quality"), 0, 8),
+            kind=text(entry.get("itype")),
+            subtype=text(entry.get("isub")),
+            item_level=bag_int(entry.get("ilvl"), 1, 10000),
+            quest=entry.get("cls") == 12 or entry.get("itype") == "Quest",
+        )
+        bag = bag_int(entry.get("bag"), 0, 5)
+        slot = bag_int(entry.get("slot"), 1, MAX_BAG_SLOTS)
+        if bag is not None and slot is not None:
+            contents.setdefault(bag, {})[slot] = item
+        elif "bag" not in entry and "slot" not in entry:
+            loose.append(item)
+
+    containers = {}
+    for row in rows(document.get("bags"), MAX_BAG_SLOTS):
+        bag = bag_int(row.get("bag"), 0, 5)
+        size = bag_int(row.get("slots"), 1, MAX_BAG_SLOTS)
+        if bag is not None and size is not None:
+            containers[bag] = (row, size)
+
+    if not containers:
+        # Older logs can carry a flat item list and only the overall capacity.
+        backpack = contents.setdefault(0, {})
+        empty_slots = (slot for slot in range(1, MAX_BAG_SLOTS + 1) if slot not in backpack)
+        backpack.update(zip(empty_slots, loose))
+        total = bag_int(document.get("total"), 0, MAX_BAG_SLOTS) or 0
+        used_by_other_bags = sum(max(slots) for bag, slots in contents.items() if bag)
+        for bag, slots in contents.items():
+            size = max(slots, default=0)
+            if bag == 0:
+                size = max(size, total - used_by_other_bags)
+            if size:
+                containers[bag] = ({"free": document.get("free")} if not used_by_other_bags else {}, size)
+
+    inventory = []
+    for bag, (row, size) in sorted(containers.items()):
+        slots = contents.get(bag, {})
+        inventory.append(Bag(
+            id=bag,
+            name=text(row.get("name")) or ("Backpack" if bag == 0 else f"Bag {bag}"),
+            icon=bag_int(row.get("icon"), 1, 2**32 - 1),
+            free=bag_int(row.get("free"), 0, size),
+            slots=tuple(slots.get(slot) for slot in range(1, size + 1)),
+        ))
+    return tuple(inventory)
+
+
+@dataclass(frozen=True)
 class HomeFrame:
     in_world: bool = False
     character: tuple = WAITING
@@ -300,6 +385,7 @@ class HomeFrame:
     bag_space: tuple[int, int] | None = None
     bags: tuple = WAITING
     rooms: tuple = ()
+    bag_inventory: tuple[Bag, ...] | None = None
 
 
 class Companion:
@@ -336,6 +422,7 @@ class Companion:
         self.xp = self.watch = None
         self.copper = self.bag_space = None
         self.bags = WAITING
+        self.bag_inventory = None
 
     def _map(self, place):
         if not place:
@@ -434,8 +521,10 @@ class Companion:
         if free and total and bag["free"] <= bag["total"]:
             self.bag_space = bag["total"] - bag["free"], bag["total"]
         if isinstance(bag.get("items"), list):
+            entries = tuple(rows(bag["items"], MAX_BAG_SLOTS))
             self.bags = tuple((text(item.get("name")) or "Unknown item", count(item.get("count")))
-                              for item in rows(bag["items"], 240)) or (("No bag items", ""),)
+                              for item in entries) or (("No bag items", ""),)
+            self.bag_inventory = decode_bags(bag, entries)
 
     def _accept(self, doc):
         kind = doc.get("type")
@@ -548,6 +637,7 @@ class Companion:
             tracks=tuple(track for track in (self.watch, self.xp) if track is not None),
             copper=self.copper, bag_space=self.bag_space, bags=self.bags,
             rooms=tuple(self.rooms.snapshot().items()),
+            bag_inventory=self.bag_inventory,
         )
 
 
@@ -652,6 +742,9 @@ def create_application(path, display, enable_controls=False):
                 terrain.request_frame(frame.place, view.radar.get_width(), view.radar.get_height())
             if icons and frame.in_world:
                 icons.request(frame.layers)
+                if view.active == "bags" and frame.bag_inventory:
+                    bag_art = (entry for bag in frame.bag_inventory for entry in (bag, *bag.slots) if entry is not None)
+                    icons.request((("bags", bag_art),))
             return GLib.SOURCE_CONTINUE
 
         monitors = gdk_display.get_monitors()
