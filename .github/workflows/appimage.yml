@@ -11,7 +11,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y squashfs-tools zlib1g-dev python3-pil clang llvm lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools zlib1g-dev python3-pil clang llvm lld \
+            meson libgtk-4-dev libwayland-dev wayland-protocols libgirepository1.0-dev
       - name: Test
         run: |
           /usr/bin/python3 -m unittest discover -s armada/tests -v
@@ -23,7 +26,9 @@ jobs:
         run: |
           armada/build-casc.sh "$RUNNER_TEMP/dsf-casc-read"
           bash armada/touch/build-post.sh "$RUNNER_TEMP/post.exe"
+          bash armada/build-layer-shell.sh "$RUNNER_TEMP/layer-shell"
           APPIMAGE_CASC_HELPER="$RUNNER_TEMP/dsf-casc-read" APPIMAGE_TOUCH_HELPER="$RUNNER_TEMP/post.exe" \
+            APPIMAGE_LAYER_SHELL="$RUNNER_TEMP/layer-shell" \
             armada/build.sh dist/DS-Forever-Armada-aarch64.AppImage
           armada/runtime-source.sh dist/AppImage-runtime-source.tar.gz
           cd dist

@@ -30,6 +30,12 @@ read-only adapter, patches, and build recipe are in `armada/harvest/`.
 The launcher derives art from the player’s own game files and writes it to
 a private cache, not to the AppImage.
 
+## GTK4 Layer Shell
+
+The companion uses [GTK4 Layer Shell 1.3.0](https://github.com/wmww/gtk4-layer-shell/tree/v1.3.0)
+for its fullscreen Wayland window. Its MIT notice is in
+`armada/layer-shell/LICENSE` inside the AppImage.
+
 ## System and game files
 
 Python, GTK, PyGObject, Cairo, Pillow, and Proton come from the installed Armada system.

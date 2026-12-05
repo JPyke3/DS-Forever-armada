@@ -18,13 +18,15 @@ The [preview checkpoint](docs/preview-2.md) records what changed and where to re
 
 ## Build the AppImage
 
-Build on AArch64 Linux with Bash, curl, Python 3, a C++ compiler, zlib headers, LLVM’s `clang`, `llvm-dlltool`, and `lld-link`, GNU coreutils, and squashfs-tools 4.6 or later. The target needs Armada with Python 3, GTK 4, PyGObject, Cairo, Pillow, and ARM64 Proton.
+Build on AArch64 Linux with Bash, curl, Python 3, a C++ compiler, zlib headers, LLVM’s `clang`, `llvm-dlltool`, and `lld-link`, GNU coreutils, and squashfs-tools 4.6 or later. Building GTK4 Layer Shell also requires Meson, GLib and GTK 4 development files, Wayland development files and protocols, and GObject Introspection. The target needs Armada with Python 3, GTK 4, PyGObject, Cairo, Pillow, and ARM64 Proton.
 
 ```sh
 python3 -m unittest discover -s armada/tests -v
 armada/build-casc.sh dist/dsf-casc-read
 bash armada/touch/build-post.sh "$PWD/dist/post.exe"
+bash armada/build-layer-shell.sh dist/layer-shell
 APPIMAGE_CASC_HELPER=dist/dsf-casc-read APPIMAGE_TOUCH_HELPER=dist/post.exe \
+    APPIMAGE_LAYER_SHELL=dist/layer-shell \
     armada/build.sh dist/DS-Forever-Armada-aarch64.AppImage
 ```
 
