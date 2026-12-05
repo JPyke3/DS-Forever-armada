@@ -1,0 +1,83 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from launch import Settings, game_at, launch_spec, runtime_at
+
+
+class LauncherTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_only_windows_forever_install_is_selected(self):
+        game = self.root / "WoW Forever"
+        (game / "Data").mkdir(parents=True)
+        flavor = game / "_forever_"
+        flavor.mkdir()
+        (game / ".build.info").write_text("Active!DEC:1|Product!STRING:0\n1|wow\n0|wowf\n")
+        (flavor / "Wow.exe").touch()
+        self.assertIsNone(game_at(game))
+        (flavor / "WOW-ARM64.EXE").touch()
+        self.assertEqual(game_at(game).executable, flavor / "WOW-ARM64.EXE")
+
+    def test_armada_proton_and_private_prefix(self):
+        steam = self.root / ".local/share/Steam"
+        steam.mkdir(parents=True)
+        tools = self.root / "system-tools"
+        proton = tools / "proton-cachyos-test-arm64/proton"
+        proton.parent.mkdir(parents=True)
+        proton.touch()
+        proton.chmod(0o755)
+        (self.root / "Data").mkdir()
+        (self.root / ".build.info").write_text("Product!STRING:0\nwow_classic_beta\n")
+        flavor = self.root / "_classic_beta_"
+        flavor.mkdir()
+        (flavor / "WowB-ARM64.exe").touch()
+        prefix = self.root / "DS Forever prefix"
+        with patch.dict(os.environ, {}, clear=True):
+            command, env = launch_spec(runtime_at(self.root, tools), game_at(self.root), prefix)
+        self.assertEqual(command, [str(proton), "waitforexitandrun", str(flavor / "WowB-ARM64.exe")])
+        self.assertEqual(env["STEAM_COMPAT_DATA_PATH"], str(prefix))
+        self.assertEqual(env["STEAM_COMPAT_CLIENT_INSTALL_PATH"], str(steam))
+        self.assertEqual(env["STEAM_COMPAT_INSTALL_PATH"], str(self.root))
+        self.assertEqual(env["SteamAppId"], "0")
+        self.assertEqual(env["SteamGameId"], "0")
+        self.assertTrue(prefix.is_dir())
+
+    def test_steam_experimental_uses_the_arm64_runtime(self):
+        steam = self.root / ".local/share/Steam"
+        common = steam / "steamapps/common"
+        proton = common / "Proton Experimental (ARM64)/proton"
+        runtime = common / "SteamLinuxRuntime_4-arm64/run"
+        for path in (proton, runtime):
+            path.parent.mkdir(parents=True)
+            path.touch()
+            path.chmod(0o755)
+        (self.root / "Data").mkdir()
+        (self.root / ".build.info").write_text("Product!STRING:0\nwowf\n")
+        exe = self.root / "_forever_/Wow-ARM64.exe"
+        exe.parent.mkdir()
+        exe.touch()
+        with patch.dict(os.environ, {}, clear=True):
+            command, env = launch_spec(runtime_at(self.root, self.root / "no-system-tools"), game_at(self.root), self.root / "prefix")
+        self.assertEqual(command, [str(runtime), "--", str(proton), "waitforexitandrun", str(exe)])
+        self.assertEqual(env["STEAM_COMPAT_TOOL_PATHS"], f"{proton.parent}:{runtime.parent}")
+
+    def test_settings_survive_image_replacement(self):
+        path = self.root / "settings.json"
+        self.assertIsNone(Settings.read(path))
+        settings = Settings(self.root / "WoW Forever", "eu")
+        settings.write(path)
+        self.assertEqual(Settings.read(path), settings)
+        path.write_text("{invalid JSON}")
+        self.assertIsNone(Settings.read(path))
+
+
+if __name__ == "__main__":
+    unittest.main()

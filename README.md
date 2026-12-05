@@ -1,128 +1,32 @@
-# DS Forever
+# DS Forever Armada
 
-Android launcher and companion for the World of Warcraft: Forever beta. Forked
-from [WoW Forever](https://github.com/jaredgei/wow-forever-android) and
-[GameNative](https://github.com/utkarshdalal/GameNative); their contributors'
-copyright/licence notices are retained.
+DS Forever Armada is a launcher and second-screen companion for World of Warcraft: Forever on AArch64 Armada Linux. It uses Armada’s installed ARM64 Proton. The AppImage does not contain Proton or any Blizzard files. The preview covers installation and launch. It is not a replacement for the full Android UI yet.
 
-Unofficial community project, not affiliated with or endorsed by Blizzard,
-WoW Forever's maintainers or GameNative. World of Warcraft and Battle.net are
-their owners' marks. Supply your own authorised game installation/account.
-No Blizzard client files, extracted art, QuestieDB or Polestar are bundled.
+## Play on an AYN Thor
 
-## Tested Scope
+1. In Steam, install **Proton Experimental (ARM64)** and **Steam Linux Runtime 4 (ARM64)** if Armada has not already set them up.
+2. Switch to Desktop Mode. Download the AArch64 AppImage from [Releases](https://github.com/JPyke3/DS-Forever-armada/releases).
+3. Make the AppImage executable in your file manager or run `chmod +x DS-Forever-Armada-*.AppImage`. Open it.
+4. Select your region and choose **Download game**, or use an existing Windows ARM64 WoW Forever installation. Select the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`. The launcher does not use the Windows x86-64 executable.
+5. Sign in with your own entitled Battle.net account in the game. DS Forever does not store your credentials.
 
-**AYN Thor only**; other devices are unverified. Android10/API29+, arm64-v8a.
-Package `app.dsforever.companion`. Same-package, same-key
-DS builds update in place. Do not uninstall or clear data for signing conflicts;
-developer builds with another key cannot update an official installation.
+The launcher installs the bundled DS Forever add-ons, enables their game log, and starts WoW. The companion reads that log for character, party, and quest information. On a dual-display desktop the companion opens on the lower display. The same AppImage opens the configured client next time. Run it with `--choose` to pick another folder.
 
-The user accepted the predecessor's T3 walk-through. Full-catalogue storage and
-map-reader checks are PC evidence, not a completed full-device bake. The native
-peak includes the game; large-dungeon device memory/backoff was not captured.
-Some layouts remain deferred. Whole-city/floorless/liquid coverage is incomplete.
+If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./DS-Forever-Armada-aarch64.AppImage`. The default download and Wine prefix are under `~/.local/share/ds-forever-armada/`. Proton output goes to `~/.local/state/ds-forever-armada/session.log`. Run with `DSF_PROTON=/path/to/arm64-proton` to choose another installed tool directory containing `proton`.
 
-## Setup And Play
+This Linux port does not yet include the Android companion’s touch controls, maps, art extraction, add-on marketplace, PC streaming, saved login, or app updater. It does not maintain Android or Windows builds. Update DS Forever by replacing the AppImage. Game data and `WTF/` settings stay outside it. This preview does not patch an existing game installation.
 
-On first start choose **Install directly** (about 250 MB now; the game streams the
-rest from Blizzard as you play, up to about 50 GB; needs Wi-Fi and 60 GB free), or
-choose an existing folder containing `.build.info` and `Data/`, including hidden files.
-Thor testing used `/storage/emulated/0/Documents/WoW Forever`; every game path
-comes from the chosen root, not a hard-coded old `/sdcard` folder.
+## Build the AppImage
 
-Two-screen setup checks environment readiness and automatically prepares art
-from your installed game. Seven required steps gate Play; required failures
-offer **Try again**. QuestieDB downloads after the art check. Polestar
-(fitzforge/polestar, GPL-3.0-only; Polestar_Nav GPL-3.0-or-later) downloads from
-its project's own pinned release, never bundled; its licence and notice files go
-in with its folders. Before Play the bottom screen asks once whether to use the
-Polestar quest guide; Settings > Add-ons switches it On/Off. Optional interiors
-and all-icons background work never gate Play. No extracted PC/server pictures
-are used as a fallback.
+Use Bash, curl, Python 3, GNU coreutils, and squashfs-tools 4.6 or later. You can build it on an x86-64 Linux host. The target needs AArch64 Armada with Python 3, GTK 4, PyGObject, and ARM64 Proton.
 
-Configure Login/Update Login manages sign-in; updating login restarts the game
-to read it. Refused sign-in has recovery controls. Credentials are excluded from
-diagnostic logs. Keyboard opens Android's keyboard on the Thor's top screen.
-Authenticator challenges are manual; avoid repeated wrong-password tests.
-
-The companion shows observed NPCs, not database-only ghosts. No suggested spells.
-Old DS-created macros are removed silently, preserving user-created macros.
-Herbs/ore: use the game's minimap tracking (live minimap dots are gone). Sparkles OFF by default. Indoor legend:
-**red main exit, green up, blue down**. Outdoors remains visible while a plan loads.
-
-## Streaming From Your PC
-
-DS Forever can play WoW Forever from your Windows PC instead of on the Thor,
-with the companion on the bottom screen. It needs DS Forever Desktop on the PC:
-
-1. Download `DsForeverDesktop-<version>-win-x64.zip` from the same release as
-   the APK, unzip it to a folder you keep, and run `DsForeverDesktop.exe`.
-2. Pick Streaming on the Thor and enter the code Desktop shows.
-3. Connect on your home Wi-Fi. Desktop starts WoW and signs in with the login
-   saved on your Thor.
-
-Your saved login stays sealed on the Thor. When a stream starts it goes to the
-PC over the paired, encrypted link and is written to WoW's own `login.txt`,
-readable by your Windows account only and deleted about 20 seconds after
-sign-in starts (5 minutes at most, or as soon as the Thor disconnects). No keys
-are typed. Authenticator challenges stay manual.
-
-Desktop updates itself from these releases once no Thor is connected, checked
-against `SHA256SUMS`. It is not code-signed, so Windows may warn on first run.
-WoW closes itself 5 minutes after the stream ends, unless the PC is in use.
-
-## Updates
-
-The **app updater** uses
-[`Jreese702/DS-Forever`](https://github.com/Jreese702/DS-Forever/releases/latest)
-and `DS-Forever-<version>.apk`. Offline checks do not block Play. Downloads check
-size/any supplied SHA-256; installation checks package, DS certificate and a newer
-numeric versionCode. Android owns installer permission/confirmation. Updates are
-held while the game runs. Release1.0.0 asset: `DS-Forever-1.0.0.apk` + SHA256SUMS.
-The updater is not a working public channel until the public release exists.
-
-The **game updater** separately checks Blizzard's build and updates client/CASC
-metadata in the chosen folder. App updates do not replace game data. Game updates
-can invalidate generated art/interiors. Neither updater grants beta entitlement.
-
-## Self-Contained Windows Build
-
-Companion and set115 add-on source live in `companion/`. Never reuse/publish the
-old private `ds-forever` history; this source snapshot has no inherited Git history.
-Install JDK17, Python3.8+, Git for Windows (Bash/curl), CMake>=3.16, Ninja,
-Android platform36/build-tools36.1.0/NDK27.2.12479018. Put tools on PATH; set
-JAVA_HOME and ANDROID_HOME. Gradle8.12.1 and bootstrap fetch public dependencies.
-
-```powershell
-./tools/bootstrap.ps1
-./gradlew.bat :app:assembleModernDebug
+```sh
+python3 -m unittest discover -s armada/tests -v
+armada/build.sh dist/DS-Forever-Armada-aarch64.AppImage
 ```
 
-Debug signing is for development, not updating official installs. Signed release:
-securely supply all four environment values WC_KEYSTORE, WC_KEYSTORE_PASS,
-WC_KEY_ALIAS, WC_KEY_PASS (never put secrets in source), then:
+`armada/build.sh` fetches the pinned AppImage runtime and checks its digest before packaging. Run `armada/build-appimage.sh --help` for the offline inputs.
 
-```powershell
-python tools/build_release.py --out C:/build-output/DS-Forever-1.0.0
-```
+## Licenses
 
-The original `tools/fetch_components.sh` is unchanged: all FOUR pinned files,
-three from upstream components-v1 and TurnipV32 from its original upstream URL.
-`./tools/bootstrap.ps1 -Components C:/verified-files` supports a local folder.
-The Windows SHA-256 check-mode shim in tools/bin supplies shasum without editing
-the fetch script. Runtime archives stay ignored. Bootstrap fetches pinned
-CascLib/Recast, patches a CascLib copy and builds both JNI libraries. Gradle uses
-repo-relative `companion/app/src/main`; -PdsAppDir is a developer override.
-Release tooling checks frozen inputs, runtime hashes, signing/version, zero-art
-including resources, and post-R8 callbacks. Linux/bit-for-bit reproducibility
-has not been verified.
-
-## Credits And Licences
-
-WoW Forever and GameNative: launcher, container and X-server foundation. DS:
-companion, chosen-root setup/sign-in, controller workflow, local art/interiors
-and app updater. Thanks to the RP6 runtime contributors, Wine/Proton, DXVK,
-Mesa, CascLib (Ladislav Zezula), Recast (Mikko Mononen), box64, PulseAudio and
-the projects in THIRD_PARTY_NOTICES. Application fork: GPL-3.0 (LICENSE).
-Dependencies have separate terms: RELEASE_NOTICES.md, licenses/ and APK inventory.
-Source/patch/redistribution gaps are explicit, not presumed cleared for publication.
+DS Forever Armada is a fork of [DS Forever](https://github.com/Jreese702/DS-Forever). See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES). This is an unofficial community project. Blizzard does not endorse it.

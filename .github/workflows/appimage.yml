@@ -1,0 +1,26 @@
+name: Armada AppImage
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y squashfs-tools
+      - name: Test
+        run: python3 -m unittest discover -s armada/tests -v
+      - name: Build
+        run: |
+          armada/build.sh dist/DS-Forever-Armada-aarch64.AppImage
+          cd dist
+          sha256sum DS-Forever-Armada-aarch64.AppImage > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DS-Forever-Armada-aarch64
+          path: dist/
+          if-no-files-found: error

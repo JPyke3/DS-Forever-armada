@@ -1,0 +1,121 @@
+"""Install the bundled DS Forever addons before launching WoW."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+from tempfile import NamedTemporaryFile
+
+_ADDONS = Path("Interface/AddOns")
+_CONFIG = Path("WTF/Config.wtf")
+_DEVELOPER_LOG = re.compile(
+    rb'^(?P<prefix>(?:\xef\xbb\xbf)?[ \t]*SET[ \t]+developerLog[ \t]+")'
+    rb'[^"\r\n]*(?=")',
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _addon_files(assets: Path) -> dict[Path, bytes]:
+    manifest = assets / "manifest.txt"
+    lines = manifest.read_text(encoding="ascii").splitlines()
+    if not lines or not re.fullmatch(r"set [0-9]+", lines[0]):
+        raise ValueError(f"Missing set header in {manifest}")
+
+    files = {}
+    for line in filter(None, lines[1:]):
+        entry = re.fullmatch(r"([0-9a-fA-F]{32})  (.+)", line)
+        if entry is None:
+            raise ValueError(f"Invalid entry in {manifest}: {line!r}")
+        digest, name = entry.groups()
+        parts = name.split("/")
+        if (len(parts) < 2 or any(part in ("", ".", "..") for part in parts)
+                or any(char in name for char in "\\:\x00")):
+            raise ValueError(f"Invalid addon path in {manifest}: {name!r}")
+        relative = Path(*parts)
+        if relative in files:
+            raise ValueError(f"Duplicate addon path in {manifest}: {name!r}")
+        data = (assets / "addons" / relative).read_bytes()
+        if hashlib.md5(data, usedforsecurity=False).hexdigest() != digest.lower():
+            raise ValueError(f"Bundled addon checksum mismatch: {name}")
+        files[relative] = data
+
+    if not files:
+        raise ValueError(f"No addon files listed in {manifest}")
+    return files
+
+
+def _read_existing(root: Path, relative: Path) -> tuple[bytes | None, int | None]:
+    path = root
+    try:
+        for part in relative.parts[:-1]:
+            path /= part
+            if not stat.S_ISDIR(path.lstat().st_mode):
+                raise OSError(f"Not a real directory: {path}")
+        path /= relative.name
+        mode = path.lstat().st_mode
+        if not stat.S_ISREG(mode):
+            raise OSError(f"Not a regular file: {path}")
+        return path.read_bytes(), stat.S_IMODE(mode)
+    except FileNotFoundError:
+        return None, None
+
+
+def _enable_developer_log(config: bytes) -> bytes:
+    updated, count = _DEVELOPER_LOG.subn(rb"\g<prefix>1", config)
+    if count:
+        return updated
+
+    newline = b"\r\n" if b"\r\n" in config else b"\n"
+    if config not in (b"", b"\xef\xbb\xbf") and not config.endswith(b"\n"):
+        config += newline
+    return config + b'SET developerLog "1"' + newline
+
+
+def _replace(path: Path, data: bytes, mode: int | None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, prefix=".dsf-", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(data)
+            if mode is not None:
+                os.fchmod(file.fileno(), mode)
+            file.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def prepare(flavor: Path, assets: Path, *, product: str | None = None, region: str = "us") -> None:
+    """Install manifest-listed files and configure the client with the game stopped."""
+    changes = []
+    for relative, wanted in _addon_files(assets).items():
+        relative = _ADDONS / relative
+        current, mode = _read_existing(flavor, relative)
+        if current != wanted:
+            changes.append((relative, wanted, mode))
+
+    current, mode = _read_existing(flavor, _CONFIG)
+    enabled = _enable_developer_log(current or b"")
+    if product:
+        flavor_info = Path(".flavor.info")
+        existing, _ = _read_existing(flavor, flavor_info)
+        if existing is None:
+            changes.append((flavor_info, f"Product Flavor!STRING:0\n{product}\n".encode(), None))
+        portal = "test" if product == "wow_classic_beta" else "kr" if region == "tw" else region
+        defaults = {"textLocale": "enUS", "audioLocale": "enUS", "portal": portal, "agentUID": product,
+                    "graphicsQuality": "0", "gxMaximize": "1", "GamePadEnable": "1"}
+        keys = {match.lower() for match in re.findall(rb"^(?:\xef\xbb\xbf)?[ \t]*SET[ \t]+([a-zA-Z0-9_]+)[ \t]+", enabled, re.I | re.M)}
+        newline = b"\r\n" if b"\r\n" in enabled else b"\n"
+        for key, value in defaults.items():
+            if key.lower().encode() not in keys:
+                if not enabled.endswith(b"\n"):
+                    enabled += newline
+                enabled += f'SET {key} "{value}"'.encode() + newline
+    if current != enabled:
+        changes.append((_CONFIG, enabled, mode))
+
+    for relative, data, mode in changes:
+        _replace(flavor / relative, data, mode)

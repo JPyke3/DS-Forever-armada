@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DS Forever Armada
+Comment=Launch World of Warcraft: Forever on Armada
+Exec=AppRun
+Icon=io.github.JPyke3.DSForeverArmada
+Terminal=false
+Categories=Game;
