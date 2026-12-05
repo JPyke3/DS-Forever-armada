@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+if [ -d "$here/armada/layer-shell" ]; then
+    export GI_TYPELIB_PATH="$here/armada/layer-shell${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
+fi
 if [ "${1:-}" = --companion-only ]; then
     shift
     exec /usr/bin/python3 "$here/armada/companion.py" "$@"

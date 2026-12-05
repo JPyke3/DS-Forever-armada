@@ -14,6 +14,9 @@ fi
 if [[ -n ${APPIMAGE_TOUCH_HELPER:-} ]]; then
     APPIMAGE_TOUCH_HELPER=$(realpath -e -- "$APPIMAGE_TOUCH_HELPER")
 fi
+if [[ -n ${APPIMAGE_LAYER_SHELL:-} ]]; then
+    APPIMAGE_LAYER_SHELL=$(realpath -e -- "$APPIMAGE_LAYER_SHELL")
+fi
 cd -- "$(dirname -- "$0")/.."
 mkdir -p -- "$(dirname -- "$output")"
 work=$(mktemp -d)
@@ -25,6 +28,10 @@ install -m755 armada/AppRun "$app/AppRun"
 install -m644 "armada/$id.desktop" "armada/$id.png" LICENSE THIRD_PARTY_NOTICES "$app/"
 ln -s "$id.png" "$app/.DirIcon"
 install -m644 armada/*.py armada/*.css "$app/armada/"
+if [[ -n ${APPIMAGE_LAYER_SHELL:-} ]]; then
+    install -Dm644 -t "$app/armada/layer-shell" \
+        "$APPIMAGE_LAYER_SHELL"/{libgtk4-layer-shell.so.0,Gtk4LayerShell-1.0.typelib,LICENSE}
+fi
 cp -a -- armada/assets armada/art "$app/armada/"
 cp -a -- armada/notices "$app/"
 mkdir -p -- "$app/armada/harvest"

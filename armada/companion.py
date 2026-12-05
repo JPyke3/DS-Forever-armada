@@ -559,9 +559,32 @@ def monitor_index(geometries, display):
     return choose(range(len(geometries)), key=key)
 
 
+def load_layer_shell():
+    from ctypes import CDLL, RTLD_GLOBAL
+    import gi
+
+    # Load before GTK so the layer-shell library can interpose libwayland-client.
+    soname = "libgtk4-layer-shell.so.0"
+    for library in (Path(__file__).with_name("layer-shell") / soname, soname):
+        try:
+            CDLL(library, mode=RTLD_GLOBAL)
+            break
+        except OSError:
+            continue
+    else:
+        return None
+    try:
+        gi.require_version("Gtk4LayerShell", "1.0")
+        from gi.repository import Gtk4LayerShell
+    except (ImportError, ValueError):
+        return None
+    return Gtk4LayerShell
+
+
 def create_application(path, display, enable_controls=False):
     import gi
 
+    layer_shell = load_layer_shell() if enable_controls else None
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gio, GLib, Gtk
@@ -585,24 +608,27 @@ def create_application(path, display, enable_controls=False):
 
     if not Gtk.init_check() or Gdk.Display.get_default() is None:
         raise RuntimeError("GTK could not connect to a display")
+    if layer_shell and not layer_shell.is_supported():
+        layer_shell = None
     app = Gtk.Application(application_id="org.dsforever.Companion", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    window = None
 
     def activate(app):
-        if window := app.get_active_window():
-            window.present()
+        nonlocal window
+        if window is not None:
+            if not (layer_shell and layer_shell.is_layer_window(window)):
+                window.present()
             return
         flavor = path.parent.parent
         controls = session_controls(flavor) if enable_controls else None
         companion = Companion(path, controls.observe if controls else None)
-        window = Gtk.ApplicationWindow(application=app, title="DS Forever Companion", default_width=760, default_height=662)
-        install_theme(window.get_display())
-        install_home_style(window.get_display())
-        window.add_css_class("ds-screen")
+        gdk_display = Gdk.Display.get_default()
+        install_theme(gdk_display)
+        install_home_style(gdk_display)
         choices = ("upper", "lower", "windowed")
         selector = Gtk.DropDown.new_from_strings(["Upper display", "Lower display", "Windowed"])
         selector.set_selected(choices.index(display))
-        view = HomeView(window, HomeFrame(), selector, path, controls=controls)
-        watch_pad(window, lambda action: view.pad_pressed(window, action))
+        view = HomeView(HomeFrame(), selector, path, controls=controls)
         terrain = icons = None
         closing_at = None
         if (Path(__file__).with_name("harvest") / "dsf-casc-read").is_file():
@@ -618,8 +644,9 @@ def create_application(path, display, enable_controls=False):
                 return GLib.SOURCE_CONTINUE
             view.refresh(status, frame)
             if controls:
+                fullscreen = window.is_fullscreen() or (layer_shell is not None and layer_shell.is_layer_window(window))
                 lower_visible = (selector.get_selected() == choices.index("lower") and monitors.get_n_items() > 1
-                                 and view.band.get_mapped() and window.is_fullscreen() and not window.is_suspended())
+                                 and view.band.get_mapped() and fullscreen and not window.is_suspended())
                 controls.sync_hud(bool(lower_visible and frame.in_world and frame.hud_live and frame.layers))
             if terrain and frame.in_world and view.radar.get_mapped():
                 terrain.request_frame(frame.place, view.radar.get_width(), view.radar.get_height())
@@ -627,18 +654,47 @@ def create_application(path, display, enable_controls=False):
                 icons.request(frame.layers)
             return GLib.SOURCE_CONTINUE
 
-        monitors = window.get_display().get_monitors()
+        monitors = gdk_display.get_monitors()
 
         def place(*_args):
+            nonlocal window
+            if closing_at is not None:
+                return
             available = [monitors.get_item(i) for i in range(monitors.get_n_items())]
             selector.set_visible(len(available) > 1)
             index = monitor_index([monitor.get_geometry() for monitor in available], choices[selector.get_selected()])
-            if index is None:
+            use_layer = layer_shell is not None and index is not None
+            replace = window is None or (layer_shell is not None and layer_shell.is_layer_window(window) != use_layer)
+            if replace:
+                previous = window
+                window = Gtk.ApplicationWindow(application=app, title="DS Forever Companion",
+                                               default_width=760, default_height=662)
+                window.add_css_class("ds-screen")
+                window.connect("close-request", close_request)
+                if use_layer:
+                    layer_shell.init_for_window(window)
+                    layer_shell.set_layer(window, layer_shell.Layer.OVERLAY)
+                    layer_shell.set_keyboard_mode(window, layer_shell.KeyboardMode.NONE)
+                    layer_shell.set_exclusive_zone(window, -1)
+                    for edge in (layer_shell.Edge.TOP, layer_shell.Edge.BOTTOM, layer_shell.Edge.LEFT, layer_shell.Edge.RIGHT):
+                        layer_shell.set_anchor(window, edge, True)
+                else:
+                    watch_pad(window, view.pad_pressed)
+                if previous is not None:
+                    previous.set_child(None)
+                    previous.destroy()
+                window.set_child(view.root)
+            if use_layer:
+                layer_shell.set_monitor(window, available[index])
+                window.set_visible(True)
+            elif index is None:
                 window.unfullscreen()
             else:
                 window.fullscreen_on_monitor(available[index])
+            if replace and not use_layer:
+                window.present()
 
-        def close_request(_window):
+        def close_request(window):
             nonlocal closing_at
             if not controls or controls.sync_hud(False):
                 return False
@@ -647,13 +703,14 @@ def create_application(path, display, enable_controls=False):
                 window.set_visible(False)
             return True
 
-        window.connect("close-request", close_request)
         selector.connect("notify::selected", place)
         change = monitors.connect("items-changed", place)
         timer = GLib.timeout_add(150, refresh)
 
         def cleanup(_app, removed):
+            nonlocal window
             if removed == window:
+                window = None
                 GLib.source_remove(timer)
                 view.close_keyboard()
                 if terrain:
@@ -664,9 +721,8 @@ def create_application(path, display, enable_controls=False):
                 app.disconnect(on_removed)
 
         on_removed = app.connect("window-removed", cleanup)
-        refresh()
         place()
-        window.present()
+        refresh()
 
     app.connect("activate", activate)
     return app

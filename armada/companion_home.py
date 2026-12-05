@@ -379,7 +379,7 @@ def track_draw(_area, cr, width, height, tracks):
 
 
 class HomeView:
-    def __init__(self, window, frame, selector, path, controls=None):
+    def __init__(self, frame, selector, path, controls=None):
         self.frame = frame
         self.terrain = None
         self.live_icons = {}
@@ -399,7 +399,6 @@ class HomeView:
         self.thin = False
         self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.root.add_css_class("companion-home")
-        window.set_child(self.root)
 
         self.body = Gtk.Stack(vexpand=True, hhomogeneous=False, vhomogeneous=False)
         self.root.append(self.body)
@@ -531,7 +530,7 @@ class HomeView:
                 settings.append(control)
             self.tap_status = label("", "ds-muted", xalign=0, wrap=True)
             settings.append(self.tap_status)
-        settings.append(button("Close companion", "home-rail", lambda _: window.close()))
+        settings.append(button("Close companion", "home-rail", lambda control: control.get_root().close()))
 
         self.strip = Gtk.Overlay()
         self.strip.add_css_class("home-strip")
@@ -571,7 +570,7 @@ class HomeView:
                 control.set_tooltip_text(f"{title} is not available in the Linux companion")
         self.key_controller = Gtk.EventControllerKey()
         self.key_controller.connect("key-pressed", self.key)
-        window.add_controller(self.key_controller)
+        self.root.add_controller(self.key_controller)
         self.previous = {}
         self.navigate("home")
 
@@ -716,7 +715,8 @@ class HomeView:
             self.body.set_visible_child(self.waiting)
             self.body.remove(board)
 
-    def pad_pressed(self, window, action):
+    def pad_pressed(self, action):
+        window = self.root.get_root()
         if self.keyboard is not None:
             if action in KEYBOARD_PAD:
                 self.keyboard.press(KEYBOARD_PAD[action])
