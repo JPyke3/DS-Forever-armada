@@ -105,5 +105,19 @@ int main(void) {
     assert(click(&r) == 6 && sent_count == 2 && sent[1].msg == WM_LBUTTONDOWN);
     r = request(); refused_message = WM_LBUTTONUP;
     assert(click(&r) == 6 && sent_count == 2);
+    r = request();
+    KeyRequest k = { .published = r.published, .deadline = r.deadline, .tag = KEYBOARD_TAG, .value = 'A' };
+    memcpy(k.path, game, sizeof(game));
+    assert(key(&k) == 0 && sent_count == 1 && sent[0].msg == WM_CHAR && sent[0].state == 'A');
+    r = request(); k.value = 0x1f600;
+    assert(key(&k) == 0 && sent_count == 2 && sent[0].state == 0xd83d && sent[1].state == 0xde00);
+    r = request(); k.kind = 1; k.value = 8;
+    assert(key(&k) == 0 && sent_count == 2 && sent[0].msg == WM_KEYDOWN && sent[1].msg == WM_KEYUP);
+    r = request(); have_duplicate = 1;
+    assert(key(&k) == 3 && sent_count == 0);
+    r = request(); now = k.deadline;
+    assert(key(&k) == 2 && sent_count == 0);
+    r = request(); k.value = 32;
+    assert(key(&k) == 2 && sent_count == 0);
     puts("post helper: all scenarios passed");
 }

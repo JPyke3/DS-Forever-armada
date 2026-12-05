@@ -192,8 +192,24 @@ class Terrain:
 
 
 @contextmanager
-def open_terrain(install, *, recipe=None, helper=DEFAULT_HELPER, locale=0x2, cache=None):
-    """Open a private, read-only CASC session. Use one session on one worker thread."""
+def open_terrain(install, *, recipe=None, helper=DEFAULT_HELPER, locale=0x2, cache=None, fetch_missing=False):
+    """Open one worker’s read-only game storage session."""
+    from .loose_cache import LooseCache, map_cache_root
+
     rects = _load_rects(recipe)
+    if fetch_missing and cache is None:
+        cache = map_cache_root()
+    loose = LooseCache(Path(install), Path(cache)) if fetch_missing else None
     with open_reader(helper, install, locale, cache) as read:
-        yield Terrain(read, rects)
+        def read_tile(fid):
+            try:
+                return read(fid)
+            except MissingAsset as exc:
+                fetched = loose.fetch(exc) if loose else False
+                if loose and fid == MAP_DB2 and (sections := loose.map_sections(exc)):
+                    return sections
+                if fetched:
+                    return read(fid)
+                raise
+
+        yield Terrain(read_tile, rects)

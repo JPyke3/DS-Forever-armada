@@ -11,11 +11,6 @@ from tempfile import NamedTemporaryFile
 
 _ADDONS = Path("Interface/AddOns")
 _CONFIG = Path("WTF/Config.wtf")
-_DEVELOPER_LOG = re.compile(
-    rb'^(?P<prefix>(?:\xef\xbb\xbf)?[ \t]*SET[ \t]+developerLog[ \t]+")'
-    rb'[^"\r\n]*(?=")',
-    re.IGNORECASE | re.MULTILINE,
-)
 
 
 def _addon_files(assets: Path) -> dict[Path, bytes]:
@@ -63,15 +58,19 @@ def _read_existing(root: Path, relative: Path) -> tuple[bytes | None, int | None
         return None, None
 
 
-def _enable_developer_log(config: bytes) -> bytes:
-    updated, count = _DEVELOPER_LOG.subn(rb"\g<prefix>1", config)
+def _enable_cvar(config: bytes, key: bytes) -> bytes:
+    updated, count = re.subn(
+        rb'^(?P<prefix>(?:\xef\xbb\xbf)?[ \t]*SET[ \t]+' + re.escape(key) + rb'[ \t]+")'
+        rb'[^"\r\n]*(?=")',
+        rb"\g<prefix>1", config, flags=re.IGNORECASE | re.MULTILINE,
+    )
     if count:
         return updated
 
     newline = b"\r\n" if b"\r\n" in config else b"\n"
     if config not in (b"", b"\xef\xbb\xbf") and not config.endswith(b"\n"):
         config += newline
-    return config + b'SET developerLog "1"' + newline
+    return config + b'SET ' + key + b' "1"' + newline
 
 
 def _replace(path: Path, data: bytes, mode: int | None) -> None:
@@ -98,15 +97,19 @@ def prepare(flavor: Path, assets: Path, *, product: str | None = None, region: s
             changes.append((relative, wanted, mode))
 
     current, mode = _read_existing(flavor, _CONFIG)
-    enabled = _enable_developer_log(current or b"")
+    enabled = _enable_cvar(current or b"", b"developerLog")
     if product:
+        for key in (b"GamePadEnable", b"InputDeviceInterfaceStyle"):
+            enabled = _enable_cvar(enabled, key)
         flavor_info = Path(".flavor.info")
         existing, _ = _read_existing(flavor, flavor_info)
         if existing is None:
             changes.append((flavor_info, f"Product Flavor!STRING:0\n{product}\n".encode(), None))
         portal = "test" if product == "wow_classic_beta" else "kr" if region == "tw" else region
         defaults = {"textLocale": "enUS", "audioLocale": "enUS", "portal": portal, "agentUID": product,
-                    "graphicsQuality": "0", "gxMaximize": "1", "GamePadEnable": "1"}
+                    "gxApi": "D3D11", "graphicsQuality": "0", "gxMaximize": "1",
+                    "gxWindowedResolution": "1920x1080", "GamepadDisableTooltips": "1",
+                    "GamePadTurnWithCamera": "1"}
         keys = {match.lower() for match in re.findall(rb"^(?:\xef\xbb\xbf)?[ \t]*SET[ \t]+([a-zA-Z0-9_]+)[ \t]+", enabled, re.I | re.M)}
         newline = b"\r\n" if b"\r\n" in enabled else b"\n"
         for key, value in defaults.items():

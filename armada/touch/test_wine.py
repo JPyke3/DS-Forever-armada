@@ -32,7 +32,8 @@ class WineTests(unittest.TestCase):
         (self.proc / "environ").write_bytes(os.fsencode(f"WINEPREFIX={self.prefix}") + b"\x00")
         self.set_process(50)
         self.env = {"STEAM_COMPAT_DATA_PATH": str(self.root), "XDG_RUNTIME_DIR": str(self.root)}
-        self.command = ["/path/runtime/run", "--", "/path/Proton Experimental/proton", "waitforexitandrun", str(self.game)]
+        self.command = ["/path/runtime/run", "--", "/path/Proton Experimental/proton", "waitforexitandrun",
+                        str(self.game), "-d3d11"]
         pfx = self.prefix.stat()
         self.sock = self.root / "wine" / f"server-{pfx.st_dev:x}-{pfx.st_ino:x}" / "socket"
         self.sock.parent.mkdir(parents=True)
@@ -49,19 +50,42 @@ class WineTests(unittest.TestCase):
         sock.bind(str(self.sock))
         sock.listen()
 
+    def receive(self, command, **call):
+        self.assertEqual(command[:-1], (*self.command[:3], "runinprefix", str(self.helper)))
+        self.assertEqual(call["env"], self.env)
+        self.assertEqual(call["timeout"], 1.5)
+        self.assertNotIn("input", call)
+        channel = Path(command[-1][2:].replace("\\", "/"))
+        self.assertTrue(channel.is_fifo())
+        self.assertEqual(channel.parent.parent, self.root)
+        self.assertEqual(channel.stat().st_mode & 0o777, 0o600)
+        with channel.open("rb", buffering=0) as reader:
+            self.packet = reader.read(2104)
+        return subprocess.CompletedProcess(command, 0)
+
     def test_exact_prefix_helper_receives_one_rect_and_game_path(self):
         self.serve()
         wine = self.bind()
-        with patch("armada.touch.wine.subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run:
+        with patch("armada.touch.wine.subprocess.run", side_effect=self.receive) as run:
             wine.post(self.aim, 1000, 1001)
         run.assert_called_once()
-        args, call = run.call_args
-        self.assertEqual(args[0], (*self.command[:-2], "runinprefix", str(self.helper)))
-        self.assertEqual(call["env"], self.env)
-        self.assertEqual(struct.unpack_from("<QQIIdddd", call["input"]),
+        self.assertFalse(list(self.root.glob(".dsf-input-*")))
+        self.assertEqual(struct.unpack_from("<QQIIdddd", self.packet),
                          (116444746000000000, 116444746010000000, 960, 540, 360, 12, 366, 14))
-        self.assertEqual(call["input"][56:].decode("utf-16-le").rstrip("\0"), self.path)
-        self.assertEqual(call["timeout"], 1.5)
+        self.assertEqual(self.packet[56:].decode("utf-16-le").rstrip("\0"), self.path)
+
+    def test_only_delivers_one_key_to_the_bound_prefix_over_a_private_fifo(self):
+        self.serve()
+        with patch("armada.touch.wine.subprocess.run", side_effect=self.receive) as run:
+            wine = self.bind()
+            with self.assertRaises(Refused):
+                wine.key("not one key", None, 1000, 1001)
+            wine.key("é", None, 1000, 1001)
+        run.assert_called_once()
+        self.assertFalse(list(self.root.glob(".dsf-input-*")))
+        packet = self.packet
+        self.assertEqual(struct.unpack_from("<QQIII", packet), (116444746000000000, 116444746010000000, 0x44534B42, 0, 233))
+        self.assertEqual(packet[56:].decode("utf-16-le").rstrip("\0"), self.path)
 
     def test_no_runner_on_wrong_prefix_missing_server_or_reused_pid(self):
         wine = self.bind()

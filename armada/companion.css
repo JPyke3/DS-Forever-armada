@@ -78,7 +78,6 @@
 .companion-home .home-waiting {
     background: radial-gradient(ellipse at 51% 28%, #352b20, #191313 45%, #0a0b10 82%);
 }
-.companion-home .home-waiting-strip { margin: 8px 14px 15px; }
 .companion-home .home-waiting-status {
     background: #1c1414;
     border: 1px solid #a8947a;

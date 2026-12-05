@@ -1,5 +1,8 @@
 from pathlib import Path
+from queue import Empty, Full, Queue
 from tempfile import NamedTemporaryFile
+from threading import Event, Thread
+from time import time
 
 from .controls import Controls, Refused
 from .wine import WinePost
@@ -65,6 +68,53 @@ class SessionPost:
             except (OSError, ValueError, RuntimeError) as exc:
                 raise Refused("The running WoW Forever session could not be verified") from exc
         return self.bound.post(aim, published_at, expires_at)
+
+
+class GameKeys:
+    def __init__(self, flavor, failed):
+        self.session = SessionPost(flavor)
+        self.failed = failed
+        self.pending = Queue(maxsize=12)
+        self.closed = Event()
+        Thread(target=self._run, daemon=True).start()
+
+    def send(self, *, text=None, action=None):
+        if self.closed.is_set():
+            return
+        try:
+            self.pending.put_nowait((text, action, time()))
+        except Full:
+            self.close()
+            self.failed("WoW’s keyboard is busy. Reopen it before typing again.")
+
+    def close(self):
+        self.closed.set()
+        while True:
+            try:
+                self.pending.get_nowait()
+            except Empty:
+                return
+
+    def _run(self):
+        while not self.closed.is_set():
+            try:
+                text, action, pressed = self.pending.get(timeout=.25)
+            except Empty:
+                continue
+            if self.closed.is_set():
+                return
+            try:
+                if self.session.bound is None:
+                    self.session.bound = self.session.bind()
+                if pressed + 3 < time():
+                    raise Refused("WoW’s keyboard did not respond in time")
+                if self.closed.is_set():
+                    return
+                self.session.bound.key(text, action, pressed, pressed + 3)
+            except (Refused, OSError, RuntimeError, ValueError):
+                self.close()
+                self.failed("The game keyboard could not reach the running WoW window.")
+                return
 
 
 def session_controls(flavor):

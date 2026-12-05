@@ -32,12 +32,28 @@ def install_fonts(pack):
     return added
 
 
-def install_theme(display):
-    if pack := os.environ.get("DSF_ART_DIR"):
-        install_fonts(Path(pack))
+def install_theme(display, pack=None):
+    if pack is None and (override := os.environ.get("DSF_ART_DIR")):
+        pack = Path(override)
+    if pack:
+        install_fonts(pack)
     provider = Gtk.CssProvider()
     provider.load_from_path(str(UI_ROOT / "theme.css"))
     Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    if pack:
+        kit = pack / "ui/kit"
+        rules = []
+        for state, selector in (("up", ""), ("down", ":active"), ("disabled", ":disabled")):
+            art = [kit / f"button_{state}_{piece}.png" for piece in ("left", "right", "center")]
+            if all(path.is_file() for path in art):
+                urls = ", ".join(f'url("{path.resolve().as_uri()}")' for path in art)
+                rules.append(f".ds-screen button.ds-action{selector} {{ background-image: {urls}; "
+                             "background-size: 18px 100%, 18px 100%, 100% 100%; "
+                             "background-position: left, right, center; background-repeat: no-repeat; }")
+        if rules:
+            skins = Gtk.CssProvider()
+            skins.load_from_string("\n".join(rules))
+            Gtk.StyleContext.add_provider_for_display(display, skins, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
 
 
 def scene_layer(pack):
@@ -62,9 +78,9 @@ def stacked_monitors(display):
     return ordered[0], ordered[-1]
 
 
-def decorate(window):
+def decorate(window, pack=None):
     window.add_css_class("ds-screen")
-    install_theme(window.get_display())
+    install_theme(window.get_display(), pack)
 
 
 def text(label, *styles, **kwargs):

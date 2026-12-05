@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from zipfile import BadZipFile
 
 import gi
 
@@ -12,11 +13,13 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import GLib, Gtk
 
 import addons
+from dependencies import install_dependencies
 from game_art import cached_art, prepare_art
+import keyring
 from launch import Settings, game_at, launch_spec, runtime_at
 from login import LoginCredentials, LoginError, stage_login
-from pad import watch as watch_pad
-from ui import decorate, emblem, install_fonts, scene_layer, stacked_monitors, text
+from pad import desktop_gamepad, watch as watch_pad
+from ui import decorate, emblem, scene_layer, stacked_monitors, text
 
 
 APP_ID = "io.github.JPyke3.DSForeverArmada"
@@ -39,12 +42,16 @@ class Launcher(Gtk.Application):
         self.config = storage("XDG_CONFIG_HOME", ".config")
         self.state = storage("XDG_STATE_HOME", ".local/state")
         self.settings = self.config / "settings.json"
+        self.saved_login_marker = self.config / "use-saved-login"
+        self.skip_saved_login = False
         self.window = None
         self.top = None
         self.checks = []
         self.stage = -1
         self.chooser = None
         self.credentials = None
+        self.pending_root = None
+        self.saved_root = None
         self.art = None
         self.art_ready = False
         self.busy = False
@@ -60,9 +67,9 @@ class Launcher(Gtk.Application):
         settings = Settings.read(self.settings)
         root = self.options.game_root or (settings.root if settings else self.data / "game")
         self.art = cached_art(root.expanduser())
-        if self.art and "DSF_ART_DIR" not in os.environ:
-            install_fonts(self.art)
         display = self.setup_windows()
+        if settings:
+            self.polestar.set_active(settings.polestar)
         if display:
             self.top.fullscreen_on_monitor(display[0])
             self.top.present()
@@ -72,14 +79,16 @@ class Launcher(Gtk.Application):
         self.window.set_focus_visible(True)
         self.show("Install the game from Blizzard, or choose the WoW Forever folder with .build.info and Data.")
         if self.options.game_root:
-            self.start(self.options.game_root, self.options.download)
+            self.start(self.options.game_root, self.options.download, update=self.options.update)
         elif self.options.download:
             self.start(self.data / "game", True)
+        elif self.options.update and not settings:
+            self.show("Choose an existing managed WoW Forever installation before updating.")
         elif settings:
             if not self.options.region and settings.region in REGIONS:
                 self.region.set_selected(REGIONS.index(settings.region))
             if not self.options.choose:
-                self.start(settings.root, False)
+                self.start(settings.root, False, update=self.options.update)
             else:
                 self.add_play(settings.root)
 
@@ -87,7 +96,7 @@ class Launcher(Gtk.Application):
         self.window = Gtk.ApplicationWindow(application=self, title="DS Forever Armada", default_width=680, default_height=560)
         self.window.connect("close-request", self.close_requested)
         watch_pad(self.window, self.pad_pressed)
-        decorate(self.window)
+        decorate(self.window, self.art)
         display = stacked_monitors(self.window.get_display())
         page = Gtk.Overlay()
         self.window.set_child(page)
@@ -120,6 +129,8 @@ class Launcher(Gtk.Application):
             self.region.set_selected(REGIONS.index(self.options.region))
         region_row.append(self.region)
         card.append(region_row)
+        self.polestar = Gtk.CheckButton(label="Install the Polestar quest guide", halign=Gtk.Align.CENTER)
+        card.append(self.polestar)
         controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9, homogeneous=True)
         card.append(controls)
         self.install = self.setup_choice("Install directly")
@@ -128,12 +139,16 @@ class Launcher(Gtk.Application):
         self.choose.connect("clicked", self.choose_folder)
         self.controls = controls
         self.play_button = None
+        self.update_button = Gtk.Button(label="Update and Play", halign=Gtk.Align.CENTER, visible=False)
+        self.update_button.add_css_class("ds-action")
+        self.update_button.connect("clicked", lambda _: self.start(self.saved_root, False, update=True))
         controls.append(self.install)
         controls.append(self.choose)
         self.login_button = Gtk.Button(label="Configure Login", halign=Gtk.Align.CENTER)
         self.login_button.add_css_class("ds-action")
         self.login_button.connect("clicked", self.configure_login)
         card.append(self.login_button)
+        card.append(self.update_button)
         self.cancel = Gtk.Button(label="Cancel", halign=Gtk.Align.CENTER, visible=False)
         self.cancel.add_css_class("ds-action")
         self.cancel.connect("clicked", lambda _: self.close_requested(self.window))
@@ -181,9 +196,12 @@ class Launcher(Gtk.Application):
             focused.activate()
 
     def add_play(self, root):
-        self.play_button = self.setup_choice("Play")
-        self.play_button.connect("clicked", lambda _: self.start(root, False))
-        self.controls.prepend(self.play_button)
+        self.saved_root = root
+        if self.play_button is None:
+            self.play_button = self.setup_choice("Play")
+            self.play_button.connect("clicked", lambda _: self.start(self.saved_root, False))
+            self.controls.prepend(self.play_button)
+        self.update_button.set_visible((root / ".ds-streamed").is_file())
         self.play_button.grab_focus()
         self.heading.set_label("WoW Forever is installed")
         self.show("Play your configured game or choose another installation.")
@@ -193,32 +211,96 @@ class Launcher(Gtk.Application):
         prompt.add_css_class("ds-screen")
         prompt.add_button("Use game sign-in", Gtk.ResponseType.CANCEL).add_css_class("ds-action")
         prompt.add_button("Use once", Gtk.ResponseType.ACCEPT).add_css_class("ds-action")
+        remember_response, forget_response = 10, 11
+        prompt.add_button("Remember login", remember_response).add_css_class("ds-action")
+        if self.saved_login_marker.is_file():
+            prompt.add_button("Forget saved login", forget_response).add_css_class("ds-action")
         prompt.set_default_response(Gtk.ResponseType.ACCEPT)
         form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         form.add_css_class("ds-panel")
         prompt.get_content_area().append(form)
         form.append(text("Battle.net login", "ds-heading"))
-        notice = text("Use this login for the next launch only. DS Forever will not save your password.", "ds-muted", wrap=True, max_width_chars=44)
+        notice = text("Use this login once, or save it in Armada’s password storage for later launches.", "ds-muted", wrap=True, max_width_chars=50)
         form.append(notice)
         email = Gtk.Entry(placeholder_text="Battle.net email", input_purpose=Gtk.InputPurpose.EMAIL)
         form.append(email)
         password = Gtk.PasswordEntry(placeholder_text="Password", show_peek_icon=True)
         form.append(password)
 
-        def finish(dialog, response):
-            if response == Gtk.ResponseType.ACCEPT:
-                try:
-                    self.credentials = LoginCredentials(email.get_text(), password.get_text())
-                except LoginError as exc:
-                    notice.set_label(str(exc))
-                    return
-                self.login_button.set_label("Login configured for next launch")
-            elif response == Gtk.ResponseType.CANCEL:
-                self.credentials = None
-                self.login_button.set_label("Configure Login")
+        busy = False
+        forget_armed = False
+
+        def close_prompt(dialog):
             password.set_text("")
             email.set_text("")
             dialog.destroy()
+
+        def done(saved, error):
+            nonlocal busy
+            busy = False
+            if error:
+                notice.set_label(error)
+                for response in (Gtk.ResponseType.CANCEL, Gtk.ResponseType.ACCEPT, remember_response, forget_response):
+                    if prompt.get_widget_for_response(response):
+                        prompt.set_response_sensitive(response, True)
+            else:
+                self.skip_saved_login = not saved
+                self.login_button.set_label("Saved login configured" if saved else "Configure Login")
+                close_prompt(prompt)
+            return GLib.SOURCE_REMOVE
+
+        def store(picked):
+            try:
+                if picked is None:
+                    keyring.forget()
+                    self.saved_login_marker.unlink(missing_ok=True)
+                else:
+                    keyring.remember(picked)
+                    self.saved_login_marker.touch(mode=0o600)
+            except LoginError as exc:
+                GLib.idle_add(done, False, str(exc))
+            except OSError:
+                GLib.idle_add(done, False, "Could not update the saved sign-in setting.")
+            else:
+                GLib.idle_add(done, picked is not None, None)
+
+        def finish(dialog, response):
+            nonlocal busy, forget_armed
+            if busy:
+                return
+            if response in (Gtk.ResponseType.ACCEPT, remember_response):
+                try:
+                    picked = LoginCredentials(email.get_text(), password.get_text())
+                except LoginError as exc:
+                    notice.set_label(str(exc))
+                    return
+                if response == Gtk.ResponseType.ACCEPT:
+                    self.credentials = picked
+                    self.login_button.set_label("Login configured for next launch")
+                    close_prompt(dialog)
+                    return
+            elif response == forget_response:
+                if not forget_armed:
+                    forget_armed = True
+                    notice.set_label("Press Forget saved login again to remove it from Armada’s password storage.")
+                    return
+                picked = None
+            else:
+                if response == Gtk.ResponseType.CANCEL:
+                    self.credentials = None
+                    self.skip_saved_login = True
+                    self.login_button.set_label("Configure Login")
+                close_prompt(dialog)
+                return
+            self.credentials = None
+            password.set_text("")
+            email.set_text("")
+            busy = True
+            for choice in (Gtk.ResponseType.CANCEL, Gtk.ResponseType.ACCEPT, remember_response, forget_response):
+                if dialog.get_widget_for_response(choice):
+                    dialog.set_response_sensitive(choice, False)
+            notice.set_label("Opening Armada’s password storage…")
+            threading.Thread(target=store, args=(picked,), daemon=True).start()
 
         prompt.connect("response", finish)
         prompt.present()
@@ -280,15 +362,18 @@ class Launcher(Gtk.Application):
         chooser.destroy()
         self.chooser = None
 
-    def start(self, root, download):
+    def start(self, root, download, *, update=False):
         if self.busy:
             return
         self.busy = True
+        self.pending_root = root.expanduser()
         self.cancelled.clear()
         self.install.set_sensitive(False)
         self.choose.set_sensitive(False)
         self.region.set_sensitive(False)
         self.login_button.set_sensitive(False)
+        self.update_button.set_sensitive(False)
+        self.polestar.set_sensitive(False)
         if self.play_button:
             self.play_button.set_sensitive(False)
         self.cancel.set_visible(True)
@@ -299,9 +384,10 @@ class Launcher(Gtk.Application):
         region = REGIONS[self.region.get_selected()]
         credentials, self.credentials = self.credentials, None
         self.login_button.set_label("Configure Login")
-        threading.Thread(target=self.play, args=(root, region, download, credentials), daemon=True).start()
+        use_saved = not self.skip_saved_login and self.saved_login_marker.is_file()
+        threading.Thread(target=self.play, args=(root, region, download, update, credentials, self.polestar.get_active(), use_saved), daemon=True).start()
 
-    def play(self, root, region, download, credentials):
+    def play(self, root, region, download, update, credentials, polestar, use_saved):
         companion = None
         error = None
         try:
@@ -313,10 +399,22 @@ class Launcher(Gtk.Application):
                 runtime = runtime_at(HOME)
                 root = root.expanduser().resolve()
                 GLib.idle_add(self.set_stage, 1)
-                if download:
-                    import client_install
+                import client_install
 
+                if download:
                     client_install.install(root, region, self.progress)
+                elif update:
+                    client_install.update(root, region, self.progress)
+                elif (root / ".ds-streamed").is_file():
+                    self.progress("Checking Blizzard’s WoW Forever build…")
+                    try:
+                        version = client_install.check_version(root)
+                    except client_install.UpdateInterrupted:
+                        raise RuntimeError("An interrupted update needs to finish. Choose Update and Play.") from None
+                    except client_install.InstallError:
+                        version = None
+                    if version and version.update_available and version.local_version != version.remote_version:
+                        raise RuntimeError(f"WoW Forever {version.remote_version} is available. Choose Update and Play.")
                 game = game_at(root)
                 if not game:
                     raise RuntimeError("Choose the folder that contains .build.info, Data, and the Windows ARM64 Forever client.")
@@ -326,14 +424,28 @@ class Launcher(Gtk.Application):
                 GLib.idle_add(self.art_checked, pack is not None)
                 self.progress("Installing the DS Forever add-ons…")
                 addons.prepare(game.flavor, HERE / "assets", product=game.product, region=region)
-                Settings(game.root, region).write(self.settings)
+                if game.product == "wowf":
+                    try:
+                        install_dependencies(game.flavor, polestar, self.progress)
+                    except InterruptedError:
+                        raise
+                    except (OSError, BadZipFile, ValueError, client_install.InstallError):
+                        print("Optional add-ons could not be prepared. Continuing without them.", file=sys.stderr)
+                Settings(game.root, region, polestar).write(self.settings)
                 command, env = launch_spec(runtime, game, self.data / "compatdata")
+                if use_saved and credentials is None:
+                    self.progress("Reading the saved login from Armada’s password storage…")
+                    try:
+                        credentials = keyring.lookup()
+                    except LoginError as exc:
+                        print(str(exc), file=sys.stderr, flush=True)
                 GLib.idle_add(self.set_stage, 4)
                 self.progress("Starting World of Warcraft with Armada’s Proton…")
                 companion_env = os.environ.copy()
                 if pack:
                     companion_env["DSF_ART_DIR"] = str(pack)
-                with stage_login(game.executable, credentials), (self.state / "session.log").open("w", encoding="utf-8") as log:
+                with (desktop_gamepad(), stage_login(game.executable, credentials),
+                      (self.state / "session.log").open("w", encoding="utf-8") as log):
                     credentials = None
                     with subprocess.Popen(command, cwd=game.flavor, env=env, stdout=log, stderr=subprocess.STDOUT) as process:
                         companion = subprocess.Popen(
@@ -360,12 +472,16 @@ class Launcher(Gtk.Application):
         if error is None or self.cancelled.is_set():
             self.quit()
         else:
+            if self.pending_root and (self.pending_root / ".ds-streamed").is_file():
+                self.add_play(self.pending_root)
             self.show(error)
             print(error, file=sys.stderr, flush=True)
             self.install.set_sensitive(True)
             self.choose.set_sensitive(True)
             self.region.set_sensitive(True)
             self.login_button.set_sensitive(True)
+            self.update_button.set_sensitive(True)
+            self.polestar.set_sensitive(True)
             if self.play_button:
                 self.play_button.set_sensitive(True)
             self.cancel.set_visible(False)
@@ -385,6 +501,7 @@ def main():
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--download", action="store_true")
     action.add_argument("--choose", action="store_true")
+    action.add_argument("--update", action="store_true")
     return Launcher(parser.parse_args()).run([sys.argv[0]])
 
 

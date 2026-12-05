@@ -17,14 +17,17 @@ jobs:
           /usr/bin/python3 -m unittest discover -s armada/tests -v
           /usr/bin/python3 -m unittest discover -s armada/harvest -p 'test_*.py' -v
           /usr/bin/python3 -m unittest discover -s armada/touch -p 'test_*.py' -v
+          clang -std=c11 -Wall -Wextra -Werror armada/touch/test_post.c -o "$RUNNER_TEMP/test-post"
+          "$RUNNER_TEMP/test-post"
       - name: Build
         run: |
           armada/build-casc.sh "$RUNNER_TEMP/dsf-casc-read"
           bash armada/touch/build-post.sh "$RUNNER_TEMP/post.exe"
           APPIMAGE_CASC_HELPER="$RUNNER_TEMP/dsf-casc-read" APPIMAGE_TOUCH_HELPER="$RUNNER_TEMP/post.exe" \
             armada/build.sh dist/DS-Forever-Armada-aarch64.AppImage
+          armada/runtime-source.sh dist/AppImage-runtime-source.tar.gz
           cd dist
-          sha256sum DS-Forever-Armada-aarch64.AppImage > SHA256SUMS
+          sha256sum DS-Forever-Armada-aarch64.AppImage AppImage-runtime-source.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: DS-Forever-Armada-aarch64

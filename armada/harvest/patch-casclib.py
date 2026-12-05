@@ -29,10 +29,10 @@ replace("CascFiles.cpp", """        // If this is not an online version, do noth
             LocalPath.Create(g_dsfCache, GetSubFolder(PathType), NULL);
             LocalPath.AppendEKey(pbEKey);
             LocalPath.AppendString(szExtension, false);
-            if(FileAlreadyExists(LocalPath))
-                return ERROR_SUCCESS;
             if(!g_dsfNeed[0])
                 CascStrCopy(g_dsfNeed, 4096, LocalPath);
+            if(FileAlreadyExists(LocalPath))
+                return ERROR_SUCCESS;
         }
         return ERROR_FILE_NOT_FOUND;
 """)

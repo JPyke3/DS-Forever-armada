@@ -88,6 +88,17 @@ class HomeFeedTests(unittest.TestCase):
         with self.log.open("ab") as stream:
             stream.write(data)
 
+    def test_room_snapshots_follow_world_session(self):
+        spells = {"type": "spells", "s": {"lines": [{"k": 1, "n": "General"}],
+                  "items": [{"n": "Attack", "ln": 1, "t": 1}]}}
+        self.append(document(1, PLAYER) + document(2, spells))
+        _, world = self.companion.poll()
+        spellbook = dict(world.rooms)["spellbook"]
+        self.assertEqual(spellbook.sections[0].rows[0].title, "Attack")
+        self.append(document(3, {"type": "bye"}))
+        _, logout = self.companion.poll()
+        self.assertFalse(dict(logout.rooms)["spellbook"].sections)
+
     def test_live_party_quests_character_and_deltas(self):
         self.assertIn("Waiting for WoW to create", self.companion.poll()[0])
         self.append(PREFIX + b"[engine chatter]\r\n")
@@ -282,7 +293,7 @@ class GtkSmokeTest(unittest.TestCase):
                 fullscreen = window.is_fullscreen()
                 actual[:] = [fullscreen, len(monitors), index, visible_labels]
                 if not workflow and "Waiting for the world." in visible_labels:
-                    workflow.append(("waiting", not buttons["Keyboard input is not connected to WoW on Linux"].get_sensitive()))
+                    workflow.append(("waiting", buttons["Open the DS Forever keyboard"].get_sensitive()))
                     buttons["Menu"].emit("clicked")
                     return GLib.SOURCE_CONTINUE
                 if (len(monitors) != monitor_count or "Settings" not in visible_labels
@@ -308,8 +319,8 @@ class GtkSmokeTest(unittest.TestCase):
                 if stage == 1 and {"Élodie", "Alyssa", "Hello <guild>", "!   Deliver the Letter", "Duskwood"} <= labels:
                     disc = controls["Home"]
                     fits = abs(disc.get_width() - disc.get_height()) <= 4 and disc.get_width() < window.get_width() / 4
-                    unavailable = not controls["Spellbook is not available in the Linux companion"].get_sensitive()
-                    workflow.append(("home", fits and unavailable))
+                    spellbook = controls["Spellbook"].get_sensitive()
+                    workflow.append(("home", fits and spellbook))
                     controls["Quests"].emit("clicked")
                 elif stage == 2 and "The Night Watch" in labels and "Hello <guild>" not in labels:
                     workflow.append(("quests", True))

@@ -72,10 +72,34 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual((self.flavor / ".flavor.info").read_text(), "Product Flavor!STRING:0\nwowf\n")
         config = self.config.read_bytes()
         for line in (b'SET textLocale "enUS"', b'SET audioLocale "enGB"', b'SET gxApi "D3D12"',
-                     b'SET agentUID "wowf"', b'SET portal "eu"', b'SET GamePadEnable "1"'):
+                     b'SET agentUID "wowf"', b'SET portal "eu"', b'SET GamePadEnable "1"',
+                     b'SET gxWindowedResolution "1920x1080"', b'SET InputDeviceInterfaceStyle "1"',
+                     b'SET GamepadDisableTooltips "1"', b'SET GamePadTurnWithCamera "1"'):
             self.assertIn(line + b"\r\n", config)
         self.assertEqual(config.count(b"audioLocale"), 1)
+        self.assertNotIn(b'SET useUiScale ', config)
+        self.assertNotIn(b'SET uiScale ', config)
         prepare(self.flavor, self.assets, product="wowf", region="eu")
+        self.assertEqual(self.config.read_bytes(), config)
+
+    def test_launch_reenables_controller_mode_without_changing_player_scale_or_modifiers(self):
+        self.bundle({"WowCompanion/WowCompanion.toc": b"addon"})
+        settings = (b'SET useUiScale "0"\r\nSET uiScale "0.85"\r\n'
+                    b'SET gxWindowedResolution "1440x810"\r\n'
+                    b'SET GamePadEmulateCtrl "PADLSHOULDER"\r\n'
+                    b'SET GamePadTurnWithCamera "0"\r\n'
+                    b'SET GamepadDisableTooltips "0"\r\n')
+        self.write(self.config, b'\xef\xbb\xbfSeT\tGAMEPADENABLE "0"\r\n'
+                                b'SET InputDeviceInterfaceStyle "2"\r\n' + settings +
+                                b'SET GamePadEnable "0"')
+        prepare(self.flavor, self.assets, product="wowf")
+        config = self.config.read_bytes()
+        self.assertTrue(config.startswith(b'\xef\xbb\xbfSeT\tGAMEPADENABLE "1"\r\n'
+                                          b'SET InputDeviceInterfaceStyle "1"\r\n' + settings +
+                                          b'SET GamePadEnable "1"\r\n'))
+        self.assertEqual(config.count(b'SET GamePadTurnWithCamera '), 1)
+        self.assertEqual(config.count(b'SET GamepadDisableTooltips '), 1)
+        prepare(self.flavor, self.assets, product="wowf")
         self.assertEqual(self.config.read_bytes(), config)
 
     def test_relaunch_changes_only_differing_listed_files(self):

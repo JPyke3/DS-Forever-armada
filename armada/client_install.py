@@ -1,10 +1,13 @@
-"""Provision the WoW Forever streaming client from Blizzard’s CDN."""
+"""Install and update the managed WoW Forever streaming client."""
 
 import hashlib
 import io
+import json
 import os
 import re
+import shutil
 import ssl
+import stat
 import struct
 import tempfile
 import zlib
@@ -24,6 +27,11 @@ _REGIONS = {"us", "eu", "kr", "tw", "cn"}
 _BUFFER = 1 << 16
 _SMALL = 64 << 20
 _INDEX_MAX = 256 << 20
+_METADATA_MAX = 1 << 20
+_VERSION = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,10}){3}")
+_UPDATE = ".dsf-update"
+_FLAVOR = Path("_forever_")
+_PROTECTED = {"data", "interface", "addons", "wtf", "screenshots", "cache", "logs", "errors"}
 _HEADER = (
     "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|CDN Key!HEX:16|Install Key!HEX:16|"
     "IM Size!DEC:4|CDN Path!STRING:0|CDN Hosts!STRING:0|CDN Servers!STRING:0|Tags!STRING:0|"
@@ -33,6 +41,18 @@ _HEADER = (
 
 class InstallError(RuntimeError):
     """Blizzard metadata or a game file could not be installed."""
+
+
+class UpdateInterrupted(InstallError):
+    """A game update is unsettled. Retry update() before launching the game."""
+
+
+@dataclass(frozen=True)
+class VersionCheck:
+    region: str
+    local_version: str
+    remote_version: str
+    update_available: bool
 
 
 class _HttpsOnly(HTTPRedirectHandler):
@@ -95,6 +115,11 @@ def _psv(data, column, region):
     raise InstallError(f"No {region} row in Blizzard's {column} table")
 
 
+def _tags(region):
+    tag = f"Windows arm64 {region.upper()}? enUS"
+    return f"{tag} speech?:{tag} text?"
+
+
 @dataclass(frozen=True)
 class _Build:
     region: str
@@ -108,9 +133,8 @@ class _Build:
     mirrors: tuple[str, ...]
 
     def record(self, install_key, size):
-        tag = f"Windows arm64 {self.region.upper()}? enUS"
         row = (self.region, "1", self.build_key, self.cdn_key, install_key, str(size), self.path,
-               self.hosts, self.servers, f"{tag} speech?:{tag} text?", "", "", self.version, self.keyring, "wowf")
+               self.hosts, self.servers, _tags(self.region), "", "", self.version, self.keyring, "wowf")
         return f"{_HEADER}\n{'|'.join(row)}\n".encode()
 
 
@@ -125,7 +149,7 @@ def _target(opener, region):
                 tables.append(_psv(out.getvalue(), column, region))
             version, cdn = tables
             name = version.get("VersionsName") or version.get("VersionName", "")
-            if not re.fullmatch(r"\d+(?:\.\d+){3}", name, re.ASCII):
+            if not _VERSION.fullmatch(name):
                 raise InstallError("Invalid wowf version")
             build_key = _key(version.get("BuildConfig", ""), "build config key")
             cdn_key = _key(version.get("CDNConfig", ""), "CDN config key")
@@ -501,14 +525,17 @@ def _archive_locations(indices, archives, wanted):
     return result
 
 
-def _path(root, relative, *, directory=False):
+def _path(root, relative, *, directory=False, create=True):
     path = root
     for number, part in enumerate(relative.parts, 1):
         path /= part
         if path.is_symlink():
             raise InstallError(f"Refusing symlink in install folder: {path}")
         if number < len(relative.parts) or directory:
-            path.mkdir(exist_ok=True)
+            if create:
+                path.mkdir(exist_ok=True)
+            elif path.exists() and not path.is_dir():
+                raise InstallError(f"Expected a directory at {path}")
         elif path.exists() and not path.is_file():
             raise InstallError(f"Expected a regular file at {path}")
     return path
@@ -529,8 +556,12 @@ def _put(path, write):
             temp.unlink(missing_ok=True)
 
 
+def _config_path(key):
+    return Path("Data/config", key[:2], key[2:4], key)
+
+
 def _local_config(root, cdn, key):
-    path = _path(root, Path("Data/config", key[:2], key[2:4], key))
+    path = _path(root, _config_path(key))
 
     def verify(source):
         data = source.read(_SMALL + 1)
@@ -619,16 +650,232 @@ def _client_file(cdn, entry, ekey, out, archive=None):
             raise InstallError(f"{entry.path}: {exc}") from exc
 
 
-def _install(root, region, progress):
+@dataclass(frozen=True)
+class _Installed:
+    region: str
+    version: str
+    build_key: str
+    cdn_key: str
+    install_key: str
+    record: bytes
+
+
+def _read_file(path, limit=_METADATA_MAX):
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise InstallError(f"Expected a regular file at {path}")
+    with path.open("rb") as source:
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise InstallError(f"Oversized installer metadata at {path}")
+    return data
+
+
+def _installed(root, region):
+    streamed = root / ".ds-streamed"
+    if streamed.is_symlink() or not streamed.is_file() or streamed.stat().st_size:
+        raise InstallError(f"{root} is not a DS-managed streaming install")
+    if not _path(root, _FLAVOR, directory=True, create=False).is_dir():
+        raise InstallError("The managed install is missing its _forever_ directory")
+    record = _read_file(root / ".build.info")
+    lines = record.decode("utf-8").split("\n")
+    fields = lines[1].split("|") if len(lines) == 3 and not lines[2] and lines[0] == _HEADER else []
+    if len(fields) != 15:
+        raise InstallError("Expected one DS-managed wowf row in .build.info")
+    branch, active, build, cdn, manifest, size, _, _, _, tags, _, _, version, _, product = fields
+    if (branch not in _REGIONS or active != "1" or product != "wowf" or tags != _tags(branch)
+            or not _VERSION.fullmatch(version) or not re.fullmatch(r"[0-9]{1,8}", size)):
+        raise InstallError("Expected an active DS-managed WoW Forever ARM64 build in .build.info")
+    if region is not None and region.strip().lower() != branch:
+        raise InstallError(f"This WoW Forever install is managed for {branch.upper()}; updates cannot switch regions")
+    return _Installed(branch, version, _key(build, "installed build key"), _key(cdn, "installed CDN key"),
+                      _key(manifest, "installed manifest key"), record)
+
+
+def _compare(local, target):
+    local_version = tuple(map(int, local.version.split(".")))
+    remote_version = tuple(map(int, target.version.split(".")))
+    changed = (local.version, local.build_key, local.cdn_key) != (target.version, target.build_key, target.cdn_key)
+    return VersionCheck(local.region, local.version, target.version, changed and remote_version >= local_version)
+
+
+def _require_settled(root):
+    journal = root / _UPDATE
+    if journal.is_symlink() or journal.exists():
+        raise UpdateInterrupted("A WoW Forever update was interrupted. Retry the update before launching the game.")
+
+
+def _update_key(path):
+    names = tuple(part.casefold() for part in path.parts)
+    if not names or any(name in _PROTECTED or name in (".", "..") or name.endswith((".", " "))
+                        or re.search(r'[\x00-\x1f\\/:<>"|?*]', name) for name in names):
+        raise InstallError(f"Refusing to update unsafe or protected client path {path}")
+    return names
+
+
+def _update_path(root, relative):
+    path = root
+    for index, part in enumerate(relative.parts):
+        matches = [child for child in path.iterdir() if child.name.casefold() == part.casefold()] if path.is_dir() else []
+        if len(matches) > 1:
+            raise InstallError(f"Ambiguous Windows path at {path / part}")
+        path = matches[0] if matches else path / part
+        check = path.is_file if index == len(relative.parts) - 1 else path.is_dir
+        if path.is_symlink() or (path.exists() and not check()):
+            raise InstallError(f"Refusing unexpected file type at {path}")
+    return path
+
+
+def _update_pending(root, cdn, local, files, ekey):
+    new = {_update_key(entry.path): entry for entry in files}
+    if any(key[:n] in new for key in new for n in range(1, len(key))):
+        raise InstallError("Conflicting file and directory paths in the update manifest")
+    pending = {}
+    for key, entry in new.items():
+        path = _update_path(root / _FLAVOR, entry.path)
+        if not _matches(path, entry):
+            pending[key] = (entry, path)
+    overwrites = {key: path for key, (_, path) in pending.items() if path.exists()}
+    if overwrites and local.install_key != ekey:
+        path = _path(root, _config_path(local.build_key), create=False)
+        config = _read_file(path, _SMALL)
+        if _md5(config).hexdigest() != local.build_key:
+            raise InstallError("Installed build config checksum mismatch")
+        config = _config(config)
+        if _config_keys(config, "install")[1] != local.install_key:
+            raise InstallError("Installed manifest key does not match the installed build config")
+        old_files, _, _ = _manifest(cdn, config, local.region)
+        old = {tuple(part.casefold() for part in entry.path.parts): entry for entry in old_files}
+        for key, path in overwrites.items():
+            if key not in old or not _matches(path, old[key]):
+                raise InstallError(f"Refusing to overwrite an unowned or locally modified client file: {path}")
+    elif overwrites:
+        raise InstallError(f"Refusing to overwrite locally modified client file: {next(iter(overwrites.values()))}")
+    return dict(pending.values())
+
+
+def _sync_dirs(root, paths):
+    directories = {root}
+    for path in paths:
+        while path != root:
+            directories.add(path)
+            path = path.parent
+    for directory in sorted(directories, key=lambda path: -len(path.parts)):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _replace_link(source, dest, scratch):
+    temp = scratch / "swap"
+    temp.unlink(missing_ok=True)
+    temp.hardlink_to(source)
+    temp.replace(dest)
+
+
+def _recover_update(root):
+    journal = root / _UPDATE
+    if not journal.is_symlink() and not journal.exists():
+        return
+    try:
+        _path(root, Path(_UPDATE), directory=True, create=False)
+        marker = _read_file(root / ".build.info")
+        before = _read_file(journal / "before")
+        after = _read_file(journal / "after")
+        if marker != after:
+            if marker != before:
+                raise InstallError(".build.info changed during the update")
+            moves = json.loads(_read_file(journal / "paths"))
+            if not isinstance(moves, dict):
+                raise InstallError("Invalid update file list")
+            restore = {}
+            directories = set()
+            for number, (name, existed) in enumerate(moves.items()):
+                relative = Path(name)
+                _update_key(relative)
+                if relative.as_posix() != name or not isinstance(existed, bool):
+                    raise InstallError("Invalid update file entry")
+                path = _update_path(root / _FLAVOR, relative)
+                directories.add(path.parent)
+                staged = _path(journal, Path(f"new-{number}"), create=False)
+                backup = _path(journal, Path(f"old-{number}"), create=False) if existed else None
+                if not staged.is_file() or (backup is not None and not backup.is_file()):
+                    raise InstallError("An update recovery file is missing")
+                if path.exists():
+                    if backup is not None and path.samefile(backup):
+                        continue
+                    if not path.samefile(staged):
+                        raise InstallError(f"A client file changed during the update: {path}")
+                elif backup is None:
+                    continue
+                restore[path] = backup
+            for path, backup in restore.items():
+                if backup is None:
+                    path.unlink()
+                else:
+                    _replace_link(backup, path, journal)
+            # Flush every destination directory, including files already restored by a prior attempt.
+            _sync_dirs(root, directories)
+        _sync_dirs(root, [])
+        finished = Path(tempfile.mkdtemp(prefix=".dsf-install-", dir=root))
+        journal.replace(finished)
+        _sync_dirs(root, [])
+        shutil.rmtree(finished, ignore_errors=True)
+    except (OSError, ValueError, InstallError) as exc:
+        raise UpdateInterrupted(f"Could not recover the WoW Forever update: {exc}. Retry before launching.") from exc
+
+
+def _commit_update(root, scratch, paths, before, after):
+    marker = root / ".build.info"
+    if _read_file(marker) != before:
+        raise InstallError(".build.info changed during the update")
+    moves = {}
+    for number, path in enumerate(paths):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        existed = path.exists()
+        if existed:
+            (scratch / f"old-{number}").hardlink_to(path)
+        moves[path.relative_to(root / _FLAVOR).as_posix()] = existed
+    metadata = json.dumps(moves).encode()
+    if len(metadata) > _METADATA_MAX:
+        raise InstallError("Oversized update file list")
+    for name, data in (("before", before), ("after", after), ("paths", metadata)):
+        _put(scratch / name, lambda out: out.write(data))
+    _sync_dirs(root, [scratch, *(path.parent for path in paths)])
+    journal = root / _UPDATE
+    scratch.rename(journal)
+    try:
+        _sync_dirs(root, [])
+        for number, path in enumerate(paths):
+            _replace_link(journal / f"new-{number}", path, journal)
+        _sync_dirs(root, [path.parent for path in paths])
+        # The build record is the commit point. Until it changes, restore the old client on retry.
+        _put(marker, lambda out: out.write(after))
+    finally:
+        _recover_update(root)
+
+
+def _manifest(cdn, config, region):
+    ckey, ekey = _config_keys(config, "install")
+    manifest = io.BytesIO()
+    encoded = cdn.bytes("data", ekey, verify=lambda src: _decode(src, manifest, ckey, ekey, _SMALL))
+    return _client_files(manifest.getvalue(), region), ekey, len(encoded)
+
+
+def _install(root, region, progress, local=None):
     marker = _path(root, Path(".build.info"))
     opener = build_opener(_HttpsOnly())
     progress(f"Checking Blizzard's WoW Forever build for {region.upper()}...")
     build = _target(opener, region)
     existing = None
     conflict = f"{root} already has a different .build.info. Choose that folder to play, or use an empty install folder."
-    if marker.is_file():
+    if local is not None:
+        if not _compare(local, build).update_available:
+            return
+    elif marker.is_file():
         with marker.open("rb") as source:
-            existing = source.read(1 << 20)
+            existing = source.read(_METADATA_MAX)
         prefix = f"{_HEADER}\n{region}|1|{build.build_key}|{build.cdn_key}|".encode()
         if not existing.startswith(prefix):
             raise InstallError(conflict)
@@ -636,18 +883,19 @@ def _install(root, region, progress):
     progress(f"Fetching the Windows ARM64 manifest for {build.version}...")
     bc = _local_config(root, cdn, build.build_key)
     cc = _local_config(root, cdn, build.cdn_key)
-    ckey, ekey = _config_keys(bc, "install")
-    manifest = io.BytesIO()
-    encoded = cdn.bytes("data", ekey, verify=lambda src: _decode(src, manifest, ckey, ekey, _SMALL))
-    files = _client_files(manifest.getvalue(), region)
-    record = build.record(ekey, len(encoded))
-    if existing is not None and existing != record:
-        raise InstallError(conflict)
-    _path(root, Path("Data/data"), directory=True)
-    paths = {entry: _path(root, Path("_forever_") / entry.path) for entry in files}
-    pending = [entry for entry in files if not _matches(paths[entry], entry)]
-    with tempfile.TemporaryDirectory(prefix=".dsf-install-", dir=root) as scratch:
-        staged = {entry: Path(scratch) / str(number) for number, entry in enumerate(pending)}
+    files, ekey, size = _manifest(cdn, bc, region)
+    record = build.record(ekey, size)
+    if local is None:
+        if existing is not None and existing != record:
+            raise InstallError(conflict)
+        _path(root, Path("Data/data"), directory=True)
+        paths = {entry: _path(root, _FLAVOR / entry.path) for entry in files}
+        pending = {entry: path for entry, path in paths.items() if not _matches(path, entry)}
+    else:
+        pending = _update_pending(root, cdn, local, files, ekey)
+    with tempfile.TemporaryDirectory(prefix=".dsf-install-", dir=root) as directory:
+        scratch = Path(directory)
+        staged = {entry: scratch / f"new-{number}" for number, entry in enumerate(pending)}
         missing = []
         keys = {}
         if pending:
@@ -672,16 +920,58 @@ def _install(root, region, progress):
                 progress(f"Downloading {entry.path} from its archive...")
                 with staged[entry].open("w+b") as out:
                     _client_file(cdn, entry, key, out, locations[key])
-        for entry in pending:
-            with staged[entry].open("rb") as out:
+        for source in staged.values():
+            with source.open("rb") as out:
                 os.fsync(out.fileno())
-            staged[entry].replace(paths[entry])
-    streamed = _path(root, Path(".ds-streamed"))
-    if not streamed.exists():
-        _put(streamed, lambda out: True)
-    if not marker.exists():
-        _put(marker, lambda out: out.write(record))
+        if local is not None:
+            _sync_dirs(root, [indices, *(root / _config_path(key).parent for key in (build.build_key, build.cdn_key))])
+            _commit_update(root, scratch, pending.values(), local.record, record)
+        else:
+            for entry, path in pending.items():
+                staged[entry].replace(path)
+    if local is None:
+        streamed = _path(root, Path(".ds-streamed"))
+        if not streamed.exists():
+            _put(streamed, lambda out: True)
+        if not marker.exists():
+            _put(marker, lambda out: out.write(record))
     progress(f"WoW Forever {build.version} is ready. The game downloads world data as you play.")
+
+
+def check_version(root: Path, region: str | None = None) -> VersionCheck:
+    """Check Blizzard's version tables without writing files or downloading client data.
+
+    Uses the installed region. A supplied region must match it. A different build
+    or CDN key at the same version counts as an update, but an older version does not.
+    Raises InstallError if the install or remote metadata cannot be checked, or
+    UpdateInterrupted if an unfinished update must be retried before play.
+    """
+    try:
+        root = root.resolve()
+        _require_settled(root)
+        local = _installed(root, region)
+        if not _update_path(root / _FLAVOR, Path("Wow-arm64.exe")).is_file():
+            raise InstallError("The managed install is missing its ARM64 client")
+        return _compare(local, _target(build_opener(_HttpsOnly()), local.region))
+    except (OSError, UnicodeError) as exc:
+        raise InstallError(f"Could not check the game version at {root}: {exc}") from exc
+
+
+def update(root: Path, region: str, progress: Callable[[str], None]) -> None:
+    """Explicitly update a single DS-managed wowf ARM64 install in its installed region.
+
+    The caller must keep the game closed and serialize game launches and installer
+    calls. A retry recovers an interrupted update before fetching the next target.
+    Replacing files requires hard links and directory fsync on the game filesystem.
+    A current install is left alone. World data and user files are not touched.
+    """
+    try:
+        root = root.resolve()
+        local = _installed(root, region)
+        _recover_update(root)
+        _install(root, local.region, progress, local)
+    except (OSError, UnicodeError) as exc:
+        raise InstallError(f"Could not update the game folder {root}: {exc}") from exc
 
 
 def install(root: Path, region: str, progress: Callable[[str], None]) -> None:
@@ -696,6 +986,7 @@ def install(root: Path, region: str, progress: Callable[[str], None]) -> None:
     try:
         root = root.resolve()
         root.mkdir(parents=True, exist_ok=True)
+        _require_settled(root)
         _install(root, region, progress)
     except OSError as exc:
         raise InstallError(f"Could not prepare the game folder {root}: {exc}") from exc

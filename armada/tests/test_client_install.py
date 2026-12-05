@@ -1,5 +1,6 @@
 import hashlib
 import io
+import os
 import struct
 import sys
 import tempfile
@@ -64,10 +65,11 @@ class Response(io.BytesIO):
 
 
 class Blizzard:
-    def __init__(self, *, utility=r"Utils\Voice.dll", x64_only=False, extra_paths=()):
-        self.wow = b"Windows ARM64 client\x00" * 8192
+    def __init__(self, *, utility=r"Utils\Voice.dll", x64_only=False, extra_paths=(),
+                 version="1.60.1.70959", wow=b"Windows ARM64 client\x00" * 8192, dll=b"Windows ARM64 utility"):
+        self.wow = wow
         self.eu_wow = b"Windows ARM64 Europe"
-        self.dll = b"Windows ARM64 utility"
+        self.dll = dll
         self.group = "b" * 32
         self.patch_group = "c" * 32
         self.requests = []
@@ -115,8 +117,8 @@ class Blizzard:
         self.add("config", self.cdn_key, cdn)
         self.objects["/v2/products/wowf/versions"] = (
             "Region!STRING:0|BuildConfig!HEX:16|CDNConfig!HEX:16|VersionsName!STRING:0\n## seqn = 1\n"
-            f"us|{self.build_key}|{self.cdn_key}|1.60.1.70959\n"
-            f"eu|{self.build_key}|{self.cdn_key}|1.60.1.70959\n"
+            f"us|{self.build_key}|{self.cdn_key}|{version}\n"
+            f"eu|{self.build_key}|{self.cdn_key}|{version}\n"
         ).encode()
         row = "|tpr/wow|level3.blizzard.com mirror.test|http://level3.blizzard.com/ https://level3.ssl.blizzard.com/\n"
         self.objects["/v2/products/wowf/cdns"] = ("Name!STRING:0|Path!STRING:0|Hosts!STRING:0|Servers!STRING:0\n"
@@ -157,6 +159,23 @@ class ClientInstallTest(unittest.TestCase):
     def install(self, cdn, region="us"):
         with patch.object(client, "build_opener", return_value=cdn):
             return client.install(self.root, region, self.progress.append)
+
+    def check(self, cdn, region=None):
+        with patch.object(client, "build_opener", return_value=cdn):
+            return client.check_version(self.root, region)
+
+    def update(self, cdn, region="us"):
+        with patch.object(client, "build_opener", return_value=cdn):
+            return client.update(self.root, region, self.progress.append)
+
+    def new_build(self, installed, *, version="1.60.1.70960", **kwargs):
+        cdn = Blizzard(version=version, wow=b"updated ARM64 client", dll=b"updated Windows ARM64 utility", **kwargs)
+        cdn.add("data", installed.install_key, installed.objects[installed.path("data", installed.install_key)])
+        return cdn
+
+    def snapshot(self):
+        return {path.relative_to(self.root): path.read_bytes() if path.is_file() else None
+                for path in self.root.rglob("*")}
 
     def test_first_run_installs_arm64_from_loose_and_archive_and_reuses_checked_files(self):
         cdn = Blizzard()
@@ -262,6 +281,252 @@ class ClientInstallTest(unittest.TestCase):
         with self.assertRaisesRegex(client.InstallError, "Refusing symlink"):
             self.install(Blizzard())
         self.assertEqual(list(outside.iterdir()), [])
+
+    def test_check_is_read_only_and_detects_a_different_build_key_at_the_same_version(self):
+        old = Blizzard()
+        self.install(old, "EU")
+        before = self.snapshot()
+        old.requests.clear()
+        result = self.check(old)
+        self.assertEqual(result, client.VersionCheck("eu", "1.60.1.70959", "1.60.1.70959", False))
+        self.assertEqual({path.rsplit("/", 1)[-1] for _, path, _ in old.requests}, {"versions", "cdns"})
+        new = self.new_build(old, version="1.60.1.70959")
+        self.assertEqual(self.check(new, " EU "), client.VersionCheck("eu", "1.60.1.70959", "1.60.1.70959", True))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_check_does_not_create_an_install_root(self):
+        cdn = Blizzard()
+        with self.assertRaises(client.InstallError):
+            self.check(cdn)
+        self.assertFalse(self.root.exists())
+        self.assertEqual(cdn.requests, [])
+
+    def test_unavailable_patch_service_does_not_report_current(self):
+        cdn = Blizzard()
+        self.install(cdn)
+        before = self.snapshot()
+        cdn.objects["/v2/products/wowf/versions"] = 503
+        with self.assertRaises(client.InstallError):
+            self.check(cdn)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_check_and_update_refuse_unmanaged_wrong_region_and_multirow_installs(self):
+        old = Blizzard()
+        self.install(old)
+        new = self.new_build(old)
+        with self.assertRaises(client.InstallError):
+            self.check(new, "eu")
+        with self.assertRaises(client.InstallError):
+            self.update(new, "eu")
+        marker = self.root / ".build.info"
+        streamed = self.root / ".ds-streamed"
+        record = marker.read_bytes()
+        row = record.splitlines(keepends=True)[1]
+        for data, ds_marker in ((record, False), (record + row, True), (record.replace(b"|wowf", b"|wow"), True),
+                                (record.replace(b"Windows arm64", b"Windows x86_64"), True)):
+            with self.subTest(data=data, ds_marker=ds_marker):
+                marker.write_bytes(data)
+                if ds_marker:
+                    streamed.touch()
+                else:
+                    streamed.unlink()
+                before = self.snapshot()
+                with self.assertRaises(client.InstallError):
+                    self.check(new)
+                with self.assertRaises(client.InstallError):
+                    self.update(new)
+                self.assertEqual(self.snapshot(), before)
+        self.assertEqual(new.requests, [])
+
+    def test_older_version_is_not_offered_or_installed(self):
+        old = Blizzard(version="1.60.1.71000")
+        self.install(old)
+        before = self.snapshot()
+        new = self.new_build(old, version="1.60.1.9999")
+        self.assertFalse(self.check(new).update_available)
+        self.update(new)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_explicit_update_preserves_streamed_data_addons_and_settings(self):
+        old = Blizzard(extra_paths=("old-client.txt",))
+        self.install(old)
+        flavor = self.root / "_forever_"
+        protected = ("Data/data/data.000", "Data/data/0000000001.idx", "_forever_/Interface/AddOns/Custom/init.lua",
+                     "_forever_/WTF/Config.wtf", "_forever_/Screenshots/screenshot.png", "_forever_/old-client.txt")
+        for name in protected[:-1]:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+        def protected_state():
+            return {name: (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns)
+                    for name in protected for path in (self.root / name,)}
+
+        saved = protected_state()
+        before = self.snapshot()
+        new = self.new_build(old, utility=r"UTILS\VOICE.dll", extra_paths=("new-client.txt",))
+        with self.assertRaises(client.InstallError):
+            self.install(new)
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(self.check(new).update_available)
+        self.update(new)
+        self.assertEqual((flavor / "Wow-arm64.exe").read_bytes(), new.wow)
+        self.assertEqual((flavor / "Utils/Voice.dll").read_bytes(), new.dll)
+        self.assertEqual((flavor / "new-client.txt").read_bytes(), new.dll)
+        self.assertEqual([path.name for path in (flavor / "Utils").iterdir()], ["Voice.dll"])
+        self.assertEqual(protected_state(), saved)
+        self.assertTrue(any(path.endswith(new.archive) and span for _, path, span in new.requests))
+        marker = (self.root / ".build.info").read_text()
+        self.assertIn("1.60.1.70960", marker)
+        self.assertIn(new.build_key, marker)
+        self.assertIn(new.cdn_key, marker)
+        self.assertIn(new.install_key, marker)
+        self.assertFalse(self.check(new).update_available)
+        after = self.snapshot()
+        new.requests.clear()
+        self.update(new)
+        self.assertEqual(self.snapshot(), after)
+        self.assertEqual({path.rsplit("/", 1)[-1] for _, path, _ in new.requests}, {"versions", "cdns"})
+
+    def test_update_rejects_protected_manifest_paths_and_unowned_files(self):
+        old = Blizzard()
+        self.install(old)
+        flavor = self.root / "_forever_"
+        (flavor / "custom.dll").write_bytes(b"user file")
+        for name in (r"iNtErFaCe\AddOns\Custom.lua", r"WTF\Config.wtf", r"Data\data\data.000", "CUSTOM.DLL"):
+            with self.subTest(name=name):
+                new = self.new_build(old, extra_paths=(name,))
+                with self.assertRaises(client.InstallError):
+                    self.update(new)
+                self.assertEqual((flavor / "Wow-arm64.exe").read_bytes(), old.wow)
+                self.assertEqual((flavor / "custom.dll").read_bytes(), b"user file")
+                self.assertEqual((flavor / "Utils/Voice.dll").read_bytes(), old.dll)
+                self.assertIn(old.build_key, (self.root / ".build.info").read_text())
+                self.assertFalse((flavor / Path(name.replace("\\", "/"))).exists())
+        utility = flavor / "Utils/Voice.dll"
+        utility.write_bytes(b"modified client file")
+        with self.assertRaises(client.InstallError):
+            self.update(self.new_build(old))
+        self.assertEqual(utility.read_bytes(), b"modified client file")
+        self.assertIn(old.build_key, (self.root / ".build.info").read_text())
+
+    def test_update_rejects_a_symlink_in_a_client_destination(self):
+        old = Blizzard()
+        self.install(old)
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        (self.root / "_forever_/Extra").symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(client.InstallError):
+            self.update(self.new_build(old, extra_paths=(r"extra\custom.dll",)))
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertIn(old.build_key, (self.root / ".build.info").read_text())
+
+    def test_download_failure_leaves_old_build_usable_and_retry_succeeds(self):
+        old = Blizzard()
+        self.install(old)
+        new = self.new_build(old, extra_paths=("new-client.txt",))
+        exe = new.objects[new.path("data", new.exe_key)]
+        new.add("data", new.exe_key, b"BLTE\0\0\0\0Nbad client")
+        with self.assertRaises(client.InstallError):
+            self.update(new)
+        flavor = self.root / "_forever_"
+        self.assertEqual((flavor / "Wow-arm64.exe").read_bytes(), old.wow)
+        self.assertEqual((flavor / "Utils/Voice.dll").read_bytes(), old.dll)
+        self.assertFalse((flavor / "new-client.txt").exists())
+        self.assertTrue(self.check(new).update_available)
+        new.add("data", new.exe_key, exe)
+        self.update(new)
+        self.assertEqual((flavor / "Wow-arm64.exe").read_bytes(), new.wow)
+
+    def test_failed_build_info_publish_restores_old_client_and_removes_only_new_files(self):
+        old = Blizzard()
+        self.install(old)
+        new = self.new_build(old, extra_paths=("new-client.txt",))
+        marker = self.root / ".build.info"
+        before = marker.read_bytes()
+        replace = Path.replace
+
+        def fail_publish(source, dest):
+            if dest == marker:
+                raise OSError("build record is read-only")
+            return replace(source, dest)
+
+        with patch.object(Path, "replace", fail_publish), self.assertRaises(client.InstallError):
+            self.update(new)
+        flavor = self.root / "_forever_"
+        self.assertEqual((flavor / "Wow-arm64.exe").read_bytes(), old.wow)
+        self.assertEqual((flavor / "Utils/Voice.dll").read_bytes(), old.dll)
+        self.assertFalse((flavor / "new-client.txt").exists())
+        self.assertEqual(marker.read_bytes(), before)
+        self.assertTrue(self.check(new).update_available)
+        self.update(new)
+        self.assertFalse(self.check(new).update_available)
+
+    def test_retry_recovers_failed_rollback_before_requesting_a_build(self):
+        old = Blizzard()
+        self.install(old)
+        new = self.new_build(old, extra_paths=("new-client.txt",))
+        flavor = self.root / "_forever_"
+        utility, executable = flavor / "Utils/Voice.dll", flavor / "Wow-arm64.exe"
+        replace = Path.replace
+        failed = False
+
+        def fail_swap_and_rollback(source, dest):
+            nonlocal failed
+            if dest == executable:
+                failed = True
+            if failed and dest in (executable, utility):
+                raise OSError("client file is locked")
+            return replace(source, dest)
+
+        with patch.object(Path, "replace", fail_swap_and_rollback), self.assertRaises(client.UpdateInterrupted):
+            self.update(new)
+        self.assertEqual(utility.read_bytes(), new.dll)
+        with self.assertRaises(client.UpdateInterrupted):
+            self.check(new)
+        with self.assertRaises(client.UpdateInterrupted):
+            self.install(new)
+        offline = Blizzard()
+        offline.objects["/v2/products/wowf/versions"] = 503
+        with self.assertRaises(client.InstallError) as error:
+            self.update(offline)
+        self.assertNotIsInstance(error.exception, client.UpdateInterrupted)
+        self.assertEqual(utility.read_bytes(), old.dll)
+        self.assertEqual(executable.read_bytes(), old.wow)
+        self.assertFalse((flavor / "new-client.txt").exists())
+        self.assertIn(old.build_key, (self.root / ".build.info").read_text())
+        self.update(new)
+        self.assertEqual(executable.read_bytes(), new.wow)
+        self.assertFalse(self.check(new).update_available)
+
+    def test_exit_after_publishing_build_keeps_new_client_on_retry(self):
+        old = Blizzard()
+        self.install(old)
+        new = self.new_build(old)
+        marker = self.root / ".build.info"
+        replace = Path.replace
+
+        def exit_after_publish(source, dest):
+            result = replace(source, dest)
+            if dest == marker:
+                os._exit(75)
+            return result
+
+        child = os.fork()
+        if child == 0:
+            try:
+                with patch.object(Path, "replace", exit_after_publish):
+                    self.update(new)
+            finally:
+                os._exit(1)
+        _, status = os.waitpid(child, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 75)
+        self.assertIn(new.build_key, marker.read_text())
+        with self.assertRaises(client.UpdateInterrupted):
+            self.check(new)
+        self.update(new)
+        self.assertFalse(self.check(new).update_available)
+        self.assertEqual((self.root / "_forever_/Wow-arm64.exe").read_bytes(), new.wow)
+        self.assertEqual((self.root / "_forever_/Utils/Voice.dll").read_bytes(), new.dll)
 
     def test_bad_config_content_is_not_saved(self):
         cdn = Blizzard()

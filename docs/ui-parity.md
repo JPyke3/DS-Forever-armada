@@ -29,4 +29,18 @@ Use one folder per capture, with `top.png` and `bottom.png` in each. Compare an 
 armada/compare-screens.sh /path/to/android/home /path/to/armada/home
 ```
 
-The Android screenshot set has not been captured for this port. Do not use the GTK preview as a reference. Check touch, controller focus, and transitions on the physical Thor as a separate gate. A fixture or login-screen screenshot is not evidence of gameplay parity.
+The matched Android screenshot set has not been captured for this port. Public upstream screenshots can guide the port but do not replace matched captures. Do not use the GTK preview as a reference.
+
+## Current Thor checkpoint
+
+The candidate reached the official WoW Forever sign-in form on the upper display with its illustrated companion on the lower display. The test used the cached game install and the [Proton 11.0-2e compatibility build](https://github.com/aanze/wow-arm64-armada/releases/tag/proton-11.0-2e-arm64-fix-1), pure ARM64 DXVK and vkd3d from Steam’s Proton Experimental, and the [patched Turnip driver](https://github.com/aanze/wow-arm64-armada/releases/tag/turnip-e54926ad1a-1). The test kept this stack in a private directory and did not change system Proton or Mesa. Steam’s stock ARM64 Experimental build hit a Windows exception after Direct3D initialized and did not reach sign-in.
+
+Install the test runtime and driver separately using the linked project’s instructions. Apply its pure ARM64 graphics DLL step to the patched Proton directory. In Desktop Mode, point `DSF_PROTON` to that directory. Point both `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` to the same patched Turnip JSON file before launching the AppImage. The preview does not install this compatibility stack for you.
+
+## Input and layout gates
+
+- **Keyboard.** Port the custom `ChatKeyboard` and `ChatKeys` sign-in layout from Android’s `StreamSignIn.kt`. Linux uses this layout for the companion’s Keyboard button and sends one key at a time to the local WoW window. Android uses its system keyboard for the separate native authenticator path. Compare letters, symbols, shift, touch, controller navigation and close behavior. Then verify text editing in WoW without recording credentials.
+- **Controller.** The APK and AppImage carry the same `PadMap.lua` and add-on manifest. Android routes hardware through `WinHandler` and `evshim` to a virtual Xbox controller. That transport does not replace the bindings in `PadMap.lua`. On Thor, verify button and axis input reaches WoW, then verify live `padmap`, `barcmd`, `facecast` and `holdcast` events and the matching game or companion response. Controller enumeration alone is not a pass.
+- **Scale.** `RenderSize.kt` defaults to a 1280×720 game render size, independent of `gxWindowedResolution`. Do not substitute a fixed `uiScale` for that behavior. Record the game’s render size and `TapPad` geometry alongside the matched top and bottom screenshots.
+
+Before release, confirm account sign-in and world entry with the player operating their own Battle.net account. Verify a clean setup can select a compatible runtime without a manual override. Check live WCB1 data, touch actions, controller focus and display transitions on the physical Thor. The room, map and input fixtures are development checks, not gameplay evidence.

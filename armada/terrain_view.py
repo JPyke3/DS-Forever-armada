@@ -3,6 +3,11 @@ from pathlib import Path
 from threading import Condition, Thread
 from time import monotonic
 
+if __package__:
+    from .maps import TerrainError, WorldPoint, open_terrain
+else:
+    from maps import TerrainError, WorldPoint, open_terrain
+
 
 @dataclass(frozen=True)
 class MapImage:
@@ -47,11 +52,6 @@ class TerrainView:
             self.condition.notify()
 
     def run(self):
-        if __package__:
-            from .maps import TerrainError, WorldPoint, open_terrain
-        else:
-            from maps import TerrainError, WorldPoint, open_terrain
-
         recipe = Path(__file__).with_name("maps") / "worldmap.json"
         reader = terrain = None
         retry = 0.
@@ -67,7 +67,7 @@ class TerrainView:
                 result = None
                 try:
                     if terrain is None and monotonic() >= retry:
-                        reader = open_terrain(self.game_root, recipe=recipe)
+                        reader = open_terrain(self.game_root, recipe=recipe, fetch_missing=True)
                         terrain = reader.__enter__()
                     if terrain:
                         frame = terrain.render_world(WorldPoint(*world), size) if world else terrain.render(map_id, *coords, size)

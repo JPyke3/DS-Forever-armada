@@ -299,16 +299,23 @@ class HomeFrame:
     copper: int | None = None
     bag_space: tuple[int, int] | None = None
     bags: tuple = WAITING
+    rooms: tuple = ()
 
 
 class Companion:
     def __init__(self, path, observe=None):
+        if __package__:
+            from .rooms import RoomStore
+        else:
+            from rooms import RoomStore
+        self.rooms = RoomStore()
         self.tail = LogTail(path)
         self.wcb = WcbAssembler()
         self.observe = observe
         self._clear()
 
     def _clear(self):
+        self.rooms.clear()
         self.connected = False
         self.in_world = False
         self.logged_out = False
@@ -519,6 +526,7 @@ class Companion:
             self._clear()
         for doc in self.wcb.feed(read.data):
             self._accept(doc)
+            self.rooms.accept(doc)
         status = read.status
         if not status:
             if self.logged_out:
@@ -539,6 +547,7 @@ class Companion:
             fight=fight, combat=combat, layers=self._actions(), toolbar=self.toolbar, cast=self.cast,
             tracks=tuple(track for track in (self.watch, self.xp) if track is not None),
             copper=self.copper, bag_space=self.bag_space, bags=self.bags,
+            rooms=tuple(self.rooms.snapshot().items()),
         )
 
 
@@ -562,12 +571,14 @@ def create_application(path, display, enable_controls=False):
         from .ui import install_theme
         from .pad import watch as watch_pad
         from .terrain_view import TerrainView
+        from .icon_view import IconView
         from .touch.session import session_controls
     else:
         from companion_home import HomeView, install_home_style
         from ui import install_theme
         from pad import watch as watch_pad
         from terrain_view import TerrainView
+        from icon_view import IconView
         from touch.session import session_controls
 
     if not Gtk.init_check() or Gdk.Display.get_default() is None:
@@ -590,15 +601,18 @@ def create_application(path, display, enable_controls=False):
         selector.set_selected(choices.index(display))
         view = HomeView(window, HomeFrame(), selector, path, controls=controls)
         watch_pad(window, lambda action: view.pad_pressed(window, action))
-        terrain = None
+        terrain = icons = None
         if (Path(__file__).with_name("harvest") / "dsf-casc-read").is_file():
             terrain = TerrainView(flavor.parent, lambda map_id, image: GLib.idle_add(view.set_terrain, map_id, image))
+            icons = IconView(flavor.parent, lambda fid, rgba: GLib.idle_add(view.set_icon, fid, rgba))
 
         def refresh():
             status, frame = companion.poll()
             view.refresh(status, frame)
             if terrain and frame.in_world and view.radar.get_mapped():
                 terrain.request_frame(frame.place, view.radar.get_width(), view.radar.get_height())
+            if icons and frame.in_world:
+                icons.request(frame.layers)
             return GLib.SOURCE_CONTINUE
 
         monitors = window.get_display().get_monitors()
@@ -619,8 +633,11 @@ def create_application(path, display, enable_controls=False):
         def cleanup(_app, removed):
             if removed == window:
                 GLib.source_remove(timer)
+                view.close_keyboard()
                 if terrain:
                     terrain.close()
+                if icons:
+                    icons.close()
                 monitors.disconnect(change)
                 app.disconnect(on_removed)
 

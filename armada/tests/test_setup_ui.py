@@ -18,7 +18,7 @@ class SetupUiTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             with patch.dict(os.environ, {key: directory for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")}):
-                options = argparse.Namespace(region="eu", choose=True, download=False, game_root=None)
+                options = argparse.Namespace(region="eu", choose=True, download=False, update=False, game_root=None)
                 app = launcher.Launcher(options)
             app.register()
             app.activate()

@@ -42,7 +42,7 @@ class LauncherTest(unittest.TestCase):
         prefix = self.root / "DS Forever prefix"
         with patch.dict(os.environ, {}, clear=True):
             command, env = launch_spec(runtime_at(self.root, tools), game_at(self.root), prefix)
-        self.assertEqual(command, [str(proton), "waitforexitandrun", str(flavor / "WowB-ARM64.exe")])
+        self.assertEqual(command, [str(proton), "waitforexitandrun", str(flavor / "WowB-ARM64.exe"), "-d3d11"])
         self.assertEqual(env["STEAM_COMPAT_DATA_PATH"], str(prefix))
         self.assertEqual(env["STEAM_COMPAT_CLIENT_INSTALL_PATH"], str(steam))
         self.assertEqual(env["STEAM_COMPAT_INSTALL_PATH"], str(self.root))
@@ -66,7 +66,7 @@ class LauncherTest(unittest.TestCase):
         exe.touch()
         with patch.dict(os.environ, {}, clear=True):
             command, env = launch_spec(runtime_at(self.root, self.root / "no-system-tools"), game_at(self.root), self.root / "prefix")
-        self.assertEqual(command, [str(runtime), "--", str(proton), "waitforexitandrun", str(exe)])
+        self.assertEqual(command, [str(runtime), "--", str(proton), "waitforexitandrun", str(exe), "-d3d11"])
         self.assertEqual(env["STEAM_COMPAT_TOOL_PATHS"], f"{proton.parent}:{runtime.parent}")
 
     def test_settings_survive_image_replacement(self):

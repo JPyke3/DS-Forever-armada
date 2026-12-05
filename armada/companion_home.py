@@ -14,9 +14,13 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 import cairo
 
 if __package__:
+    from .rooms import ROOM_KEYS, open_room
     from .touch.controls import Action as TapAction, Refused
+    from .touch.session import GameKeys, POST_HELPER
 else:
+    from rooms import ROOM_KEYS, open_room
     from touch.controls import Action as TapAction, Refused
+    from touch.session import GameKeys, POST_HELPER
 
 
 ART = Path(__file__).resolve().with_name("art")
@@ -28,7 +32,9 @@ ROOMS = (
     ("Controller", "controller", "✥"), ("Social", "social", "☷"), ("Macros", "macros", "?"),
     ("Settings", "settings", "⚙"),
 )
-AVAILABLE = {"map", "quests", "home", "character", "bags", "controller", "settings"}
+AVAILABLE = {"map", "quests", "home", "character", "bags", "controller", "settings"} | ROOM_KEYS
+KEYBOARD_PAD = {"accept": "PAD1", "back": "PAD2", "up": "PADDUP", "down": "PADDDOWN",
+                "left": "PADDLEFT", "right": "PADDRIGHT"}
 SLOTS = ((84, 106, 162), (252, 18, 162), (420, 106, 162), (252, 194, 162),
          (664, 110, 156), (810, 22, 156), (956, 110, 156), (810, 198, 156))
 ROW = ((160, 14, 100), (266, 14, 100), (478, 14, 100), (372, 14, 100),
@@ -112,9 +118,6 @@ def art_path(relative):
 
 
 def install_home_style(display):
-    provider = Gtk.CssProvider()
-    provider.load_from_path(str(Path(__file__).with_name("companion.css")))
-    Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
     if (zone := art_path(KIT + "zone_band.png")).is_file():
         provider = Gtk.CssProvider()
         provider.load_from_data(f'.companion-home button.home-zone {{ background-image: url("{zone.resolve().as_uri()}"); background-size: 100% 100%; }}'.encode())
@@ -173,7 +176,7 @@ def paint(cr, pixbuf, x, y, width, height):
 
 
 def painted_icon(icon, size):
-    area = Gtk.DrawingArea(content_width=size, content_height=size)
+    area = Gtk.DrawingArea(content_width=size, content_height=size, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
     area.set_draw_func(lambda _, cr, width, height: paint(cr, icon, 0, 0, width, height))
     return area
 
@@ -228,7 +231,7 @@ def band_height(frame, thin):
     return 416 if frame.fight else 138 if thin else 226
 
 
-def band_draw(_area, cr, width, height, frame, thin, clock, charge):
+def band_draw(_area, cr, width, height, frame, thin, clock, charge, live_icons):
     height_ref = band_height(frame, thin)
     cr.scale(width / 1240, height / height_ref)
     height = height_ref
@@ -293,7 +296,7 @@ def band_draw(_area, cr, width, height, frame, thin, clock, charge):
         elif action and action.appearance != "empty":
             cap = action.name or FIXED.get(action.kind) or action.kind.title()
             color = {"range": "#fa785f", "power": "#8bbcf8", "dim": "#aa9b88"}.get(action.appearance, color)
-            icon = action_icon(action.icon) if action.icon else None
+            icon = (live_icons.get(action.icon) or action_icon(action.icon)) if action.icon else None
             if not icon and action.kind in FIXED:
                 icon = texture(KIT + f"fixed_{action.kind}.png")
             if icon:
@@ -379,16 +382,21 @@ class HomeView:
     def __init__(self, window, frame, selector, path, controls=None):
         self.frame = frame
         self.terrain = None
+        self.live_icons = {}
         self.controls = controls
         self.control_buttons = []
-        self.download_dir = path.parent.parent.parent / "Data/data"
+        self.flavor = path.parent.parent
+        self.download_dir = self.flavor.parent / "Data/data"
         self.last_download_check = 0.
+        self.keyboard_error_until = 0.
+        self.keyboard = None
+        self.keyboard_route = None
         self.active = "home"
         self.layer = "n"
         self.clock = ""
         self.charge = ""
         self.chat_follow = True
-        self.thin = True
+        self.thin = False
         self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.root.add_css_class("companion-home")
         window.set_child(self.root)
@@ -404,15 +412,19 @@ class HomeView:
             scene = Gtk.Picture.new_for_filename(str(scene_path))
             scene.set_content_fit(Gtk.ContentFit.COVER)
             self.waiting.set_child(scene)
-        waiting_strip = Gtk.Box(halign=Gtk.Align.FILL, valign=Gtk.Align.END, spacing=9)
-        waiting_strip.add_css_class("home-waiting-strip")
-        waiting_strip.append(button("Menu", "ds-action", lambda _: self.navigate("settings")))
-        self.waiting_message = label("Waiting for the world.", "home-waiting-status", hexpand=True, wrap=True)
-        waiting_strip.append(self.waiting_message)
-        keyboard = button("Keyboard", "ds-action", lambda _: None, "Keyboard input is not connected to WoW on Linux")
-        keyboard.set_sensitive(False)
-        waiting_strip.append(keyboard)
-        self.waiting.add_overlay(waiting_strip)
+        self.waiting_strip = Gtk.Box(halign=Gtk.Align.FILL, valign=Gtk.Align.END)
+        self.waiting_strip.add_css_class("home-waiting-strip")
+        menu = button("Menu", "ds-action", lambda _: self.navigate("settings"))
+        self.waiting_strip.append(menu)
+        self.waiting_message = label("Waiting for the world.", "home-waiting-status", hexpand=True,
+                                     ellipsize=Pango.EllipsizeMode.END)
+        self.waiting_strip.append(self.waiting_message)
+        keyboard = button("Keyboard", "ds-action", self.open_keyboard, "Open the DS Forever keyboard")
+        self.waiting_strip.append(keyboard)
+        self.waiting.add_overlay(self.waiting_strip)
+        self.waiting_buttons = menu, keyboard
+        self.waiting_size = None
+        self.waiting.add_tick_callback(self.resize_waiting)
 
         self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.body.add_named(self.page, "world")
@@ -450,15 +462,15 @@ class HomeView:
         calendar = button("▦", "home-calendar", lambda _: None, "Calendar is not available in the Linux companion")
         calendar.set_sensitive(False)
         if icon := texture(KIT + "ricon_calendar.png"):
-            calendar.set_child(painted_icon(icon, 18))
+            calendar.set_child(painted_icon(icon, 30))
         accessible_name(calendar, "Calendar")
         map_head.append(calendar)
         map_panel.append(map_head)
         self.quest_card = Gtk.Expander(expanded=True)
         self.quest_card.add_css_class("home-quest")
-        self.quest_title = label("", "ds-gold", xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.quest_title = label("", "ds-gold", "home-quest-title", xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.quest_card.set_label_widget(self.quest_title)
-        self.quest_detail = label("", xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, lines=3,
+        self.quest_detail = label("", "home-quest-detail", xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, lines=3,
                                   ellipsize=Pango.EllipsizeMode.END)
         self.quest_card.set_child(self.quest_detail)
         self.left.prepend(self.quest_card)
@@ -469,10 +481,18 @@ class HomeView:
         map_panel.append(self.radar)
         self.location = label("", "ds-muted", "home-location", ellipsize=Pango.EllipsizeMode.END)
         map_panel.append(self.location)
-        self.map_note = label("Position and nearby markers · terrain unavailable", "ds-muted", "home-location")
+        self.map_note = label("Position and nearby markers · terrain unavailable", "ds-muted", "home-location",
+                              ellipsize=Pango.EllipsizeMode.END)
         map_panel.append(self.map_note)
 
         self.lists = {}
+        self.aux_rooms = {}
+        for title, key, _ in ROOMS:
+            if key in ROOM_KEYS:
+                room = open_room(title, key, icon_lookup=lambda fid: self.live_icons.get(fid) or action_icon(fid))
+                room.prepend(button("Back to Home", "home-rail", lambda _: self.navigate("home")))
+                self.body.add_named(room, key)
+                self.aux_rooms[key] = room
         for name in ("Quests", "Character", "Bags", "Controller", "Settings"):
             key = name.lower()
             room = panel("home-room")
@@ -518,11 +538,17 @@ class HomeView:
         self.root.append(self.strip)
         strip_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.strip.set_child(strip_body)
-        self.tracks = Gtk.DrawingArea(content_height=14, hexpand=True)
+        self.tracks = Gtk.DrawingArea(content_height=23, hexpand=True)
         self.tracks.set_draw_func(lambda area, cr, w, h: track_draw(area, cr, w, h, self.frame.tracks))
         strip_body.append(self.tracks)
-        strip = Gtk.Box(homogeneous=True)
+        strip = Gtk.CenterBox()
         strip_body.append(strip)
+        left_rooms = Gtk.Box(homogeneous=True, hexpand=True)
+        right_rooms = Gtk.Box(homogeneous=True, hexpand=True)
+        strip.set_start_widget(left_rooms)
+        strip.set_center_widget(Gtk.Box(width_request=89))
+        strip.set_end_widget(right_rooms)
+        rooms = left_rooms
         self.rooms = {}
         for title, key, symbol in ROOMS:
             control = button(symbol, "home-icon", lambda _, name=key: self.navigate(name), title)
@@ -532,13 +558,13 @@ class HomeView:
                 self.strip.add_overlay(control)
                 control.set_halign(Gtk.Align.CENTER)
                 control.set_valign(Gtk.Align.CENTER)
-                strip.append(Gtk.Box())
+                rooms = right_rooms
                 icon = texture(KIT + "home_live_base.png") or texture("home_logo_base.png")
             else:
-                strip.append(control)
+                rooms.append(control)
                 icon = texture(KIT + f"ricon_{key}.png") or texture(KIT + f"icon_{key}.png")
             if icon:
-                control.set_child(painted_icon(icon, 49 if key == "home" else 34))
+                control.set_child(painted_icon(icon, 81 if key == "home" else 48))
             self.rooms[key] = control
             if key not in AVAILABLE:
                 control.set_sensitive(False)
@@ -550,6 +576,7 @@ class HomeView:
         self.navigate("home")
 
     def navigate(self, target):
+        self.close_keyboard()
         if target == self.active and target != "home":
             target = "home"
         self.active = target
@@ -564,6 +591,11 @@ class HomeView:
             (room.add_css_class if name == target else room.remove_css_class)("current")
 
     def key(self, _controller, key, _code, state):
+        if self.keyboard is not None:
+            pad = {Gdk.KEY_Escape: "PAD2", Gdk.KEY_Left: "PADDLEFT", Gdk.KEY_Right: "PADDRIGHT",
+                   Gdk.KEY_Up: "PADDUP", Gdk.KEY_Down: "PADDDOWN", Gdk.KEY_Return: "PAD1"}.get(key)
+            if pad:
+                return self.keyboard.press(pad)
         if key in (Gdk.KEY_Escape, Gdk.KEY_BackSpace) and self.active != "home":
             self.navigate("home")
             return True
@@ -594,7 +626,7 @@ class HomeView:
         return GLib.SOURCE_CONTINUE
 
     def draw_band(self, area, cr, width, height):
-        band_draw(area, cr, width, height, self.frame, self.thin, self.clock, self.charge)
+        band_draw(area, cr, width, height, self.frame, self.thin, self.clock, self.charge, self.live_icons)
 
     def scroll_chat(self, adjustment):
         if self.chat_follow:
@@ -628,7 +660,67 @@ class HomeView:
                         for i, key in zip(CONTROLLER_POSITIONS, KEYS))
         self.set_rows("controller", self.lists["controller"], records)
 
+    def resize_waiting(self, area, _clock):
+        size = area.get_width(), area.get_height()
+        if size != self.waiting_size and min(size) > 0:
+            self.waiting_size = size
+            scale = min(size[0] / 1240, size[1] / 1080)
+            inset, gap, width, height = (round(n * scale) for n in (40, 24, 220, 111))
+            self.waiting_strip.set_margin_start(inset)
+            self.waiting_strip.set_margin_end(inset)
+            self.waiting_strip.set_margin_bottom(inset)
+            self.waiting_strip.set_spacing(gap)
+            self.waiting_strip.set_size_request(-1, height)
+            font = Pango.AttrList()
+            font.insert(Pango.attr_size_new_absolute(round(34 * scale * Pango.SCALE)))
+            self.waiting_message.set_attributes(font)
+            for control in self.waiting_buttons:
+                control.set_size_request(width, height)
+                child = control.get_child()
+                if isinstance(child, Gtk.Label):
+                    child.set_attributes(font)
+        return GLib.SOURCE_CONTINUE
+
+    def open_keyboard(self, _control):
+        if self.keyboard is not None or self.frame.in_world:
+            return
+        if not POST_HELPER.is_file():
+            self.keyboard_error_until = monotonic() + 6
+            self.waiting_message.set_label("This build does not include the WoW keyboard transport.")
+            return
+        if __package__:
+            from .ds_keyboard import DSKeyboard
+        else:
+            from ds_keyboard import DSKeyboard
+
+        def report(message):
+            if self.keyboard_route is route:
+                self.close_keyboard()
+                self.keyboard_error_until = monotonic() + 6
+                self.waiting_message.set_label(message)
+            return GLib.SOURCE_REMOVE
+
+        route = GameKeys(self.flavor, lambda message: GLib.idle_add(report, message))
+        self.keyboard_route = route
+        self.keyboard = DSKeyboard(lambda text: route.send(text=text), lambda action: route.send(action=action),
+                                   self.close_keyboard)
+        self.body.add_named(self.keyboard, "keyboard")
+        self.body.set_visible_child(self.keyboard)
+
+    def close_keyboard(self):
+        if self.keyboard_route is not None:
+            self.keyboard_route.close()
+            self.keyboard_route = None
+        if self.keyboard is not None:
+            board, self.keyboard = self.keyboard, None
+            self.body.set_visible_child(self.waiting)
+            self.body.remove(board)
+
     def pad_pressed(self, window, action):
+        if self.keyboard is not None:
+            if action in KEYBOARD_PAD:
+                self.keyboard.press(KEYBOARD_PAD[action])
+            return
         if action == "back":
             self.navigate("home")
         elif action in ("up", "left", "down", "right"):
@@ -637,6 +729,12 @@ class HomeView:
             window.set_focus_visible(True)
         elif action == "accept" and (focused := window.get_focus()):
             focused.activate()
+
+    def set_icon(self, fid, rgba):
+        self.live_icons[fid] = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(rgba), GdkPixbuf.Colorspace.RGB,
+                                                            True, 8, 48, 48, 48 * 4)
+        self.band.queue_draw()
+        return GLib.SOURCE_REMOVE
 
     def set_terrain(self, map_id, image):
         place = self.frame.place
@@ -670,6 +768,10 @@ class HomeView:
     def refresh(self, status, frame):
         previous = self.frame
         self.frame = frame
+        if frame.rooms != previous.rooms:
+            rooms = dict(frame.rooms)
+            for room in self.aux_rooms.values():
+                room.update(rooms)
         if previous.place.map_id != frame.place.map_id or frame.place.indoors or not frame.in_world:
             if self.terrain:
                 self.terrain = None
@@ -682,7 +784,7 @@ class HomeView:
         elif previous.in_world != frame.in_world:
             self.strip.set_visible(frame.in_world)
         self.waiting_message.set_tooltip_text(status)
-        if not frame.in_world and monotonic() - self.last_download_check > 2:
+        if not frame.in_world and monotonic() >= self.keyboard_error_until and monotonic() - self.last_download_check > 2:
             self.last_download_check = monotonic()
             now = time()
             downloading = False
@@ -693,7 +795,7 @@ class HomeView:
                         break
                 except OSError:
                     continue
-            self.waiting_message.set_label("WoW is downloading required game data." if downloading else "Waiting for the world.")
+            self.waiting_message.set_label("WoW is downloading game data." if downloading else "Waiting for the world.")
         if self.status.get_text() != status:
             self.status.set_text(status)
         self.band.set_tooltip_text(status + "\nController HUD is read-only")

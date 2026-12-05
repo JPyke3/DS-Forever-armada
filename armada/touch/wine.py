@@ -3,6 +3,7 @@ from pathlib import Path
 import stat
 import struct
 import subprocess
+from tempfile import TemporaryDirectory
 
 from .controls import Refused
 
@@ -10,6 +11,8 @@ from .controls import Refused
 _WINDOWS_EPOCH = 116444736000000000
 _PATH_CHARS = 1024
 _PROC_ROOT = Path("/proc")
+_KEYBOARD_TAG = 0x44534B42
+_KEY_ACTIONS = {"backspace": 8, "tab": 9, "enter": 13}
 
 
 def _filetime(unix_seconds):
@@ -20,6 +23,22 @@ def _process_start(proc):
     return (proc / "stat").read_bytes().rpartition(b") ")[2].split()[19]
 
 
+def _submit_packet(command, env, directory, request):
+    with TemporaryDirectory(dir=directory, prefix=".dsf-input-") as tmp:
+        pipe = Path(tmp) / "input"
+        os.mkfifo(pipe, mode=0o600)
+        channel = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            if os.write(channel, request) != len(request):
+                raise OSError("Incomplete WoW input packet")
+            path = "Z:" + str(pipe).replace("/", "\\")
+            result = subprocess.run((*command, path), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=1.5, check=False)
+            return result.returncode
+        finally:
+            os.close(channel)
+
+
 class WinePost:
     """Run the packaged helper in the ARM64 Proton prefix already running the selected game."""
 
@@ -27,9 +46,11 @@ class WinePost:
         try:
             if os.getuid() == 0 or os.geteuid() != os.getuid():
                 raise ValueError
-            if len(launch) < 3 or launch[-2] != "waitforexitandrun" or type(game_pid) is not int or game_pid <= 1:
+            index = launch.index("waitforexitandrun")
+            if (index < 1 or tuple(launch[index + 2:]) not in ((), ("-d3d11",))
+                    or type(game_pid) is not int or game_pid <= 1):
                 raise ValueError
-            game = Path(launch[-1]).resolve(strict=True)
+            game = Path(launch[index + 1]).resolve(strict=True)
             prefix = (Path(env["STEAM_COMPAT_DATA_PATH"]) / "pfx").resolve(strict=True)
             if (game.parent.name != "_forever_" or game.name.casefold() != "wow-arm64.exe"
                     or not game.is_file() or (prefix / "dosdevices/z:").resolve(strict=True) != Path("/")):
@@ -52,7 +73,7 @@ class WinePost:
             if len(self._path) >= _PATH_CHARS * 2:
                 raise ValueError
             self._prefix = prefix
-            self._command = (*launch[:-2], "runinprefix", str(helper))
+            self._command = (*launch[:index], "runinprefix", str(helper))
             self._env = dict(env)
         except (OSError, ValueError, KeyError, IndexError) as exc:
             raise Refused("Cannot bind to the running WoW Forever Proton session") from exc
@@ -75,6 +96,24 @@ class WinePost:
                 return True
         return False
 
+    def key(self, text, action, published_at, expires_at):
+        if action in _KEY_ACTIONS and text is None:
+            kind, value = 1, _KEY_ACTIONS[action]
+        elif action is None and isinstance(text, str) and len(text) == 1 and text.isprintable():
+            kind, value = 0, ord(text)
+        else:
+            raise Refused("Unsupported keyboard key")
+        packet = struct.pack("<QQIII28x", _filetime(published_at), _filetime(expires_at), _KEYBOARD_TAG, kind, value)
+        packet += self._path.ljust(_PATH_CHARS * 2, b"\0")
+        try:
+            if not self._running():
+                raise Refused("WoW's Proton session has closed")
+            result = _submit_packet(self._command, self._env, self._prefix.parent, packet)
+        except (OSError, IndexError, subprocess.TimeoutExpired):
+            raise Refused("The game keyboard could not reach WoW") from None
+        if result != 0:
+            raise Refused("WoW’s keyboard target was not available")
+
     def post(self, aim, published_at, expires_at):
         try:
             if not self._running():
@@ -82,14 +121,13 @@ class WinePost:
             request = struct.pack("<QQIIdddd", _filetime(published_at), _filetime(expires_at),
                                   aim.width, aim.height, aim.left, aim.top, aim.right, aim.bottom)
             request += self._path.ljust(_PATH_CHARS * 2, b"\0")
-            result = subprocess.run(self._command, env=self._env, input=request, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, timeout=1.5, check=False)
+            result = _submit_packet(self._command, self._env, self._prefix.parent, request)
         except (OSError, IndexError) as exc:
             raise Refused("WoW's Proton session is unavailable") from exc
         except subprocess.TimeoutExpired as exc:
             raise Refused("WoW click result timed out; not retried") from exc
-        if result.returncode != 0:
+        if result != 0:
             raise Refused({2: "WoW click expired or request was invalid", 3: "No unique WoW client window",
                            4: "WoW client does not match the TapPad geometry", 5: "WoW click could not be posted",
                            6: "WoW changed after the press; release was not confirmed"}.get(
-                               result.returncode, "Proton could not run the WoW click helper"))
+                               result, "Proton could not run the WoW click helper"))

@@ -1,3 +1,5 @@
+@import url("companion.css");
+
 @define-color ds_ink #0e0b08;
 @define-color ds_field #141009;
 @define-color ds_panel #17120c;
@@ -76,3 +78,18 @@
     background: radial-gradient(ellipse at center, #0e203e, #02050d 39%, #000 81%);
 }
 .ds-splash { font-size: 44px; }
+
+/* Android Home uses physical pixels. Thor's lower output is at 150% in KDE. */
+.ds-screen .companion-home { font-size: 18px; }
+.companion-home button.home-zone,
+.companion-home button.home-calendar {
+    min-height: 41px;
+    padding: 0 9px;
+}
+.companion-home button.home-zone { font-size: 21.33px; }
+.companion-home button.home-calendar { min-width: 41px; padding: 0; }
+.companion-home .home-quest-title { font-size: 22.5px; }
+.companion-home .home-quest-detail { font-size: 19.17px; }
+.companion-home .home-location { font-size: 13.33px; }
+.companion-home button.home-icon { min-height: 70px; }
+.companion-home button.home-disc { min-width: 81px; min-height: 81px; }

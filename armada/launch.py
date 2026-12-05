@@ -82,7 +82,7 @@ def launch_spec(runtime: Runtime, game: Game, prefix: Path) -> tuple[list[str], 
         SteamAppId="0",
         SteamGameId="0",
     )
-    command = [str(runtime.proton), "waitforexitandrun", str(game.executable)]
+    command = [str(runtime.proton), "waitforexitandrun", str(game.executable), "-d3d11"]
     if runtime.container:
         env["STEAM_COMPAT_TOOL_PATHS"] = os.pathsep.join(map(str, (runtime.proton.parent, runtime.container.parent)))
         command = [str(runtime.container), "--", *command]
@@ -93,16 +93,17 @@ def launch_spec(runtime: Runtime, game: Game, prefix: Path) -> tuple[list[str], 
 class Settings:
     root: Path
     region: str
+    polestar: bool = False
 
     @classmethod
     def read(cls, path: Path) -> "Settings | None":
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
-            return cls(Path(doc["game_root"]), doc["region"])
+            return cls(Path(doc["game_root"]), doc["region"], doc.get("polestar") is True)
         except (FileNotFoundError, ValueError, TypeError, KeyError):
             return None
 
     def write(self, path: Path) -> None:
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"game_root": str(self.root), "region": self.region}) + "\n", encoding="utf-8")
+        temporary.write_text(json.dumps({"game_root": str(self.root), "region": self.region, "polestar": self.polestar}) + "\n", encoding="utf-8")
         temporary.replace(path)

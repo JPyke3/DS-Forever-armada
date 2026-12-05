@@ -31,7 +31,7 @@ mkdir -p -- "$app/armada/harvest"
 install -m644 armada/harvest/{harvest,db2,pixels}.py armada/harvest/kit.json "$app/armada/harvest/"
 install -m644 armada/harvest/LICENSE.CascLib "$app/notices/"
 mkdir -p -- "$app/armada/maps" "$app/armada/touch"
-install -m644 armada/maps/{__init__,_casc}.py armada/maps/worldmap.json "$app/armada/maps/"
+install -m644 armada/maps/{__init__,_casc,loose_cache}.py armada/maps/worldmap.json "$app/armada/maps/"
 install -m644 armada/touch/{__init__,controls,session,wine}.py "$app/armada/touch/"
 if [[ -n ${APPIMAGE_TOUCH_HELPER:-} ]]; then
     python3 - "$APPIMAGE_TOUCH_HELPER" <<'PY'

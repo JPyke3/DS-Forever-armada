@@ -13,7 +13,7 @@ import_lib() {
     llvm-dlltool -m arm64 -d "$scratch/$dll.def" -l "$scratch/$dll.lib"
 }
 
-import_lib kernel32 GetStdHandle ReadFile ExitProcess GetSystemTimeAsFileTime OpenProcess CloseHandle \
+import_lib kernel32 GetStdHandle GetCommandLineW CreateFileW ReadFile ExitProcess GetSystemTimeAsFileTime OpenProcess CloseHandle \
     QueryFullProcessImageNameW GetProcessTimes CompareStringOrdinal Sleep
 import_lib user32 SetProcessDpiAwarenessContext IsWindowVisible IsWindowEnabled IsIconic GetWindow \
     GetWindowThreadProcessId EnumWindows GetClientRect PostMessageW
