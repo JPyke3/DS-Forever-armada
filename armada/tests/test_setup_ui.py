@@ -49,9 +49,13 @@ class SetupUiTest(unittest.TestCase):
             self.assertTrue(app.chooser.get_visible())
             app.chooser.emit("response", -6)
             self.assertIsNone(app.chooser)
+            monitor_count = app.window.get_display().get_monitors().get_n_items()
             with patch("launcher.threading.Thread") as thread:
                 app.start(home / "different-game", False)
-            self.assertEqual(thread.call_args.kwargs["args"], (home / "different-game", "eu", False, False, None, False))
+            self.assertEqual(
+                thread.call_args.kwargs["args"],
+                (home / "different-game", "eu", False, False, None, False, monitor_count),
+            )
 
 
 if __name__ == "__main__":

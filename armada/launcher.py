@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from zipfile import BadZipFile
 
@@ -16,7 +17,7 @@ import addons
 from dependencies import install_dependencies
 from game_art import cached_art, prepare_art
 import keyring
-from launch import Settings, game_at, launch_spec, runtime_at
+from launch import Settings, game_at, launch_spec, launched_by_steam, runtime_at
 from login import LoginCredentials, LoginError, stage_login
 from pad import desktop_gamepad, watch as watch_pad
 from ui import decorate, emblem, scene_layer, stacked_monitors, text
@@ -374,10 +375,14 @@ class Launcher(Gtk.Application):
         region = REGIONS[self.region.get_selected()]
         credentials, self.credentials = self.credentials, None
         self.login_button.set_label("Configure Login")
-        threading.Thread(target=self.play, args=(root, region, download, update, credentials, self.polestar.get_active()),
-                         daemon=True).start()
+        monitor_count = self.window.get_display().get_monitors().get_n_items()
+        threading.Thread(
+            target=self.play,
+            args=(root, region, download, update, credentials, self.polestar.get_active(), monitor_count),
+            daemon=True,
+        ).start()
 
-    def play(self, root, region, download, update, credentials, polestar):
+    def play(self, root, region, download, update, credentials, polestar, monitor_count):
         companion = None
         error = None
         try:
@@ -423,19 +428,22 @@ class Launcher(Gtk.Application):
                         print("Optional add-ons could not be prepared. Continuing without them.", file=sys.stderr)
                 Settings(game.root, region, polestar).write(self.settings)
                 command, env = launch_spec(runtime, game, self.data / "compatdata")
+                steam_launch = launched_by_steam(env)
                 GLib.idle_add(self.set_stage, 4)
                 self.progress("Starting World of Warcraft with Armada’s Proton…")
                 companion_env = os.environ.copy()
                 if pack:
                     companion_env["DSF_ART_DIR"] = str(pack)
-                with (desktop_gamepad(), stage_login(game.executable, credentials),
+                gamepad = nullcontext() if steam_launch else desktop_gamepad()
+                with (gamepad, stage_login(game.executable, credentials),
                       (self.state / "session.log").open("w", encoding="utf-8") as log):
                     credentials = None
                     with subprocess.Popen(command, cwd=game.flavor, env=env, stdout=log, stderr=subprocess.STDOUT) as process:
-                        companion = subprocess.Popen(
-                            [sys.executable, str(HERE / "companion.py"), str(game.flavor), "--game-controls"],
-                            env=companion_env, stdout=log, stderr=subprocess.STDOUT,
-                        )
+                        if not steam_launch or monitor_count > 1:
+                            companion = subprocess.Popen(
+                                [sys.executable, str(HERE / "companion.py"), str(game.flavor), "--game-controls"],
+                                env=companion_env, stdout=log, stderr=subprocess.STDOUT,
+                            )
                         GLib.idle_add(self.hide_setup)
                         if result := process.wait():
                             raise RuntimeError(f"Proton exited with status {result}. See {self.state / 'session.log'}.")

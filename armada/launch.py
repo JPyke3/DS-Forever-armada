@@ -1,5 +1,7 @@
 import json
 import os
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -72,6 +74,10 @@ def runtime_at(home: Path, system_tools: Path = Path("/usr/share/steam/compatibi
     raise RuntimeError("No ARM64 Proton found. Install Armada’s ARM64 Proton through Steam.")
 
 
+def launched_by_steam(env: Mapping[str, str]) -> bool:
+    return re.fullmatch(r"[1-9][0-9]*", env.get("SteamGameId", "")) is not None
+
+
 def launch_spec(runtime: Runtime, game: Game, prefix: Path) -> tuple[list[str], dict[str, str]]:
     prefix.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = os.environ.copy()
@@ -79,9 +85,9 @@ def launch_spec(runtime: Runtime, game: Game, prefix: Path) -> tuple[list[str], 
         STEAM_COMPAT_CLIENT_INSTALL_PATH=str(runtime.steam),
         STEAM_COMPAT_DATA_PATH=str(prefix),
         STEAM_COMPAT_INSTALL_PATH=str(game.root),
-        SteamAppId="0",
-        SteamGameId="0",
     )
+    if not launched_by_steam(env):
+        env.update(SteamAppId="0", SteamGameId="0")
     command = [str(runtime.proton), "waitforexitandrun", str(game.executable), "-d3d11"]
     if runtime.container:
         env["STEAM_COMPAT_TOOL_PATHS"] = os.pathsep.join(map(str, (runtime.proton.parent, runtime.container.parent)))
