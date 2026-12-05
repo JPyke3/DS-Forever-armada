@@ -4,16 +4,14 @@ from threading import Condition, Thread
 from time import monotonic
 
 if __package__:
-    from .maps import TerrainError, WorldPoint, open_terrain
+    from .maps import TerrainError, TerrainViewport, WorldPoint, open_terrain
 else:
-    from maps import TerrainError, WorldPoint, open_terrain
+    from maps import TerrainError, TerrainViewport, WorldPoint, open_terrain
 
 
 @dataclass(frozen=True)
-class MapImage:
-    width: int
-    height: int
-    rgba: bytes
+class MapFrame:
+    viewport: TerrainViewport
     markers: tuple[tuple[str, float, float], ...]
 
 
@@ -70,7 +68,8 @@ class TerrainView:
                         reader = open_terrain(self.game_root, recipe=recipe, fetch_missing=True)
                         terrain = reader.__enter__()
                     if terrain:
-                        frame = terrain.render_world(WorldPoint(*world), size) if world else terrain.render(map_id, *coords, size)
+                        center = WorldPoint(*world) if world else terrain.project(map_id, *coords)
+                        frame = terrain.viewport(center, size) if center is not None else None
                         if frame:
                             points = []
                             for kind, x, y in markers:
@@ -81,7 +80,7 @@ class TerrainView:
                                     target = terrain.project(map_id, x, y)
                                 if target and (pixel := frame.pixel(target)):
                                     points.append((kind, *pixel))
-                            result = MapImage(*size, frame.image.tobytes(), tuple(points))
+                            result = MapFrame(frame, tuple(points))
                 except (TerrainError, OSError, ValueError):
                     if terrain and reader:
                         reader.__exit__(None, None, None)

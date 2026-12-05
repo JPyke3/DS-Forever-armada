@@ -2,7 +2,12 @@
 
 from functools import lru_cache
 
-from gi.repository import Gdk, Gtk, Pango
+from gi.repository import Gtk, Pango
+
+if __package__:
+    from .rendering import SnapshotArea, rect
+else:
+    from rendering import SnapshotArea, rect
 
 
 COLS = 10
@@ -70,10 +75,10 @@ def install_style(display):
     Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
 
-def picture(pixbuf=None, size=None):
+def picture(texture=None, size=None):
     widget = Gtk.Picture(can_shrink=True, can_target=False, content_fit=Gtk.ContentFit.FILL)
-    if pixbuf:
-        widget.set_paintable(Gdk.Texture.new_for_pixbuf(pixbuf))
+    if texture:
+        widget.set_paintable(texture)
     if size is not None:
         widget.set_size_request(size, size)
     return widget
@@ -124,7 +129,7 @@ class BagsView(Gtk.Box):
         self.search = Gtk.Entry(placeholder_text="Search", width_chars=8, hexpand=True, valign=Gtk.Align.CENTER)
         self.search.update_property([Gtk.AccessibleProperty.LABEL], ["Search bags"])
         if magnifier := texture("ui/ui-searchbox-icon.png"):
-            self.search.set_icon_from_paintable(Gtk.EntryIconPosition.PRIMARY, Gdk.Texture.new_for_pixbuf(magnifier))
+            self.search.set_icon_from_paintable(Gtk.EntryIconPosition.PRIMARY, magnifier)
         else:
             self.search.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "system-search-symbolic")
         self.search.connect("changed", lambda _: self._filter())
@@ -132,17 +137,20 @@ class BagsView(Gtk.Box):
         self.append(bar)
         self.append(Gtk.Separator(css_classes=["bags-rule"]))
 
-        ground = Gtk.DrawingArea(can_target=False, css_classes=["bags-ground"])
         rock = texture("ui/kit/ground_rock.png")
-        if rock:
-            def draw_rock(_area, cr, width, height):
-                scale = max(width / rock.get_width(), height / rock.get_height())
-                cr.translate((width - rock.get_width() * scale) / 2, (height - rock.get_height() * scale) / 2)
-                cr.scale(scale, scale)
-                Gdk.cairo_set_source_pixbuf(cr, rock, 0, 0)
-                cr.paint_with_alpha(.34)
 
-            ground.set_draw_func(draw_rock)
+        def draw_rock(_area, snapshot, width, height):
+            if rock is None:
+                return
+            scale = max(width / rock.get_width(), height / rock.get_height())
+            w, h = rock.get_width() * scale, rock.get_height() * scale
+            snapshot.push_clip(rect(0, 0, width, height))
+            snapshot.push_opacity(.34)
+            snapshot.append_texture(rock, rect((width - w) / 2, (height - h) / 2, w, h))
+            snapshot.pop()
+            snapshot.pop()
+
+        ground = SnapshotArea(draw_rock, can_target=False, css_classes=["bags-ground"])
         ground.connect("resize", self._resize_grid)
         page = Gtk.Overlay(vexpand=True)
         page.set_child(ground)
@@ -180,9 +188,8 @@ class BagsView(Gtk.Box):
         for pending in (self.bag_art, self.item_art):
             for fid in tuple(pending):
                 if icon := self.icon_lookup(fid):
-                    paintable = Gdk.Texture.new_for_pixbuf(icon)
                     for image, fallback in pending.pop(fid):
-                        image.set_paintable(paintable)
+                        image.set_paintable(icon)
                         if fallback:
                             fallback.set_visible(False)
 

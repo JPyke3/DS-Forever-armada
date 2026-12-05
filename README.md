@@ -38,7 +38,7 @@ To reopen setup from Steam, use `%command% --choose`. Put any ARM64 Proton or gr
 
 ## Build the AppImage
 
-Build on AArch64 Linux with Bash, curl, Python 3, a C++ compiler, zlib headers, LLVM’s `clang`, `llvm-dlltool`, and `lld-link`, GNU coreutils, and squashfs-tools 4.6 or later. Building GTK4 Layer Shell also requires Meson, GLib and GTK 4 development files, Wayland development files and protocols, and GObject Introspection. The target needs Armada with Python 3, GTK 4, PyGObject, Cairo, Pillow, and ARM64 Proton.
+Build on AArch64 Linux with Bash, curl, Python 3, a C++ compiler, zlib headers, LLVM’s `clang`, `llvm-dlltool`, and `lld-link`, GNU coreutils, and squashfs-tools 4.6 or later. Building GTK4 Layer Shell also requires Meson, GLib and GTK 4 development files, Wayland development files and protocols, and GObject Introspection. The target needs Armada with Python 3, GTK 4.14 or later, PyGObject, Cairo, Pillow, and ARM64 Proton.
 
 ```sh
 python3 -m unittest discover -s armada/tests -v

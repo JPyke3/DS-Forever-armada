@@ -1,17 +1,17 @@
 """The Classic Home rooms and lower-screen controller band."""
 
 from bisect import bisect_left
+from collections import OrderedDict
 from datetime import datetime
 from functools import lru_cache
-from math import pi
+from math import degrees
 import os
 from pathlib import Path
 from struct import error as StructError, unpack
 from threading import Thread
 from time import monotonic, time
 
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
-import cairo
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gsk, Gtk, Pango
 
 if __package__:
     from .bags_view import BagsView
@@ -20,6 +20,7 @@ if __package__:
     from .hud_strip import HudStrip
     from .loading_scene import LoadingScene
     from .quests_view import QuestsView
+    from .rendering import SnapshotArea, circle, color, fill, gradient, pixels, point, polygon, rect
     from .rooms import ROOM_KEYS, open_room
     from .touch.controls import Action as TapAction, Refused
     from .touch.session import GameKeys, POST_HELPER
@@ -30,6 +31,7 @@ else:
     from hud_strip import HudStrip
     from loading_scene import LoadingScene
     from quests_view import QuestsView
+    from rendering import SnapshotArea, circle, color, fill, gradient, pixels, point, polygon, rect
     from rooms import ROOM_KEYS, open_room
     from touch.controls import Action as TapAction, Refused
     from touch.session import GameKeys, POST_HELPER
@@ -99,26 +101,20 @@ def clear(box):
         box.remove(child)
 
 
-def rgb(code):
-    return tuple(int(code[n:n + 2], 16) / 255 for n in (1, 3, 5))
-
-
-def fill(cr, x, y, width, height, ink):
-    cr.rectangle(x, y, width, height)
-    cr.set_source_rgb(*rgb(ink))
-    cr.fill()
-
-
-def glyph(cr, value, x, y, px, ink="#e8dcc0", max_width=None):
-    cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-    cr.set_font_size(px)
-    bearing, _, width, _, _, _ = cr.text_extents(value)
-    if max_width is not None and width > max_width:
-        cr.set_font_size(px * max_width / width)
-        bearing, _, width, _, _, _ = cr.text_extents(value)
-    cr.move_to(x - (width / 2 + bearing), y)
-    cr.set_source_rgb(*rgb(ink))
-    cr.show_text(value)
+def glyph(widget, snapshot, value, x, baseline, px, ink="#e8dcc0", max_width=None):
+    layout = widget.create_pango_layout(value)
+    font = Pango.FontDescription.from_string("Sans Bold")
+    font.set_absolute_size(px * Pango.SCALE)
+    layout.set_font_description(font)
+    extent, _ = layout.get_pixel_extents()
+    if max_width is not None and extent.width > max_width:
+        font.set_absolute_size(px * Pango.SCALE * max_width / extent.width)
+        layout.set_font_description(font)
+        extent, _ = layout.get_pixel_extents()
+    snapshot.save()
+    snapshot.translate(point(x - extent.x - extent.width / 2, baseline - layout.get_baseline() / Pango.SCALE))
+    snapshot.append_layout(layout, color(ink))
+    snapshot.restore()
 
 
 def art_path(relative):
@@ -140,7 +136,7 @@ def install_home_style(display):
 def texture(relative):
     try:
         path = art_path(relative)
-        return GdkPixbuf.Pixbuf.new_from_file(str(path)) if path.is_file() else None
+        return Gdk.Texture.new_from_filename(str(path)) if path.is_file() else None
     except GLib.Error:
         return None
 
@@ -171,61 +167,51 @@ def action_icon(icon):
         with art_path("icons.pak").open("rb") as stream:
             stream.seek(base + offsets[index])
             data = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(stream.read(size)))
-        return GdkPixbuf.Pixbuf.new_from_stream_at_scale(data, 96, 96, True, None)
+        return Gdk.Texture.new_for_pixbuf(GdkPixbuf.Pixbuf.new_from_stream_at_scale(data, 96, 96, True, None))
     except (OSError, GLib.Error):
         return None
 
 
-def paint(cr, pixbuf, x, y, width, height):
-    scale = min(width / pixbuf.get_width(), height / pixbuf.get_height())
-    cr.save()
-    cr.translate(x + (width - pixbuf.get_width() * scale) / 2,
-                 y + (height - pixbuf.get_height() * scale) / 2)
-    cr.scale(scale, scale)
-    Gdk.cairo_set_source_pixbuf(cr, pixbuf, 0, 0)
-    cr.paint()
-    cr.restore()
+def fitted(source_width, source_height, x, y, width, height):
+    scale = min(width / source_width, height / source_height)
+    return x + (width - source_width * scale) / 2, y + (height - source_height * scale) / 2, scale
 
 
-def painted_icon(icon, size):
-    area = Gtk.DrawingArea(content_width=size, content_height=size, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-    area.set_draw_func(lambda _, cr, width, height: paint(cr, icon, 0, 0, width, height))
-    return area
+def paint(snapshot, texture, x, y, width, height):
+    tw, th = texture.get_width(), texture.get_height()
+    left, top, scale = fitted(tw, th, x, y, width, height)
+    snapshot.append_texture(texture, rect(left, top, tw * scale, th * scale))
 
 
-def direction_glyph(cr, direction, x, y, size, color):
-    cr.save()
-    cr.translate(x, y)
-    cr.rotate((direction - 1) * pi / 2)
-    cr.move_to(0, -size * .55)
-    cr.line_to(size * .58, size * .42)
-    cr.line_to(-size * .58, size * .42)
-    cr.close_path()
-    cr.set_source_rgb(*rgb(color))
-    cr.fill()
-    cr.restore()
+def painted_icon(texture, size):
+    icon = Gtk.Image.new_from_paintable(texture)
+    icon.set_pixel_size(size)
+    return icon
 
 
-def metal(cr, x, y, width, height, shape, selected=False, live=True):
-    cr.new_path()
+def direction_glyph(snapshot, direction, x, y, size, ink):
+    snapshot.save()
+    snapshot.translate(point(x, y))
+    snapshot.rotate((direction - 1) * 90)
+    path = polygon((0, -size * .55), (size * .58, size * .42), (-size * .58, size * .42))
+    snapshot.append_fill(path, Gsk.FillRule.WINDING, color(ink))
+    snapshot.restore()
+
+
+def metal(snapshot, x, y, width, height, shape, selected=False, live=True):
     if shape == "round":
-        cr.arc(x + width / 2, y + height / 2, height / 2, 0, 2 * pi)
+        path = circle(x + width / 2, y + height / 2, height / 2)
     else:
-        corner = min(width, height) * .17
-        cr.move_to(x + corner, y)
-        for pt in ((x + width - corner, y), (x + width, y + corner), (x + width, y + height - corner),
-                   (x + width - corner, y + height), (x + corner, y + height), (x, y + height - corner), (x, y + corner)):
-            cr.line_to(*pt)
-        cr.close_path()
-    gradient = cairo.LinearGradient(x, y, x, y + height)
+        c = min(width, height) * .17
+        right, bottom = x + width, y + height
+        path = polygon((x + c, y), (right - c, y), (right, y + c), (right, bottom - c),
+                       (right - c, bottom), (x + c, bottom), (x, bottom - c), (x, y + c))
     colors = ("#72532e", "#4f3620", "#21150c") if live else ("#39302a", "#2d251e", "#130f0b")
-    for stop, code in zip((0., .3, 1.), colors):
-        gradient.add_color_stop_rgb(stop, *rgb(code))
-    cr.set_source(gradient)
-    cr.fill_preserve()
-    cr.set_line_width(2)
-    cr.set_source_rgb(*rgb("#ffd100" if selected else "#9a7949" if live else "#554334"))
-    cr.stroke()
+    snapshot.push_fill(path, Gsk.FillRule.WINDING)
+    gradient(snapshot, x, y, width, height, [(stop, color(ink)) for stop, ink in zip((0., .3, 1.), colors)])
+    snapshot.pop()
+    edge = "#ffd100" if selected else "#9a7949" if live else "#554334"
+    snapshot.append_stroke(path, Gsk.Stroke.new(2), color(edge))
 
 
 def battery():
@@ -243,34 +229,31 @@ def band_height(band, thin):
     return 416 if band.fight else 138 if thin else 226
 
 
-def band_draw(_area, cr, width, height, band, thin, clock, charge, live_icons):
-    height_ref = band_height(band, thin)
-    cr.scale(width / 1240, height / height_ref)
-    height = height_ref
-    groove_y = 10 if band.fight else height - 19
+def band_back(area, snapshot, height, band, thin):
     if band.combat:
-        gradient = cairo.LinearGradient(0, 0, 0, height)
-        gradient.add_color_stop_rgba(0, .36, .054, .014, .45)
-        gradient.add_color_stop_rgba(1, .36, .054, .014, 0)
-        cr.set_source(gradient)
-        cr.rectangle(0, 0, 1240, height)
-        cr.fill()
+        gradient(snapshot, 0, 0, 1240, height, [(0., color("#5c0e04", .45)), (1., color("#5c0e04", 0.))])
     for x, key in ((14, "L"), (1108, "R")):
-        metal(cr, x, 12, 118, 85, "bevel", live=band.live)
-        glyph(cr, key, x + 59, 65, 24, "#c8aa6e")
+        metal(snapshot, x, 12, 118, 85, "bevel", live=band.live)
+        glyph(area, snapshot, key, x + 59, 65, 24, "#c8aa6e")
     if not thin or band.fight:
         for x, key in ((73, "ZL"), (1167, "ZR")):
-            metal(cr, x - 33, height - 74, 66, 32, "bevel", live=band.live)
-            glyph(cr, key, x, height - 52, 17, "#c8aa6e")
-    fill(cr, 8, groove_y, 1224, 12 if not band.fight else 23, "#080604")
-    fill(cr, 8, groove_y, 1224, 1, "#4a3a1c")
+            metal(snapshot, x - 33, height - 74, 66, 32, "bevel", live=band.live)
+            glyph(area, snapshot, key, x, height - 52, 17, "#c8aa6e")
+
+def cast_draw(area, snapshot, height, band):
+    groove_y = 10 if band.fight else height - 19
+    fill(snapshot, 8, groove_y, 1224, 12 if not band.fight else 23, "#080604")
+    fill(snapshot, 8, groove_y, 1224, 1, "#4a3a1c")
     cast = band.cast
     if cast and (remaining := cast.ends_at - monotonic()) > 0:
         elapsed = max(0., min(1., remaining / cast.duration))
         progress = elapsed if cast.channel else 1 - elapsed
-        fill(cr, 8, groove_y + 2, 1224 * progress, 8 if not band.fight else 19,
+        fill(snapshot, 8, groove_y + 2, 1224 * progress, 8 if not band.fight else 19,
              "#6699ca" if cast.channel else "#c19b53")
-        glyph(cr, cast.name, 620, groove_y - 4 if not band.fight else groove_y + 39, 21, max_width=268)
+        glyph(area, snapshot, cast.name, 620, groove_y - 4 if not band.fight else groove_y + 39, 21, max_width=268)
+
+
+def band_controls(area, snapshot, height, band, thin, clock, charge, live_icons):
     actions = {action.slot: action for action in band.actions}
     scale = 380 / 354 if band.fight else 1. if thin else 200 / 354
     down = 26 if band.fight else 0
@@ -285,94 +268,109 @@ def band_draw(_area, cr, width, height, band, thin, clock, charge, live_icons):
         sprite = (f"slot_dpad_{DIRECTIONS[i]}" if i < 4 else
                   f"slot_face_xbox_{('x', 'y', 'b', 'a')[i - 4]}")
         if plate := (texture(f"ui/cast/{sprite}.png") if live else None):
-            paint(cr, plate, x, y, size, size)
+            paint(snapshot, plate, x, y, size, size)
             if action and action.selected:
-                cr.set_source_rgb(*rgb("#ffd100"))
-                cr.set_line_width(3)
-                cr.arc(x + size / 2, y + size / 2, size / 2, 0, 2 * pi)
-                cr.stroke()
+                ring = circle(x + size / 2, y + size / 2, size / 2)
+                snapshot.append_stroke(ring, Gsk.Stroke.new(3), color("#ffd100"))
         else:
-            metal(cr, x, y, size, size, "bevel" if i < 4 else "round", action and action.selected, live)
+            metal(snapshot, x, y, size, size, "bevel" if i < 4 else "round", action and action.selected, live)
             inset = size * .105
-            metal(cr, x + inset, y + inset, size - 2 * inset, size - 2 * inset,
+            metal(snapshot, x + inset, y + inset, size - 2 * inset, size - 2 * inset,
                   "bevel" if i < 4 else "round", live=False)
-        color = "#c8aa6e" if live else "#7a6b58"
+        ink = "#c8aa6e" if live else "#7a6b58"
         binding = band.toolbar[i] if i < len(band.toolbar) and live and not band.combat else ""
         if tool := TOOLS.get(binding):
             icon = texture(KIT + f"ricon_{tool}.png") or (texture("home_logo_base.png") if tool == "home" else None)
             if icon:
-                paint(cr, icon, x + size * .18, y + size * .12, size * .64, size * .64)
+                paint(snapshot, icon, x + size * .18, y + size * .12, size * .64, size * .64)
             else:
-                glyph(cr, binding.title(), x + size / 2, y + size * .49, 16, color, max_width=size * .76)
+                glyph(area, snapshot, binding.title(), x + size / 2, y + size * .49, 16, ink, max_width=size * .76)
         elif action and action.appearance != "empty":
             cap = action.name or FIXED.get(action.kind) or action.kind.title()
-            color = {"range": "#fa785f", "power": "#8bbcf8", "dim": "#aa9b88"}.get(action.appearance, color)
+            ink = {"range": "#fa785f", "power": "#8bbcf8", "dim": "#aa9b88"}.get(action.appearance, ink)
             icon = (live_icons.get(action.icon) or action_icon(action.icon)) if action.icon else None
             if not icon and action.kind in FIXED:
                 icon = texture(KIT + f"fixed_{action.kind}.png")
             if icon:
-                paint(cr, icon, x + size * .21, y + size * .18, size * .58, size * .58)
+                paint(snapshot, icon, x + size * .21, y + size * .18, size * .58, size * .58)
             else:
-                glyph(cr, cap, x + size / 2, y + size * .49, 17, color, max_width=size * .76)
+                glyph(area, snapshot, cap, x + size / 2, y + size * .49, 17, ink, max_width=size * .76)
         if i < 4:
-            direction_glyph(cr, i, x + size / 2, y + size * .72, 12, color)
+            direction_glyph(snapshot, i, x + size / 2, y + size * .72, 12, ink)
         else:
-            glyph(cr, key, x + size / 2, y + size * .79, 19, color)
+            glyph(area, snapshot, key, x + size / 2, y + size * .79, 19, ink)
     if not band.fight and not thin:
         if band.live:
-            metal(cr, 565, 24, 110, 60, "bevel")
-            glyph(cr, clock, 620, 49, 21, "#ffdb71")
+            metal(snapshot, 565, 24, 110, 60, "bevel")
+            glyph(area, snapshot, clock, 620, 49, 21, "#ffdb71")
             if charge:
-                glyph(cr, charge, 620, 70, 16)
+                glyph(area, snapshot, charge, 620, 70, 16)
             if band.copper is not None:
                 gold, change = divmod(band.copper, 10000)
                 silver, copper = divmod(change, 100)
-                glyph(cr, f"{gold:,}g  {silver:02d}s  {copper:02d}c", 620, 112, 19, "#d5b06b", 143)
+                glyph(area, snapshot, f"{gold:,}g  {silver:02d}s  {copper:02d}c", 620, 112, 19, "#d5b06b", 143)
             if band.bag_space:
                 used, maximum = band.bag_space
-                glyph(cr, f"Bags   {used}/{maximum}", 620, 147, 17, max_width=143)
+                glyph(area, snapshot, f"Bags   {used}/{maximum}", 620, 147, 17, max_width=143)
         else:
-            glyph(cr, "Waiting for controller", 620, 80, 18,
+            glyph(area, snapshot, "Waiting for controller", 620, 80, 18,
                   "#9e8a6c", max_width=145)
 
 
-def map_draw(_area, cr, width, height, place, terrain=None):
+def map_draw(area, snapshot, width, height, place, terrain=None):
     center_x, center_y = width / 2, height / 2
     if terrain:
-        pixbuf, markers = terrain
-        paint(cr, pixbuf, 0, 0, width, height)
+        viewport, tiles, markers = terrain
+        vw, vh = viewport.size
+        left, top, scale = fitted(vw, vh, 0, 0, width, height)
+        x0, y0, x1, _ = viewport.crop
+        # Clip the tile quads to the same viewport used to project markers.
+        snapshot.push_clip(rect(left, top, vw * scale, vh * scale))
+        tile_scale = vw * scale / (x1 - x0)
+        native = area.get_native()
+        _, origin = area.compute_point(native, point(0, 0))
+        offset_x, offset_y = native.get_surface_transform()
+        density = native.get_surface().get_scale()
+        origin_x, origin_y = origin.x - offset_x, origin.y - offset_y
+
+        # Adjacent tile edges must meet on a device pixel to avoid transparent seams.
+        def edge(value, origin):
+            return round((value + origin) * density) / density - origin
+
+        for tile, texture in zip(viewport.tiles, tiles):
+            x, y = left + (tile.x - x0) * tile_scale, top + (tile.y - y0) * tile_scale
+            x2 = edge(x + texture.get_width() * tile_scale, origin_x)
+            y2 = edge(y + texture.get_height() * tile_scale, origin_y)
+            x, y = edge(x, origin_x), edge(y, origin_y)
+            snapshot.append_texture(texture, rect(x, y, x2 - x, y2 - y))
+        snapshot.pop()
         for kind, x, y in markers:
-            px, py = x * width / pixbuf.get_width(), y * height / pixbuf.get_height()
+            px, py = left + x * scale, top + y * scale
             if 0 <= px < width and 0 <= py < height:
-                glyph(cr, "!" if kind == "quests" else "•", px, py + 4, 15, "#ffd100")
+                glyph(area, snapshot, "!" if kind == "quests" else "•", px, py + 4, 15, "#ffd100")
     else:
         radius = min(width, height) * .35
+        if radius <= 0:
+            return
         for factor in (.35, .67, 1.):
-            cr.arc(center_x, center_y, radius * factor, 0, 2 * pi)
-            cr.set_source_rgb(*rgb("#2b291b"))
-            cr.set_line_width(1)
-            cr.stroke()
-        glyph(cr, "N", center_x, center_y - radius - 6, 11, "#9e8a6c")
+            ring = circle(center_x, center_y, radius * factor)
+            snapshot.append_stroke(ring, Gsk.Stroke.new(1), color("#2b291b"))
+        glyph(area, snapshot, "N", center_x, center_y - radius - 6, 11, "#9e8a6c")
         if place.position is None:
-            glyph(cr, "Waiting for position", center_x, center_y + 4, 13)
+            glyph(area, snapshot, "Waiting for position", center_x, center_y + 4, 13)
             return
         x, y = place.position
         for kind, px, py in place.markers:
             dx, dy = (px - x) * radius * 8, (py - y) * radius * 8
             if dx * dx + dy * dy <= radius * radius:
-                glyph(cr, "!" if kind == "quests" else "•", center_x + dx, center_y + dy + 4, 14,
+                glyph(area, snapshot, "!" if kind == "quests" else "•", center_x + dx, center_y + dy + 4, 14,
                       "#ffd100" if kind == "quests" else "#8baeca")
-    cr.save()
-    cr.translate(center_x, center_y)
-    cr.rotate(-place.facing)
-    cr.move_to(0, -12)
-    cr.line_to(7, 8)
-    cr.line_to(0, 4)
-    cr.line_to(-7, 8)
-    cr.close_path()
-    cr.set_source_rgb(*rgb("#f7d356"))
-    cr.fill()
-    cr.restore()
+    snapshot.save()
+    snapshot.translate(point(center_x, center_y))
+    snapshot.rotate(degrees(-place.facing))
+    arrow = polygon((0, -12), (7, 8), (0, 4), (-7, 8))
+    snapshot.append_fill(arrow, Gsk.FillRule.WINDING, color("#f7d356"))
+    snapshot.restore()
 
 
 class HomeView:
@@ -380,6 +378,7 @@ class HomeView:
         self.frame = frame
         self.band_frame = frame.controller_band(monotonic())
         self.terrain = None
+        self.terrain_textures = OrderedDict()
         self.live_icons = {}
         self.controls = controls
         self.control_buttons = []
@@ -429,9 +428,14 @@ class HomeView:
 
         self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.body.add_named(self.page, "world")
-        self.band = Gtk.DrawingArea(content_height=120, hexpand=True, tooltip_text="Live controller HUD (read-only)")
-        self.band.set_draw_func(self.draw_band)
-        self.page.append(self.band)
+        self.band = SnapshotArea(self.draw_band, content_height=120, hexpand=True)
+        self.cast = SnapshotArea(self.draw_cast, can_target=False)
+        self.cast_tick = None
+        self.band_controls = SnapshotArea(self.draw_controls, can_target=False)
+        self.hud = Gtk.Overlay(child=self.band, tooltip_text="Live controller HUD (read-only)")
+        self.hud.add_overlay(self.cast)
+        self.hud.add_overlay(self.band_controls)
+        self.page.append(self.hud)
         self.root.add_tick_callback(self.resize_band)
 
         self.party = panel("home-party")
@@ -480,8 +484,8 @@ class HomeView:
         self.quest_card.set_margin_end(8)
         self.quest_card.set_margin_top(76)
         self.map_module.add_overlay(self.quest_card)
-        self.radar = Gtk.DrawingArea(hexpand=True, vexpand=True, content_height=48)
-        self.radar.set_draw_func(lambda area, cr, w, h: map_draw(area, cr, w, h, self.frame.place, self.terrain))
+        self.radar = SnapshotArea(lambda area, snap, w, h: map_draw(area, snap, w, h, self.frame.place, self.terrain),
+                                  hexpand=True, vexpand=True, content_height=48)
         map_panel.append(self.radar)
         self.location = label("", "ds-muted", "home-location", ellipsize=Pango.EllipsizeMode.END)
         map_panel.append(self.location)
@@ -569,7 +573,7 @@ class HomeView:
         self.strip.set_visible(self.frame.in_world)
         if world:
             self.world_page = target
-            self.band.set_visible(target == "home")
+            self.hud.set_visible(target == "home")
             self.left.set_visible(target != "map")
             self.right.set_visible(target != "chat")
             self.party.set_visible(self.frame.party_visible and target == "home")
@@ -637,6 +641,8 @@ class HomeView:
     def choose_band(self, checkbox):
         self.thin = checkbox.get_active()
         self.band.queue_draw()
+        self.cast.queue_draw()
+        self.band_controls.queue_draw()
 
     def choose_quest_dock(self, checkbox):
         if checkbox.get_active():
@@ -669,7 +675,7 @@ class HomeView:
             self.band_resize = None
             if (previous and previous[0] == scale and self.root.get_settings().get_property("gtk-enable-animations")):
                 duration = MODULE_OPEN_MS if band > previous[1] else MODULE_CLOSE_MS
-                self.band_resize = now, self.band.get_content_height(), self.band.get_margin_top(), duration
+                self.band_resize = now, self.band.get_content_height(), self.hud.get_margin_top(), duration
         height = target
         if self.band_resize:
             start, from_height, from_inset, duration = self.band_resize
@@ -680,14 +686,33 @@ class HomeView:
                 inset = round(from_inset + (inset - from_inset) * eased)
             else:
                 self.band_resize = None
-        if inset != self.band.get_margin_top():
-            self.band.set_margin_top(inset)
+        if inset != self.hud.get_margin_top():
+            self.hud.set_margin_top(inset)
         if height != self.band.get_content_height():
             self.band.set_content_height(height)
         return GLib.SOURCE_CONTINUE
 
-    def draw_band(self, area, cr, width, height):
-        band_draw(area, cr, width, height, self.band_frame, self.thin, self.clock, self.charge, self.live_icons)
+    def draw_band(self, area, snapshot, width, height):
+        reference = band_height(self.band_frame, self.thin)
+        snapshot.scale(width / 1240, height / reference)
+        band_back(area, snapshot, reference, self.band_frame, self.thin)
+
+    def draw_cast(self, area, snapshot, width, height):
+        reference = band_height(self.band_frame, self.thin)
+        snapshot.scale(width / 1240, height / reference)
+        cast_draw(area, snapshot, reference, self.band_frame)
+
+    def draw_controls(self, area, snapshot, width, height):
+        reference = band_height(self.band_frame, self.thin)
+        snapshot.scale(width / 1240, height / reference)
+        band_controls(area, snapshot, reference, self.band_frame, self.thin, self.clock, self.charge, self.live_icons)
+
+    def tick_cast(self, area, clock):
+        area.queue_draw()
+        if self.band_frame.cast and self.band_frame.cast.ends_at > clock.get_frame_time() / 1_000_000:
+            return GLib.SOURCE_CONTINUE
+        self.cast_tick = None
+        return GLib.SOURCE_REMOVE
 
     def scroll_chat(self, adjustment):
         if self.chat_follow:
@@ -811,19 +836,26 @@ class HomeView:
             focused.activate()
 
     def set_icon(self, fid, rgba):
-        self.live_icons[fid] = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(rgba), GdkPixbuf.Colorspace.RGB,
-                                                            True, 8, 48, 48, 48 * 4)
-        self.band.queue_draw()
+        self.live_icons[fid] = pixels(rgba, 48, 48)
+        self.band_controls.queue_draw()
         return GLib.SOURCE_REMOVE
 
-    def set_terrain(self, map_id, image):
+    def set_terrain(self, map_id, frame):
         place = self.frame.place
         if not self.frame.in_world or place.indoors or map_id != place.map_id:
             return GLib.SOURCE_REMOVE
-        if image:
-            pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(image.rgba), GdkPixbuf.Colorspace.RGB, True,
-                                                    8, image.width, image.height, image.width * 4)
-            self.terrain = pixbuf, image.markers
+        if frame:
+            textures = []
+            for tile in frame.viewport.tiles:
+                texture = self.terrain_textures.get(tile.fid)
+                if texture is None:
+                    texture = pixels(tile.image.tobytes(), tile.image.width, tile.image.height, alpha=False)
+                    self.terrain_textures[tile.fid] = texture
+                    if len(self.terrain_textures) > 24:
+                        self.terrain_textures.popitem(last=False)
+                self.terrain_textures.move_to_end(tile.fid)
+                textures.append(texture)
+            self.terrain = frame.viewport, textures, frame.markers
             self.map_note.set_label("Local game terrain")
         else:
             self.terrain = None
@@ -848,6 +880,8 @@ class HomeView:
     def refresh(self, status, frame):
         previous = self.frame
         self.frame = frame
+        previous_band = self.band_frame
+        band = self.band_frame = frame.controller_band(monotonic())
         if frame.rooms != previous.rooms:
             rooms = dict(frame.rooms)
             for room in self.aux_rooms.values():
@@ -855,6 +889,7 @@ class HomeView:
         if previous.place.map_id != frame.place.map_id or frame.place.indoors or not frame.in_world:
             if self.terrain:
                 self.terrain = None
+                self.radar.queue_draw()
                 self.map_note.set_label("Position and nearby markers · terrain unavailable")
         if previous.in_world != frame.in_world or previous.combat != frame.combat:
             for control in self.control_buttons:
@@ -878,15 +913,25 @@ class HomeView:
             self.waiting_message.set_label("WoW is downloading game data." if downloading else "Waiting for the world.")
         if self.status.get_text() != status:
             self.status.set_text(status)
-        self.band.set_tooltip_text(status + "\nController HUD is read-only")
+        if status != self.previous.get("status"):
+            self.previous["status"] = status
+            self.hud.set_tooltip_text(status + "\nController HUD is read-only")
         clock = datetime.now().strftime("%I:%M %p").lstrip("0")
         changed = self.clock != clock
         if changed:
             self.clock, self.charge = clock, battery()
-        band = frame.controller_band(monotonic())
-        if changed or band != self.band_frame or band.cast:
-            self.band_frame = band
+        style = band.live, band.combat, band.fight
+        if style != self.previous.get("band_style"):
+            self.previous["band_style"] = style
             self.band.queue_draw()
+        controls = style, band.actions, band.toolbar, band.copper, band.bag_space
+        if changed or controls != self.previous.get("band_controls"):
+            self.previous["band_controls"] = controls
+            self.band_controls.queue_draw()
+        if previous_band.cast != band.cast or previous_band.fight != band.fight:
+            self.cast.queue_draw()
+            if self.cast_tick is None and band.cast:
+                self.cast_tick = self.cast.add_tick_callback(self.tick_cast)
         self.strip.update(frame, self.active)
         if previous.place != frame.place or "map" not in self.previous:
             self.previous["map"] = frame.place

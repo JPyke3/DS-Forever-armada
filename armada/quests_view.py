@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from gi.repository import Gdk, GLib, Gtk, Pango
+from gi.repository import GLib, Gtk, Pango
 
 
 QUALITY = ("#aaa59f", "#fff4dc", "#86e25e", "#81bbff", "#d096fa", "#ffb653", "#ead4aa", "#9fe1f1")
@@ -201,14 +201,14 @@ class QuestsView(Gtk.Box):
         row.set_header(_label(zone, "quest-zone") if zone and (previous is None or previous.quest_zone != zone) else None)
 
     @staticmethod
-    def _pane(child, pixbuf):
+    def _pane(child, texture):
         pane = Gtk.Overlay(hexpand=True, vexpand=True, overflow=Gtk.Overflow.HIDDEN)
         pane.add_css_class("quest-pane")
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroll.set_child(child)
         pane.set_child(scroll)
-        if pixbuf is not None:
-            art = Gtk.Picture.new_for_paintable(Gdk.Texture.new_for_pixbuf(pixbuf))
+        if texture is not None:
+            art = Gtk.Picture.new_for_paintable(texture)
             art.set_content_fit(Gtk.ContentFit.FILL)
             art.set_can_target(False)
             # The scroller sits over the frame art and determines its size.
@@ -366,8 +366,8 @@ class QuestsView(Gtk.Box):
 
         row = Gtk.Box(spacing=7)
         row.add_css_class("quest-reward")
-        if reward.icon and (pixbuf := action_icon(reward.icon)) is not None:
-            icon = Gtk.Image.new_from_paintable(Gdk.Texture.new_for_pixbuf(pixbuf))
+        if reward.icon and (texture := action_icon(reward.icon)) is not None:
+            icon = Gtk.Image.new_from_paintable(texture)
             icon.set_pixel_size(28)
         else:
             icon = Gtk.Label(label="◇")
