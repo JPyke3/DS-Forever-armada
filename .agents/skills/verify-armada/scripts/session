@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 1 || ( $1 != launcher && $1 != companion ) ]]; then
-    echo "Usage: session launcher|companion [COMMAND [ARG ...]]" >&2
-    exit 2
-fi
-surface=$1
+case ${1:-} in
+    launcher|companion) surface=$1 ;;
+    launcher-ready) surface=launcher ;;
+    *)
+        echo "Usage: session launcher|launcher-ready|companion [COMMAND [ARG ...]]" >&2
+        exit 2
+        ;;
+esac
+scenario=$1
 shift
 if [[ $# == 0 ]]; then
     set -- bash --norc -i
@@ -51,19 +55,32 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 export XDG_RUNTIME_DIR="$scratch/runtime" XDG_DATA_HOME="$scratch/data"
 export XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state" XDG_CACHE_HOME="$scratch/cache"
-export ARMADA_GAME_FLAVOR="$scratch/game/_forever_"
-mkdir -p "$XDG_RUNTIME_DIR" "$ARMADA_GAME_FLAVOR/Logs"
+mkdir -p "$XDG_RUNTIME_DIR"
+export DSF_PROTON="$scratch/no-proton"
+if [[ $scenario == launcher-ready ]]; then
+    export HOME="$scratch/home" DSF_PROTON="$scratch/fixture-proton"
+    game="$XDG_DATA_HOME/ds-forever-armada/game"
+    export ARMADA_GAME_FLAVOR="$game/_classic_beta_"
+    mkdir -p "$HOME/.local/share/Steam" "$DSF_PROTON" "$game/Data"
+    mkdir -p "$ARMADA_GAME_FLAVOR/Logs"
+    printf 'Product!STRING:0\nwow_classic_beta\n' > "$game/.build.info"
+    touch "$ARMADA_GAME_FLAVOR/WowB-ARM64.exe"
+    printf '#!/bin/sh\nexit 125\n' > "$DSF_PROTON/proton"
+    chmod 700 "$DSF_PROTON/proton"
+else
+    export ARMADA_GAME_FLAVOR="$scratch/game/_forever_"
+    mkdir -p "$ARMADA_GAME_FLAVOR/Logs"
+fi
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$scratch/no-system-bus" GSETTINGS_BACKEND=memory
 export GIO_USE_VFS=local GTK_USE_PORTAL=0 GDK_DEBUG=no-portals GTK_A11Y=atspi
 export GDK_BACKEND=x11 GDK_SCALE=1 GSK_RENDERER=cairo PYTHONDONTWRITEBYTECODE=1 LC_ALL=C.UTF-8
-export DSF_PROTON="$scratch/no-proton"
 unset DSF_ART_DIR NO_AT_BRIDGE
 export PATH="$scripts:$PATH"
 export ARMADA_ATSPI_REGISTRY ARMADA_ENTRY="$repo/armada/$surface.py"
 export ARMADA_SURFACE=$surface ARMADA_REVISION
 ARMADA_REVISION=$(git -C "$repo" rev-parse HEAD)
 {
-    printf 'Revision: %s\nEntry: %s\nScratch: %s\n' "$ARMADA_REVISION" "$ARMADA_ENTRY" "$scratch"
+    printf 'Revision: %s\nEntry: %s\nScratch: %s\nScenario: %s\n' "$ARMADA_REVISION" "$ARMADA_ENTRY" "$scratch" "$scenario"
     git -C "$repo" status --short -- armada
 } > "$ARMADA_EVIDENCE/run.txt"
 

@@ -3,3 +3,4 @@
 [N][Lua] WCB1|3|1/1|{"type":"party","p":{"grp":true,"m":[{"u":"party1","n":"Trailkeeper","lv":24,"c":"MAGE"}]}}
 [N][Lua] WCB1|4|1/1|{"type":"quests","q":{"focus":101,"list":[{"id":101,"title":"Deliver the Letter","lv":20,"focus":true,"obj":[{"t":"Letter delivered","have":0,"need":1}]}]}}
 [N][Lua] WCB1|5|1/1|{"type":"chat","chat":{"s":1,"lines":[{"i":1,"ch":"party","text":"Meet at the inn"}]}}
+[N][Lua] WCB1|6|1/1|{"type":"calendar","c":{"now":{"y":2026,"m":12,"d":6},"months":[{"y":2026,"m":12,"n":31,"ev":[{"k":"proof","t":"Patrol briefing","ct":"GUILD_EVENT","on":[[6,1,"",0]]}]}],"det":{"proof":{"desc":"Meet by the watchtower."}}}}

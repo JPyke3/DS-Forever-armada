@@ -9,24 +9,29 @@ Read the [feature map](features/README.md) and the entry for your change. Run co
 
 ## Launch
 
-Use a Linux host with Bash, Git, Xvfb, xauth, mcookie, dbus-run-session, gdbus, and AT-SPI 2. The system Python needs PyGObject with the GTK 4 and Atspi typelibs, Cairo, and Pillow with XCB support. On Fedora the display package is `xorg-x11-server-Xvfb`. If your distribution puts `at-spi2-registryd` outside `/usr/libexec` or `/usr/lib/at-spi2-core`, set `ARMADA_ATSPI_REGISTRY` to its executable path.
+Use a Linux host with Bash, Git, Xvfb, xauth, mcookie, dbus-run-session, gdbus, and AT-SPI 2. Install xdotool for the keyboard shortcut checks. The system Python needs PyGObject with the GTK 4 and Atspi typelibs, Cairo, and Pillow with XCB support. On Fedora the display package is `xorg-x11-server-Xvfb`. If your distribution puts `at-spi2-registryd` outside `/usr/libexec` or `/usr/lib/at-spi2-core`, set `ARMADA_ATSPI_REGISTRY` to its executable path.
 
 ```bash
 .agents/skills/verify-armada/scripts/session launcher
+.agents/skills/verify-armada/scripts/session launcher-ready
 .agents/skills/verify-armada/scripts/session companion
 ```
 
-Run one command at a time in the same terminal. Each opens a shell with `armada-ui` on `PATH`. The first runs `armada/launcher.py` with empty XDG state. The second runs `armada/companion.py GAME_FLAVOR --display windowed` with an empty `Logs/` directory. Both use the source entry points invoked by [AppRun](../../../armada/AppRun). No compile or install step is needed for these GTK flows.
+Run one command at a time in the same terminal. Each opens a shell with `armada-ui` on `PATH`. Use `launcher` for empty-profile setup and `launcher-ready` for the sign-in and Play prompts. Use `companion` to start a windowed companion with an empty `Logs/` directory. The sessions use the source entry points invoked by [AppRun](../../../armada/AppRun).
 
-Each session owns its X display, session bus, and data directories. The session makes the system bus and Proton unavailable. Use the [physical Thor procedure](features/local-play.md) for live installation or play.
+Each session owns its X display, session bus, and data directories. The system bus and real Proton are unavailable. The ready profile uses an empty game executable and a stub that exits with status 125 if you press **Play**. **Install directly** still contacts the Blizzard downloader. Use the [physical Thor procedure](features/local-play.md) for live installation or play.
 
-For a scripted run, pass a command after the surface name. For example, use `session companion bash -e` with a here-document as shown in [Companion dashboard](features/companion-dashboard.md).
+For a scripted run, pass a command after the session name. For example, use `session companion bash -e` with a here-document as shown in [Companion dashboard](features/companion-dashboard.md).
 
 ## Doctor
 
 Run `armada-ui doctor` inside the session. It checks that the source process you launched still owns the expected accessible window. It reports the entry point, checkout revision, display, and process ID. On failure, read `app.log`, `atspi.log`, and `xvfb.log` in the printed evidence directory.
 
-On a fresh launcher, wait for `armada-ui expect label 'Where is WoW Forever?'`. On a fresh companion, wait for `armada-ui expect label 'Waiting for the world.'`.
+After Doctor, wait for the first prompt for your session.
+
+- `launcher` waits for `armada-ui expect label 'Where is WoW Forever?'`.
+- `launcher-ready` waits for `armada-ui expect label 'Your Battle.net login'`.
+- `companion` waits for `armada-ui expect label 'Waiting for the world.'`.
 
 ## Drive
 

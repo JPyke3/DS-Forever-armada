@@ -6,19 +6,19 @@ The companion shows a waiting screen before game data arrives. The dashboard and
 
 - `dashboard-wait` opens **Menu** and returns to the waiting screen.
 - `dashboard-world` shows location, party, chat, and the focused quest after receiving game data.
-- `dashboard-rooms` opens character, bags, quests, and the other rooms from the bottom strip.
+- `dashboard-rooms` opens rooms from the bottom strip and Calendar from the map header.
 - `dashboard-logout` clears the world view when the log reports logout.
 
 ## How to get to it (user POV)
 
 - Open the companion with the launcher during play or use the AppImage's `--companion-only GAME_FLAVOR` mode.
 - Select **Menu** before entering the world. In-world, use **Settings** in the bottom strip.
-- Open **Map** from its strip icon or the zone button. Open **Chat** from its dashboard button. Use `Alt+Right` for Map, `Alt+Left` for Chat, and `Alt+Down` for Home.
-- Use a room icon to open its view. Use **Back to Home**, **Home**, or `Esc` to return. Selecting the active room icon also returns home.
+- Open **Map** from its strip icon or the zone button. Open **Calendar** beside the zone button and **Chat** from its dashboard button. Use `Alt+Right` for Map, `Alt+Left` for Chat, and `Alt+Down` for Home.
+- Use **Back to Home**, **Home**, or `Esc` to return. Selecting the active room icon also returns home. In a bag inspection or a Calendar event, the first `Esc` closes the detail view.
 
 ## Driving it with AT-SPI
 
-Run the following from the fork root. The fixture starts a disposable log session with a character, map, chat, party, quest, bag item, and controller layers.
+Run the following from the fork root. The disposable log contains a character, map, chat, party, quest, bag item, calendar event, and controller layers.
 
 ```bash
 .agents/skills/verify-armada/scripts/session companion bash -e <<'RUN'
@@ -29,7 +29,8 @@ armada-ui click button Menu
 armada-ui expect label 'Waiting for WoW to create General.log'
 armada-ui snapshot 02-menu
 armada-ui click button 'Back to Home'
-armada-ui expect label 'Waiting for the world.'
+armada-ui expect button Menu
+armada-ui absent button 'Close Menu'
 
 log="$ARMADA_GAME_FLAVOR/Logs/General.log"
 cp .agents/skills/verify-armada/fixtures/world.log "$log"
@@ -47,19 +48,28 @@ armada-ui snapshot 04-character
 armada-ui click button 'Back to Home'
 armada-ui click button Bags
 armada-ui expect button 'Linen Cloth'
+armada-ui click button 'Linen Cloth'
+armada-ui expect label 'Stack of 7'
 armada-ui snapshot 05-bags
 armada-ui click button 'Back to Home'
 armada-ui click button Quests
 armada-ui expect label 'Deliver the Letter'
+armada-ui expect label 'Letter delivered · 0/1'
 armada-ui snapshot 06-quests
+armada-ui click button 'Back to Home'
+armada-ui click button Calendar
+armada-ui expect label 'December 2026'
+armada-ui click button 'Patrol briefing'
+armada-ui expect label 'Meet by the watchtower.'
+armada-ui snapshot 07-calendar
 
-printf '%s\n' '[N][Lua] WCB1|6|1/1|{"type":"bye"}' | tee -a "$log" >> "$ARMADA_EVIDENCE/General.log"
+printf '%s\n' '[N][Lua] WCB1|7|1/1|{"type":"bye"}' | tee -a "$log" >> "$ARMADA_EVIDENCE/General.log"
 echo 'Appended logout to Logs/General.log' >> "$ARMADA_EVIDENCE/actions.log"
 armada-ui expect label 'Waiting for the world.'
 armada-ui absent button Character
 armada-ui click button Menu
 armada-ui expect label 'Logged out. Waiting for a character.'
-armada-ui snapshot 07-logout
+armada-ui snapshot 08-logout
 RUN
 ```
 
