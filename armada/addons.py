@@ -11,6 +11,10 @@ from tempfile import NamedTemporaryFile
 
 _ADDONS = Path("Interface/AddOns")
 _CONFIG = Path("WTF/Config.wtf")
+_DISABLED_ADDON = re.compile(
+    rb"^((?:\xef\xbb\xbf)?[ \t]*([A-Za-z0-9_]+)[ \t]*:[ \t]*)disabled(?=[ \t]*\r?$)",
+    re.MULTILINE,
+)
 
 
 def _addon_files(assets: Path) -> dict[Path, bytes]:
@@ -87,10 +91,36 @@ def _replace(path: Path, data: bytes, mode: int | None) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _addon_lists(flavor: Path):
+    accounts = flavor / "WTF/Account"
+
+    def directories(parent):
+        try:
+            with os.scandir(parent) as entries:
+                for entry in entries:
+                    if entry.name.casefold() != "savedvariables" and entry.is_dir(follow_symlinks=False):
+                        yield Path(entry.path)
+        except FileNotFoundError:
+            return
+
+    try:
+        if not stat.S_ISDIR(accounts.lstat().st_mode):
+            return
+    except FileNotFoundError:
+        return
+
+    for account in directories(accounts):
+        yield account / "AddOns.txt"
+        for realm in directories(account):
+            for character in directories(realm):
+                yield character / "AddOns.txt"
+
+
 def prepare(flavor: Path, assets: Path, *, product: str | None = None, region: str = "us") -> None:
     """Install manifest-listed files and configure the client with the game stopped."""
     changes = []
-    for relative, wanted in _addon_files(assets).items():
+    files = _addon_files(assets)
+    for relative, wanted in files.items():
         relative = _ADDONS / relative
         current, mode = _read_existing(flavor, relative)
         if current != wanted:
@@ -119,6 +149,21 @@ def prepare(flavor: Path, assets: Path, *, product: str | None = None, region: s
                 enabled += f'SET {key} "{value}"'.encode() + newline
     if current != enabled:
         changes.append((_CONFIG, enabled, mode))
+
+    managed = {path.parts[0].encode("ascii") for path in files if path.suffix == ".toc"}
+    if managed:
+        for path in _addon_lists(flavor):
+            if path.is_symlink():
+                continue
+            relative = path.relative_to(flavor)
+            current, mode = _read_existing(flavor, relative)
+            if current is None:
+                continue
+            enabled = _DISABLED_ADDON.sub(
+                lambda line: line[1] + b"enabled" if line[2] in managed else line[0], current,
+            )
+            if enabled != current:
+                changes.append((relative, enabled, mode))
 
     for relative, data, mode in changes:
         _replace(flavor / relative, data, mode)
