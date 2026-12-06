@@ -410,6 +410,63 @@ class Track:
 
 
 @dataclass(frozen=True)
+class CastSlot:
+    name: str
+    icon: int | None
+    count: int | None
+    dimmed: bool
+
+
+EMPTY_CAST_BELT = (None,) * 8
+
+
+@dataclass(frozen=True)
+class CastBelt:
+    base: tuple[CastSlot | None, ...] = EMPTY_CAST_BELT
+    combat: tuple[CastSlot | None, ...] = ()
+    party: tuple[CastSlot | None, ...] = ()
+
+    @staticmethod
+    def slots(entries):
+        slots = list(EMPTY_CAST_BELT)
+        for entry in rows(entries, 32):
+            slot = entry.get("s")
+            if type(slot) is not int or not 1 <= slot <= len(slots):
+                continue
+            kind = text(entry.get("k"), 16)
+            name = text(entry.get("n"), 80)
+            if kind == "command":
+                key = text(entry.get("key"), 48)
+                if not key:
+                    continue
+                name = name or key
+            elif kind == "macro":
+                if not name:
+                    continue
+            else:
+                item_id = entry.get("id")
+                if type(item_id) is not int or item_id <= 0:
+                    continue
+                name = name or ("Item" if kind == "item" else "Mount" if kind == "mount" else "Spell")
+            fid = entry.get("i")
+            icon = fid if type(fid) is int and 0 < fid < 2**32 else None
+            quantity = entry.get("ct")
+            item_count = quantity if kind == "item" and type(quantity) is int and quantity >= 0 else None
+            dimmed = entry.get("q") == 1 or entry.get("miss") == 1 or item_count == 0
+            if item_count == 1 and entry.get("cons") != 1:
+                item_count = None
+            slots[slot - 1] = CastSlot(name, icon, item_count, dimmed)
+        return tuple(slots)
+
+    def visible_slots(self, fight, party_mode):
+        if party_mode and self.party:
+            return tuple(override or slot for slot, override in zip(self.base, self.party))
+        if fight:
+            return tuple(override or slot for slot, override in zip(self.base, self.combat))
+        return self.base
+
+
+@dataclass(frozen=True)
 class BagItem:
     id: int | None
     name: str
@@ -531,6 +588,7 @@ class HomeFrame:
     rooms: tuple = ()
     bag_inventory: tuple[Bag, ...] | None = None
     active_layer: str = "n"
+    cast_slots: tuple[CastSlot | None, ...] = EMPTY_CAST_BELT
 
     def controller_band(self, now):
         actions = next((actions for layer, actions in self.layers if layer == self.active_layer), ())
@@ -573,6 +631,7 @@ class Companion:
         self.active_layer = "n"
         self.toolbar = ()
         self.cast = None
+        self.cast_belt = CastBelt()
         self.xp = self.watch = None
         self.copper = self.bag_space = None
         self.bags = WAITING
@@ -702,6 +761,12 @@ class Companion:
             self._actionbar(object_at(doc, "actionbar"))
             self._bags(object_at(doc, "bags"))
             self.in_world |= bool(self.place.zone) or self.hud.get("ok") is True
+        elif kind == "castbar" and isinstance(doc.get("e"), list):
+            self.cast_belt = CastBelt(
+                CastBelt.slots(doc["e"]),
+                CastBelt.slots(doc.get("f")) if doc.get("show") == 1 else (),
+                CastBelt.slots(doc.get("p")) if doc.get("ps") == 1 else (),
+            )
         elif kind == "chat":
             self._chat(object_at(doc, "chat"))
         elif kind == "padmap":
@@ -795,6 +860,7 @@ class Companion:
             rooms=tuple(self.rooms.snapshot().items()),
             bag_inventory=self.bag_inventory,
             active_layer=self.active_layer,
+            cast_slots=self.cast_belt.visible_slots(fight, self.party_mode),
         )
 
 
@@ -903,6 +969,7 @@ def create_application(path, display, enable_controls=False):
                     terrain.request_frame(frame.place, canvas.get_width(), canvas.get_height())
             if icons and frame.in_world:
                 icons.request(frame.layers)
+                icons.request((("castbelt", (slot for slot in frame.cast_slots if slot is not None)),))
                 if view.active == "bags" and frame.bag_inventory:
                     bag_art = (entry for bag in frame.bag_inventory for entry in (bag, *bag.slots) if entry is not None)
                     icons.request((("bags", bag_art),))

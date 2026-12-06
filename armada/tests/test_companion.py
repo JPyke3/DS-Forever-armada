@@ -102,6 +102,29 @@ class HomeFeedTests(unittest.TestCase):
         _, logout = self.companion.poll()
         self.assertFalse(dict(logout.rooms)["spellbook"].sections)
 
+    def test_cast_belt_uses_live_layers_and_clears_at_logout(self):
+        belt = {"type": "castbar", "show": 1, "ps": 1,
+                "e": [{"s": 1, "k": "spell", "id": 133, "n": "Fireball", "i": 135812},
+                      {"s": 8, "k": "item", "id": 4536, "n": "Shiny Red Apple", "ct": 4},
+                      {"s": 9, "k": "spell", "id": 134, "n": "Outside the belt"}],
+                "f": [{"s": 1, "k": "macro", "n": "Combat macro", "miss": 1}],
+                "p": [{"s": 1, "k": "command", "key": "inspect", "n": "Inspect"}]}
+        self.append(document(1, PLAYER) + document(2, belt))
+        slots = self.companion.poll()[1].cast_slots
+        self.assertEqual(len(slots), 8)
+        self.assertEqual((slots[0].name, slots[0].icon, slots[7].count), ("Fireball", 135812, 4))
+        self.assertEqual(slots[1:7], (None,) * 6)
+
+        self.append(document(3, {"type": "full", "actionbar": {"hudS": {"c": True, "aa": True}}}))
+        slots = self.companion.poll()[1].cast_slots
+        self.assertEqual((slots[0].name, slots[0].dimmed, slots[7].name), ("Combat macro", True, "Shiny Red Apple"))
+
+        self.append(document(4, {"type": "party", "p": {"on": True, "m": []}}))
+        self.assertEqual(self.companion.poll()[1].cast_slots[0].name, "Inspect")
+
+        self.append(document(5, {"type": "bye"}))
+        self.assertEqual(self.companion.poll()[1].cast_slots, (None,) * 8)
+
     def test_live_party_quests_character_and_deltas(self):
         self.assertIn("Waiting for WoW to create", self.companion.poll()[0])
         self.append(PREFIX + b"[engine chatter]\r\n")
