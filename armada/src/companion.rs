@@ -11,7 +11,7 @@ use iced::{Border, Color, Element, Fill, Font, Size, Subscription, Task, event, 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::input_controls::{HUD_CLOSE_TIME, HudPlacement, InputControls};
+use crate::input_controls::{HUD_CLOSE_TIME, HudPlacement, InputControls, TouchCast};
 use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
@@ -31,7 +31,7 @@ mod paint;
 mod settings;
 
 use controller::{Kind as WheelKind, wheel};
-use dashboard::Dashboard;
+use dashboard::{Dashboard, Mode as DashboardMode};
 use navigation::{Navigation, PauseWheel, WheelControl};
 
 const INITIAL_SIZE: Size = Size::new(760.0, 662.0);
@@ -165,6 +165,7 @@ enum Message {
     Settings(settings::Event),
     Bottom(bottom::Event),
     QuestExpand,
+    TouchCast(TouchCast),
     Room(rooms::Message),
     DashboardMap(terrain_view::Message),
 }
@@ -460,6 +461,17 @@ impl Companion {
             Message::Bottom(event) => self.update_bottom(event),
             Message::QuestExpand => {
                 self.dashboard.quest_expanded = !self.dashboard.quest_expanded;
+                Task::none()
+            }
+            Message::TouchCast(cell) => {
+                if self.page == Page::Home
+                    && self.wheel.is_none()
+                    && self.log.world.in_world
+                    && let Some(controls) = &mut self.controls
+                    && let Err(error) = controls.touch_cast(cell)
+                {
+                    eprintln!("DS Forever touch cast: {error}");
+                }
                 Task::none()
             }
             Message::Room(message) => {
@@ -785,7 +797,13 @@ impl Companion {
                 self.controller.display(),
                 layout,
                 self.settings.bottom.preferences(),
-                None,
+                DashboardMode::Play {
+                    touch_cast: self.page == Page::Home
+                        && self
+                            .controls
+                            .as_ref()
+                            .is_some_and(InputControls::can_touch_cast),
+                },
             ),
             _ => self.waiting(scale),
         };

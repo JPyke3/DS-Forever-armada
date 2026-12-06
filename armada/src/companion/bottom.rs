@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_casefold::UnicodeCaseFold;
 
+use super::dashboard::Mode as DashboardMode;
 use super::{Companion, Message, Page, focus, settings};
 use crate::skin;
 use crate::terrain::MinimapZoom;
@@ -565,7 +566,7 @@ impl Companion {
             self.controller.display(),
             draft,
             prefs,
-            Some(editor.scene)
+            DashboardMode::Preview(editor.scene)
         ),]
         .push_maybe(
             draft

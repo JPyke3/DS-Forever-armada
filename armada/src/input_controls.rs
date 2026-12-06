@@ -65,11 +65,23 @@ struct Tap {
     expires: SystemTime,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TouchCast(u32);
+
+impl TouchCast {
+    const COLUMNS: u32 = 32;
+
+    pub(crate) fn from_report(value: &Value) -> Option<Self> {
+        integer(value, 0, Self::COLUMNS - 1).map(Self)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum PostOrigin {
     Setting,
     Attack,
     Hud,
+    Cast,
 }
 
 pub(crate) struct InputControls {
@@ -228,6 +240,27 @@ impl InputControls {
         self.state.clear_requests();
     }
 
+    pub(crate) fn can_touch_cast(&self) -> bool {
+        self.state.touch_cast_row(Clock::now()).is_some()
+    }
+
+    pub(crate) fn touch_cast(&mut self, cell: TouchCast) -> io::Result<()> {
+        self.touch_cast_at(cell, Clock::now())
+    }
+
+    fn touch_cast_at(&mut self, cell: TouchCast, now: Clock) -> io::Result<()> {
+        self.collect_reply();
+        if self.pending.is_some() || self.state.setting.is_some() {
+            return Err(io::Error::other("Waiting for the previous game request."));
+        }
+        let (hub, row) = self
+            .state
+            .touch_cast_row(now)
+            .ok_or_else(|| io::Error::other("Waiting for live WoW touch-cast data."))?;
+        let aim = row.aim(cell.0).map_err(io::Error::other)?;
+        self.post(hub.tap(aim, now), PostOrigin::Cast, now.steady)
+    }
+
     pub(crate) fn tick(&mut self, in_world: bool) {
         self.tick_at(in_world, Clock::now());
     }
@@ -351,6 +384,7 @@ impl InputControls {
                 }
                 PostOrigin::Attack => eprintln!("DS Forever start attack: {error}"),
                 PostOrigin::Hud => eprintln!("DS Forever controller HUD: {error}"),
+                PostOrigin::Cast => eprintln!("DS Forever touch cast: {error}"),
             }
         }
     }
@@ -398,6 +432,7 @@ struct ControlState {
     phase: WorldPhase,
     boot: Option<u32>,
     hub: Option<FreshHub>,
+    live_cast_hud: bool,
     hub_first: Option<SystemTime>,
     feed: Feed,
     setting: Option<Attempt>,
@@ -416,6 +451,7 @@ impl ControlState {
             phase: WorldPhase::Ready,
             boot: None,
             hub: None,
+            live_cast_hud: false,
             hub_first: None,
             feed: Feed::default(),
             setting: None,
@@ -438,6 +474,7 @@ impl ControlState {
 
     fn invalidate_log(&mut self) {
         self.hub = None;
+        self.live_cast_hud = false;
         self.feed = Feed::default();
         self.clear_requests();
     }
@@ -469,6 +506,7 @@ impl ControlState {
             Some("load") => {
                 if let Some(on) = doc.get("on").and_then(Value::as_bool) {
                     self.hub = None;
+                    self.live_cast_hud = false;
                     self.feed.clear_loading();
                     self.clear_requests();
                     if self.phase != WorldPhase::LoggedOut {
@@ -504,6 +542,7 @@ impl ControlState {
                 if boot != self.boot {
                     if self.boot.is_some() {
                         self.feed = Feed::default();
+                        self.live_cast_hud = false;
                         self.clear_requests();
                     }
                     self.boot = boot;
@@ -537,6 +576,17 @@ impl ControlState {
                     }
                 }
             }
+            Some("full" | "pos")
+                if self.phase == WorldPhase::Ready
+                    && doc
+                        .get("actionbar")
+                        .and_then(|bar| bar["hud"].as_object())
+                        .is_some_and(|hud| !hud.is_empty()) =>
+            {
+                self.live_cast_hud = stamp()
+                    .and_then(|stamp| now.wall.duration_since(stamp).ok())
+                    .is_some_and(|age| age < FRESH_TIME);
+            }
             _ if self.phase == WorldPhase::Ready => {
                 if let Some(stamp) = stamp().filter(|stamp| {
                     now.wall
@@ -562,6 +612,17 @@ impl ControlState {
                         .is_ok_and(|age| age < FRESH_TIME)
             })
             .ok_or("Waiting for fresh WoW TapPad data")
+    }
+
+    fn touch_cast_row(&self, now: Clock) -> Option<(&FreshHub, TapRow)> {
+        let hub = self.fresh_hub(now).ok()?;
+        if !self.live_cast_hud || hub.data["typing"].as_bool() != Some(false) {
+            return None;
+        }
+        let pad = &hub.data["pad"];
+        let row = TapRow::parse(pad, "tcast").ok()?;
+        (pad["rows"]["tcast"].as_u64() == Some(34) && row.columns == TouchCast::COLUMNS)
+            .then_some((hub, row))
     }
 
     fn settings_ready(&self, hub: &FreshHub, now: Clock) -> Result<(), &'static str> {
