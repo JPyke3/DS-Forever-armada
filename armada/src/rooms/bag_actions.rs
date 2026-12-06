@@ -9,7 +9,8 @@ use crate::input_controls::{
 use crate::localization::{tr, tr_format};
 
 use super::{
-    GOLD, INK, Message, Pane, action, add_text, clean, heading, note, number, or, press, rows, word,
+    GOLD, INK, Message, Pane, action, add_text, clean, heading, list, note, number, or, press,
+    rows, word,
 };
 
 pub(super) struct BagActions<'a> {
@@ -197,7 +198,7 @@ impl<'a> BagActions<'a> {
             Mode::Grid => return None,
             Mode::Menu => {
                 let mut menu = column![heading(tr("Item actions")), note(name())].spacing(8);
-                for value in rows(&self.ctl["menus"], 4) {
+                for value in list(&self.ctl["menus"], 4) {
                     if let Some(choice) = Menu::parse(value) {
                         menu = menu.push(self.button(choice.word(), Action::Menu(choice)));
                     }
