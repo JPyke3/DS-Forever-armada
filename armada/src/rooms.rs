@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-use crate::companion::focus::button as press;
+use crate::companion::{focus::button as press, icons::LiveIcons};
 use crate::skin::{self, EDGE, GOLD, MUTED, SERIF, TEXT as INK};
 use crate::terrain_view::TerrainView;
 
@@ -38,7 +38,6 @@ pub enum Message {
     Map(crate::terrain_view::Message),
 }
 
-#[derive(Default)]
 pub struct RoomState {
     chat: usize,
     quest: Option<QuestKey>,
@@ -49,9 +48,25 @@ pub struct RoomState {
     calendar: calendar::State,
     records: records::State,
     art: RefCell<Option<Art>>,
+    live_icons: Rc<LiveIcons>,
 }
 
 impl RoomState {
+    pub(crate) fn new(live_icons: Rc<LiveIcons>) -> Self {
+        Self {
+            chat: 0,
+            quest: None,
+            bags: Default::default(),
+            character_page: 0,
+            character_section: 0,
+            equipment: None,
+            calendar: Default::default(),
+            records: Default::default(),
+            art: RefCell::default(),
+            live_icons,
+        }
+    }
+
     pub fn update(&mut self, message: Message) {
         match message {
             Message::Chat(channel) => self.chat = channel,
@@ -95,7 +110,7 @@ impl RoomState {
         if let Some(current) = art.as_ref().filter(|art| art.0.root == root) {
             return current.clone();
         }
-        let current = Art::new(root);
+        let current = Art::new(root, Rc::clone(&self.live_icons));
         *art = Some(current.clone());
         current
     }
@@ -401,15 +416,17 @@ struct ArtSource {
     pack: Option<PathBuf>,
     icon_pack: OnceCell<Option<RefCell<IconPack>>>,
     icons: RefCell<HashMap<u32, Option<Handle>>>,
+    live_icons: Rc<LiveIcons>,
 }
 
 impl Art {
-    fn new(root: &Path) -> Self {
+    fn new(root: &Path, live_icons: Rc<LiveIcons>) -> Self {
         Self(Rc::new(ArtSource {
             root: root.to_owned(),
             pack: std::env::var_os("DSF_ART_DIR").map(PathBuf::from),
             icon_pack: OnceCell::new(),
             icons: RefCell::new(HashMap::new()),
+            live_icons,
         }))
     }
 
@@ -433,7 +450,7 @@ impl Art {
     fn icon(&self, id: Option<u32>) -> Option<Handle> {
         let id = id?;
         if let Some(icon) = self.0.icons.borrow().get(&id) {
-            return icon.clone();
+            return icon.clone().or_else(|| self.0.live_icons.get(id));
         }
         let icon = self.kit(&format!("fid_{id}")).or_else(|| {
             self.0
@@ -448,7 +465,7 @@ impl Art {
             icons.clear();
         }
         icons.insert(id, icon.clone());
-        icon
+        icon.or_else(|| self.0.live_icons.get(id))
     }
 }
 

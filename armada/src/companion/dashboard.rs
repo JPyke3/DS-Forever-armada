@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Instant;
 
 use iced::widget::{
@@ -9,10 +10,10 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Fill, Length};
 use serde_json::Value;
 
+use super::icons::LiveIcons;
 use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
 use super::{CALENDAR, CHAT, MAP, Message, Page, focus};
 use crate::skin::{GOLD, INK, MUTED, PANEL, SERIF, TEXT};
-use crate::terrain::TerrainWorker;
 use crate::terrain_view::TerrainView;
 
 mod hud;
@@ -76,7 +77,7 @@ pub(super) struct Dashboard {
     swapped: bool,
     actions: [Slot; 8],
     belt: Option<[Slot; 8]>,
-    icon_cache: HashMap<u32, Option<image::Handle>>,
+    icons: Rc<LiveIcons>,
     money: Option<u64>,
     combat: bool,
     fight: bool,
@@ -93,7 +94,7 @@ pub(super) struct Dashboard {
 }
 
 impl Dashboard {
-    pub fn new(assets: &Path) -> Self {
+    pub fn new(assets: &Path, icons: Rc<LiveIcons>) -> Self {
         let mut art = HashMap::new();
         for key in [
             "fixed_interact",
@@ -148,7 +149,7 @@ impl Dashboard {
             swapped: crate::platform::steam_face_swap() != Some(false),
             actions: Default::default(),
             belt: None,
-            icon_cache: HashMap::new(),
+            icons,
             money: None,
             combat: false,
             fight: false,
@@ -364,27 +365,12 @@ impl Dashboard {
         });
     }
 
-    pub fn tick(&mut self, worker: Option<&TerrainWorker>) {
+    pub fn tick(&mut self) {
         if self.controller_live
             && !self.compact
             && let Ok(time) = glib::DateTime::now_local().and_then(|time| time.format("%-I:%M %p"))
         {
             self.clock = time.to_string();
-        }
-        let Some(worker) = worker else { return };
-        while let Some((id, image)) = worker.take_icon() {
-            self.icon_cache
-                .insert(id, image.map(|image| image.handle()));
-        }
-        for id in self
-            .actions
-            .iter()
-            .chain(self.belt.iter().flatten())
-            .filter_map(|slot| slot.icon)
-        {
-            if !self.icon_cache.contains_key(&id) {
-                worker.request_icon(id);
-            }
         }
     }
 
@@ -536,10 +522,10 @@ impl Dashboard {
         }
     }
 
-    fn slot_art(&self, slot: &Slot) -> Option<&image::Handle> {
+    fn slot_art(&self, slot: &Slot) -> Option<image::Handle> {
         slot.icon
-            .and_then(|id| self.icon_cache.get(&id)?.as_ref())
-            .or_else(|| self.art.get(slot.art.as_deref()?))
+            .and_then(|id| self.icons.get(id))
+            .or_else(|| self.art.get(slot.art.as_deref()?).cloned())
     }
 
     fn cast_progress(&self) -> Option<(&Cast, f32)> {

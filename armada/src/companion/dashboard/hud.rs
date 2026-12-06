@@ -160,7 +160,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 metal(&mut frame, at(center, size * 0.79), !left, false, false);
             }
             if let Some(art) = dashboard.slot_art(slot) {
-                frame.draw_image(at(center, size * 0.57), art);
+                frame.draw_image(at(center, size * 0.57), &art);
             } else {
                 slot_label(&mut frame, &slot.label, center, size * 0.17);
             }
@@ -330,7 +330,7 @@ impl canvas::Program<Message> for CastBelt<'_> {
                 frame.draw_image(at(center, size), ring);
             }
             if let Some(art) = self.dashboard.slot_art(slot) {
-                frame.draw_image(at(center, size * 0.82), art);
+                frame.draw_image(at(center, size * 0.82), &art);
             } else {
                 slot_label(&mut frame, &slot.label, center, size * 0.18);
             }
