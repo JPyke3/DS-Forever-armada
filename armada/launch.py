@@ -68,7 +68,11 @@ def runtime_at(home: Path, system_tools: Path = Path("/usr/share/steam/compatibi
     else:
         tools = []
         if container:
-            tools.extend([common / "Proton Experimental (ARM64)", common / "Proton 11.0 (ARM64)"])
+            tools.extend([
+                steam / "compatibilitytools.d/proton-11.0-2e-arm64-fix",
+                common / "Proton Experimental (ARM64)",
+                common / "Proton 11.0 (ARM64)",
+            ])
         tools.extend(sorted(system_tools.glob("*-arm64*"), reverse=True))
     for tool in tools:
         proton = tool / "proton"
