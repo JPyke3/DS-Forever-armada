@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 1 ]]; then
+    printf 'Usage: ANDROID_HOME=/path/to/sdk %s OUTPUT_DIRECTORY\n' "$0" >&2
+    exit 2
+fi
+
+sdk=${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}
+android="$sdk/platforms/android-36/android.jar"
+d8="$sdk/build-tools/35.0.0/d8"
+tool=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+mkdir -p -- "$1"
+output=$(cd -- "$1" && pwd)
+workspace=$(mktemp -d)
+device_dir=
+cleanup() {
+    if [[ $device_dir ]]; then
+        adb shell "rm -rf -- '$device_dir'" >/dev/null 2>&1 || true
+    fi
+    rm -rf -- "$workspace"
+}
+trap cleanup EXIT
+
+apk=$(adb shell pm path app.dsforever.companion | sed -n '1s/^package://p' | tr -d '\r')
+if [[ -z $apk ]]; then
+    printf '%s\n' 'Install DS Forever for Android 1.0.46 on the connected device.' >&2
+    exit 2
+fi
+read -r digest _ < <(adb shell "sha256sum '$apk'")
+if [[ $digest != f87e443a4b5d429ec491347ac1a0c2cc1f77aeabd17fb94d17379d8752578bdd ]]; then
+    printf '%s\n' 'This exporter uses the published DS Forever 1.0.46 APK, build 1575.' >&2
+    exit 2
+fi
+legacy_art=$(adb shell 'if test -d /sdcard/WowCompanion; then find /sdcard/WowCompanion -mindepth 1 -maxdepth 1 ! -name logs; fi')
+if [[ $legacy_art ]]; then
+    printf '%s\n' 'Use a device without legacy game art in /sdcard/WowCompanion.' >&2
+    exit 2
+fi
+
+javac --release 17 -cp "$android" -d "$workspace" "$tool/SettingsArtwork.java"
+"$d8" --min-api 29 --lib "$android" --output "$workspace/artwork.jar" "$workspace/SettingsArtwork.class"
+
+device_dir=$(adb shell 'mktemp -d /data/local/tmp/armada-settings.XXXXXXXX' | tr -d '\r')
+adb shell "mkdir '$device_dir/images'"
+adb push "$workspace/artwork.jar" "$device_dir/artwork.jar"
+adb shell "CLASSPATH='$device_dir/artwork.jar' app_process /system/bin SettingsArtwork '$apk' '$device_dir/images'"
+adb pull "$device_dir/images" "$workspace"
+cmp "$workspace/images/home.png" "$workspace/images/reset-home.png"
+for image in "$workspace"/images/*.png; do
+    [[ ${image##*/} != reset-home.png ]] || continue
+    install -m644 -- "$image" "$output/${image##*/}"
+done

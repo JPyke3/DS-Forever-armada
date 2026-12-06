@@ -281,7 +281,7 @@ impl State {
                 Picture::Spoken,
                 Picture::Manners,
                 Picture::Sparkles,
-                Picture::Graphics,
+                Picture::AddonGraphics,
             ];
             let cards = PACKAGES
                 .into_iter()

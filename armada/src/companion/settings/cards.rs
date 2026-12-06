@@ -2,9 +2,7 @@ mod pictures;
 
 use std::sync::LazyLock;
 
-use iced::widget::{
-    Column, Row, Space, button, canvas, column, container, image, row, stack, text,
-};
+use iced::widget::{Column, Row, Space, button, column, container, image, row, stack, text};
 use iced::{Alignment, ContentFit, Element, Fill, Length, Theme};
 
 use super::{Event, Message, focus, skin, tr};
@@ -78,7 +76,8 @@ pub(in crate::companion) fn card_row<'a>(
                     detail = Some(
                         container(
                             row![
-                                canvas(card.picture)
+                                card.picture
+                                    .image()
                                     .width(Length::FillPortion(1))
                                     .height(140),
                                 container(controls.spacing(8)).width(Length::FillPortion(2)),
@@ -95,7 +94,7 @@ pub(in crate::companion) fn card_row<'a>(
             }
         };
         let label = column![
-            container(canvas(card.picture).width(Fill).height(Fill))
+            container(card.picture.image().width(Fill).height(Fill))
                 .height(Fill)
                 .max_height(108),
             text(tr(card.title))
