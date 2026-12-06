@@ -15,11 +15,11 @@ use super::{
 };
 
 const THOR_ANDROID_SP_TO_PX: f32 = 369.0 / 160.0;
-const CHAT_LINE_SIZE: f32 = 15.0 * THOR_ANDROID_SP_TO_PX;
-const CHAT_DRAFT_SIZE: f32 = 16.0 * THOR_ANDROID_SP_TO_PX;
+const CHAT_LINE_PX: f32 = 15.0 * THOR_ANDROID_SP_TO_PX;
+const CHAT_DRAFT_PX: f32 = 16.0 * THOR_ANDROID_SP_TO_PX;
 const DRAFT_LINE_HEIGHT: f32 = 1.3;
-const DRAFT_PADDING: f32 = 5.0;
-const DRAFT_HEIGHT: f32 = 2.0 * (CHAT_DRAFT_SIZE * DRAFT_LINE_HEIGHT + DRAFT_PADDING);
+const DRAFT_PADDING_PX: f32 = 5.0;
+const DRAFT_HEIGHT_PX: f32 = 2.0 * (CHAT_DRAFT_PX * DRAFT_LINE_HEIGHT + DRAFT_PADDING_PX);
 
 const CHANNELS: &[(&str, &[&str])] = &[
     ("All", &[]),
@@ -32,7 +32,7 @@ const CHANNELS: &[(&str, &[&str])] = &[
     ("Channels", &["channel", "general", "trade"]),
 ];
 
-fn feed<'a>(doc: &Value, selected: usize) -> Pane<'a> {
+fn feed<'a>(doc: &Value, selected: usize, line_size: f32) -> Pane<'a> {
     let selected = selected.min(CHANNELS.len() - 1);
     let filter = CHANNELS[selected].1;
     let mut messages = rows(&doc["lines"], 200)
@@ -57,7 +57,7 @@ fn feed<'a>(doc: &Value, selected: usize) -> Pane<'a> {
             };
             text(line)
                 .font(skin::body_font())
-                .size(CHAT_LINE_SIZE)
+                .size(line_size)
                 .color(color(chat_color(&channel)))
                 .into()
         }))
@@ -227,7 +227,7 @@ impl State {
             .join("\n")
     }
 
-    pub(super) fn view<'a>(&'a self, doc: &Value) -> Pane<'a> {
+    pub(super) fn view<'a>(&'a self, doc: &Value, ui_scale: f32) -> Pane<'a> {
         let draft = self.draft();
         let error = (!draft.is_empty())
             .then(|| validate_draft(&draft).err())
@@ -296,16 +296,16 @@ impl State {
             ),
         };
         column![
-            feed(doc, self.filter),
+            feed(doc, self.filter, CHAT_LINE_PX / ui_scale),
             container(
                 column![
                     TextEditor::new(&self.draft)
                         .placeholder("Write a chat draft")
                         .font(skin::body_font())
-                        .size(CHAT_DRAFT_SIZE)
+                        .size(CHAT_DRAFT_PX / ui_scale)
                         .line_height(DRAFT_LINE_HEIGHT)
-                        .padding(DRAFT_PADDING)
-                        .height(DRAFT_HEIGHT)
+                        .padding(DRAFT_PADDING_PX / ui_scale)
+                        .height(DRAFT_HEIGHT_PX / ui_scale)
                         .on_action(|edit| RoomMessage::Chat(Message::Edit(edit))),
                     tools,
                     text(error.unwrap_or(status)).size(15).color(MUTED),
@@ -381,12 +381,12 @@ mod tests {
         use iced::advanced::text::{Editor, Wrapping, editor::Cursor, highlighter::PlainText};
         use iced::{Font, Pixels, Size};
 
-        let viewport = Size::new(240.0, DRAFT_HEIGHT - 2.0 * DRAFT_PADDING);
+        let viewport = Size::new(240.0, DRAFT_HEIGHT_PX - 2.0 * DRAFT_PADDING_PX);
         let layout = |editor: &mut GraphicsEditor| {
             editor.update(
                 viewport,
                 Font::DEFAULT,
-                Pixels(CHAT_DRAFT_SIZE),
+                Pixels(CHAT_DRAFT_PX),
                 DRAFT_LINE_HEIGHT.into(),
                 Wrapping::Word,
                 &mut PlainText,
@@ -407,7 +407,7 @@ mod tests {
                 panic!("moving to the end should show a caret");
             };
             assert!(
-                caret.y >= 0.0 && caret.y + CHAT_DRAFT_SIZE * DRAFT_LINE_HEIGHT <= viewport.height
+                caret.y >= 0.0 && caret.y + CHAT_DRAFT_PX * DRAFT_LINE_HEIGHT <= viewport.height
             );
         }
     }

@@ -132,7 +132,7 @@ pub(super) struct Dashboard {
 }
 
 impl Dashboard {
-    pub fn new(assets: &Path, pack: Option<&Path>, icons: Rc<LiveIcons>) -> Self {
+    pub fn new(assets: &Path, pack: Option<&Path>, icons: Rc<LiveIcons>, ui_scale: f32) -> Self {
         let mut art = HashMap::new();
         for key in [
             "fixed_interact",
@@ -195,7 +195,7 @@ impl Dashboard {
             cast: None,
             swings: [None, None],
             clock: ClockBand::default(),
-            tracking: TrackingBars::new(pack),
+            tracking: TrackingBars::new(pack, ui_scale),
             zone: tr("Waiting for map data").into(),
             zone_color: GOLD,
             location: String::new(),

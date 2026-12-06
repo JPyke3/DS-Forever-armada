@@ -105,11 +105,12 @@ pub(super) struct TrackingBars {
     reputation: Option<Reputation>,
     textures: HashMap<&'static str, TrackTexture>,
     gaps: bool,
+    raster_scale: f32,
     rendered: RefCell<Option<(TrackFrame, Handle)>>,
 }
 
 impl TrackingBars {
-    pub(super) fn new(pack: Option<&Path>) -> Self {
+    pub(super) fn new(pack: Option<&Path>, raster_scale: f32) -> Self {
         let kit = pack.map(|root| root.join("ui/kit"));
         let textures = [
             "track_ground",
@@ -136,6 +137,7 @@ impl TrackingBars {
             reputation: None,
             textures,
             gaps,
+            raster_scale,
             rendered: RefCell::default(),
         }
     }
@@ -198,6 +200,7 @@ impl TrackingBars {
     }
 
     pub(super) fn image(&self, size: Size, theme: &Theme) -> Option<Handle> {
+        let size = size * self.raster_scale;
         let colors = skin::colors(theme);
         let frame = TrackFrame {
             size: IntSize::from_wh(size.width.round() as u32, size.height.round() as u32)?,

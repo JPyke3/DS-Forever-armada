@@ -135,6 +135,7 @@ pub fn view<'a>(
     state: &'a RoomState,
     map: &'a TerrainView,
     controller: controller::Display,
+    ui_scale: f32,
 ) -> Pane<'a> {
     let art = state.art(assets);
     let contents = match room.to_ascii_lowercase().as_str() {
@@ -142,8 +143,8 @@ pub fn view<'a>(
         "character" => inventory::character(fields, &art, state),
         "bags" => inventory::bags(&fields["bags"], &art, &state.bags),
         "quests" => quests(&fields["quests"], &art, state.quest.as_ref()),
-        "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar),
-        "chat" => state.chat.view(&fields["chat"]),
+        "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
+        "chat" => state.chat.view(&fields["chat"], ui_scale),
         "controller" => records::controller(fields, &art, &state.records, controller),
         name => records::view(name, fields, &art, &state.records, &state.spell_status),
     };

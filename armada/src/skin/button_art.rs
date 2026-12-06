@@ -52,20 +52,21 @@ impl Artwork {
 }
 
 impl ButtonArt {
-    pub(crate) fn load(pack: Option<&Path>) -> Self {
+    pub(crate) fn load(pack: Option<&Path>, raster_scale: f32) -> Self {
         let Some(pack) = pack else {
             return Self::default();
         };
         let kit = pack.join("ui/kit");
         let plates = Plates {
-            up: Plate::load(&kit, "up"),
-            down: Plate::load(&kit, "down"),
-            disabled: Plate::load(&kit, "disabled"),
+            up: Plate::read(&kit, "button_up", false, raster_scale),
+            down: Plate::read(&kit, "button_down", false, raster_scale),
+            disabled: Plate::read(&kit, "button_disabled", false, raster_scale),
         };
         let available = plates.up.is_some() || plates.down.is_some() || plates.disabled.is_some();
         Self {
             button: available.then(|| Rc::new(plates)),
-            tabs: ["tab", "tab_on"].map(|name| Plate::read(&kit, name, true).map(Rc::new)),
+            tabs: ["tab", "tab_on"]
+                .map(|name| Plate::read(&kit, name, true, raster_scale).map(Rc::new)),
         }
     }
 
@@ -191,15 +192,12 @@ struct Plate {
     left: RgbaImage,
     center: RgbaImage,
     right: RgbaImage,
+    raster_scale: f32,
     rendered: RefCell<HashMap<(u32, u32), Handle>>,
 }
 
 impl Plate {
-    fn load(kit: &Path, state: &str) -> Option<Self> {
-        Self::read(kit, &format!("button_{state}"), false)
-    }
-
-    fn read(kit: &Path, name: &str, flip: bool) -> Option<Self> {
+    fn read(kit: &Path, name: &str, flip: bool, raster_scale: f32) -> Option<Self> {
         let read = |part| {
             let image = image::open(kit.join(format!("{name}_{part}.png")))
                 .ok()?
@@ -214,12 +212,17 @@ impl Plate {
             left: read("left")?,
             center: read("center")?,
             right: read("right")?,
+            raster_scale,
             rendered: RefCell::default(),
         })
     }
 
     fn draw(&self, renderer: &mut Renderer, bounds: Rectangle) {
-        let size = (bounds.width.round() as u32, bounds.height.round() as u32);
+        let scale = self.raster_scale;
+        let size = (
+            (bounds.width * scale).round() as u32,
+            (bounds.height * scale).round() as u32,
+        );
         if size.0 == 0 || size.1 == 0 {
             return;
         }
@@ -235,10 +238,10 @@ impl Plate {
         renderer.draw_image(
             Image::from(&*handle),
             Rectangle {
-                x: bounds.x.round(),
-                y: bounds.y.round(),
-                width: size.0 as f32,
-                height: size.1 as f32,
+                x: (bounds.x * scale).round() / scale,
+                y: (bounds.y * scale).round() / scale,
+                width: size.0 as f32 / scale,
+                height: size.1 as f32 / scale,
             },
         );
     }

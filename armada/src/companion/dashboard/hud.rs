@@ -658,7 +658,8 @@ mod tests {
 
     #[test]
     fn finger_lift_on_the_pressed_spell_casts_once() {
-        let mut dashboard = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)));
+        let mut dashboard =
+            Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.0);
         dashboard.update(&json!({
             "actionbar": {
                 "hud": {"ok": true, "L": {"n": [{"p": 1, "n": "Heal", "c": 0}]}},

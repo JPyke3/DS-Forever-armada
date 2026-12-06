@@ -51,7 +51,6 @@ impl Viewport {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct TerrainView {
     mode: Option<MapView>,
     place: Value,
@@ -59,10 +58,22 @@ pub(crate) struct TerrainView {
     viewport: Viewport,
     canvas_size: Cell<Size>,
     minimap_zoom: Option<MinimapZoom>,
-    pixel_scale: Option<f32>,
+    pixel_scale: f32,
 }
 
 impl TerrainView {
+    pub(crate) fn new(pixel_scale: f32) -> Self {
+        Self {
+            mode: None,
+            place: Value::Null,
+            current: None,
+            viewport: Viewport::default(),
+            canvas_size: Cell::default(),
+            minimap_zoom: None,
+            pixel_scale,
+        }
+    }
+
     pub(crate) fn refresh(&mut self, worker: Option<&TerrainWorker>, view: MapView, place: &Value) {
         self.refresh_view(worker, view, place, None);
     }
@@ -77,7 +88,7 @@ impl TerrainView {
     }
 
     pub(crate) fn set_pixel_scale(&mut self, scale: f32) {
-        self.pixel_scale = Some(scale);
+        self.pixel_scale = scale;
     }
 
     fn refresh_view(
@@ -125,12 +136,12 @@ impl TerrainView {
     }
 
     fn request(&self, size: Size) -> Option<MapRequest> {
+        let size = size * self.pixel_scale;
         if let Some(zoom) = self.minimap_zoom {
-            let scale = self.pixel_scale.unwrap_or(1.0);
             MapRequest::minimap(
                 &self.place,
-                (size.width * scale).round() as i32,
-                (size.height * scale).round() as i32,
+                size.width.round() as i32,
+                size.height.round() as i32,
                 zoom,
             )
         } else {
