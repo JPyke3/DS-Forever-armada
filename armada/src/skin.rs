@@ -5,17 +5,21 @@ use iced::gradient::Linear;
 use iced::widget::{button, container, text};
 use iced::{Background, Border, Color, Font, Radians, Theme};
 
-pub const INK: Color = Color::from_rgb8(14, 11, 8);
-pub const PANEL: Color = Color::from_rgb8(23, 18, 12);
-pub const RAISED: Color = Color::from_rgb8(33, 26, 17);
-pub const GOLD: Color = Color::from_rgb8(255, 209, 0);
-pub const EDGE: Color = Color::from_rgb8(140, 112, 64);
-pub const TEXT: Color = Color::from_rgb8(232, 220, 192);
-pub const MUTED: Color = Color::from_rgb8(179, 164, 138);
+pub const INK: Color = rgb(14, 11, 8);
+pub const PANEL: Color = rgb(23, 18, 12);
+pub const RAISED: Color = rgb(33, 26, 17);
+pub const GOLD: Color = rgb(255, 209, 0);
+pub const EDGE: Color = rgb(140, 112, 64);
+pub const TEXT: Color = rgb(232, 220, 192);
+pub const MUTED: Color = rgb(179, 164, 138);
 pub const SERIF: Font = Font {
     family: Family::Serif,
     ..Font::DEFAULT
 };
+
+const fn rgb(red: u8, green: u8, blue: u8) -> Color {
+    Color::from_rgb(red as f32 / 255.0, green as f32 / 255.0, blue as f32 / 255.0)
+}
 
 pub fn theme() -> Theme {
     Theme::custom(
