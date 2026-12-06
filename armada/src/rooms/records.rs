@@ -144,14 +144,25 @@ fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) 
     if room.sections.is_empty() {
         let message = or(room.message, || WAITING.into());
         let locked = scope == Scope::Talents && message != WAITING;
-        let content: Pane<'a> = if locked {
-            stack![
-                column((0..5).map(|_| {
-                    row((0..4).map(|_| panel(Space::new(0, 0)).width(42).height(42).into()))
-                        .spacing(72)
+        return if locked {
+            let nodes = column((0..5).map(|_| {
+                row((0..4).map(|_| {
+                    container(panel(Space::new(0, 0)).width(42).height(42))
+                        .center_x(Fill)
+                        .center_y(Fill)
                         .into()
                 }))
-                .spacing(32),
+                .height(Fill)
+                .into()
+            }))
+            .height(Fill);
+            stack![
+                row![
+                    surface(nodes, Surface::List).width(Length::FillPortion(7)),
+                    surface(Space::new(0, 0), Surface::Detail).width(Length::FillPortion(5)),
+                ]
+                .spacing(3)
+                .height(Fill),
                 container(lock_status(message, art))
                     .center_x(Fill)
                     .center_y(Fill),
@@ -160,12 +171,12 @@ fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) 
             .height(Fill)
             .into()
         } else {
-            container(note(message))
-                .center_x(Fill)
-                .center_y(Fill)
-                .into()
+            surface(
+                container(note(message)).center_x(Fill).center_y(Fill),
+                Surface::List,
+            )
+            .into()
         };
-        return surface(content, Surface::List).into();
     }
     let disabled_finder = scope == Scope::GroupFinder && !room.message.is_empty();
     if !disabled_finder {
@@ -244,7 +255,7 @@ fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) 
 
 fn lock_status<'a>(message: String, art: &Art) -> Pane<'a> {
     let icon: Pane<'a> = art.kit("talent_lock").map_or_else(
-        || text("🔒").size(24).into(),
+        || heading("Locked").size(20).into(),
         |icon| image_at(icon, 28).into(),
     );
     panel(
@@ -352,7 +363,13 @@ fn section_view<'a>(
                 .iter()
                 .find(|(name, _, _)| *name == entry.subtitle)
             {
-                face = face.push(text(*glyph).font(SERIF).size(25).color(GOLD));
+                face = face.push(
+                    text(*glyph)
+                        .font(SERIF)
+                        .shaping(text::Shaping::Advanced)
+                        .size(25)
+                        .color(GOLD),
+                );
             }
             let title = container(
                 text(entry.title.clone())
@@ -395,7 +412,7 @@ fn section_view<'a>(
             });
         }
         if position.is_some() {
-            control = control.height(Fill);
+            control = control.height(Fill).padding([3, 4]);
         }
         let control = press(
             control,
@@ -468,7 +485,16 @@ fn section_view<'a>(
     if section.macro_create.is_some() {
         detail = detail.push(note(section.message.clone()));
     }
-    let left = surface_art(pane_scroll(list), list_surface, art.kit(art_left));
+    let list = pane_scroll(list);
+    let list: Pane<'a> = if matches!(scope, Scope::Controller(0..=3)) {
+        container(list.height(Length::Shrink))
+            .center_y(Fill)
+            .width(Fill)
+            .into()
+    } else {
+        list.into()
+    };
+    let left = surface_art(list, list_surface, art.kit(art_left));
     if section.entries.is_empty()
         && !matches!(scope, Scope::Macros | Scope::Social | Scope::Controller(_))
     {
@@ -503,7 +529,7 @@ fn positioned<'a>(
     let rows = if is_controller { rows.max(3) } else { rows };
     let (width, height) = match scope {
         Scope::Talents => (106., 84.),
-        Scope::Controller(_) => (82., 76.),
+        Scope::Controller(_) => (82., 86.),
         _ => (84., 82.),
     };
     let grid_width = columns as f32 * (width + GRID_GAP) - GRID_GAP;
@@ -516,10 +542,16 @@ fn positioned<'a>(
                         .iter()
                         .find(|(_, position, _)| *position == (x, y))
                 {
-                    panel(text(*glyph).font(SERIF).size(22).color(MUTED))
-                        .center_x(Fill)
-                        .center_y(Fill)
-                        .into()
+                    panel(
+                        text(*glyph)
+                            .font(SERIF)
+                            .shaping(text::Shaping::Advanced)
+                            .size(22)
+                            .color(MUTED),
+                    )
+                    .center_x(Fill)
+                    .center_y(Fill)
+                    .into()
                 } else {
                     Space::new(0, 0).into()
                 }

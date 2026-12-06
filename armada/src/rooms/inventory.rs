@@ -392,11 +392,15 @@ pub(super) fn character<'a>(fields: &Value, art: &Art, state: &RoomState) -> Pan
         ("sx", "Statistics"),
     ];
     let current = state.character_page.min(pages.len() - 1);
-    let navigation =
-        container(tabs(pages.iter().enumerate().map(|(i, (_, name))| {
-            tab(*name, i == current, Message::CharacterPage(i))
-        })))
-        .center_x(Fill);
+    let navigation = container(
+        row(pages
+            .iter()
+            .enumerate()
+            .map(|(i, (_, name))| tab(*name, i == current, Message::CharacterPage(i))))
+        .spacing(5)
+        .wrap(),
+    )
+    .center_x(Fill);
     let body: Pane<'a> =
         if current == 0 {
             let equipped = fields
@@ -803,7 +807,12 @@ fn equipment<'a>(
             "druid" => "♣",
             _ => "♙",
         };
-        emblem = emblem.push(text(mark).size(84).color(MUTED));
+        emblem = emblem.push(
+            text(mark)
+                .shaping(text::Shaping::Advanced)
+                .size(84)
+                .color(MUTED),
+        );
     }
     let [left, right] = columns;
     let doll = column![

@@ -620,7 +620,14 @@ pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
         "Filters  ▾"
     };
     let sidebar = column![press(
-        action(text(filter_label).font(SERIF).size(16), state.filters_open).width(Fill),
+        action(
+            text(filter_label)
+                .font(SERIF)
+                .shaping(text::Shaping::Advanced)
+                .size(16),
+            state.filters_open
+        )
+        .width(Fill),
         super::Message::Calendar(Message::Filters),
     )]
     .push_maybe(state.filters_open.then_some(filters))
