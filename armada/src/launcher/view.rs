@@ -12,11 +12,6 @@ use super::{
     Action, CheckState, Edit, Field, Launcher, Login, Message, Overlay, Page, Region, Step,
 };
 
-const LAUNCHER_SERIF: Font = Font {
-    family: iced::font::Family::Name("Liberation Serif"),
-    ..SERIF
-};
-
 pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message> {
     if launcher.checks_window == Some(id) {
         let size = launcher.checks_size;
@@ -98,7 +93,7 @@ fn footer(launcher: &Launcher, compact: bool) -> Element<'_, Message> {
             framed(
                 container(
                     text(launcher.checks.status.as_str())
-                        .font(LAUNCHER_SERIF)
+                        .font(SERIF)
                         .size(if compact { 19 } else { 25 })
                         .center(),
                 )
@@ -240,7 +235,7 @@ fn page(launcher: &Launcher, compact: bool, width: f32) -> Element<'_, Message> 
         content = content
             .push(
                 row![
-                    text("Game region").font(LAUNCHER_SERIF).size(17),
+                    text("Game region").font(SERIF).size(17),
                     row(Region::ALL.into_iter().map(|region| {
                         control(
                             launcher,
@@ -298,7 +293,7 @@ fn page_buttons(launcher: &Launcher, compact: bool) -> Element<'static, Message>
             Action::Choose => "Choose folder",
             Action::ConfigureLogin if matches!(launcher.page, Page::Menu) => "Change login",
             Action::ConfigureLogin => "Enter login",
-            Action::ManualLogin => "Play without",
+            Action::ManualLogin => "Use game sign-in",
             Action::Update => "Update",
             Action::Retry => "Try again",
             Action::CancelSetup => "Cancel",
@@ -440,7 +435,7 @@ fn field<'a>(
     let input = text_input(placeholder, value)
         .id(field.id())
         .secure(field == Field::Password)
-        .font(LAUNCHER_SERIF)
+        .font(SERIF)
         .size(19)
         .padding(12)
         .style(|_, status| text_input::Style {
@@ -484,7 +479,7 @@ fn toggle(
 ) -> Element<'static, Message> {
     let focused = launcher.focus == Some(action);
     let toggle = checkbox(label, checked)
-        .font(LAUNCHER_SERIF)
+        .font(SERIF)
         .size(20)
         .text_size(20)
         .spacing(9)
@@ -532,7 +527,7 @@ fn control<'a>(
     };
     button(
         text(label)
-            .font(LAUNCHER_SERIF)
+            .font(SERIF)
             .size(if compact { 19 } else { 24 })
             .width(if width == Shrink { Shrink } else { Fill })
             .height(Fill)
@@ -631,7 +626,7 @@ fn title_text(title: &str, size: u16) -> iced::widget::Text<'_> {
     skin::heading(title, size)
         .font(Font {
             weight: iced::font::Weight::Bold,
-            ..LAUNCHER_SERIF
+            ..skin::title_font()
         })
         .width(Fill)
         .center()
@@ -639,7 +634,7 @@ fn title_text(title: &str, size: u16) -> iced::widget::Text<'_> {
 
 fn body_text(value: &str, compact: bool) -> iced::widget::Text<'_> {
     text(value)
-        .font(LAUNCHER_SERIF)
+        .font(SERIF)
         .size(if compact { 19 } else { 24 })
         .width(Fill)
         .center()
@@ -742,7 +737,7 @@ fn check_row(
                 .center()
                 .color(color),
             text(title)
-                .font(LAUNCHER_SERIF)
+                .font(SERIF)
                 .size(size)
                 .color(if mark == "✓" { TEXT } else { color }),
         ]
@@ -763,7 +758,7 @@ fn play_card<'a>(launcher: &Launcher, compact: bool) -> Button<'a, Message> {
     ]
     .spacing(12)
     .align_x(Horizontal::Center);
-    let accept = container(text("A").font(LAUNCHER_SERIF).size(24).color(TEXT))
+    let accept = container(text("A").font(SERIF).size(24).color(TEXT))
         .center(36)
         .style(|_| {
             container::Style::default().background(INK).border(Border {
