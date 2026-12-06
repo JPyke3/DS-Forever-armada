@@ -1,13 +1,14 @@
 //! Armada display placement, Gamescope shell handoff, and controller integration.
 
+mod display;
 mod gamepad;
 pub(crate) mod touch;
 
-pub(crate) use gamepad::{PadButton, desktop_gamepad, steam_face_swap, watch_pad};
+pub(crate) use display::{can_split_setup, fullscreen, lower_fullscreen, monitor_count, place};
+pub(crate) use gamepad::{PadButton, PadInput, desktop_gamepad, steam_face_swap};
 
-use gtk::{gdk, prelude::*};
+use iced::{Subscription, futures::stream};
 use std::{
-    collections::BTreeMap,
     env,
     ffi::{OsStr, OsString},
     fs, io,
@@ -62,7 +63,6 @@ pub(crate) fn bottom_environment(command: &mut Command, socket: &Path) {
         );
     command
         .env("WAYLAND_DISPLAY", socket)
-        .env("GDK_BACKEND", "wayland")
         .env("DISABLE_GAMESCOPE_WSI", "1")
         .env_remove("WAYLAND_SOCKET")
         .env_remove("SteamOverlayGameId");
@@ -184,77 +184,26 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> io::Result<ExitSta
     }
 }
 
-fn first_monitor(display: &gdk::Display) -> Option<gdk::Monitor> {
-    display.monitors().item(0)?.downcast().ok()
-}
+/// Deliver SIGTERM to the companion's normal close workflow.
+pub(crate) fn termination() -> Subscription<()> {
+    use tokio::signal::unix::{SignalKind, signal};
 
-/// Choose the uppermost and lowermost distinct monitor positions for setup.
-pub(crate) fn setup_monitors(display: &gdk::Display) -> Option<(gdk::Monitor, gdk::Monitor)> {
-    let monitors = display.monitors();
-    let by_position: BTreeMap<_, _> = (0..monitors.n_items())
-        .filter_map(|index| {
-            let monitor = monitors.item(index)?.downcast::<gdk::Monitor>().ok()?;
-            let geometry = monitor.geometry();
-            Some(((geometry.y(), geometry.x()), monitor))
+    Subscription::run(|| {
+        let signals = signal(SignalKind::terminate())
+            .map_err(|error| eprintln!("Could not handle SIGTERM: {error}"))
+            .ok();
+        stream::unfold(signals, |signals| async move {
+            let mut signals = signals?;
+            signals.recv().await?;
+            Some(((), Some(signals)))
         })
-        .collect();
-    if by_position.len() < 2 {
-        return None;
-    }
-    let mut monitors = by_position.into_values();
-    Some((monitors.next()?, monitors.next_back()?))
-}
-
-/// Use the separate Gamescope connection for Steam setup when available.
-/// Fall back to monitors on the primary display if the shell cannot be paused.
-pub(crate) fn setup_monitor_pair(
-    primary: &gdk::Display,
-    steam_launch: bool,
-) -> Option<(gdk::Monitor, gdk::Monitor)> {
-    if steam_launch
-        && let Some(socket) = bottom_display()
-        && let Some(secondary) = socket
-            .to_str()
-            .and_then(|name| gdk::Display::open(Some(name)))
-    {
-        if let (Some(upper), Some(lower)) = (first_monitor(primary), first_monitor(&secondary)) {
-            match pause_bottom_shell() {
-                Ok(()) => return Some((upper, lower)),
-                Err(error) => eprintln!("Could not use the bottom screen for setup: {error}"),
-            }
-        }
-        secondary.close();
-    }
-    setup_monitors(primary)
-}
-
-/// Pick a fullscreen companion monitor by vertical position, then horizontal position.
-/// A single monitor or a windowed selection has no fullscreen target.
-pub(crate) fn monitor_index(geometries: &[gdk::Rectangle], display: &str) -> Option<usize> {
-    use std::cmp::Reverse;
-
-    if geometries.len() < 2 {
-        return None;
-    }
-    let positions = geometries
-        .iter()
-        .map(|geometry| (geometry.y(), geometry.x()));
-    match display {
-        "upper" => positions
-            .enumerate()
-            .min_by_key(|(_, pos)| *pos)
-            .map(|(index, _)| index),
-        "lower" => positions
-            .enumerate()
-            .min_by_key(|(_, pos)| Reverse(*pos))
-            .map(|(index, _)| index),
-        _ => None,
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::os::unix::{net::UnixListener, process::ExitStatusExt};
 
     #[test]
@@ -352,19 +301,5 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.to_string().contains("restore service"));
-    }
-
-    #[test]
-    fn display_selection_uses_vertical_then_horizontal_geometry() {
-        let screens = [
-            gdk::Rectangle::new(400, -500, 400, 500),
-            gdk::Rectangle::new(0, 0, 600, 400),
-            gdk::Rectangle::new(-10, -500, 400, 500),
-            gdk::Rectangle::new(0, 0, 600, 400),
-        ];
-        assert_eq!(monitor_index(&screens, "upper"), Some(2));
-        assert_eq!(monitor_index(&screens, "lower"), Some(1));
-        assert_eq!(monitor_index(&screens, "windowed"), None);
-        assert_eq!(monitor_index(&screens[..1], "lower"), None);
     }
 }

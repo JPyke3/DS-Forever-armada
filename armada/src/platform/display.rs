@@ -1,0 +1,271 @@
+use iced::{Task, window, window::raw_window_handle::RawWindowHandle};
+use std::{env, os::unix::net::UnixStream, path::PathBuf};
+use wayland_client::{Connection, Dispatch, QueueHandle, protocol::wl_registry};
+use x11rb::{
+    connection::Connection as _,
+    errors::ReplyError,
+    protocol::{
+        randr::ConnectionExt as _,
+        xproto::{
+            AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, Window,
+        },
+    },
+    rust_connection::RustConnection,
+};
+
+pub(crate) fn monitor_count() -> u32 {
+    if uses_wayland() {
+        return wayland_monitor_count().unwrap_or(1);
+    }
+    x11_monitor_positions().map_or(1, |positions| positions.len().max(1) as u32)
+}
+
+/// A split launcher requires two distinct outputs that it can place windows on.
+pub(crate) fn can_split_setup() -> bool {
+    !uses_wayland() && monitor_count() > 1
+}
+
+pub(crate) fn place(id: window::Id, display: &str) -> Task<()> {
+    if display == "gaming-mode" {
+        // The caller already connected this process to Gamescope's secondary socket.
+        return window::change_mode(id, window::Mode::Fullscreen);
+    }
+
+    let target = match display {
+        "upper" => Some(OutputEdge::Upper),
+        "lower" => Some(OutputEdge::Lower),
+        _ => None,
+    };
+    window::run_with_handle(id, move |handle| {
+        let raw = handle.as_raw();
+        let Some(window) = x11_window(raw) else {
+            // Iced can fullscreen only to the window's current output on Wayland.
+            let fullscreen = matches!(raw, RawWindowHandle::Wayland(_))
+                && target.is_some()
+                && wayland_monitor_count().unwrap_or(1) > 1;
+            return Some(if fullscreen {
+                window::Mode::Fullscreen
+            } else {
+                window::Mode::Windowed
+            });
+        };
+        if let Err(error) = request_x11_placement(window, target) {
+            eprintln!("Could not place the Armada X11 window: {error}");
+        }
+        None
+    })
+    .then(move |mode| match mode {
+        Some(mode) => window::change_mode(id, mode),
+        None => Task::none(),
+    })
+}
+
+/// Read the fullscreen state from the window manager or compositor.
+pub(crate) fn fullscreen(id: window::Id) -> Task<bool> {
+    fullscreen_on(id, None)
+}
+
+/// The companion can hide WoW's HUD only when its lower desktop output is confirmed.
+pub(crate) fn lower_fullscreen(id: window::Id) -> Task<bool> {
+    fullscreen_on(id, Some(OutputEdge::Lower))
+}
+
+fn fullscreen_on(id: window::Id, output: Option<OutputEdge>) -> Task<bool> {
+    window::run_with_handle(id, move |handle| match x11_window(handle.as_raw()) {
+        Some(window) => Some(x11_fullscreen(window, output).unwrap_or(false)),
+        None if output.is_some() => Some(false),
+        None => None,
+    })
+    .then(move |state| match state {
+        Some(state) => Task::done(state),
+        None => window::get_mode(id).map(|mode| mode == window::Mode::Fullscreen),
+    })
+}
+
+fn x11_window(handle: RawWindowHandle) -> Option<Window> {
+    match handle {
+        RawWindowHandle::Xlib(handle) => Some(handle.window as Window),
+        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+        _ => None,
+    }
+}
+
+fn x11_fullscreen(window: Window, output: Option<OutputEdge>) -> Option<bool> {
+    let (connection, _) = x11rb::connect(None).ok()?;
+    let state = connection.intern_atom(true, b"_NET_WM_STATE").ok()?;
+    let fullscreen = connection
+        .intern_atom(true, b"_NET_WM_STATE_FULLSCREEN")
+        .ok()?;
+    let hidden = connection.intern_atom(true, b"_NET_WM_STATE_HIDDEN").ok()?;
+    let property = connection
+        .get_property(
+            false,
+            window,
+            state.reply().ok()?.atom,
+            AtomEnum::ATOM,
+            0,
+            u32::MAX,
+        )
+        .ok()?;
+    let fullscreen = fullscreen.reply().ok()?.atom;
+    let hidden = hidden.reply().ok()?.atom;
+    let reply = property.reply().ok()?;
+    if !reply.value32()?.any(|atom| atom == fullscreen)
+        || reply.value32()?.any(|atom| atom == hidden)
+    {
+        return Some(false);
+    }
+    let Some(output) = output else {
+        return Some(true);
+    };
+    let root = connection.get_geometry(window).ok()?.reply().ok()?.root;
+    let positions = x11_positions(&connection, root).ok()?;
+    let expected = positions[monitor_index(&positions, output)?];
+    let origin = connection
+        .translate_coordinates(window, root, 0, 0)
+        .ok()?
+        .reply()
+        .ok()?;
+    Some((origin.dst_x, origin.dst_y) == expected)
+}
+
+#[derive(Clone, Copy)]
+enum OutputEdge {
+    Upper,
+    Lower,
+}
+
+fn monitor_index(positions: &[(i16, i16)], edge: OutputEdge) -> Option<usize> {
+    let sorted = positions.iter().enumerate().map(|(i, &(x, y))| ((y, x), i));
+    let (first, upper) = sorted.clone().min_by_key(|&(position, _)| position)?;
+    let (last, lower) = sorted.max_by_key(|&(position, i)| (position, std::cmp::Reverse(i)))?;
+    (first != last).then_some(match edge {
+        OutputEdge::Upper => upper,
+        OutputEdge::Lower => lower,
+    })
+}
+
+fn x11_monitor_positions() -> Option<Vec<(i16, i16)>> {
+    let (connection, screen) = x11rb::connect(None).ok()?;
+    let root = connection.setup().roots[screen].root;
+    x11_positions(&connection, root).ok()
+}
+
+fn x11_positions(connection: &RustConnection, root: Window) -> Result<Vec<(i16, i16)>, ReplyError> {
+    let reply = connection.randr_get_monitors(root, true)?.reply()?;
+    let mut positions: Vec<_> = reply
+        .monitors
+        .into_iter()
+        .map(|monitor| (monitor.x, monitor.y))
+        .collect();
+    positions.sort_unstable();
+    positions.dedup();
+    Ok(positions)
+}
+
+fn request_x11_placement(
+    window: Window,
+    target: Option<OutputEdge>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (connection, _) = x11rb::connect(None)?;
+    let root = connection.get_geometry(window)?.reply()?.root;
+    let position = target.and_then(|edge| {
+        let positions = x11_positions(&connection, root).ok()?;
+        Some(positions[monitor_index(&positions, edge)?])
+    });
+
+    let state = connection
+        .intern_atom(false, b"_NET_WM_STATE")?
+        .reply()?
+        .atom;
+    let fullscreen = connection
+        .intern_atom(false, b"_NET_WM_STATE_FULLSCREEN")?
+        .reply()?
+        .atom;
+    let set_fullscreen = |enabled: bool| -> Result<(), ReplyError> {
+        let event =
+            ClientMessageEvent::new(32, window, state, [u32::from(enabled), fullscreen, 0, 1, 0]);
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        connection.send_event(false, root, mask, event)?.check()
+    };
+
+    // Send the move and fullscreen requests in order on one connection. Iced
+    // otherwise reads winit's previous monitor before the WM handles the move.
+    // Request state through the WM without winit's fullscreen focus change.
+    set_fullscreen(false)?;
+    if let Some((x, y)) = position {
+        connection
+            .configure_window(
+                window,
+                &ConfigureWindowAux::new().x(i32::from(x)).y(i32::from(y)),
+            )?
+            .check()?;
+        set_fullscreen(true)?;
+    }
+    Ok(())
+}
+
+fn uses_wayland() -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .into_iter()
+        .any(|key| env::var(key).is_ok_and(|value| !value.is_empty()))
+}
+
+fn wayland_monitor_count() -> Option<u32> {
+    // Use a separate connection. WAYLAND_SOCKET may be an inherited descriptor
+    // reserved for the renderer, so this probe must not consume it.
+    let socket = PathBuf::from(env::var_os("WAYLAND_DISPLAY")?);
+    let socket = if socket.is_absolute() {
+        socket
+    } else {
+        let runtime = PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?);
+        if !runtime.is_absolute() {
+            return None;
+        }
+        runtime.join(socket)
+    };
+    let connection = Connection::from_socket(UnixStream::connect(socket).ok()?).ok()?;
+    let mut queue = connection.new_event_queue();
+    let _registry = connection.display().get_registry(&queue.handle(), ());
+    let mut outputs = WaylandOutputs::default();
+    queue.roundtrip(&mut outputs).ok()?;
+    Some(outputs.0.len().max(1) as u32)
+}
+
+#[derive(Default)]
+struct WaylandOutputs(Vec<u32>);
+
+impl Dispatch<wl_registry::WlRegistry, ()> for WaylandOutputs {
+    fn event(
+        state: &mut Self,
+        _: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global {
+                name, interface, ..
+            } if interface == "wl_output" => {
+                state.0.push(name);
+            }
+            wl_registry::Event::GlobalRemove { name } => state.0.retain(|output| *output != name),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_selection_uses_vertical_then_horizontal_geometry() {
+        let screens = [(400, -500), (0, 0), (-10, -500), (0, 0)];
+        assert_eq!(monitor_index(&screens, OutputEdge::Upper), Some(2));
+        assert_eq!(monitor_index(&screens, OutputEdge::Lower), Some(1));
+        assert_eq!(monitor_index(&screens[..1], OutputEdge::Lower), None);
+        assert_eq!(monitor_index(&[(0, 0), (0, 0)], OutputEdge::Upper), None);
+    }
+}

@@ -1,5 +1,15 @@
-use super::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use super::{
+    Art, Entry, INK, MUTED, Pane, action, add_text, clean, color, count, entry_detail, entry_face,
+    flag, heading, hint, icon_id, image_at, joined, list, note, number, or, pane_scroll, panel,
+    panel_style, press, rows, stat, tab, tabs, word,
+};
+use iced::widget::{Column, Space, column, container, row, scrollable, text};
+use iced::widget::{canvas, stack};
+use iced::{Fill, Length};
+use iced::{Point, Rectangle, Renderer, Theme};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::collections::{BTreeSet, HashMap};
 
 const WAITING: &str = "Waiting for this room's data from WoW.";
 
@@ -7,7 +17,7 @@ const WAITING: &str = "Waiting for this room's data from WoW.";
 struct Room {
     sections: Vec<Section>,
     message: String,
-    initial: u32,
+    initial: usize,
 }
 
 struct Section {
@@ -35,235 +45,345 @@ impl Section {
     }
 }
 
-pub(super) fn render(name: &str, fields: &Value, art: &Art) -> gtk::Widget {
-    let (room, prompt) = match name {
-        "spellbook" | "spells" => (spellbook(&fields["spellbook"]), "Select a spell"),
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scope {
+    Spellbook,
+    Talents,
+    Professions,
+    GroupFinder,
+    Social,
+    Macros,
+    Controller(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selection {
+    index: usize,
+    title: String,
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    Section(Scope, Selection),
+    Entry(Scope, Selection, Selection),
+    Controller(usize),
+}
+
+#[derive(Default)]
+pub struct State {
+    sections: HashMap<Scope, Selection>,
+    entries: HashMap<(Scope, usize), (String, Selection)>,
+    controller: usize,
+}
+
+impl State {
+    pub fn update(&mut self, message: Message) {
+        match message {
+            Message::Section(scope, section) => {
+                self.sections.insert(scope, section);
+            }
+            Message::Entry(scope, section, entry) => {
+                self.entries
+                    .insert((scope, section.index), (section.title, entry));
+            }
+            Message::Controller(mode) => self.controller = mode,
+        }
+    }
+}
+
+pub(super) fn view<'a>(name: &str, fields: &Value, art: &Art, state: &State) -> Pane<'a> {
+    let (scope, room, prompt) = match name {
+        "spellbook" | "spells" => (
+            Scope::Spellbook,
+            spellbook(&fields["spellbook"]),
+            "Select a spell",
+        ),
         "talents" => (
+            Scope::Talents,
             talents(&fields["talents"], &fields["talentsel"]),
             "Select a talent",
         ),
         "professions" => (
+            Scope::Professions,
             professions(&fields["professions"], &fields["recipes"]),
             "Select a recipe",
         ),
         "group finder" | "groupfinder" => (
+            Scope::GroupFinder,
             group_finder(&fields["groupfinder"], &fields["groupcatalogue"]),
             "Select an entry",
         ),
-        "social" => (social(&fields["social"]), "Select a player"),
-        "macros" => (macros(&fields["macros"]), "Select a macro"),
-        _ => (
-            Room {
-                message: WAITING.into(),
-                ..Room::default()
-            },
-            "",
-        ),
+        "social" => (Scope::Social, social(&fields["social"]), "Select a player"),
+        "macros" => (Scope::Macros, macros(&fields["macros"]), "Select a macro"),
+        _ => return panel(note(WAITING)).height(Fill).into(),
     };
-    let page = column(8, &["reader-room"]);
-    page.set_vexpand(true);
-    add_text(&page, &room.message, &["reader-summary"]);
-    if !room.sections.is_empty() {
-        let tabs = styled(gtk::Notebook::new(), &["reader-tabs", "ds-room-tabs"]);
-        tabs.set_vexpand(true);
-        tabs.set_scrollable(true);
-        for section in room.sections {
-            let tab = row(5, &[]);
-            if let Some(texture) = art.icon(section.icon) {
-                tab.append(&image(&texture, 25));
-            }
-            add_text(&tab, &section.title, &["reader-tab-title"]);
-            tabs.append_page(&section_view(section, prompt, art, name), Some(&tab));
-        }
-        tabs.connect_map(move |tabs| tabs.set_current_page(Some(room.initial)));
-        page.append(&tabs);
-    } else if room.message.is_empty() {
-        add_text(&page, WAITING, &["reader-note"]);
-    }
-    page.upcast()
+    reader(room, scope, prompt, art, state)
 }
 
-fn section_view(section: Section, prompt: &str, art: &Art, name: &str) -> gtk::Widget {
-    let content = column(8, &["reader-content"]);
-    margins(&content, 8);
-    if section.entries.is_empty() {
-        add_text(
-            &content,
-            &or(section.message, || "No entries.".into()),
-            &["reader-note"],
-        );
-        return content.upcast();
-    }
-    add_text(&content, &section.message, &["reader-note"]);
-    let panes = gtk::Paned::new(gtk::Orientation::Horizontal);
-    panes.set_vexpand(true);
-    panes.set_position(350);
-    let entries = column(4, &[]);
-    let grid = gtk::Grid::builder()
-        .column_homogeneous(true)
-        .column_spacing(5)
-        .row_spacing(5)
-        .build();
-    let detail = column(8, &["reader-detail"]);
-    margins(&detail, 10);
-    add_text(&detail, prompt, &["reader-note"]);
-    let mut occupied = BTreeSet::new();
-    let mut initial = None;
-    for entry in section.entries {
-        let position = entry.position.filter(|position| occupied.insert(*position));
-        let talent_node = name == "talents" && position.is_some();
-        let control = styled(
-            gtk::Button::new(),
-            &[
-                "reader-entry",
-                if talent_node {
-                    "reader-node"
-                } else {
-                    "reader-list-row"
-                },
-            ],
-        );
-        let face = if talent_node {
-            control.set_valign(gtk::Align::Center);
-            let face = column(3, &[]);
-            if let Some(texture) = art.icon(entry.icon) {
-                face.append(&image(&texture, 42));
-            }
-            let title = label(&entry.title, &["reader-entry-title"]);
-            title.set_xalign(0.5);
-            title.set_lines(2);
-            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            face.append(&title);
-            face
+fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) -> Pane<'a> {
+    let mut page = column![].spacing(8).height(Fill);
+    add_text(&mut page, room.message.clone(), MUTED);
+    if room.sections.is_empty() {
+        return if room.message.is_empty() {
+            page.push(note(WAITING)).into()
         } else {
-            entry_face(&entry, art, 36)
+            page.into()
         };
-        control.set_child(Some(&face));
-        accessible(&control, &entry.title);
-        control.set_tooltip_text(Some(&entry.title));
-        if entry.highlighted && initial.is_none() {
-            initial = Some(control.clone());
-        }
-        if let Some((x, y)) = position {
-            grid.attach(&control, x, y, 1, 1);
-        } else {
-            entries.append(&control);
-        }
-        let weak = detail.downgrade();
-        let art = art.clone();
-        let code = name == "macros";
-        control.connect_clicked(move |_| {
-            if let Some(detail) = weak.upgrade() {
-                entry_detail(&detail, &entry, &art, code);
-                if code && entry.details.is_empty() {
-                    add_text(
-                        &detail,
-                        "Select this macro in WoW to receive its text.",
-                        &["reader-note"],
-                    );
-                }
-            }
-        });
     }
-    if !occupied.is_empty() {
-        if section.talent_links.is_empty() {
-            entries.prepend(&grid);
-        } else {
-            let tree = talent_grid(&grid, &occupied, section.talent_links);
-            entries.prepend(&tree);
+    let index = state
+        .sections
+        .get(&scope)
+        .and_then(|selection| {
+            room.sections
+                .get(selection.index)
+                .filter(|section| section.title == selection.title)
+                .map(|_| selection.index)
+                .or_else(|| {
+                    room.sections
+                        .iter()
+                        .position(|section| section.title == selection.title)
+                })
+        })
+        .unwrap_or_else(|| room.initial.min(room.sections.len() - 1));
+    let section = &room.sections[index];
+    let bar = tabs(room.sections.iter().enumerate().map(|(i, section)| {
+        let mut face = row![].spacing(5).align_y(iced::Alignment::Center);
+        if let Some(icon) = art.icon(section.icon) {
+            face = face.push(image_at(icon, 22));
         }
-    }
-    panes.set_start_child(Some(&framed(
-        &scroller(&entries),
-        art.kit("pane_left"),
-        "reader-left",
-        1.,
-    )));
-    panes.set_end_child(Some(&framed(
-        &scroller(&detail),
-        art.kit("pane_right"),
-        "reader-right",
-        1.,
-    )));
-    content.append(&panes);
-    if let Some(control) = initial {
-        control.emit_clicked();
-    }
-    content.upcast()
+        face = face.push(text(section.title.clone()).size(14));
+        press(
+            action(face, i == index),
+            super::Message::Record(Message::Section(
+                scope,
+                Selection {
+                    index: i,
+                    title: section.title.clone(),
+                },
+            )),
+        )
+    }));
+    let selected = state
+        .entries
+        .get(&(scope, index))
+        .filter(|(title, _)| *title == section.title)
+        .map(|(_, entry)| entry);
+    let pane = section_view(section, scope, index, selected, prompt, art);
+    page.push(bar).push(pane).into()
 }
 
-fn talent_grid(
-    grid: &gtk::Grid,
-    occupied: &BTreeSet<(i32, i32)>,
-    nodes: BTreeMap<u64, TalentNode>,
-) -> gtk::Overlay {
-    let columns = occupied
-        .iter()
+fn section_view<'a>(
+    section: &Section,
+    scope: Scope,
+    section_index: usize,
+    selection: Option<&Selection>,
+    prompt: &str,
+    art: &Art,
+) -> Pane<'a> {
+    if section.entries.is_empty() {
+        return panel(note(or(section.message.clone(), || "No entries.".into())))
+            .height(Fill)
+            .into();
+    }
+    let mut content = column![].spacing(8).height(Fill);
+    add_text(&mut content, section.message.clone(), MUTED);
+    let selected = selection
+        .and_then(|selection| {
+            section
+                .entries
+                .get(selection.index)
+                .filter(|entry| entry.title == selection.title)
+                .map(|_| selection.index)
+                .or_else(|| {
+                    section
+                        .entries
+                        .iter()
+                        .position(|entry| entry.title == selection.title)
+                })
+        })
+        .or_else(|| section.entries.iter().position(|entry| entry.highlighted));
+    let is_talent = scope == Scope::Talents;
+    let code = scope == Scope::Macros;
+    let mut grid = BTreeMap::new();
+    let mut entries = column![].spacing(4);
+    for (index, entry) in section.entries.iter().enumerate() {
+        let position = entry.position.filter(|key| !grid.contains_key(key));
+        let face: Pane<'a> = if position.is_some() {
+            let mut face = column![].spacing(3).align_x(iced::Alignment::Center);
+            if let Some(icon) = art.icon(entry.icon) {
+                face = face.push(image_at(icon, if is_talent { 32 } else { 24 }));
+            }
+            let title = container(
+                text(entry.title.clone())
+                    .size(13)
+                    .align_x(iced::alignment::Horizontal::Center),
+            )
+            .clip(true)
+            .max_height(36);
+            face.push(title).into()
+        } else {
+            entry_face(entry, art, 30).into()
+        };
+        let mut control = action(face, selected == Some(index)).width(Fill);
+        if position.is_some() {
+            control = control.height(Fill);
+        }
+        let control = press(
+            control,
+            super::Message::Record(Message::Entry(
+                scope,
+                Selection {
+                    index: section_index,
+                    title: section.title.clone(),
+                },
+                Selection {
+                    index,
+                    title: entry.title.clone(),
+                },
+            )),
+        );
+        if let Some(position) = position {
+            grid.insert(position, hint(control, entry.title.clone()));
+        } else {
+            entries = entries.push(control);
+        }
+    }
+    let mut list = column![].spacing(6);
+    if !grid.is_empty() {
+        list = list.push(positioned(grid, &section.talent_links, is_talent));
+    }
+    let mut detail = column![note(prompt.to_owned())].spacing(8);
+    if let Some(entry) = selected.and_then(|index| section.entries.get(index)) {
+        detail = entry_detail(entry, art, code);
+        if code && entry.details.is_empty() {
+            detail = detail.push(note("Select this macro in WoW to receive its text."));
+        }
+    }
+    content
+        .push(
+            row![
+                panel(pane_scroll(list.push(entries))).width(Length::FillPortion(5)),
+                panel(pane_scroll(detail)).width(Length::FillPortion(4)),
+            ]
+            .spacing(8)
+            .height(Fill),
+        )
+        .into()
+}
+
+const GRID_GAP: f32 = 5.;
+
+fn positioned<'a>(
+    mut cells: BTreeMap<(i32, i32), Pane<'a>>,
+    nodes: &BTreeMap<u64, TalentNode>,
+    is_talent: bool,
+) -> Pane<'a> {
+    let columns = cells
+        .keys()
         .map(|(x, _)| x + 1)
         .max()
-        .unwrap_or(0)
-        .max(4);
-    let rows = occupied.iter().map(|(_, y)| y + 1).max().unwrap_or(1);
-    grid.set_row_homogeneous(true);
-    for x in 0..columns {
-        for y in 0..rows {
-            if !occupied.contains(&(x, y)) {
-                let empty = column(0, &["reader-node-space"]);
-                grid.attach(&empty, x, y, 1, 1);
-            }
-        }
-    }
-    let lines = gtk::DrawingArea::new();
-    lines.set_can_target(false);
-    lines.set_draw_func(move |_, cr, width, height| {
-        let spacing = 5.;
-        let cell_width = (f64::from(width) - spacing * f64::from(columns - 1)) / f64::from(columns);
-        let cell_height = (f64::from(height) - spacing * f64::from(rows - 1)) / f64::from(rows);
+        .unwrap_or(1)
+        .max(if is_talent { 4 } else { 6 });
+    let rows = cells.keys().map(|(_, y)| y + 1).max().unwrap_or(1);
+    let width = if is_talent { 106. } else { 80. };
+    let height = if is_talent { 76. } else { 66. };
+    let grid_width = columns as f32 * (width + GRID_GAP) - GRID_GAP;
+    let grid_height = rows as f32 * (height + GRID_GAP) - GRID_GAP;
+    let grid = column((0..rows).map(|y| {
+        row((0..columns).map(|x| {
+            container(
+                cells
+                    .remove(&(x, y))
+                    .unwrap_or_else(|| Space::new(0, 0).into()),
+            )
+            .width(width)
+            .height(height)
+            .into()
+        }))
+        .spacing(GRID_GAP)
+        .into()
+    }))
+    .spacing(GRID_GAP);
+    let links = LinkPaths {
+        segments: nodes
+            .values()
+            .flat_map(|node| {
+                node.links.iter().filter_map(|key| {
+                    nodes
+                        .get(key)
+                        .filter(|target| node.position != target.position)
+                        .map(|target| (node.position, target.position))
+                })
+            })
+            .collect(),
+        width,
+        height,
+    };
+    let tree = stack![canvas(links).width(grid_width).height(grid_height), grid,];
+    scrollable(tree)
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new(),
+        ))
+        .into()
+}
+
+struct LinkPaths {
+    segments: Vec<((i32, i32), (i32, i32))>,
+    width: f32,
+    height: f32,
+}
+
+impl canvas::Program<super::Message> for LinkPaths {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &Self::State,
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
         let center = |(x, y): (i32, i32)| {
-            (
-                f64::from(x) * (cell_width + spacing) + cell_width / 2.,
-                f64::from(y) * (cell_height + spacing) + cell_height / 2.,
+            Point::new(
+                x as f32 * (self.width + GRID_GAP) + self.width / 2.,
+                y as f32 * (self.height + GRID_GAP) + self.height / 2.,
             )
         };
-        cr.set_source_rgb(0.64, 0.50, 0.30);
-        cr.set_line_width(2.);
-        for node in nodes.values() {
-            let (x0, y0) = center(node.position);
-            for link in &node.links {
-                let Some(target) = nodes
-                    .get(link)
-                    .filter(|target| target.position != node.position)
-                else {
-                    continue;
-                };
-                let (x1, y1) = center(target.position);
-                let distance = (x1 - x0).hypot(y1 - y0);
-                if distance <= 1. {
-                    continue;
-                }
-                let dx = (x1 - x0) / distance;
-                let dy = (y1 - y0) / distance;
-                let gap = 38_f64.min(distance / 2.);
-                let (tip_x, tip_y) = (x1 - gap * dx, y1 - gap * dy);
-                cr.move_to(x0, y0);
-                cr.line_to(tip_x, tip_y);
-                let _ = cr.stroke();
-                let (base_x, base_y) = (tip_x - 9. * dx, tip_y - 9. * dy);
-                cr.move_to(tip_x, tip_y);
-                cr.line_to(base_x - 5. * dy, base_y + 5. * dx);
-                cr.line_to(base_x + 5. * dy, base_y - 5. * dx);
-                cr.close_path();
-                let _ = cr.fill();
-            }
+        let tint = color("#bc9964");
+        for (from, to) in &self.segments {
+            let start = center(*from);
+            let end = center(*to);
+            let dx = end.x - start.x;
+            let dy = end.y - start.y;
+            let distance = dx.hypot(dy);
+            let vx = dx / distance;
+            let vy = dy / distance;
+            let gap = (self.width / 2. / vx.abs()).min(self.height / 2. / vy.abs());
+            let tip = Point::new(end.x - vx * gap, end.y - vy * gap);
+            frame.stroke(
+                &canvas::Path::line(start, tip),
+                canvas::Stroke::default().with_width(2.).with_color(tint),
+            );
+            frame.fill(
+                &canvas::Path::new(|path| {
+                    path.move_to(tip);
+                    path.line_to(Point::new(
+                        tip.x - 7. * vx - 4. * vy,
+                        tip.y - 7. * vy + 4. * vx,
+                    ));
+                    path.line_to(Point::new(
+                        tip.x - 7. * vx + 4. * vy,
+                        tip.y - 7. * vy - 4. * vx,
+                    ));
+                    path.close();
+                }),
+                tint,
+            );
         }
-    });
-    let tree = gtk::Overlay::new();
-    tree.add_css_class("reader-tree");
-    tree.set_vexpand(false);
-    tree.set_child(Some(&lines));
-    tree.add_overlay(grid);
-    tree.set_measure_overlay(grid, true);
-    tree
+        vec![frame.into_geometry()]
+    }
 }
 
 fn spellbook(book: &Value) -> Room {
@@ -485,7 +605,7 @@ fn talents(tree: &Value, selected_doc: &Value) -> Room {
                 schools.keys().position(|key| *key == school)
             }
         })
-        .unwrap_or(0) as u32;
+        .unwrap_or(0);
     let sections: Vec<_> = schools
         .into_values()
         .chain(other)
@@ -990,7 +1110,7 @@ fn macros(doc: &Value) -> Room {
             ..Entry::default()
         });
     }
-    let initial = u32::from(active == "c");
+    let initial = usize::from(active == "c");
     let mut entries = Some(entries);
     let sections = [
         ("g", "General".into()),
@@ -1030,7 +1150,7 @@ fn macros(doc: &Value) -> Room {
     }
 }
 
-pub(super) fn controller(fields: &Value, art: &Art) -> gtk::Widget {
+pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'a> {
     const LAYERS: [(&str, &str); 4] =
         [("n", "Base"), ("lt", "ZL"), ("rt", "ZR"), ("lr", "ZL + ZR")];
     const POSITIONS: [&str; 8] = [
@@ -1047,18 +1167,37 @@ pub(super) fn controller(fields: &Value, art: &Art) -> gtk::Widget {
     let padmap = &fields["padmap"];
     let party = &fields["partycfg"];
     let layouts = &actionbar["hud"]["L"];
-    let notebook = styled(gtk::Notebook::new(), &["reader-room", "ds-room-tabs"]);
-    notebook.set_scrollable(true);
-    notebook.set_vexpand(true);
-    for (kind, title) in [
-        ("live", "Live preview"),
-        ("normal", "Out of combat"),
-        ("combat", "In combat"),
-        ("party", "Party mode"),
-    ] {
-        let tabs = styled(gtk::Notebook::new(), &["ds-room-tabs"]);
-        tabs.set_scrollable(true);
-        tabs.set_vexpand(true);
+    let modes = [
+        "Live preview",
+        "Out of combat",
+        "In combat",
+        "Party mode",
+        "Spell radial",
+    ];
+    let mode = state.controller.min(modes.len() - 1);
+    let mut page = column![tabs(modes.into_iter().enumerate().map(|(i, name)| {
+        tab(
+            name,
+            mode == i,
+            super::Message::Record(Message::Controller(i)),
+        )
+    }))]
+    .spacing(8)
+    .height(Fill);
+    let scope = Scope::Controller(mode);
+    let mut sections = Vec::new();
+    let initial;
+    let prompt;
+    if let Some(kind) = ["live", "normal", "combat", "party"].get(mode).copied() {
+        initial = if kind == "live" {
+            LAYERS
+                .iter()
+                .position(|(key, _)| Some(*key) == actionbar["activeLayer"].as_str())
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        prompt = "Select a button";
         for (index, (key, layer)) in LAYERS.into_iter().enumerate() {
             let mut entries = Vec::new();
             if kind == "live" {
@@ -1120,10 +1259,11 @@ pub(super) fn controller(fields: &Value, art: &Art) -> gtk::Widget {
                 let Some(set) = rows(&padmap["sets"], 4)
                     .find(|set| count(&set["set"]) == Some(index as u64 + 1))
                 else {
-                    tabs.append_page(
-                        &label("Waiting for controller data", &["reader-note"]),
-                        Some(&label(layer, &[])),
-                    );
+                    sections.push(Section::new(
+                        layer,
+                        Vec::new(),
+                        "Waiting for controller data",
+                    ));
                     continue;
                 };
                 for slot in rows(&set["slots"], 8) {
@@ -1147,96 +1287,76 @@ pub(super) fn controller(fields: &Value, art: &Art) -> gtk::Widget {
                 }
             }
             let message = visible(entries.is_empty(), "No assignments for this layer.");
-            let pane = section_view(
-                Section::new(layer, entries, message),
-                "Select a button",
-                art,
-                "controller",
-            );
-            tabs.append_page(&pane, Some(&label(layer, &[])));
+            sections.push(Section::new(layer, entries, message));
         }
-        if kind == "live" {
-            let active = LAYERS
-                .iter()
-                .position(|(key, _)| Some(*key) == actionbar["activeLayer"].as_str())
-                .unwrap_or(0);
-            tabs.connect_map(move |tabs| tabs.set_current_page(Some(active as u32)));
-        }
-        if let Some(key) = match kind {
-            "normal" => Some("e"),
-            "combat" => Some("f"),
-            "party" => Some("p"),
-            _ => None,
-        } {
-            let pane = column(8, &[]);
-            pane.append(&tabs);
-            pane.append(&cast_belt(&fields["castbar"][key], art));
-            notebook.append_page(&pane, Some(&label(title, &[])));
-        } else {
-            notebook.append_page(&tabs, Some(&label(title, &[])));
-        }
-    }
-
-    let radials = styled(gtk::Notebook::new(), &["ds-room-tabs"]);
-    radials.set_scrollable(true);
-    for radial in rows(&fields["sradial"]["list"], 12) {
-        let Some(index) = number(&radial["u"], 1, 12) else {
-            continue;
-        };
-        let name = format!("Radial {index}");
-        let entries = rows(&radial["items"], 12)
-            .filter_map(|item| controller_assignment("", item, &Value::Null))
-            .collect();
-        let pane = section_view(
-            Section::new(&name, entries, "No spells in this radial."),
-            "Select a spell",
-            art,
-            "controller",
-        );
-        radials.append_page(&pane, Some(&label(&name, &[])));
-    }
-    let radial: gtk::Widget = if radials.n_pages() == 0 {
-        label("Waiting for spell radials", &["reader-note"]).upcast()
     } else {
-        radials.upcast()
-    };
-    notebook.append_page(&radial, Some(&label("Spell radial", &[])));
-    notebook.upcast()
+        initial = 0;
+        prompt = "Select a spell";
+        for radial in rows(&fields["sradial"]["list"], 12) {
+            let Some(index) = number(&radial["u"], 1, 12) else {
+                continue;
+            };
+            let entries = rows(&radial["items"], 12)
+                .filter_map(|item| controller_assignment("", item, &Value::Null))
+                .collect();
+            sections.push(Section::new(
+                format!("Radial {index}"),
+                entries,
+                "No spells in this radial.",
+            ));
+        }
+    }
+    let message = visible(
+        mode == 4 && sections.is_empty(),
+        "Waiting for spell radials",
+    );
+    page = page.push(reader(
+        Room {
+            sections,
+            message,
+            initial,
+        },
+        scope,
+        prompt,
+        art,
+        state,
+    ));
+    if let Some(key) = match mode {
+        1 => Some("e"),
+        2 => Some("f"),
+        3 => Some("p"),
+        _ => None,
+    } {
+        page = page.push(cast_belt(&fields["castbar"][key], art));
+    }
+    page.into()
 }
 
-fn cast_belt(entries: &Value, art: &Art) -> gtk::Box {
-    let pane = column(3, &[]);
-    add_text(&pane, "Tap-to-cast bar", &["controller-subhead"]);
+fn cast_belt<'a>(entries: &Value, art: &Art) -> Column<'a, super::Message> {
+    let pane = column![heading("Tap-to-cast bar").size(15)].spacing(4);
     if !entries.is_array() {
-        add_text(&pane, "Bar assignments unavailable", &["reader-note"]);
-        return pane;
+        return pane.push(note("Bar assignments unavailable"));
     }
-    let belt = row(3, &[]);
-    belt.set_homogeneous(true);
     let mut slots = [None; 8];
     for entry in rows(entries, 32) {
         if let Some(index) = number(&entry["s"], 1, 8) {
             slots[index as usize - 1] = Some(entry);
         }
     }
-    for (index, entry) in slots.into_iter().enumerate() {
-        let tile = column(2, &["controller-slot"]);
+    pane.push(tabs(slots.into_iter().enumerate().map(|(index, entry)| {
         let name = entry
             .map(assignment_name)
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Unassigned".into());
-        if let Some(texture) = art.icon(entry.and_then(|entry| icon_id(&entry["i"]))) {
-            tile.append(&image(&texture, 28));
+        let mut face = row![note(format!("{}", index + 1))]
+            .spacing(5)
+            .align_y(iced::Alignment::Center);
+        if let Some(icon) = art.icon(entry.and_then(|entry| icon_id(&entry["i"]))) {
+            face = face.push(image_at(icon, 22));
         }
-        let caption = label(&(index + 1).to_string(), &[]);
-        caption.set_xalign(0.5);
-        tile.append(&caption);
-        tile.set_tooltip_text(Some(&name));
-        accessible(&tile, &format!("{}: {name}", index + 1));
-        belt.append(&tile);
-    }
-    pane.append(&belt);
-    pane
+        face = face.push(text(name).size(13).color(INK));
+        container(face).padding([3, 6]).style(panel_style).into()
+    })))
 }
 
 fn assignment_name(doc: &Value) -> String {

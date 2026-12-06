@@ -17,22 +17,25 @@ fi
 
 scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$scripts/../../../.." && pwd)
-for command in Xvfb xauth mcookie dbus-run-session gdbus; do
+for command in Xvfb xauth mcookie dbus-run-session; do
     command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 2; }
 done
-if [[ -z ${ARMADA_ATSPI_REGISTRY:-} ]]; then
-    for candidate in /usr/libexec/at-spi2-registryd /usr/lib/at-spi2-core/at-spi2-registryd; do
-        if [[ -x $candidate ]]; then
-            ARMADA_ATSPI_REGISTRY=$candidate
-            break
-        fi
-    done
+if [[ -z ${ARMADA_BINARY:-} ]]; then
+    command -v gdbus >/dev/null || { echo "Missing gdbus" >&2; exit 2; }
+    if [[ -z ${ARMADA_ATSPI_REGISTRY:-} ]]; then
+        for candidate in /usr/libexec/at-spi2-registryd /usr/lib/at-spi2-core/at-spi2-registryd; do
+            if [[ -x $candidate ]]; then
+                ARMADA_ATSPI_REGISTRY=$candidate
+                break
+            fi
+        done
+    fi
+    if [[ ! -x ${ARMADA_ATSPI_REGISTRY:-} ]]; then
+        echo "Install AT-SPI 2 or set ARMADA_ATSPI_REGISTRY to at-spi2-registryd." >&2
+        exit 2
+    fi
+    /usr/bin/python3 -c 'import cairo, gi; gi.require_version("Gtk", "4.0"); gi.require_version("Atspi", "2.0"); from gi.repository import Atspi, Gtk; from PIL import features; assert features.check_feature("xcb"), "Pillow needs XCB support"'
 fi
-if [[ ! -x ${ARMADA_ATSPI_REGISTRY:-} ]]; then
-    echo "Install AT-SPI 2 or set ARMADA_ATSPI_REGISTRY to at-spi2-registryd." >&2
-    exit 2
-fi
-/usr/bin/python3 -c 'import cairo, gi; gi.require_version("Gtk", "4.0"); gi.require_version("Atspi", "2.0"); from gi.repository import Atspi, Gtk; from PIL import features; assert features.check_feature("xcb"), "Pillow needs XCB support"'
 
 umask 077
 evidence_root="${XDG_STATE_HOME:-$HOME/.local/state}/verify-armada"
@@ -74,7 +77,7 @@ fi
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$scratch/no-system-bus" GSETTINGS_BACKEND=memory
 export GIO_USE_VFS=local GTK_USE_PORTAL=0 GDK_DEBUG=no-portals GTK_A11Y=atspi
 export GDK_BACKEND=x11 GDK_SCALE=1 GSK_RENDERER=cairo PYTHONDONTWRITEBYTECODE=1 LC_ALL=C.UTF-8
-unset DSF_ART_DIR NO_AT_BRIDGE
+unset DSF_ART_DIR NO_AT_BRIDGE WAYLAND_DISPLAY WAYLAND_SOCKET
 export PATH="$scripts:$PATH"
 export ARMADA_ATSPI_REGISTRY ARMADA_BINARY
 if [[ -n ${ARMADA_BINARY:-} ]]; then
@@ -114,22 +117,29 @@ xauth add "$DISPLAY" . "$cookie"
 unset cookie
 
 dbus-run-session -- bash -euo pipefail -c '
-    export AT_SPI_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
-    "$ARMADA_ATSPI_REGISTRY" > "$ARMADA_EVIDENCE/atspi.log" 2>&1 &
-    registry=$!
+    registry=
+    if [[ -z ${ARMADA_BINARY:-} ]]; then
+        export AT_SPI_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+        "$ARMADA_ATSPI_REGISTRY" > "$ARMADA_EVIDENCE/atspi.log" 2>&1 &
+        registry=$!
+    fi
     app=
     cleanup() {
         if [[ -n $app ]]; then
             kill "$app" 2>/dev/null || true
             wait "$app" 2>/dev/null || true
         fi
-        kill "$registry" 2>/dev/null || true
-        wait "$registry" 2>/dev/null || true
+        if [[ -n $registry ]]; then
+            kill "$registry" 2>/dev/null || true
+            wait "$registry" 2>/dev/null || true
+        fi
     }
     trap cleanup EXIT
     trap "exit 130" INT
     trap "exit 143" TERM HUP
-    gdbus wait --session --timeout=5 org.a11y.atspi.Registry
+    if [[ -n $registry ]]; then
+        gdbus wait --session --timeout=5 org.a11y.atspi.Registry
+    fi
     app_args=()
     if [[ $ARMADA_SURFACE == companion ]]; then
         app_args=("$ARMADA_GAME_FLAVOR" --display windowed)

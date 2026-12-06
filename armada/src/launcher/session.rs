@@ -5,8 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use gtk::glib;
-
 use crate::launch::{self, Game, LoginCredentials, Settings};
 use crate::platform;
 

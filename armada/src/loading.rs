@@ -4,28 +4,33 @@ use std::f32::consts::TAU;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gtk::prelude::*;
-use gtk::{gdk, glib, graphene, gsk};
+use iced::advanced::image::{self, Renderer as _};
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, renderer, widget::Tree};
+use iced::{Element, Event, Fill, Length, Rectangle, Renderer, Size, Theme, event, mouse, window};
+use tiny_skia::{
+    Color, FilterQuality, GradientStop, IntSize, Mask, MaskType, Paint, Pixmap, PixmapPaint, Point,
+    RadialGradient, Rect, SpreadMode, Transform,
+};
 use zip::ZipArchive;
 
 const CANVAS: (f32, f32) = (1920., 2300.);
 const SINGLE: (f32, f32) = (1240., 1080.);
 const FRAME_MS: f32 = 33.;
+const REDRAW_INTERVAL: Duration = Duration::from_millis(40);
 const INTERVAL: f32 = 5.6;
 const LEAD: f32 = 1.5;
 const MOTE_LIFETIME: f32 = 0.9;
 const TAIL_TIME: f32 = 0.55;
 const BLUE: [f32; 3] = [0.25, 0.55, 1.];
 const WHITE: [f32; 3] = [1.; 3];
-const BLACK: [f32; 3] = [0.; 3];
 const PAINTINGS: [u32; 8] = [
     7963776, 7963779, 7950679, 7963775, 7963777, 7963781, 7963782, 8423398,
 ];
 
 #[derive(Clone, Copy, Default)]
+#[repr(usize)]
 pub enum Screen {
     Top,
     Bottom,
@@ -44,8 +49,7 @@ impl Screen {
     }
 }
 
-#[derive(Clone)]
-pub struct LoadingScene(Rc<RefCell<Scene>>);
+pub struct LoadingScene(RefCell<Scene>);
 
 struct Scene {
     fields: Option<Fields>,
@@ -54,7 +58,14 @@ struct Scene {
     seed: u64,
     arrivals: [f32; 257],
     paths: Vec<PathBuf>,
-    pictures: VecDeque<(PathBuf, Option<Picture>)>,
+    pictures: VecDeque<(PathBuf, Option<std::rc::Rc<Picture>>)>,
+    rendered: [Option<Rendered>; 3],
+}
+
+struct Rendered {
+    time: Instant,
+    size: (u32, u32),
+    image: image::Handle,
 }
 
 impl LoadingScene {
@@ -70,110 +81,117 @@ impl LoadingScene {
             arrivals[step + 1] = arrivals[step] + (6.2 / 256.) / (1. + 1.6 * e * e * (3. - 2. * e));
         }
         let seed = (u64::from(glib::random_int()) << 32) | u64::from(glib::random_int());
-        Self(Rc::new(RefCell::new(Scene {
+        let started = Instant::now();
+        Self(RefCell::new(Scene {
             fields,
-            started: Instant::now(),
+            started,
             last_top: None,
             seed,
             arrivals,
             paths: Vec::new(),
             pictures: VecDeque::new(),
-        })))
+            rendered: [None, None, None],
+        }))
     }
 
-    pub fn widget(&self, screen: Screen) -> gtk::Widget {
-        let widget: SceneWidget = glib::Object::builder()
-            .property("hexpand", true)
-            .property("vexpand", true)
-            .property("can-target", false)
-            .build();
-        widget.imp().state.replace(Some((self.clone(), screen)));
-        let last_frame = std::cell::Cell::new(0);
-        widget.add_tick_callback(move |widget, clock| {
-            let now = clock.frame_time();
-            if now.saturating_sub(last_frame.get()) >= 30_000 {
-                last_frame.set(now);
-                widget.queue_draw();
-            }
-            glib::ControlFlow::Continue
-        });
-        widget.upcast()
+    pub fn view<Message: 'static>(&self, screen: Screen) -> Element<'_, Message> {
+        Element::new(LoadingView {
+            scene: self,
+            screen,
+        })
     }
 
-    pub fn set_art(&self, pack: Option<&Path>) {
-        let mut scene = self.0.borrow_mut();
-        let mut paths = Vec::new();
-        if let Some(pack) = pack {
-            let kit = pack.join("ui/kit");
-            for id in PAINTINGS {
-                let path = kit.join(format!("scene_{id}.png"));
-                if path.is_file() {
-                    paths.push(path);
-                }
-            }
-        }
+    pub fn set_art(&mut self, pack: Option<&Path>) {
+        let scene = self.0.get_mut();
+        let paths: Vec<_> = pack
+            .into_iter()
+            .flat_map(|pack| {
+                PAINTINGS
+                    .into_iter()
+                    .map(move |id| pack.join(format!("ui/kit/scene_{id}.png")))
+            })
+            .filter(|path| path.is_file())
+            .collect();
         if scene.paths != paths {
             scene.paths = paths;
             scene.pictures.clear();
+            scene.rendered.fill_with(|| None);
         }
     }
 }
 
-mod widget {
-    use super::{LoadingScene, Screen};
-    use gtk::subclass::prelude::*;
-    use gtk::{glib, prelude::*};
-    use std::cell::RefCell;
+struct LoadingView<'a> {
+    scene: &'a LoadingScene,
+    screen: Screen,
+}
 
-    #[derive(Default)]
-    pub struct SceneWidget {
-        pub state: RefCell<Option<(LoadingScene, Screen)>>,
+impl<Message> Widget<Message, Theme, Renderer> for LoadingView<'_> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Fill, Fill)
     }
 
-    #[glib::object_subclass]
-    impl ObjectSubclass for SceneWidget {
-        const NAME: &'static str = "DsfLoadingScene";
-        type Type = super::SceneWidget;
-        type ParentType = gtk::Widget;
+    fn layout(
+        &self,
+        _tree: &mut Tree,
+        _renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(limits, Fill, Fill)
     }
 
-    impl ObjectImpl for SceneWidget {}
+    fn on_event(
+        &mut self,
+        _state: &mut Tree,
+        event: Event,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _renderer: &Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) -> event::Status {
+        if let Event::Window(window::Event::RedrawRequested(at)) = event
+            && self.scene.0.borrow().fields.is_some()
+        {
+            shell.request_redraw(window::RedrawRequest::At(at + REDRAW_INTERVAL));
+        }
+        event::Status::Ignored
+    }
 
-    impl WidgetImpl for SceneWidget {
-        fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            let Some((scene, screen)) = self.state.borrow().as_ref().cloned() else {
-                return;
-            };
-            let widget = self.obj();
-            scene
-                .0
-                .borrow_mut()
-                .draw(snapshot, screen, widget.width(), widget.height());
+    fn draw(
+        &self,
+        _state: &Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let scale = (620. / bounds.width.max(bounds.height)).min(1.);
+        let size = (
+            (bounds.width * scale).ceil().max(1.) as u32,
+            (bounds.height * scale).ceil().max(1.) as u32,
+        );
+        if let Some(image) = self.scene.0.borrow_mut().render(self.screen, size) {
+            renderer.draw_image(image::Image::new(image), bounds);
         }
     }
 }
-
-glib::wrapper! {
-    pub struct SceneWidget(ObjectSubclass<widget::SceneWidget>)
-        @extends gtk::Widget, @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
-}
-
-use gtk::subclass::prelude::ObjectSubclassIsExt;
-
-#[derive(Clone)]
 struct Picture {
-    texture: gdk::Texture,
+    pixels: Pixmap,
     tint: [f32; 3],
 }
 
 impl Picture {
     fn read(path: &Path) -> Option<Self> {
-        let (_, width, height) = gtk::gdk_pixbuf::Pixbuf::file_info(path)?;
+        let (_, width, height) = gdk_pixbuf::Pixbuf::file_info(path)?;
         if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
             return None;
         }
-        let pixbuf = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, 1240, 1080, true).ok()?;
-        let small = pixbuf.scale_simple(8, 8, gtk::gdk_pixbuf::InterpType::Bilinear)?;
+        let pixbuf = gdk_pixbuf::Pixbuf::from_file_at_scale(path, 1240, 1080, true).ok()?;
+        let small = pixbuf.scale_simple(8, 8, gdk_pixbuf::InterpType::Bilinear)?;
         let pixels = small.read_pixel_bytes();
         let mut tint = [0.; 3];
         for y in 0..8 {
@@ -189,8 +207,25 @@ impl Picture {
         let tint =
             tint.map(|channel| 0.25 + 0.75 * (channel - base) / (0.001 * peak).max(peak - base));
         let max = tint.into_iter().fold(0., f32::max);
+        let width = pixbuf.width() as usize;
+        let height = pixbuf.height() as usize;
+        let channels = pixbuf.n_channels() as usize;
+        let bytes = pixbuf.read_pixel_bytes();
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            let line = &bytes[y * pixbuf.rowstride() as usize..];
+            for rgb in line[..width * channels].chunks_exact(channels) {
+                let alpha = u32::from(rgb.get(3).copied().unwrap_or(255));
+                rgba.extend(
+                    rgb[..3]
+                        .iter()
+                        .map(|channel| (u32::from(*channel) * alpha * 4 / (255 * 5)) as u8),
+                );
+                rgba.push(alpha as u8);
+            }
+        }
         Some(Self {
-            texture: gdk::Texture::for_pixbuf(&pixbuf),
+            pixels: Pixmap::from_vec(rgba, IntSize::from_wh(width as u32, height as u32)?)?,
             tint: tint.map(|channel| channel / max),
         })
     }
@@ -202,7 +237,7 @@ struct Fields {
     last_light: u32,
     last_tail: u32,
     head: [(f32, f32); 201],
-    masks: VecDeque<((&'static str, u32), gdk::Texture)>,
+    masks: VecDeque<((&'static str, u32), Pixmap)>,
 }
 
 impl Fields {
@@ -242,7 +277,7 @@ impl Fields {
         })
     }
 
-    fn texture(&mut self, name: &'static str, frame: u32) -> Option<gdk::Texture> {
+    fn texture(&mut self, name: &'static str, frame: u32) -> Option<&Pixmap> {
         let frame = frame.min(if name == "light" {
             self.last_light
         } else {
@@ -250,9 +285,8 @@ impl Fields {
         });
         if let Some(index) = self.masks.iter().position(|(key, _)| *key == (name, frame)) {
             let entry = self.masks.remove(index)?;
-            let texture = entry.1.clone();
             self.masks.push_back(entry);
-            return Some(texture);
+            return self.masks.back().map(|(_, pixels)| pixels);
         }
         let mut entry = self.archive.by_name(&format!("{name}/{frame}")).ok()?;
         let size = self.size as usize;
@@ -261,44 +295,13 @@ impl Fields {
         }
         let mut pixels = vec![0_u8; size * size];
         entry.read_exact(&mut pixels).ok()?;
-        let texture = gdk::MemoryTexture::new(
-            self.size,
-            self.size,
-            gdk::MemoryFormat::A8,
-            &glib::Bytes::from_owned(pixels),
-            size,
-        )
-        .upcast::<gdk::Texture>();
+        let rgba = pixels.into_iter().flat_map(|alpha| [alpha; 4]).collect();
+        let texture = Pixmap::from_vec(rgba, IntSize::from_wh(size as u32, size as u32)?)?;
         if self.masks.len() >= 8 {
             self.masks.pop_front();
         }
-        self.masks.push_back(((name, frame), texture.clone()));
-        Some(texture)
-    }
-
-    fn mask(
-        &mut self,
-        snapshot: &gtk::Snapshot,
-        pass: &Pass,
-        name: &'static str,
-        frame: u32,
-    ) -> bool {
-        let Some(texture) = self.texture(name, frame) else {
-            return false;
-        };
-        snapshot.push_mask(gsk::MaskMode::Alpha);
-        snapshot.save();
-        snapshot.translate(&point(pass.center));
-        snapshot.rotate(pass.angle.to_degrees());
-        snapshot.scale(pass.scale * pass.mirror, pass.scale);
-        let middle = self.size as f32 / 2. + if name == "light" { 0.5 } else { 0. };
-        snapshot.append_texture(
-            &texture,
-            &rect(-middle, -middle, self.size as f32, self.size as f32),
-        );
-        snapshot.restore();
-        snapshot.pop();
-        true
+        self.masks.push_back(((name, frame), texture));
+        self.masks.back().map(|(_, pixels)| pixels)
     }
 
     fn position(&self, pass: &Pass, fraction: f32) -> (f32, f32) {
@@ -366,18 +369,6 @@ impl Pass {
     }
 }
 
-fn point((x, y): (f32, f32)) -> graphene::Point {
-    graphene::Point::new(x, y)
-}
-
-fn rect(x: f32, y: f32, width: f32, height: f32) -> graphene::Rect {
-    graphene::Rect::new(x, y, width, height)
-}
-
-fn color([red, green, blue]: [f32; 3], alpha: f32) -> gdk::RGBA {
-    gdk::RGBA::new(red, green, blue, alpha)
-}
-
 fn along(arrivals: &[f32; 257], elapsed: f32) -> f32 {
     let index = arrivals
         .partition_point(|time| *time <= elapsed)
@@ -388,38 +379,107 @@ fn along(arrivals: &[f32; 257], elapsed: f32) -> f32 {
     (index as f32 + (elapsed - arrivals[index]) / (arrivals[index + 1] - arrivals[index])) / 256.
 }
 
-fn gradient(
-    snapshot: &gtk::Snapshot,
-    position: (f32, f32),
-    radius: f32,
-    y_scale: f32,
-    stops: [gsk::ColorStop; 3],
-) {
-    let (x, y) = position;
-    let ry = radius * y_scale;
-    snapshot.append_radial_gradient(
-        &rect(x - radius, y - ry, radius * 2., ry * 2.),
-        &point(position),
-        radius,
-        ry,
-        0.,
-        1.,
-        &stops,
-    );
+fn color([red, green, blue]: [f32; 3], alpha: f32) -> Color {
+    Color::from_rgba(red, green, blue, alpha).unwrap()
 }
 
-fn painting(snapshot: &gtk::Snapshot, picture: &Picture, (width, height): (f32, f32)) {
-    let tw = picture.texture.width() as f32;
-    let th = picture.texture.height() as f32;
-    let fit = (width / tw).max(height / th);
-    let (w, h) = (tw * fit, th * fit);
-    let bounds = rect((width - w) / 2., (height - h) / 2., w, h);
-    snapshot.append_texture(&picture.texture, &bounds);
-    snapshot.append_color(&color(BLACK, 0.2), &bounds);
+struct Surface {
+    pixels: Pixmap,
+    transform: Transform,
+}
+
+impl Surface {
+    fn mask(
+        &self,
+        fields: &mut Fields,
+        pass: &Pass,
+        name: &'static str,
+        frame: u32,
+    ) -> Option<Mask> {
+        let texture = fields.texture(name, frame)?;
+        let middle = texture.width() as f32 / 2. + if name == "light" { 0.5 } else { 0. };
+        let transform = self
+            .transform
+            .pre_translate(pass.center.0, pass.center.1)
+            .pre_concat(Transform::from_rotate(pass.angle.to_degrees()))
+            .pre_scale(pass.scale * pass.mirror, pass.scale)
+            .pre_translate(-middle, -middle);
+        let mut pixels = Pixmap::new(self.pixels.width(), self.pixels.height())?;
+        pixels.draw_pixmap(
+            0,
+            0,
+            texture.as_ref(),
+            &PixmapPaint {
+                quality: FilterQuality::Bilinear,
+                ..PixmapPaint::default()
+            },
+            transform,
+            None,
+        );
+        Some(Mask::from_pixmap(pixels.as_ref(), MaskType::Alpha))
+    }
+
+    fn painting(&mut self, picture: &Picture, (width, height): (f32, f32), mask: Option<&Mask>) {
+        let tw = picture.pixels.width() as f32;
+        let th = picture.pixels.height() as f32;
+        let fit = (width / tw).max(height / th);
+        let transform = self
+            .transform
+            .pre_translate((width - tw * fit) / 2., (height - th * fit) / 2.)
+            .pre_scale(fit, fit);
+        self.pixels.draw_pixmap(
+            0,
+            0,
+            picture.pixels.as_ref(),
+            &PixmapPaint {
+                quality: FilterQuality::Bilinear,
+                ..PixmapPaint::default()
+            },
+            transform,
+            mask,
+        );
+    }
+
+    fn fill(&mut self, tint: [f32; 3], alpha: f32, width: f32, height: f32, mask: &Mask) {
+        let mut paint = Paint::default();
+        paint.set_color(color(tint, alpha));
+        if let Some(bounds) = Rect::from_xywh(0., 0., width, height) {
+            self.pixels
+                .fill_rect(bounds, &paint, self.transform, Some(mask));
+        }
+    }
+
+    fn gradient(
+        &mut self,
+        (x, y): (f32, f32),
+        radius: f32,
+        y_scale: f32,
+        stops: [GradientStop; 3],
+    ) {
+        let origin = Point::from_xy(0., 0.);
+        let Some(shader) = RadialGradient::new(
+            origin,
+            origin,
+            radius,
+            stops.to_vec(),
+            SpreadMode::Pad,
+            Transform::from_scale(1., y_scale).post_translate(x, y),
+        ) else {
+            return;
+        };
+        let ry = radius * y_scale;
+        if let Some(bounds) = Rect::from_xywh(x - radius, y - ry, 2. * radius, 2. * ry) {
+            let paint = Paint {
+                shader,
+                ..Paint::default()
+            };
+            self.pixels.fill_rect(bounds, &paint, self.transform, None);
+        }
+    }
 }
 
 impl Scene {
-    fn picture(&mut self, number: u64) -> Option<Picture> {
+    fn picture(&mut self, number: u64) -> Option<std::rc::Rc<Picture>> {
         if self.paths.is_empty() {
             return None;
         }
@@ -431,7 +491,7 @@ impl Scene {
             self.pictures.push_back(entry);
             return picture;
         }
-        let picture = Picture::read(&path);
+        let picture = Picture::read(&path).map(std::rc::Rc::new);
         if self.pictures.len() >= 3 {
             self.pictures.pop_front();
         }
@@ -439,73 +499,85 @@ impl Scene {
         picture
     }
 
-    fn draw(&mut self, snapshot: &gtk::Snapshot, screen: Screen, width: i32, height: i32) {
-        if width <= 0 || height <= 0 {
-            return;
-        }
+    fn render(&mut self, screen: Screen, size: (u32, u32)) -> Option<image::Handle> {
         let now = Instant::now();
         if matches!(screen, Screen::Top) {
             self.last_top = Some(now);
         }
+        let index = screen as usize;
+        if let Some(frame) = &self.rendered[index]
+            && frame.size == size
+            && (self.fields.is_none() || now.duration_since(frame.time) < REDRAW_INTERVAL)
+        {
+            return Some(frame.image.clone());
+        }
+        let surface = self.draw(screen, size, now)?;
+        let image = image::Handle::from_rgba(size.0, size.1, surface.take());
+        self.rendered[index] = Some(Rendered {
+            time: now,
+            size,
+            image: image.clone(),
+        });
+        Some(image)
+    }
+
+    fn draw(
+        &mut self,
+        screen: Screen,
+        (width, height): (u32, u32),
+        now: Instant,
+    ) -> Option<Pixmap> {
         let solo = matches!(screen, Screen::Single)
             || matches!(screen, Screen::Bottom)
-                && self
-                    .last_top
-                    .is_some_and(|top| now.duration_since(top) > Duration::from_millis(400));
-        let Some((left, top, w, h)) = screen.region(solo) else {
-            return;
-        };
-        let bounds = rect(0., 0., width as f32, height as f32);
-        snapshot.append_color(&color(BLACK, 1.), &bounds);
-        if self.fields.is_none() {
-            return;
-        }
-        let elapsed = now.duration_since(self.started).as_secs_f32() + LEAD;
+                && self.last_top.is_some_and(|top| {
+                    now.saturating_duration_since(top) > Duration::from_millis(400)
+                });
+        let (left, top, w, h) = screen.region(solo)?;
+        let scale = (width as f32 / w, height as f32 / h);
+        let transform = Transform::from_scale(scale.0, scale.1).pre_translate(-left, -top);
+        let mut pixels = Pixmap::new(width, height)?;
+        pixels.fill(Color::BLACK);
+        let mut surface = Surface { pixels, transform };
+
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32() + LEAD;
         let number = (elapsed / INTERVAL) as u64;
         let canvas = if solo { SINGLE } else { CANVAS };
         let settled = self.arrivals[256] + 3.7;
         let settled_pass = ((elapsed - settled) / INTERVAL).floor();
-        let y_scale = (width as f32 / w) / (height as f32 / h);
-
-        snapshot.push_clip(&bounds);
-        snapshot.save();
-        snapshot.scale(width as f32 / w, height as f32 / h);
-        snapshot.translate(&point((-left, -top)));
         if settled_pass >= 0.
             && let Some(picture) = self.picture(settled_pass as u64)
         {
-            painting(snapshot, &picture, canvas);
+            surface.painting(&picture, canvas, None);
         }
         for index in number.saturating_sub(1)..=number {
             let pass = Pass::new(self.seed, index, solo, elapsed - index as f32 * INTERVAL);
             let picture = self.picture(index);
-            let fields = self.fields.as_mut().expect("loading fields were opened");
+            let Some(fields) = self.fields.as_mut() else {
+                break;
+            };
             let frame = (pass.elapsed * 1000. / FRAME_MS).round() as u32;
             if pass.elapsed < settled
                 && let Some(picture) = picture.as_ref()
-                && fields.mask(snapshot, &pass, "light", frame)
+                && let Some(mask) = surface.mask(fields, &pass, "light", frame)
             {
-                painting(snapshot, picture, canvas);
-                snapshot.pop();
+                surface.painting(picture, canvas, Some(&mask));
             }
             let tint = picture.map_or(BLUE, |picture| picture.tint);
             sparks(
-                snapshot,
+                &mut surface,
                 fields,
                 &self.arrivals,
                 &pass,
                 tint,
-                y_scale,
+                scale.0 / scale.1,
                 canvas,
             );
         }
-        snapshot.restore();
-        snapshot.pop();
+        Some(surface.pixels)
     }
 }
-
 fn sparks(
-    snapshot: &gtk::Snapshot,
+    surface: &mut Surface,
     fields: &mut Fields,
     arrivals: &[f32; 257],
     pass: &Pass,
@@ -520,9 +592,8 @@ fn sparks(
     let scale = pass.scale / (4000. / 280.);
     if pass.elapsed <= journey + TAIL_TIME {
         let frame = (pass.elapsed * 1000. / FRAME_MS).round() as u32;
-        if fields.mask(snapshot, pass, "tail", frame) {
-            snapshot.append_color(&color(tint, 0.5), &rect(0., 0., width, height));
-            snapshot.pop();
+        if let Some(mask) = surface.mask(fields, pass, "tail", frame) {
+            surface.fill(tint, 0.5, width, height, &mask);
         }
     }
     if pass.elapsed <= journey {
@@ -530,26 +601,24 @@ fn sparks(
         let position = fields.position(pass, fraction);
         let radius = (210. + 280. * fraction) * scale;
         let glow = tint.map(|channel| 0.35 * channel + 0.3);
-        gradient(
-            snapshot,
+        surface.gradient(
             position,
             radius,
             y_scale,
             [
-                gsk::ColorStop::new(0., color(glow, 1.)),
-                gsk::ColorStop::new(0.25, color(glow, 0.47)),
-                gsk::ColorStop::new(1., color(glow, 0.)),
+                GradientStop::new(0., color(glow, 1.)),
+                GradientStop::new(0.25, color(glow, 0.47)),
+                GradientStop::new(1., color(glow, 0.)),
             ],
         );
-        gradient(
-            snapshot,
+        surface.gradient(
             position,
             radius * 0.16,
             y_scale,
             [
-                gsk::ColorStop::new(0., color(WHITE, 0.92)),
-                gsk::ColorStop::new(0.4, color(WHITE, 0.43)),
-                gsk::ColorStop::new(1., color(WHITE, 0.)),
+                GradientStop::new(0., color(WHITE, 0.92)),
+                GradientStop::new(0.4, color(WHITE, 0.43)),
+                GradientStop::new(1., color(WHITE, 0.)),
             ],
         );
     }
@@ -566,15 +635,14 @@ fn sparks(
         let (sin, cos) = (rng.fraction() * TAU).sin_cos();
         let travel = (100. + 225. * rng.fraction()) * age * scale;
         let strength = 1. - age / MOTE_LIFETIME;
-        gradient(
-            snapshot,
+        surface.gradient(
             (x + cos * travel, y + sin * travel),
             (25. * strength + 3.) * 2.5 * scale,
             y_scale,
             [
-                gsk::ColorStop::new(0., color(WHITE, 0.6 * strength)),
-                gsk::ColorStop::new(0.35, color(tint, 0.3 * strength)),
-                gsk::ColorStop::new(1., color(tint, 0.)),
+                GradientStop::new(0., color(WHITE, 0.6 * strength)),
+                GradientStop::new(0.35, color(tint, 0.3 * strength)),
+                GradientStop::new(1., color(tint, 0.)),
             ],
         );
     }

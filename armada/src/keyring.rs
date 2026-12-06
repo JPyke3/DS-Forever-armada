@@ -5,9 +5,8 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use gtk::gio::prelude::CancellableExt;
-use gtk::glib::translate::{ToGlibPtr, from_glib_full};
-use gtk::{gio, glib};
+use gio::prelude::CancellableExt;
+use glib::translate::{ToGlibPtr, from_glib_full};
 
 const SCHEMA: &std::ffi::CStr = c"io.github.JPyke3.DSForeverArmada.Login";
 const ACCOUNT: &std::ffi::CStr = c"account";

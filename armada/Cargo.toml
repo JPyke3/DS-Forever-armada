@@ -6,19 +6,33 @@ rust-version = "1.89"
 license = "GPL-3.0-only"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive"] }
 flate2 = "1"
-gtk = { package = "gtk4", version = "0.10", features = ["v4_14"] }
+gdk-pixbuf = "0.21"
+gio = "0.21"
+glib = "0.21"
+iced = { version = "0.13.1", default-features = false, features = ["advanced", "canvas", "image-without-codecs", "multi-window", "tiny-skia", "tokio"] }
+# Enable PNG on the decoder Iced uses.
+image = { version = "0.24", default-features = false, features = ["png"] }
 libc = "0.2"
 libloading = "0.8"
 md5 = "0.8"
 regex = "1"
+rfd = { version = "0.15", default-features = false, features = ["tokio", "xdg-portal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+tokio = { version = "1", features = ["signal"] }
 unicode-casefold = "0.2"
+wayland-client = "0.31"
+x11rb = { version = "0.13", features = ["randr"] }
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
+
+[patch.crates-io]
+iced_graphics = { path = "vendor/iced_graphics" }
 
 [profile.dev]
 debug = 0

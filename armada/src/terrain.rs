@@ -3,13 +3,13 @@
 //! Share one [TerrainWorker] per game install. Call [MapRequest::from_map] with
 //! the live map object and the canvas dimensions, then submit to its [MapView].
 //! Submit `None` when the view closes or loses the player's outdoor position.
-//! Poll [TerrainWorker::take_frame] on the GTK thread. Keep the last image
+//! Poll [TerrainWorker::take_frame] on the UI thread. Keep the last image
 //! during movement and clear it when the world or map changes, or when a
 //! completed request returns no terrain. Scale image-space marker and player
 //! coordinates by the same factors as the image when drawing.
 //!
-//! Use [RgbaImage::pixbuf] for a Cairo drawing area or [RgbaImage::texture]
-//! for a GTK picture. The worker handles all game reads, decoding, and scaling.
+//! Use [RgbaImage::handle] to draw the image with Iced. The worker handles all
+//! game reads, decoding, and scaling.
 
 mod loose;
 mod render;
@@ -17,10 +17,8 @@ mod render;
 use render::Terrain;
 
 use crate::art::{HarvestControl, casc, pixels};
-use gtk::gdk;
-use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
-use gtk::glib::Bytes;
-use gtk::prelude::*;
+use gdk_pixbuf::{InterpType, Pixbuf};
+use iced::widget::image::Handle;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -194,19 +192,26 @@ impl MapRequest {
 
 #[derive(Clone)]
 pub(crate) struct RgbaImage {
-    bytes: Bytes,
+    handle: Handle,
     width: i32,
     height: i32,
-    stride: i32,
 }
 
 impl RgbaImage {
     fn from_pixbuf(image: Pixbuf) -> Self {
+        let width = image.width();
+        let height = image.height();
+        let stride = image.rowstride() as usize;
+        let row_len = width as usize * 4;
+        let bytes = image.read_pixel_bytes();
+        let mut rgba = Vec::with_capacity(row_len * height as usize);
+        for row in bytes.chunks(stride).take(height as usize) {
+            rgba.extend_from_slice(&row[..row_len]);
+        }
         Self {
-            bytes: image.read_pixel_bytes(),
-            width: image.width(),
-            height: image.height(),
-            stride: image.rowstride(),
+            handle: Handle::from_rgba(width as u32, height as u32, rgba),
+            width,
+            height,
         }
     }
 
@@ -218,27 +223,8 @@ impl RgbaImage {
         self.height
     }
 
-    pub(crate) fn pixbuf(&self) -> Pixbuf {
-        Pixbuf::from_bytes(
-            &self.bytes,
-            Colorspace::Rgb,
-            true,
-            8,
-            self.width,
-            self.height,
-            self.stride,
-        )
-    }
-
-    pub(crate) fn texture(&self) -> gdk::Texture {
-        gdk::MemoryTexture::new(
-            self.width,
-            self.height,
-            gdk::MemoryFormat::R8g8b8a8,
-            &self.bytes,
-            self.stride as usize,
-        )
-        .upcast()
+    pub(crate) fn handle(&self) -> Handle {
+        self.handle.clone()
     }
 }
 
@@ -271,7 +257,7 @@ impl MapFrame {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MapView {
     Dashboard,
     Room,
@@ -376,7 +362,7 @@ impl TerrainWorker {
         }
     }
 
-    /// Drain icon completions from one GTK consumer. A missing icon has no image.
+    /// Drain icon completions from one consumer. A missing icon has no image.
     pub(crate) fn take_icon(&self) -> Option<(u32, Option<RgbaImage>)> {
         self.shared.queue.lock().unwrap().icons.pop_front()
     }

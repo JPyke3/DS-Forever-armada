@@ -7,7 +7,7 @@ use std::{
     sync::LazyLock,
 };
 
-use gtk::glib::{ChecksumType, compute_checksum_for_data};
+use glib::{ChecksumType, compute_checksum_for_data};
 use regex::bytes::{Captures, Regex};
 
 use super::{Game, atomic_write};
