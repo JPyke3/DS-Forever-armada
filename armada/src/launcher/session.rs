@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::launch::{self, Game, LoginCredentials, Settings};
+use crate::launch::{self, Game, LoginCredentials, Performance, Settings};
 use crate::platform;
 
 pub(super) struct Paths {
@@ -29,7 +29,7 @@ impl Paths {
         Self {
             assets,
             data: storage("XDG_DATA_HOME", ".local/share"),
-            config: storage("XDG_CONFIG_HOME", ".config"),
+            config: Settings::config_dir(),
             state: storage("XDG_STATE_HOME", ".local/state"),
             home,
         }
@@ -283,13 +283,14 @@ fn play_game(
     let _gamepad = (!steam).then(platform::desktop_gamepad).flatten();
     let prefix = paths.data.join("compatdata");
     let log = paths.state.join("session.log");
+    let performance = Performance::read(&paths.settings(), &game.root).unwrap_or_default();
     let mut login = credentials
         .map(|credentials| launch::stage_login(game, credentials))
         .transpose()?;
     let mut game_process = if let Some(login) = &mut login {
-        login.spawn_game(runtime, game, &prefix, &log)?
+        login.spawn_game(runtime, game, &prefix, &log, performance)?
     } else {
-        launch::spawn_game(runtime, game, &prefix, &log)?
+        launch::spawn_game(runtime, game, &prefix, &log, performance)?
     };
     let bottom = steam && platform::bottom_display().is_some();
     let show_companion = bottom || !steam || monitor_count > 1;

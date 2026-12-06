@@ -49,7 +49,7 @@ fn reads_python_settings_and_round_trips_flags() {
     let path = fixture.path().join("settings.json");
     fs::write(
         &path,
-        br#"{"game_root":"/WoW Forever","region":"eu","polestar":1}"#,
+        br#"{"game_root":"/WoW Forever","region":"eu","polestar":1,"frame_limit":40,"ask_game_account":true}"#,
     )
     .unwrap();
     let mut settings = Settings::read(&path).unwrap();
@@ -61,6 +61,8 @@ fn reads_python_settings_and_round_trips_flags() {
     let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(document["game_root"], "/WoW Forever");
     assert_eq!(document["smart_graphics"], true);
+    assert_eq!(document["frame_limit"], 40);
+    assert_eq!(document["ask_game_account"], true);
 }
 
 #[test]
@@ -90,7 +92,44 @@ fn selects_arm64_executable_and_preserves_steam_runtime_order() {
         experimental,
     );
     let prefix = fixture.path().join("Private Prefix");
-    let command = proton_command(&runtime, &game, &prefix).unwrap();
+    let profile = fixture.path().join("settings.json");
+    Settings {
+        root: game.root.clone(),
+        region: "us".into(),
+        polestar: false,
+        smart_graphics: false,
+    }
+    .write(&profile)
+    .unwrap();
+    Performance::update(&profile, &game.root, PerformanceChoice::FrameLimit(Some(0))).unwrap();
+    Performance::update(
+        &profile,
+        &game.root,
+        PerformanceChoice::VideoMemoryLimit(Some(3072)),
+    )
+    .unwrap();
+    assert!(
+        Performance::update(
+            &profile,
+            Path::new("/other game"),
+            PerformanceChoice::FrameLimit(Some(60)),
+        )
+        .is_err()
+    );
+    let performance = Performance::read(&profile, &game.root).unwrap();
+    let mut command = proton_command(&runtime, &game, &prefix).unwrap();
+    performance.configure(&mut command, &game);
+    let environment: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+    assert_eq!(
+        environment.get(OsStr::new("DXVK_FRAME_RATE")),
+        Some(&Some(OsStr::new("0")))
+    );
+    let config = environment[OsStr::new("DXVK_CONFIG")]
+        .unwrap()
+        .to_string_lossy();
+    assert!(
+        config.ends_with("[WOW-ARM64.EXE];dxgi.maxDeviceMemory=3072;dxgi.maxSharedMemory=3072")
+    );
     assert_eq!(command.get_program(), runner.as_os_str());
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),

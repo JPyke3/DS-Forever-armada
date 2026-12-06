@@ -184,14 +184,132 @@ fn literal_true<'de, D: Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
 }
 
 impl Settings {
+    pub(crate) fn config_dir() -> PathBuf {
+        env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| glib::home_dir().join(".config"))
+            .join("ds-forever-armada")
+    }
+
+    pub(crate) fn path() -> PathBuf {
+        Self::config_dir().join("settings.json")
+    }
+
     pub fn read(path: &Path) -> Option<Self> {
         serde_json::from_slice(&fs::read(path).ok()?).ok()
     }
 
     pub fn write(&self, path: &Path) -> Result<(), String> {
-        let mut data = serde_json::to_vec(self).map_err(|error| error.to_string())?;
-        data.push(b'\n');
-        atomic_write(path, &data, None).map_err(|error| format!("Could not save settings. {error}"))
+        edit_profile(path, |profile| {
+            let serde_json::Value::Object(changes) = serde_json::to_value(self)? else {
+                unreachable!("Settings always serializes to an object");
+            };
+            profile.extend(changes);
+            Ok(())
+        })
+        .map_err(|error| format!("Could not save settings. {error}"))
+    }
+}
+
+type Profile = serde_json::Map<String, serde_json::Value>;
+
+fn edit_profile<T>(path: &Path, edit: impl FnOnce(&mut Profile) -> io::Result<T>) -> io::Result<T> {
+    // Share the lock with the GTK launcher and companion.
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let mut profile: Profile = match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
+        Err(error) => return Err(error),
+    };
+    let result = edit(&mut profile)?;
+    let mut data = serde_json::to_vec(&profile)?;
+    data.push(b'\n');
+    atomic_write(path, &data, None)?;
+    Ok(result)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Performance {
+    pub frame_limit: Option<u32>,
+    pub video_memory_limit: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PerformanceChoice {
+    FrameLimit(Option<u32>),
+    VideoMemoryLimit(Option<u32>),
+}
+
+const FRAME_LIMITS: [u32; 4] = [30, 40, 60, 0];
+const VIDEO_MEMORY_LIMITS: [u32; 3] = [2048, 3072, 4096];
+
+impl Performance {
+    pub fn read(path: &Path, root: &Path) -> Option<Self> {
+        let profile = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        Self::from_profile(&profile, root)
+    }
+
+    pub fn update(path: &Path, root: &Path, choice: PerformanceChoice) -> Result<Self, String> {
+        let (key, value, allowed) = match choice {
+            PerformanceChoice::FrameLimit(value) => ("frame_limit", value, &FRAME_LIMITS[..]),
+            PerformanceChoice::VideoMemoryLimit(value) => {
+                ("video_memory_limit", value, &VIDEO_MEMORY_LIMITS[..])
+            }
+        };
+        if value.is_some_and(|value| !allowed.contains(&value)) {
+            return Err("Choose an available performance setting.".into());
+        }
+        edit_profile(path, |profile| {
+            let mut preferences = Self::from_profile(profile, root).ok_or_else(|| {
+                io::Error::other("Set up this game in the Armada launcher first.")
+            })?;
+            profile.insert(key.into(), value.into());
+            match choice {
+                PerformanceChoice::FrameLimit(_) => preferences.frame_limit = value,
+                PerformanceChoice::VideoMemoryLimit(_) => preferences.video_memory_limit = value,
+            }
+            Ok(preferences)
+        })
+        .map_err(|error| format!("Could not save performance settings. {error}"))
+    }
+
+    fn configure(self, command: &mut Command, game: &Game) {
+        if let Some(limit) = self.frame_limit {
+            command.env("DXVK_FRAME_RATE", limit.to_string());
+        }
+        if let Some(limit) = self.video_memory_limit {
+            let mut config = env::var_os("DXVK_CONFIG").unwrap_or_default();
+            if !config.is_empty() {
+                config.push(";");
+            }
+            let executable = game.executable.file_name().unwrap().to_string_lossy();
+            config.push(format!(
+                "[{executable}];dxgi.maxDeviceMemory={limit};dxgi.maxSharedMemory={limit}"
+            ));
+            command.env("DXVK_CONFIG", config);
+        }
+    }
+
+    fn from_profile(profile: &Profile, root: &Path) -> Option<Self> {
+        let selected = Path::new(profile.get("game_root")?.as_str()?);
+        if selected != root {
+            return None;
+        }
+        let limit = |key, allowed: &[u32]| {
+            let value = u32::try_from(profile.get(key)?.as_u64()?).ok()?;
+            allowed.contains(&value).then_some(value)
+        };
+        Some(Self {
+            frame_limit: limit("frame_limit", &FRAME_LIMITS),
+            video_memory_limit: limit("video_memory_limit", &VIDEO_MEMORY_LIMITS),
+        })
     }
 }
 
@@ -276,9 +394,10 @@ pub fn spawn_game(
     game: &Game,
     prefix: &Path,
     log: &Path,
+    performance: Performance,
 ) -> Result<Child, String> {
     check_manual_login(game)?;
-    spawn_proton(runtime, game, prefix, log)
+    spawn_proton(runtime, game, prefix, log, performance)
 }
 
 fn spawn_proton(
@@ -286,9 +405,11 @@ fn spawn_proton(
     game: &Game,
     prefix: &Path,
     log: &Path,
+    performance: Performance,
 ) -> Result<Child, String> {
     let launch = || -> io::Result<Child> {
         let mut command = proton_command(runtime, game, prefix)?;
+        performance.configure(&mut command, game);
         let output = OpenOptions::new()
             .write(true)
             .create(true)
