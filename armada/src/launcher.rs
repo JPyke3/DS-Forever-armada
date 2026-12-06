@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::text_input;
-use iced::{Settings as IcedSettings, Subscription, Task, Theme, event, time, window};
+use iced::{Settings as IcedSettings, Subscription, Task, event, time, window};
 use regex::Regex;
 
 use crate::launch::{self, LoginCredentials, Settings};
@@ -28,12 +28,13 @@ pub struct LauncherOptions {
 }
 
 pub fn run(options: LauncherOptions, assets: PathBuf) -> Result<(), String> {
+    let theme = crate::skin::theme();
     iced::daemon(Launcher::title, Launcher::update, view::render)
         .settings(IcedSettings {
             id: Some("io.github.JPyke3.DSForeverArmada".into()),
             ..IcedSettings::default()
         })
-        .theme(|_, _| Theme::Dark)
+        .theme(move |_, _| theme.clone())
         .subscription(Launcher::subscription)
         .run_with(move || Launcher::start(options, assets))
         .map_err(|error| error.to_string())
@@ -273,7 +274,10 @@ impl Launcher {
             },
         };
 
-        let windows = launcher.open_windows();
+        let windows = Task::batch([
+            launcher.open_windows(),
+            crate::skin::load_fonts(art.as_deref()),
+        ]);
         if options.update && configured.is_none() {
             launcher
                 .ask_folder("Choose an existing managed WoW Forever installation before updating.");
@@ -801,6 +805,7 @@ impl Launcher {
             Event::Art(pack) => {
                 self.checks.art_ready = pack.is_some();
                 self.scene.set_art(pack.as_deref());
+                return crate::skin::load_fonts(pack.as_deref());
             }
             Event::Opening(ready) => {
                 let open = !self.cancelled();

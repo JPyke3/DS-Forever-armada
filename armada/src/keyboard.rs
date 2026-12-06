@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use iced::widget::{Column, Row, button, text};
-use iced::{Element, Fill};
+use iced::widget::{Column, Row, Space, button, text};
+use iced::{Alignment, Color, Element, Fill, Length};
 
 use crate::companion::focus;
 use crate::platform::touch::{GameKeys, TouchKey};
+use crate::skin;
 
 const LETTERS: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"];
 const SYMBOLS: [&str; 4] = ["1234567890", "!@#$%^&*()", "-_=+[]{}\\'", "`~\"/:;<|"];
@@ -139,56 +140,73 @@ impl Keyboard {
         if !self.open {
             return None;
         }
-        let key = |label: String, action| {
-            focus::button(button(text(label).size(14)).width(Fill), message(action))
+        let key = |label: String, action, share, size| {
+            let selected = (matches!(action, Message::Shift) && !matches!(self.shift, Shift::Off))
+                || (matches!(action, Message::Symbols) && self.symbols);
+            let control = button(
+                text(label)
+                    .font(skin::body_font())
+                    .size(size)
+                    .center()
+                    .width(Fill),
+            )
+            .width(Length::FillPortion(share))
+            .height(56)
+            .style(move |_, status| key_style(status, selected));
+            focus::button(control, message(action))
         };
-        let letter = |ch| {
-            let name = if ch == ' ' {
-                "Space".into()
-            } else {
-                self.shifted(ch).to_string()
-            };
-            key(name, Message::Character(ch))
-        };
+        let letter = |ch| key(self.shifted(ch).to_string(), Message::Character(ch), 2, 26);
 
         let header = Row::new()
-            .spacing(8)
-            .push(text(self.status).size(14).width(Fill))
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .push(skin::heading("Keyboard", 24))
+            .push(text(self.status).color(skin::MUTED).size(15).width(Fill))
             .push(focus::button_with_id(
-                button(text("Close keyboard").size(14)),
+                button(text("Close keyboard").size(16))
+                    .style(|_, status| skin::button_style(skin::Button::Red, status)),
                 message(Message::Close),
                 Some("keyboard-close"),
             ));
-        let mut keys = Column::new().spacing(5).push(header);
+        let mut keys = Column::new().spacing(5).push(header).width(Fill);
         if self.helper.is_file() {
             let rows = if self.symbols { SYMBOLS } else { LETTERS };
             for (index, letters) in rows.into_iter().enumerate() {
                 let mut row = Row::new().spacing(4);
+                if index == 2 && !self.symbols {
+                    row = row.push(Space::with_width(Length::FillPortion(1)));
+                }
                 if index == 3 && !self.symbols {
                     let shift = match self.shift {
                         Shift::Off => "Shift",
-                        Shift::Once => "Shift ↑",
+                        Shift::Once => "Shift on",
                         Shift::Locked => "Caps lock",
                     };
-                    row = row.push(key(shift.into(), Message::Shift));
+                    row = row.push(key(shift.into(), Message::Shift, 3, 17));
                 }
                 row = row.extend(letters.chars().map(letter));
+                if index == 2 && !self.symbols {
+                    row = row.push(Space::with_width(Length::FillPortion(1)));
+                }
                 if index == 3 {
-                    row = row.push(key("Backspace".into(), Message::Backspace));
+                    row = row.push(key("Backspace".into(), Message::Backspace, 3, 15));
                 }
                 keys = keys.push(row);
             }
 
-            let mode = if self.symbols { "ABC" } else { "#+=" };
-            let punctuation = if self.symbols { "?> ." } else { ", ." };
-            keys = keys.push(
-                Row::new()
-                    .spacing(4)
-                    .push(key(mode.into(), Message::Symbols))
-                    .push(key("Tab".into(), Message::Tab))
-                    .extend(punctuation.chars().map(letter))
-                    .push(key("Enter".into(), Message::Enter)),
-            );
+            let mode = if self.symbols { "ABC" } else { "?123" };
+            let (left, right) = if self.symbols { ('?', '>') } else { (',', '.') };
+            let mut last = Row::new()
+                .spacing(4)
+                .push(key(mode.into(), Message::Symbols, 3, 17))
+                .push(key("Tab".into(), Message::Tab, 3, 17))
+                .push(letter(left))
+                .push(key("Space".into(), Message::Character(' '), 6, 17))
+                .push(letter(right));
+            if self.symbols {
+                last = last.push(letter('.'));
+            }
+            keys = keys.push(last.push(key("Enter".into(), Message::Enter, 4, 17)));
         }
         Some(keys.into())
     }
@@ -198,6 +216,22 @@ impl Keyboard {
             Shift::Off => ch,
             Shift::Once | Shift::Locked => ch.to_ascii_uppercase(),
         }
+    }
+}
+
+fn key_style(status: button::Status, selected: bool) -> button::Style {
+    if selected || matches!(status, button::Status::Hovered | button::Status::Pressed) {
+        return skin::button_style(skin::Button::Selected, status);
+    }
+    button::Style {
+        background: Some(Color::from_rgb8(43, 42, 40).into()),
+        text_color: Color::from_rgb8(244, 241, 236),
+        border: iced::Border {
+            radius: 9.0.into(),
+            width: 1.0,
+            color: Color::from_rgb8(92, 89, 82),
+        },
+        ..button::Style::default()
     }
 }
 

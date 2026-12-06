@@ -6,7 +6,7 @@ use iced::widget::{
     Button, Row, Space, button, center, checkbox, column, container, focus_next, focus_previous,
     image, opaque, pick_list, row, scrollable, stack, text, tooltip,
 };
-use iced::{Color, Element, Fill, Size, Subscription, Task, Theme, event, window};
+use iced::{Color, Element, Fill, Size, Subscription, Task, event, window};
 use serde_json::Value;
 
 use crate::input_controls::{Action, HUD_CLOSE_TIME, InputControls};
@@ -194,16 +194,7 @@ pub fn run(
         platform::require_bottom_display().map_err(|error| error.to_string())?;
         platform::pause_bottom_shell().map_err(|error| error.to_string())?;
     }
-    let theme = Theme::custom(
-        "DS Forever".into(),
-        iced::theme::Palette {
-            background: Color::from_rgb8(18, 14, 10),
-            text: Color::from_rgb8(232, 220, 192),
-            primary: Color::from_rgb8(205, 167, 91),
-            success: Color::from_rgb8(96, 157, 94),
-            danger: Color::from_rgb8(206, 87, 70),
-        },
-    );
+    let theme = crate::skin::theme();
     iced::daemon(
         |_: &Companion, _| TITLE.to_owned(),
         Companion::update,
@@ -254,6 +245,7 @@ impl Companion {
         let mut loading = LoadingScene::new(&assets);
         let pack = std::env::var_os("DSF_ART_DIR").map(PathBuf::from);
         loading.set_art(pack.as_deref());
+        let fonts = crate::skin::load_fonts(pack.as_deref());
         let mut controls_status = String::new();
         let controls = if game_controls {
             match InputControls::open(
@@ -313,7 +305,7 @@ impl Companion {
                 pad: (display != Display::GamingMode).then(PadInput::new),
                 navigation_icons,
             },
-            opened.map(Message::Opened),
+            Task::batch([opened.map(Message::Opened), fonts]),
         )
     }
 
