@@ -395,11 +395,23 @@ impl Companion {
                 note("Uses the Gaming Mode bottom display.")
             ]
         } else if self.monitor_count > 1 {
-            column![choices(Display::SELECTABLE.map(|display| (
-                display.label(),
-                display == self.display,
-                Preference::Display(display),
-            ))),]
+            column![choices([
+                (
+                    "Upper",
+                    self.display == Display::Upper,
+                    Preference::Display(Display::Upper)
+                ),
+                (
+                    "Lower",
+                    self.display == Display::Lower,
+                    Preference::Display(Display::Lower)
+                ),
+                (
+                    "Windowed",
+                    self.display == Display::Windowed,
+                    Preference::Display(Display::Windowed)
+                ),
+            ])]
         } else {
             column![note("Connect a second display to change placement.")]
         };
