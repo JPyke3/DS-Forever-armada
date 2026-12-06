@@ -254,8 +254,13 @@ impl Companion {
         game_controls: bool,
         settings: settings::State,
     ) -> (Self, Task<Message>) {
+        let size = if display == Display::GamingMode {
+            platform::wayland_output_size().unwrap_or(INITIAL_SIZE)
+        } else {
+            INITIAL_SIZE
+        };
         let (window, opened) = window::open(window::Settings {
-            size: INITIAL_SIZE,
+            size,
             exit_on_close_request: false,
             ..window::Settings::default()
         });
@@ -301,7 +306,7 @@ impl Companion {
                 display,
                 initial_display,
                 monitor_count: platform::monitor_count(),
-                viewport: INITIAL_SIZE,
+                viewport: size,
                 assets,
                 log: WorldLog::new(log_path.clone()),
                 log_path,
