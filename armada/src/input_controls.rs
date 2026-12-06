@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use regex::bytes::Regex;
 use serde_json::{Map, Value};
 
-use crate::platform::touch::{TouchAim, bind_selected_game};
+use crate::platform::touch::{TouchAim, TouchKey, bind_selected_game};
 
 mod pad;
 mod settings;
@@ -68,6 +68,20 @@ struct Tap {
     expires: SystemTime,
 }
 
+enum Request {
+    Tap(Tap),
+    GameMenuKey {
+        pressed: SystemTime,
+        expires: SystemTime,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum GameMenuAction {
+    Open,
+    Quit,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TouchCast(u32);
 
@@ -82,6 +96,7 @@ impl TouchCast {
 #[derive(Clone, Copy)]
 enum PostOrigin {
     Setting,
+    GameMenu(GameMenuAction),
     Attack,
     Hud,
     Cast,
@@ -90,7 +105,7 @@ enum PostOrigin {
 
 pub(crate) struct InputControls {
     state: ControlState,
-    requests: SyncSender<Tap>,
+    requests: SyncSender<Request>,
     replies: Receiver<io::Result<()>>,
     pending: Option<PostOrigin>,
 }
@@ -108,7 +123,7 @@ impl InputControls {
         let prefix = prefix.to_owned();
         let helper = packaged_helper.to_owned();
         let mut session = None;
-        Self::with_transport(started, move |tap| {
+        Self::with_transport(started, move |request| {
             let bound = match &session {
                 Some(bound) => bound,
                 None => session.insert(bind_selected_game(&flavor, &prefix, &helper).map_err(
@@ -119,13 +134,18 @@ impl InputControls {
                     },
                 )?),
             };
-            bound.post(tap.aim, tap.published, tap.expires)
+            match request {
+                Request::Tap(tap) => bound.post(tap.aim, tap.published, tap.expires),
+                Request::GameMenuKey { pressed, expires } => {
+                    bound.keyboard()?.send(TouchKey::Escape, pressed, expires)
+                }
+            }
         })
     }
 
     fn with_transport(
         started: SystemTime,
-        mut post: impl FnMut(Tap) -> io::Result<()> + Send + 'static,
+        mut post: impl FnMut(Request) -> io::Result<()> + Send + 'static,
     ) -> io::Result<Self> {
         let (requests, taps) = mpsc::sync_channel(1);
         let (reply, replies) = mpsc::channel();
@@ -242,6 +262,64 @@ impl InputControls {
 
     pub(crate) fn cancel_settings(&mut self) {
         self.state.clear_requests();
+    }
+
+    pub(crate) fn game_menu(&mut self, action: GameMenuAction) {
+        if let Err(error) = self.game_menu_at(action, Clock::now()) {
+            self.state.menu_feedback = Some(Err(error.to_string()));
+        }
+    }
+
+    pub(crate) fn game_menu_feedback(&self) -> Option<Result<GameMenuAction, &str>> {
+        self.state
+            .menu_feedback
+            .as_ref()
+            .map(|feedback| match feedback {
+                Ok(action) => Ok(*action),
+                Err(error) => Err(error.as_str()),
+            })
+    }
+
+    fn game_menu_at(&mut self, action: GameMenuAction, now: Clock) -> io::Result<()> {
+        self.collect_reply();
+        if self.pending.is_some() || self.state.setting.is_some() {
+            return Err(io::Error::other("Waiting for the previous game request."));
+        }
+        let hub = self.state.fresh_hub(now).map_err(io::Error::other)?;
+        let request = match action {
+            GameMenuAction::Open => {
+                if hub.data["gm"]["open"].as_bool() == Some(true) {
+                    self.state.menu_feedback = Some(Ok(action));
+                    return Ok(());
+                }
+                if hub.data["typing"].as_bool() != Some(false) {
+                    return Err(io::Error::other(
+                        "Finish typing in WoW before opening its menu.",
+                    ));
+                }
+                Request::GameMenuKey {
+                    pressed: now.wall,
+                    expires: (now.wall + POST_TIME).min(hub.published + FRESH_TIME),
+                }
+            }
+            GameMenuAction::Quit => {
+                self.state
+                    .settings_ready(hub, now)
+                    .map_err(io::Error::other)?;
+                let pad = &hub.data["pad"];
+                if hub.data["gm"]["quit"].as_u64() != Some(1)
+                    || pad["rows"]["gamemenu"].as_u64() != Some(11)
+                {
+                    return Err(io::Error::other("WoW isn’t offering Exit Game right now."));
+                }
+                let row = TapRow::parse(pad, "gamemenu").map_err(io::Error::other)?;
+                let aim = row.aim(1).map_err(io::Error::other)?;
+                Request::Tap(hub.tap(aim, now))
+            }
+        };
+        self.send(request, PostOrigin::GameMenu(action), now.steady)?;
+        self.state.menu_feedback = None;
+        Ok(())
     }
 
     pub(crate) fn can_touch_cast(&self) -> bool {
@@ -404,8 +482,12 @@ impl InputControls {
     }
 
     fn post(&mut self, tap: Tap, origin: PostOrigin, now: Instant) -> io::Result<()> {
+        self.send(Request::Tap(tap), origin, now)
+    }
+
+    fn send(&mut self, request: Request, origin: PostOrigin, now: Instant) -> io::Result<()> {
         self.requests
-            .try_send(tap)
+            .try_send(request)
             .map_err(|_| io::Error::other("WoW touch transport is unavailable"))?;
         self.pending = Some(origin);
         self.state.next = Some(now + COOLDOWN);
@@ -424,6 +506,11 @@ impl InputControls {
             }
         };
         self.pending = None;
+        if let PostOrigin::GameMenu(action) = origin {
+            self.state.menu_feedback =
+                Some(result.map(|()| action).map_err(|error| error.to_string()));
+            return;
+        }
         if let PostOrigin::Pad(PadTap::Release, boot) = origin
             && self.state.boot == Some(boot)
             && result.is_ok()
@@ -441,7 +528,7 @@ impl InputControls {
                 PostOrigin::Attack => eprintln!("DS Forever start attack: {error}"),
                 PostOrigin::Hud => eprintln!("DS Forever controller HUD: {error}"),
                 PostOrigin::Cast => eprintln!("DS Forever touch cast: {error}"),
-                PostOrigin::Pad(..) => {}
+                PostOrigin::GameMenu(_) | PostOrigin::Pad(..) => {}
             }
         }
     }
@@ -494,6 +581,7 @@ struct ControlState {
     feed: Feed,
     setting: Option<Attempt>,
     setting_error: Option<(&'static Setting, String)>,
+    menu_feedback: Option<Result<GameMenuAction, String>>,
     attack_seen: u32,
     attack: Option<AttackEvent>,
     hud_attempt: Option<HudAttempt>,
@@ -514,6 +602,7 @@ impl ControlState {
             feed: Feed::default(),
             setting: None,
             setting_error: None,
+            menu_feedback: None,
             attack_seen: 0,
             attack: None,
             hud_attempt: None,
@@ -542,6 +631,7 @@ impl ControlState {
     fn clear_requests(&mut self) {
         self.setting = None;
         self.setting_error = None;
+        self.menu_feedback = None;
         self.attack = None;
     }
 

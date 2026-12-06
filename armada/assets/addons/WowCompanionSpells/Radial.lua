@@ -1543,6 +1543,15 @@ local function gameMenuRow()
         local ok, name, dialog = pcall(function() return StaticPopup_Visible(which) end)
         if ok and name then return type(dialog) == "table" and dialog or true end
     end
+    local function canExit(kiosk)
+        return not (kiosk or popup("CAMP") or popup("PLUNDERSTORM_LEAVE") or popup("QUIT"))
+    end
+    local function controls()
+        return {
+            open = TB(function() return GameMenuFrame:IsShown() end),
+            quit = canExit(TB(function() return Kiosk.IsEnabled() end)) and COL.gm_quit or nil,
+        }
+    end
     local function items()
         local kiosk = TB(function() return Kiosk.IsEnabled() end)
         local out = {}
@@ -1564,9 +1573,9 @@ local function gameMenuRow()
         if not TB(function() return C_GameRules.IsGameRuleActive(Enum.GameRule.MacrosDisabled) end) then
             add("macros", "MACROS", not kiosk, COL.gm_macro)
         end
-        local exitOff = kiosk or popup("CAMP") ~= nil or popup("PLUNDERSTORM_LEAVE") ~= nil or popup("QUIT") ~= nil
-        add("logout", "LOG_OUT", not exitOff, COL.gm_logout)
-        add("quit", "EXIT_GAME", not exitOff, COL.gm_quit)
+        local exitOn = canExit(kiosk)
+        add("logout", "LOG_OUT", exitOn, COL.gm_logout)
+        add("quit", "EXIT_GAME", exitOn, COL.gm_quit)
         add("return", "RETURN_TO_GAME", true)
         return out, kiosk
     end
@@ -1700,7 +1709,8 @@ local function gameMenuRow()
     end
     pcall(hookShow)
     if not hookedShow and type(C_Timer) == "table" then C_Timer.After(2, function() pcall(hookShow) end) end
-    WC.gameMenu = { version = GMV, doc = function(why) return doc(why or "manual") end, tick = function() return tick() end, cells = COL }
+    WC.gameMenu = { version = GMV, doc = function(why) return doc(why or "manual") end, tick = function() return tick() end,
+                    cells = COL, controls = controls }
 end
 gameMenuRow()
 -- ==================================================================== end of the game menu row =====

@@ -175,6 +175,7 @@ static int key(const KeyRequest *r) {
         if (value == 8) scan = 0x0e;
         else if (value == 9) scan = 0x0f;
         else if (value == 13) scan = 0x1c;
+        else if (value == 27) scan = 0x01;
         else return 2;
     } else return 2;
     Target first, again;

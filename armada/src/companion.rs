@@ -554,6 +554,7 @@ impl Companion {
         } else if was_in_world != in_world {
             self.keyboard.close();
             self.wheel = None;
+            self.settings.game_exit_confirmation = false;
             if self.page == Page::Settings {
                 Task::none()
             } else if self.page == Page::Home {
@@ -740,6 +741,7 @@ impl Companion {
         self.wheel = None;
         if self.page == Page::Settings {
             self.settings.bottom.dismiss_confirmation();
+            self.settings.game_exit_confirmation = false;
         }
         if self.page == Page::EditHome {
             self.settings.bottom.close_editor();
