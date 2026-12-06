@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use crate::companion::{focus::button as press, icons::LiveIcons};
+use crate::localization::{tr, tr_format};
 use crate::skin::{self, EDGE, GOLD, MUTED, SERIF, TEXT as INK};
 use crate::terrain_view::TerrainView;
 
@@ -203,9 +204,9 @@ fn joined<const N: usize>(values: [String; N]) -> String {
         .join(" · ")
 }
 
-fn stat(label: &str, value: &Value) -> String {
+fn stat(caption: &'static str, value: &Value) -> String {
     count(value)
-        .map(|n| format!("{label} {n}"))
+        .map(|n| format!("{} {n}", tr(caption)))
         .unwrap_or_default()
 }
 
@@ -635,6 +636,16 @@ struct Quest<'a> {
     objectives: Vec<Objective>,
 }
 
+impl Quest<'_> {
+    fn title(&self) -> &str {
+        if self.key.title.is_empty() {
+            tr("Untitled quest")
+        } else {
+            &self.key.title
+        }
+    }
+}
+
 struct Objective {
     line: String,
     have: u64,
@@ -665,9 +676,9 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
                 ""
             };
             let tag = if focused == Some(index) {
-                "Focused"
+                tr("Focused")
             } else if count(&quest["watch"]).is_some() {
-                "Tracked"
+                tr("Tracked")
             } else {
                 ""
             };
@@ -682,7 +693,7 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
                         _ => title,
                     };
                     Objective {
-                        line: or(line, || "Objective".into()),
+                        line: or(line, || tr("Objective").into()),
                         have: have.unwrap_or(0),
                         need,
                         done: flag(&obj["f"]),
@@ -692,7 +703,7 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
             Quest {
                 key: QuestKey {
                     id,
-                    title: or(word(&quest["title"]), || "Untitled quest".into()),
+                    title: word(&quest["title"]),
                 },
                 source: quest,
                 zone: word(&quest["zone"]),
@@ -706,7 +717,7 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
         .filter(|n| *n > 0)
         .map(|total| format!("{} / {total}", quests.len()));
     let page = column![
-        row![heading("Quests").size(22)]
+        row![heading(tr("Quests")).size(22)]
             .push_maybe(total.map(note))
             .spacing(9)
             .align_y(iced::Alignment::Center),
@@ -726,9 +737,9 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
         return page
             .push(surface(
                 note(if doc["list"].is_array() {
-                    "Your quest log is empty."
+                    tr("Your quest log is empty.")
                 } else {
-                    "Waiting for quests"
+                    tr("Waiting for quests")
                 }),
                 Surface::List,
             ))
@@ -743,7 +754,7 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
         }
         previous_zone = &quest.zone;
         let mut face = column![
-            heading(quest.key.title.clone())
+            heading(quest.title())
                 .size(21)
                 .color(color(quest_color(quest.source, doc)))
         ]
@@ -751,12 +762,15 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
         .width(Fill);
         let pending: Vec<_> = quest.objectives.iter().filter(|obj| !obj.done).collect();
         let summary = if !quest.status.is_empty() {
-            quest.status.into()
+            tr(quest.status).into()
         } else {
             match pending.as_slice() {
                 [] => word(&quest.source["wp"]),
                 [one] => one.line.clone(),
-                [one, rest @ ..] => format!("{}  +{} more", one.line, rest.len()),
+                [one, rest @ ..] => tr_format(
+                    "{objective}  +{count} more",
+                    &[("objective", &one.line), ("count", &rest.len())],
+                ),
             }
         };
         add_text(&mut face, joined([summary, quest.tag.into()]), MUTED);
@@ -810,14 +824,13 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
 
 fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Message> {
     let mut detail =
-        column![heading(quest.key.title.clone()).color(color(quest_color(quest.source, doc)))]
-            .spacing(9);
+        column![heading(quest.title()).color(color(quest_color(quest.source, doc)))].spacing(9);
     add_text(
         &mut detail,
         joined([
             count(&quest.source["lv"])
                 .filter(|n| *n > 0)
-                .map(|n| format!("Level {n}"))
+                .map(|n| tr_format("Level {level}", &[("level", &n)]))
                 .unwrap_or_default(),
             quest.zone.clone(),
             quest.tag.into(),
@@ -826,8 +839,8 @@ fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Mes
     );
     add_text(
         &mut detail,
-        quest.status,
-        if quest.status == "Failed" {
+        tr(quest.status),
+        if flag(&quest.source["failed"]) {
             color("#ff8273")
         } else {
             color("#8bd278")
@@ -835,10 +848,11 @@ fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Mes
     );
     let waypoint = word(&quest.source["wp"]);
     if !waypoint.is_empty() {
-        detail = detail.push(text(format!("Next: {waypoint}")).color(INK));
+        detail =
+            detail.push(text(tr_format("Next: {waypoint}", &[("waypoint", &waypoint)])).color(INK));
     }
     if !quest.objectives.is_empty() {
-        detail = detail.push(heading("Objectives").size(16));
+        detail = detail.push(heading(tr("Objectives")).size(16));
         for objective in &quest.objectives {
             let (mark, tint) = if objective.done {
                 ("✓", color("#8bd278"))
@@ -855,7 +869,7 @@ fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Mes
     if !description.is_empty() {
         detail = detail.push(panel(
             column![
-                heading("Description").size(16),
+                heading(tr("Description")).size(16),
                 text(description).color(INK)
             ]
             .spacing(6),
@@ -865,23 +879,23 @@ fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Mes
 }
 
 fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> {
-    let mut paper = column![heading("Rewards").size(21).color(PAPER_INK)].spacing(6);
+    let mut paper = column![heading(tr("Rewards")).size(21).color(PAPER_INK)].spacing(6);
     let mut has_rewards = false;
     for (key, name, limit) in [
-        ("ch", "Choose one", 10),
+        ("ch", tr("Choose one"), 10),
         (
             "it",
             if rewards["ch"]
                 .as_array()
                 .is_some_and(|choices| !choices.is_empty())
             {
-                "You will also receive"
+                tr("You will also receive")
             } else {
-                "You will receive"
+                tr("You will receive")
             },
             10,
         ),
-        ("sp", "You will learn", 4),
+        ("sp", tr("You will learn"), 4),
     ] {
         let mut header = false;
         for reward in rows(&rewards[key], limit) {
@@ -898,7 +912,7 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
                 has_rewards = true;
             }
             let tint = if reward["u"].as_bool() == Some(false) {
-                title.push_str(" · Unusable");
+                title.push_str(tr(" · Unusable"));
                 color("#ff8273")
             } else {
                 let colors = [
@@ -925,9 +939,9 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
             .unwrap_or_default()
     };
     let summary = joined([
-        amount("xp", "Experience"),
+        amount("xp", tr("Experience")),
         coin_text(count(&rewards["m"]).unwrap_or(0)),
-        amount("hon", "Honor"),
+        amount("hon", tr("Honor")),
     ]);
     has_rewards |= !summary.is_empty();
     add_text(&mut paper, summary, PAPER_INK);
@@ -956,9 +970,9 @@ fn chat<'a>(doc: &Value, selected: usize) -> Pane<'a> {
         .peekable();
     let lines = if messages.peek().is_none() {
         column![note(if filter.is_empty() {
-            "Waiting for chat"
+            tr("Waiting for chat")
         } else {
-            "No messages in this channel."
+            tr("No messages in this channel.")
         })]
     } else {
         column(messages.map(|(channel, message)| {
@@ -974,7 +988,7 @@ fn chat<'a>(doc: &Value, selected: usize) -> Pane<'a> {
     };
     column![
         row(CHANNELS.iter().enumerate().map(|(index, (name, keys))| {
-            let mut label = text(*name).font(SERIF).size(16).center().width(Fill);
+            let mut label = text(tr(name)).font(SERIF).size(16).center().width(Fill);
             if let Some(channel) = keys.first() {
                 label = label.color(color(chat_color(channel)));
             }
@@ -999,7 +1013,7 @@ fn chat<'a>(doc: &Value, selected: usize) -> Pane<'a> {
 
 fn map_room<'a>(place: &Value, map: &'a TerrainView) -> Pane<'a> {
     if place.is_null() || place["ok"].as_bool() == Some(false) {
-        return panel(note("Waiting for map data")).height(Fill).into();
+        return panel(note(tr("Waiting for map data"))).height(Fill).into();
     }
     let title = or(word(&place["subzone"]), || word(&place["zone"]));
     let mut page = column![].spacing(4);

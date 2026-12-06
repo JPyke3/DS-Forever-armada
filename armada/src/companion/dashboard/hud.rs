@@ -9,6 +9,7 @@ use crate::companion::{
     Message,
     paint::{self, at, bevel, label, outline, polygon},
 };
+use crate::localization::tr;
 use crate::skin::{self, Colors};
 
 pub(super) struct ControllerBand<'a> {
@@ -295,7 +296,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
             } else {
                 label(
                     &mut frame,
-                    "Waiting for",
+                    tr("Waiting for"),
                     Point::new(x, 80.0),
                     18.0,
                     colors.muted,
@@ -303,7 +304,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 );
                 label(
                     &mut frame,
-                    "controller",
+                    tr("controller"),
                     Point::new(x, 102.0),
                     18.0,
                     colors.muted,
@@ -580,7 +581,7 @@ pub(super) fn active_cast(state: &Value) -> Option<Cast> {
     let name = clean_text(&cast["nm"]);
     Some(Cast {
         name: if name.is_empty() {
-            "Casting".into()
+            tr("Casting").into()
         } else {
             name
         },

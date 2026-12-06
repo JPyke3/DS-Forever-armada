@@ -1,3 +1,5 @@
+use crate::localization::{tr, tr_format};
+
 use super::{
     Art, Entry, GOLD, INK, MUTED, PAPER_INK, Pane, SERIF, Surface, action, add_text, clean, color,
     count, entry_detail, entry_face, flag, heading, hint, icon_id, image_at, joined, list, note,
@@ -96,42 +98,42 @@ impl State {
 pub(super) fn view<'a>(name: &str, fields: &Value, art: &Art, state: &State) -> Pane<'a> {
     let (title, scope, room, prompt) = match name {
         "spellbook" | "spells" => (
-            "Spellbook",
+            tr("Spellbook"),
             Scope::Spellbook,
             spellbook(&fields["spellbook"]),
-            "Select a spell",
+            tr("Select a spell"),
         ),
         "talents" => (
-            "Talents",
+            tr("Talents"),
             Scope::Talents,
             talents(&fields["talents"], &fields["talentsel"]),
-            "Select a talent",
+            tr("Select a talent"),
         ),
         "professions" => (
-            "Professions",
+            tr("Professions"),
             Scope::Professions,
             professions(&fields["professions"], &fields["recipes"]),
-            "Select a recipe",
+            tr("Select a recipe"),
         ),
         "group finder" | "groupfinder" => (
-            "Group Finder",
+            tr("Group Finder"),
             Scope::GroupFinder,
             group_finder(&fields["groupfinder"], &fields["groupcatalogue"]),
-            "Select an entry",
+            tr("Select an entry"),
         ),
         "social" => (
-            "Social",
+            tr("Social"),
             Scope::Social,
             social(&fields["social"]),
-            "Select a player",
+            tr("Select a player"),
         ),
         "macros" => (
-            "Macros",
+            tr("Macros"),
             Scope::Macros,
             macros(&fields["macros"]),
-            "Select a macro",
+            tr("Select a macro"),
         ),
-        _ => return panel(note(WAITING)).height(Fill).into(),
+        _ => return panel(note(tr(WAITING))).height(Fill).into(),
     };
     column![heading(title), reader(room, scope, prompt, art, state)]
         .spacing(4)
@@ -142,8 +144,8 @@ pub(super) fn view<'a>(name: &str, fields: &Value, art: &Art, state: &State) -> 
 fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) -> Pane<'a> {
     let mut page = column![].spacing(4).height(Fill);
     if room.sections.is_empty() {
-        let message = or(room.message, || WAITING.into());
-        let locked = scope == Scope::Talents && message != WAITING;
+        let locked = scope == Scope::Talents && !room.message.is_empty();
+        let message = or(room.message, || tr(WAITING).into());
         return if locked {
             let nodes = column((0..5).map(|_| {
                 row((0..4).map(|_| {
@@ -255,7 +257,7 @@ fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) 
 
 fn lock_status<'a>(message: String, art: &Art) -> Pane<'a> {
     let icon: Pane<'a> = art.kit("talent_lock").map_or_else(
-        || heading("Locked").size(20).into(),
+        || heading(tr("Locked")).size(20).into(),
         |icon| image_at(icon, 28).into(),
     );
     panel(
@@ -274,7 +276,7 @@ fn profession_overview<'a>(message: String, art: &Art) -> Pane<'a> {
             container(
                 column![
                     heading(title).size(22),
-                    note("Visit a profession trainer in WoW.")
+                    note(tr("Visit a profession trainer in WoW."))
                 ]
                 .spacing(5)
                 .align_x(iced::Alignment::Center),
@@ -287,12 +289,12 @@ fn profession_overview<'a>(message: String, art: &Art) -> Pane<'a> {
     };
     surface(
         column![
-            card("First Profession", "prof_card"),
-            card("Second Profession", "prof_card"),
+            card(tr("First Profession"), "prof_card"),
+            card(tr("Second Profession"), "prof_card"),
             row![
-                card("Cooking", "prof_small_cooking"),
-                card("Fishing", "prof_small_fishing"),
-                card("First Aid", "prof_small_firstaid"),
+                card(tr("Cooking"), "prof_small_cooking"),
+                card(tr("Fishing"), "prof_small_fishing"),
+                card(tr("First Aid"), "prof_small_firstaid"),
             ]
             .spacing(4)
             .height(Fill),
@@ -445,11 +447,13 @@ fn section_view<'a>(
     if let Some(position) = section.macro_create {
         grid.insert(
             position,
-            container(column![heading("+").size(34), note("New")].align_x(iced::Alignment::Center))
-                .style(skin::panel)
-                .center_x(Fill)
-                .center_y(Fill)
-                .into(),
+            container(
+                column![heading("+").size(34), note(tr("New"))].align_x(iced::Alignment::Center),
+            )
+            .style(skin::panel)
+            .center_x(Fill)
+            .center_y(Fill)
+            .into(),
         );
     }
     if scope == Scope::Controller(4)
@@ -493,7 +497,7 @@ fn section_view<'a>(
     if let Some(entry) = selected.and_then(|index| section.entries.get(index)) {
         detail = entry_detail(entry, art, code);
         if code && entry.details.is_empty() {
-            detail = detail.push(note("Select this macro in WoW to receive its text."));
+            detail = detail.push(note(tr("Select this macro in WoW to receive its text.")));
         }
     }
     if section.macro_create.is_some() {
@@ -696,7 +700,9 @@ fn spellbook(book: &Value) -> Room {
         let entries = spell_rows(items, book);
         let message = visible(entries.is_empty(), "No spells on this tab.");
         let mut section = Section::new(
-            or(word(&line["n"]), || format!("Skill line {id}")),
+            or(word(&line["n"]), || {
+                tr_format("Skill line {id}", &[("id", &id)])
+            }),
             entries,
             message,
         );
@@ -710,15 +716,15 @@ fn spellbook(book: &Value) -> Room {
             .is_some_and(|items| !items.is_empty())
     {
         sections.push(Section::new(
-            or(word(&pet["n"]), || "Pet".into()),
+            or(word(&pet["n"]), || tr("Pet").into()),
             spell_rows(rows(&pet["items"], 40), book),
-            "No visible pet spells.",
+            tr("No visible pet spells."),
         ));
     }
     let message = if flag(&book["cut"]) {
-        "WoW sent a shortened spellbook."
+        tr("WoW sent a shortened spellbook.")
     } else if sections.is_empty() {
-        "No spellbook tabs were reported."
+        tr("No spellbook tabs were reported.")
     } else {
         ""
     };
@@ -747,8 +753,8 @@ fn spell_rows<'a>(items: impl IntoIterator<Item = &'a Value>, book: &Value) -> V
             let subtitle = if kind == Some(2) {
                 count(&item["lvl"])
                     .filter(|n| *n > count(&book["lvl"]).unwrap_or(0))
-                    .map(|n| format!("Available at level {n}"))
-                    .unwrap_or_else(|| "See your trainer".into())
+                    .map(|n| tr_format("Available at level {n}", &[("n", &n)]))
+                    .unwrap_or_else(|| tr("See your trainer").into())
             } else {
                 joined([
                     word(&item["sub"]),
@@ -771,8 +777,12 @@ fn spell_rows<'a>(items: impl IntoIterator<Item = &'a Value>, book: &Value) -> V
         .collect()
 }
 
-fn visible(test: bool, text: &str) -> String {
-    if test { text.into() } else { String::new() }
+fn visible(test: bool, caption: &'static str) -> String {
+    if test {
+        tr(caption).into()
+    } else {
+        String::new()
+    }
 }
 
 fn fraction(a: &Value, b: &Value) -> String {
@@ -794,7 +804,7 @@ fn talents(tree: &Value, selected_doc: &Value) -> Room {
             message: or(word(&tree["lockw"]), || {
                 count(&tree["unlock"])
                     .filter(|n| *n > 0)
-                    .map(|n| format!("Talents unlock at level {n}."))
+                    .map(|n| tr_format("Talents unlock at level {n}.", &[("n", &n)]))
                     .unwrap_or_else(|| "Talents are locked.".into())
             }),
             ..Room::default()
@@ -806,9 +816,11 @@ fn talents(tree: &Value, selected_doc: &Value) -> Room {
         .filter(|(_, value)| value.is_object())
     {
         let mut section = Section::new(
-            or(word(&school["n"]), || format!("School {}", i + 1)),
+            or(word(&school["n"]), || {
+                tr_format("School {number}", &[("number", &(i + 1))])
+            }),
             Vec::new(),
-            "No talents in this school.",
+            tr("No talents in this school."),
         );
         section.icon = icon_id(&school["i"]);
         schools.insert(i as u64 + 1, section);
@@ -825,16 +837,16 @@ fn talents(tree: &Value, selected_doc: &Value) -> Room {
             .filter(|key| *key != 0 && schools.contains_key(key))
             .unwrap_or(0);
         let status = match node["st"].as_str().unwrap_or("") {
-            "full" => "Max rank",
-            "part" => "Partially ranked",
-            "open" => "Available",
-            "locked" => "Locked",
-            "grey" => "Unavailable",
+            "full" => tr("Max rank"),
+            "part" => tr("Partially ranked"),
+            "open" => tr("Available"),
+            "locked" => tr("Locked"),
+            "grey" => tr("Unavailable"),
             _ => "",
         };
         let pending = match node["pend"].as_str().unwrap_or("") {
-            "+" => "Staged addition",
-            "-" => "Staged removal",
+            "+" => tr("Staged addition"),
+            "-" => tr("Staged removal"),
             _ => "",
         };
         let rank = fraction(&node["rk"], &node["max"]);
@@ -846,7 +858,7 @@ fn talents(tree: &Value, selected_doc: &Value) -> Room {
                 clean(&detail["d"], 1000, false),
                 prefixed("Next rank: ", clean(&detail["dn"], 1000, false)),
             ]);
-            for (key, field, prefix) in [("req", "t", ""), ("from", "n", "Prerequisite: ")] {
+            for (key, field, prefix) in [("req", "t", ""), ("from", "n", tr("Prerequisite: "))] {
                 for item in rows(&detail[key], 32) {
                     let text = word(&item[field]);
                     if !text.is_empty() {
@@ -859,7 +871,9 @@ fn talents(tree: &Value, selected_doc: &Value) -> Room {
             }
         }
         let entry = Entry {
-            title: or(word(&node["n"]), || format!("Talent {id}")),
+            title: or(word(&node["n"]), || {
+                tr_format("Talent {id}", &[("id", &id)])
+            }),
             subtitle: joined([prefixed("Rank ", rank), status.into(), pending.into()]),
             details,
             icon: icon_id(&node["i"]),
@@ -870,7 +884,7 @@ fn talents(tree: &Value, selected_doc: &Value) -> Room {
         };
         let section = schools
             .entry(school)
-            .or_insert_with(|| Section::new("Other talents", Vec::new(), ""));
+            .or_insert_with(|| Section::new(tr("Other talents"), Vec::new(), ""));
         if let Some(position) = entry.position
             && !section
                 .talent_links
@@ -909,7 +923,12 @@ fn talents(tree: &Value, selected_doc: &Value) -> Room {
     let spec = number(&tree["g"], 1, 2)
         .zip(number(&tree["ng"], 1, 2))
         .filter(|(_, maximum)| *maximum > 1)
-        .map(|(current, maximum)| format!("Specialization {current} / {maximum}"))
+        .map(|(current, maximum)| {
+            tr_format(
+                "Specialization {current} / {maximum}",
+                &[("current", &current), ("maximum", &maximum)],
+            )
+        })
         .unwrap_or_default();
     let message = joined([
         stat("Unspent points:", &pool["have"]),
@@ -927,11 +946,11 @@ fn talents(tree: &Value, selected_doc: &Value) -> Room {
     }
 }
 
-fn prefixed(prefix: &str, text: String) -> String {
+fn prefixed(prefix: &'static str, text: String) -> String {
     if text.is_empty() {
         text
     } else {
-        format!("{prefix}{text}")
+        format!("{}{text}", tr(prefix))
     }
 }
 
@@ -962,14 +981,16 @@ fn professions(overview: &Value, book: &Value) -> Room {
                         return None;
                     }
                     Some(match number(&control["trk"], 0, 1) {
-                        Some(1) => format!("{name} (on)"),
-                        Some(0) => format!("{name} (off)"),
+                        Some(1) => tr_format("{name} (on)", &[("name", &name)]),
+                        Some(0) => tr_format("{name} (off)", &[("name", &name)]),
                         _ => name,
                     })
                 })
                 .collect();
             Some(Entry {
-                title: or(word(&item["name"]), || format!("Profession {id}")),
+                title: or(word(&item["name"]), || {
+                    tr_format("Profession {id}", &[("id", &id)])
+                }),
                 subtitle: skill(item),
                 icon: icon_id(&item["icon"]),
                 highlighted: active == Some(id),
@@ -979,16 +1000,16 @@ fn professions(overview: &Value, book: &Value) -> Room {
         })
         .collect();
     let empty = if entries.is_empty() {
-        "No professions were reported."
+        tr("No professions were reported.")
     } else {
         ""
     };
     let mut room = Room {
-        sections: vec![Section::new("Overview", entries, empty)],
+        sections: vec![Section::new(tr("Overview"), entries, empty)],
         ..Room::default()
     };
     if active.is_none() {
-        room.message = "Open a profession in WoW to receive its recipes.".into();
+        room.message = tr("Open a profession in WoW to receive its recipes.").into();
         return room;
     }
     if active != icon_id(&book["id"])
@@ -998,7 +1019,7 @@ fn professions(overview: &Value, book: &Value) -> Room {
     {
         room.message = joined([
             word(&overview["openName"]),
-            "Waiting for WoW to send the open recipe book.".into(),
+            tr("Waiting for WoW to send the open recipe book.").into(),
         ]);
         return room;
     }
@@ -1034,9 +1055,9 @@ fn professions(overview: &Value, book: &Value) -> Room {
                 .filter_map(|reagent| {
                     let name = or(word(&reagent["name"]), || {
                         if let Some(item) = icon_id(&reagent["item"]) {
-                            format!("Item {item}")
+                            tr_format("Item {item}", &[("item", &item)])
                         } else if let Some(currency) = icon_id(&reagent["cur"]) {
-                            format!("Currency {currency}")
+                            tr_format("Currency {currency}", &[("currency", &currency)])
                         } else {
                             String::new()
                         }
@@ -1053,7 +1074,9 @@ fn professions(overview: &Value, book: &Value) -> Room {
                 .collect::<Vec<_>>();
             details.push(prefixed("Reagents: ", reagents.join(", ")));
             Some(Entry {
-                title: or(word(&recipe["name"]), || format!("Recipe {id}")),
+                title: or(word(&recipe["name"]), || {
+                    tr_format("Recipe {id}", &[("id", &id)])
+                }),
                 subtitle,
                 details,
                 icon: icon_id(&recipe["icon"]).or_else(|| icon_id(&recipe["out"]["icon"])),
@@ -1068,7 +1091,7 @@ fn professions(overview: &Value, book: &Value) -> Room {
         visible(entries.is_empty(), "No learned recipes reported."),
     ]);
     room.sections.push(Section::new(
-        or(word(&book["name"]), || "Recipes".into()),
+        or(word(&book["name"]), || tr("Recipes").into()),
         entries,
         note,
     ));
@@ -1077,9 +1100,9 @@ fn professions(overview: &Value, book: &Value) -> Room {
 
 fn member_bits(item: &Value) -> String {
     let role = match item["role"].as_str().unwrap_or("") {
-        "TANK" => "Tank",
-        "HEALER" => "Healer",
-        "DAMAGER" => "Damage",
+        "TANK" => tr("Tank"),
+        "HEALER" => tr("Healer"),
+        "DAMAGER" => tr("Damage"),
         _ => "",
     };
     let class = or(word(&item["cn"]), || {
@@ -1099,13 +1122,13 @@ fn person(item: &Value) -> Option<Entry> {
         return None;
     }
     let status = if item["on"].as_bool() == Some(false) {
-        "Offline"
+        tr("Offline")
     } else if flag(&item["dnd"]) {
-        "Do not disturb"
+        tr("Do not disturb")
     } else if flag(&item["afk"]) {
-        "Away"
+        tr("Away")
     } else if flag(&item["on"]) {
-        "Online"
+        tr("Online")
     } else {
         ""
     };
@@ -1148,14 +1171,18 @@ fn group_finder(doc: &Value, catalogue: &Value) -> Room {
                 .filter_map(|activity| {
                     let id = icon_id(&activity["id"])?;
                     let name = or(word(&activity["n"]), || {
-                        or(word(&activity["full"]), || format!("Activity {id}"))
+                        or(word(&activity["full"]), || {
+                            tr_format("Activity {id}", &[("id", &id)])
+                        })
                     });
                     names.insert(id, name.clone());
                     Some(joined([name, visible(flag(&activity["sv"]), "Saved")]))
                 })
                 .collect();
             Some(Entry {
-                title: or(word(&category["n"]), || format!("Category {id}")),
+                title: or(word(&category["n"]), || {
+                    tr_format("Category {id}", &[("id", &id)])
+                }),
                 details,
                 ..Entry::default()
             })
@@ -1168,22 +1195,22 @@ fn group_finder(doc: &Value, catalogue: &Value) -> Room {
                 names
                     .get(&id)
                     .cloned()
-                    .unwrap_or_else(|| format!("Activity {id}"))
+                    .unwrap_or_else(|| tr_format("Activity {id}", &[("id", &id)]))
             })
             .collect::<Vec<_>>()
             .join(", ")
     };
     if !doc.is_object() {
         return Room {
-            sections: vec![Section::new("Listing", categories, "")],
-            message: "Waiting for WoW's Group Finder state.".into(),
+            sections: vec![Section::new(tr("Listing"), categories, "")],
+            message: tr("Waiting for WoW's Group Finder state.").into(),
             ..Room::default()
         };
     }
     let listing = &doc["me"];
     let listed = match listing["on"].as_bool() {
-        Some(true) => "Your listing is active.",
-        Some(false) => "No active listing.",
+        Some(true) => tr("Your listing is active."),
+        Some(false) => tr("No active listing."),
         None => "",
     };
     let listing = [
@@ -1212,7 +1239,9 @@ fn group_finder(doc: &Value, catalogue: &Value) -> Room {
                     .map(|member| joined([word(&member["n"]), member_bits(member)])),
             );
             Some(Entry {
-                title: or(word(&item["leader"]), || format!("Listing {id}")),
+                title: or(word(&item["leader"]), || {
+                    tr_format("Listing {id}", &[("id", &id)])
+                }),
                 subtitle,
                 details,
                 ..Entry::default()
@@ -1220,35 +1249,43 @@ fn group_finder(doc: &Value, catalogue: &Value) -> Room {
         })
         .collect();
     let state = match search["st"].as_str().unwrap_or("") {
-        "searching" => "WoW is searching.",
-        "idle" => "Use Group Finder in WoW to search.",
-        "failed" | "error" => "The search failed in WoW.",
-        "timeout" => "The search timed out in WoW.",
-        _ if !search.is_object() => "WoW has not sent any group listings.",
+        "searching" => tr("WoW is searching."),
+        "idle" => tr("Use Group Finder in WoW to search."),
+        "failed" | "error" => tr("The search failed in WoW."),
+        "timeout" => tr("The search timed out in WoW."),
+        _ if !search.is_object() => tr("WoW has not sent any group listings."),
         _ => "",
     };
     let summary = count(&search["total"])
         .filter(|n| *n > results.len() as u64)
-        .map(|n| format!("Showing {} of {n} results.", results.len()))
+        .map(|n| {
+            tr_format(
+                "Showing {shown} of {total} results.",
+                &[("shown", &results.len()), ("total", &n)],
+            )
+        })
         .unwrap_or_default();
     let browse = joined([state.into(), word(&search["why"]), summary]);
     let who = &doc["who"];
     let people: Vec<_> = rows(&who["list"], 50).filter_map(person).collect();
     let who = if !who.is_object() {
-        "WoW has not sent the Who list.".into()
+        tr("WoW has not sent the Who list.").into()
     } else if let Some(total) = count(&who["total"]).filter(|n| *n > people.len() as u64) {
-        format!("Showing {} of {total} players.", people.len())
+        tr_format(
+            "Showing {shown} of {total} players.",
+            &[("shown", &people.len()), ("total", &total)],
+        )
     } else {
         visible(flag(&who["none"]), "Use Who in WoW to request results.")
     };
     let message = if doc["on"].as_bool() == Some(false) {
-        "Group Finder is disabled in WoW.".into()
+        tr("Group Finder is disabled in WoW.").into()
     } else if [doc["prem"].as_bool(), doc["can"].as_bool()].contains(&Some(false)) {
         let message = or(word(&doc["cannot"]), || {
-            "Premade Group Finder is unavailable.".into()
+            tr("Premade Group Finder is unavailable.").into()
         });
         if message == "LEVEL_TOO_LOW" {
-            "Group Finder unlocks at a higher level.".into()
+            tr("Group Finder unlocks at a higher level.").into()
         } else {
             message
         }
@@ -1257,9 +1294,9 @@ fn group_finder(doc: &Value, catalogue: &Value) -> Room {
     };
     Room {
         sections: vec![
-            Section::new("Listing", categories, listing),
-            Section::new("Browse", results, browse),
-            Section::new("Who", people, who),
+            Section::new(tr("Listing"), categories, listing),
+            Section::new(tr("Browse"), results, browse),
+            Section::new(tr("Who"), people, who),
         ],
         message,
         ..Room::default()
@@ -1271,24 +1308,24 @@ fn social(doc: &Value) -> Room {
         return Room::default();
     }
     let sections = [
-        ("friends", "Friends", 100),
-        ("guild", "Guild", 600),
-        ("group", "Party / Raid", 40),
-        ("ignore", "Ignore", 100),
+        ("friends", tr("Friends"), 100),
+        ("guild", tr("Guild"), 600),
+        ("group", tr("Party / Raid"), 40),
+        ("ignore", tr("Ignore"), 100),
     ]
     .into_iter()
     .map(|(key, title, limit)| {
         let part = &doc[key];
         let status = if !part.is_object() {
-            "Waiting for this list from WoW."
+            tr("Waiting for this list from WoW.")
         } else if flag(&part["failed"]) {
-            "WoW could not read this list."
+            tr("WoW could not read this list.")
         } else if key == "guild" && part["inGuild"].as_bool() == Some(false) {
-            "You are not in a guild."
+            tr("You are not in a guild.")
         } else if key == "guild" && flag(&part["hidden"]) {
-            "WoW is hiding the guild roster."
+            tr("WoW is hiding the guild roster.")
         } else if key == "group" && part["kind"] == "none" {
-            "You are not in a party or raid."
+            tr("You are not in a party or raid.")
         } else {
             ""
         };
@@ -1311,9 +1348,9 @@ fn social(doc: &Value) -> Room {
                 .collect::<Vec<_>>()
                 .join("\n")
         } else if key == "group" && part["kind"] == "raid" {
-            "Raid".into()
+            tr("Raid").into()
         } else if key == "group" && part["kind"] == "party" {
-            "Party".into()
+            tr("Party").into()
         } else {
             String::new()
         };
@@ -1337,9 +1374,9 @@ fn macros(doc: &Value) -> Room {
     if flag(&doc["off"]) || !flag(&doc["ready"]) {
         return Room {
             message: if flag(&doc["off"]) {
-                "Macros are disabled in WoW.".into()
+                tr("Macros are disabled in WoW.").into()
             } else {
-                "WoW has not loaded the macros yet.".into()
+                tr("WoW has not loaded the macros yet.").into()
             },
             ..Room::default()
         };
@@ -1354,7 +1391,7 @@ fn macros(doc: &Value) -> Room {
             .map(|line| clean(line, 255, true))
             .collect::<Vec<_>>()
             .join("\n"),
-        || "Empty macro".into(),
+        || tr("Empty macro").into(),
     );
     let mut attached = false;
     let mut create = None;
@@ -1390,7 +1427,7 @@ fn macros(doc: &Value) -> Room {
         entries.push(Entry {
             title: name,
             subtitle: joined([
-                "Selected in WoW".into(),
+                tr("Selected in WoW").into(),
                 visible(flag(&preview["lk"]), "Locked"),
             ]),
             icon: icon_id(&preview["i"]),
@@ -1402,8 +1439,8 @@ fn macros(doc: &Value) -> Room {
     let initial = usize::from(active == "c");
     let mut entries = Some(entries);
     let sections = [
-        ("g", "General".into()),
-        ("c", or(word(&doc["me"]), || "Character".into())),
+        ("g", tr("General").into()),
+        ("c", or(word(&doc["me"]), || tr("Character").into())),
     ]
     .into_iter()
     .map(|(key, title)| {
@@ -1413,12 +1450,17 @@ fn macros(doc: &Value) -> Room {
             let entries = entries.take().unwrap_or_default();
             let page = count(&doc["page"])
                 .zip(count(&doc["pages"]))
-                .map(|(page, max)| format!("WoW page {page} of {max}"))
+                .map(|(page, max)| {
+                    tr_format(
+                        "WoW page {page} of {max}",
+                        &[("page", &page), ("max", &max)],
+                    )
+                })
                 .unwrap_or_default();
             let note = if create.is_some() {
-                "Create macros in WoW."
+                tr("Create macros in WoW.")
             } else if entries.is_empty() {
-                "No macros were reported for this view."
+                tr("No macros were reported for this view.")
             } else {
                 ""
             };
@@ -1426,7 +1468,7 @@ fn macros(doc: &Value) -> Room {
         } else {
             (
                 Vec::new(),
-                joined([slots, "WoW has not sent this tab's macros.".into()]),
+                joined([slots, tr("WoW has not sent this tab's macros.").into()]),
             )
         };
         let mut section = Section::new(title, entries, note);
@@ -1462,11 +1504,11 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
     let party = &fields["partycfg"];
     let layouts = &actionbar["hud"]["L"];
     let modes = [
-        "Live preview",
-        "Out of combat",
-        "In combat",
-        "Party mode",
-        "Spell radial",
+        tr("Live preview"),
+        tr("Out of combat"),
+        tr("In combat"),
+        tr("Party mode"),
+        tr("Spell radial"),
     ];
     let mode = state.controller.min(modes.len() - 1);
     let mode_tabs = row(modes.into_iter().enumerate().map(|(i, name)| {
@@ -1481,7 +1523,7 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
         )
     }))
     .spacing(4);
-    let mut page = column![heading("Controller"), mode_tabs]
+    let mut page = column![heading(tr("Controller")), mode_tabs]
         .spacing(4)
         .height(Fill);
     let scope = Scope::Controller(mode);
@@ -1497,7 +1539,7 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
         } else {
             0
         };
-        prompt = "Select a button";
+        prompt = tr("Select a button");
         for (index, (key, layer)) in LAYERS.into_iter().enumerate() {
             let mut entries = Vec::new();
             if kind == "live" {
@@ -1514,18 +1556,18 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
                         continue;
                     }
                     let fixed = match action["fx"].as_str().unwrap_or(kind) {
-                        "interact" => "Interact",
-                        "inspect" => "Inspect",
-                        "back" => "Back",
-                        "jump" => "Jump",
+                        "interact" => tr("Interact"),
+                        "inspect" => tr("Inspect"),
+                        "back" => tr("Back"),
+                        "jump" => tr("Jump"),
                         _ => kind,
                     };
                     let state = if state["r"].as_u64() == Some(0) {
-                        "Out of range"
+                        tr("Out of range")
                     } else if state["m"].as_u64() == Some(1) {
-                        "Not enough power"
+                        tr("Not enough power")
                     } else if state["u"].as_u64() == Some(0) {
-                        "Unavailable"
+                        tr("Unavailable")
                     } else {
                         ""
                     };
@@ -1562,9 +1604,9 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
                     .find(|set| count(&set["set"]) == Some(index as u64 + 1))
                 else {
                     sections.push(Section::new(
-                        layer,
+                        tr(layer),
                         Vec::new(),
-                        "Waiting for controller data",
+                        tr("Waiting for controller data"),
                     ));
                     continue;
                 };
@@ -1589,11 +1631,11 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
                 }
             }
             let message = visible(entries.is_empty(), "No assignments for this layer.");
-            sections.push(Section::new(layer, entries, message));
+            sections.push(Section::new(tr(layer), entries, message));
         }
     } else {
         initial = 0;
-        prompt = "Select a spell";
+        prompt = tr("Select a spell");
         for radial in rows(&fields["sradial"]["list"], 12) {
             let Some(index) = number(&radial["u"], 1, 12) else {
                 continue;
@@ -1617,7 +1659,11 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
                 })
                 .collect();
             let message = visible(entries.is_empty(), "No spells in this radial.");
-            let mut section = Section::new(format!("Radial {index}"), entries, message);
+            let mut section = Section::new(
+                tr_format("Radial {index}", &[("index", &index)]),
+                entries,
+                message,
+            );
             section.icon = icon_id(&radial["ic"]);
             sections.push(section);
         }
@@ -1649,9 +1695,9 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
 }
 
 fn cast_belt<'a>(entries: &Value, art: &Art) -> Column<'a, super::Message> {
-    let pane = column![heading("Tap-to-cast bar").size(15)].spacing(4);
+    let pane = column![heading(tr("Tap-to-cast bar")).size(15)].spacing(4);
     if !entries.is_array() {
-        return pane.push(note("Bar assignments unavailable"));
+        return pane.push(note(tr("Bar assignments unavailable")));
     }
     let mut slots = [None; 8];
     for entry in rows(entries, 32) {
@@ -1663,7 +1709,7 @@ fn cast_belt<'a>(entries: &Value, art: &Art) -> Column<'a, super::Message> {
         let name = entry
             .map(assignment_name)
             .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "Unassigned".into());
+            .unwrap_or_else(|| tr("Unassigned").into());
         let mut face = row![note(format!("{}", index + 1))]
             .spacing(5)
             .align_y(iced::Alignment::Center);
@@ -1679,7 +1725,7 @@ fn assignment_name(doc: &Value) -> String {
     or(word(&doc["n"]), || {
         or(word(&doc["key"]), || {
             icon_id(&doc["id"])
-                .map(|id| format!("Game ID {id}"))
+                .map(|id| tr_format("Game ID {id}", &[("id", &id)]))
                 .unwrap_or_default()
         })
     })
@@ -1693,7 +1739,7 @@ fn controller_assignment(position: &str, press: &Value, hold: &Value) -> Option<
         return None;
     }
     Some(Entry {
-        title: or(name, || "Unknown assignment".into()),
+        title: or(name, || tr("Unknown assignment").into()),
         subtitle: position.into(),
         icon,
         position: PAD_SLOTS

@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::input_controls::{Action, HUD_CLOSE_TIME, InputControls};
 use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::loading::{LoadingScene, Screen};
+use crate::localization::tr;
 use crate::platform::{self, PadButton, PadInput};
 use crate::terrain::{MapView, TerrainWorker};
 use crate::terrain_view::{self, TerrainView};
@@ -756,7 +757,7 @@ impl Companion {
         let height = 98.0 * scale;
         let status = tooltip(
             container(
-                text(WAITING_MESSAGE)
+                text(tr(WAITING_MESSAGE))
                     .size(31.0 * scale)
                     .font(Font {
                         weight: iced::font::Weight::Bold,
@@ -779,7 +780,7 @@ impl Companion {
                     radius: 4.0.into(),
                 })
             }),
-            text(&self.log.status).size(13),
+            text(tr(&self.log.status)).size(13),
             tooltip::Position::Top,
         );
         let strip = row![
@@ -829,7 +830,7 @@ fn red_action(
     size: f32,
 ) -> Element<'static, Message> {
     focus::button_with_id(
-        button(text(label).size(size).center().width(Fill).height(Fill))
+        button(text(tr(label)).size(size).center().width(Fill).height(Fill))
             .padding(1)
             .width(width)
             .height(height)

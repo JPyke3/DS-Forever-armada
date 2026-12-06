@@ -7,6 +7,7 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch}
 
 use super::{bundled_image, draw_glyph, icon_art, kit_art};
 use crate::companion::{CALENDAR, CHAT, LEFT_ROOMS, Message, Page, RIGHT_ROOMS, paint};
+use crate::localization::tr;
 use crate::skin::{self, SERIF};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -379,7 +380,7 @@ impl canvas::Program<Message> for PauseWheel {
                     };
                     draw_glyph(&mut frame, key, position, 62.0 * scale, color);
                 }
-                for (line, word) in entry.title.lines().enumerate() {
+                for (line, word) in tr(entry.title).lines().enumerate() {
                     label(
                         &mut frame,
                         word,
@@ -450,7 +451,7 @@ impl canvas::Program<Message> for PauseWheel {
         ] {
             label(
                 &mut frame,
-                word,
+                tr(word),
                 footer + Vector::new(x, y) * scale,
                 26.0 * scale,
                 colors.muted,
@@ -460,7 +461,7 @@ impl canvas::Program<Message> for PauseWheel {
         draw_glyph(&mut frame, "dpad", footer, 38.0 * scale, colors.muted);
         label(
             &mut frame,
-            "Main Menu",
+            tr("Main Menu"),
             Point::new(center.x, 30.0 * scale),
             29.0 * scale,
             colors.text,

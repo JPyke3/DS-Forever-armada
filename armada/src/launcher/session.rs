@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::launch::{self, Game, LaunchPreferences, LoginCredentials, Settings};
+use crate::localization::tr_format;
 use crate::platform;
 
 pub(super) struct Paths {
@@ -166,12 +167,21 @@ pub(super) fn setup(
         .append(true)
         .mode(0o600)
         .open(paths.state.join("session.lock"))
-        .map_err(|error| format!("Could not open Armada’s session lock: {error}"))?;
+        .map_err(|error| {
+            tr_format(
+                "Could not open Armada’s session lock: {error}",
+                &[("error", &error)],
+            )
+        })?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Err("DS Forever is already running.".into()),
         Err(TryLockError::Error(error)) => {
-            return Err(format!("Could not lock Armada’s session: {error}").into());
+            return Err(tr_format(
+                "Could not lock Armada’s session: {error}",
+                &[("error", &error)],
+            )
+            .into());
         }
     }
     check_cancelled()?;
@@ -201,7 +211,10 @@ pub(super) fn setup(
         {
             return Err(SetupError::UpdateRequired(
                 game.root,
-                format!("WoW Forever {version} is available."),
+                tr_format(
+                    "WoW Forever {version} is available.",
+                    &[("version", &version)],
+                ),
             ));
         }
     }
@@ -319,14 +332,15 @@ fn play_game(
     if let Some(companion) = &mut companion {
         stop_companion(companion);
     }
-    let status = result.map_err(|error| format!("Could not wait for Proton: {error}"))?;
+    let status = result
+        .map_err(|error| tr_format("Could not wait for Proton: {error}", &[("error", &error)]))?;
     if !status.success() {
         let code = status
             .code()
             .map_or_else(|| status.to_string(), |code| code.to_string());
-        return Err(format!(
-            "Proton exited with status {code}. See {}.",
-            log.display()
+        return Err(tr_format(
+            "Proton exited with status {code}. See {path}.",
+            &[("code", &code), ("path", &log.display())],
         ));
     }
     Ok(())

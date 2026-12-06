@@ -7,6 +7,7 @@ use iced::{
 use iced::{mouse, touch};
 use serde_json::Value;
 
+use crate::localization::tr;
 use crate::terrain::{MapFrame, MapRequest, MapView, TerrainWorker};
 
 #[derive(Clone, Debug)]
@@ -87,7 +88,7 @@ impl TerrainView {
     pub(crate) fn view(&self) -> Element<'_, Message> {
         let room = self.mode == Some(MapView::Room);
         if room && (self.place.is_null() || self.place["ok"].as_bool() == Some(false)) {
-            return container(text("Waiting for map data"))
+            return container(text(tr("Waiting for map data")))
                 .center_x(Fill)
                 .center_y(Fill)
                 .into();
@@ -117,7 +118,7 @@ impl TerrainView {
             let tools = column![
                 button("+").on_press_maybe((self.viewport.zoom < 4.0).then_some(Message::ZoomIn)),
                 button("−").on_press_maybe((self.viewport.zoom > 1.0).then_some(Message::ZoomOut)),
-                button("Center").on_press_maybe(
+                button(tr("Center")).on_press_maybe(
                     (self.viewport.offset != (0.0, 0.0)).then_some(Message::Center)
                 ),
             ]
@@ -133,7 +134,7 @@ impl TerrainView {
             .push_maybe(
                 self.current
                     .is_none()
-                    .then(|| text("Terrain unavailable").size(12)),
+                    .then(|| text(tr("Terrain unavailable")).size(12)),
             )
             .spacing(4)
             .into()
