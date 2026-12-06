@@ -668,6 +668,7 @@ class HomeView:
         self.map_panel.append(self.map_note)
 
         self.aux_rooms = {}
+
         def open_home():
             self.navigate("home")
 
@@ -676,26 +677,25 @@ class HomeView:
                                               face_buttons=self.controller_buttons[4:])
         self.body.add_named(self.character_view, "character")
         self.body.add_named(self.controller_view, "controller")
-        self.map_view = MapView(map_draw, lambda: self.navigate("home"))
+        self.map_view = MapView(map_draw, open_home)
         self.body.add_named(self.map_view, "map")
-        self.chat_view = ChatView(lambda: self.navigate("home"))
+        self.chat_view = ChatView(open_home)
         self.body.add_named(self.chat_view, "chat")
-        self.bags_view = BagsView(texture, lambda fid: self.live_icons.get(fid) or action_icon(fid),
-                                  lambda: self.navigate("home"))
+        self.bags_view = BagsView(texture, self.icon_for, open_home)
         self.body.add_named(self.bags_view, "bags")
-        self.quests_view = QuestsView(texture, lambda: self.navigate("home"))
+        self.quests_view = QuestsView(texture, open_home)
         self.body.add_named(self.quests_view, "quests")
         for title, key, _ in ROOMS:
             if key == "calendar":
-                room = CalendarView(texture, lambda: self.navigate("home"))
+                room = CalendarView(texture, open_home)
             elif key in ROOM_KEYS:
-                room = open_room(title, key, icon_lookup=lambda fid: self.live_icons.get(fid) or action_icon(fid))
-                room.prepend(button("Back to Home", "home-rail", lambda _: self.navigate("home")))
+                room = open_room(title, key, icon_lookup=self.icon_for)
+                room.prepend(button("Back to Home", "home-rail", lambda _: open_home()))
             else:
                 continue
             self.body.add_named(room, key)
             self.aux_rooms[key] = room
-        settings = self.settings_page = SettingsView(lambda: self.navigate("home"))
+        settings = self.settings_page = SettingsView(open_home)
         self.body.add_named(settings, "settings")
         settings.add("general", selector, title="Companion display", icon_name="video-display-symbolic")
         thin_row = Gtk.CheckButton(label="Thin controller row", active=self.thin)
