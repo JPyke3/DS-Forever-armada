@@ -30,12 +30,11 @@ def bottom_environment(env, socket):
 
 
 def pause_bottom_shell():
-    socket = bottom_display(os.environ)
-    if socket is None or os.environ.get("WAYLAND_DISPLAY") != str(socket):
-        raise RuntimeError("The Gaming Mode companion needs Armada’s bottom display.")
-
     systemctl = ["systemctl", "--user"]
-    if subprocess.run([*systemctl, "is-active", "--quiet", BOTTOM_SHELL], timeout=5).returncode:
+    state = subprocess.check_output(
+        [*systemctl, "show", "--property=ActiveState", "--value", BOTTOM_SHELL], text=True, timeout=5
+    ).strip()
+    if state in {"inactive", "failed"}:
         return
     if subprocess.run([*systemctl, "is-enabled", "--quiet", BOTTOM_SHELL], timeout=5).returncode:
         raise RuntimeError("Armada’s bottom screen shell is running outside its enabled service.")

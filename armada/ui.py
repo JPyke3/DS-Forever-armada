@@ -64,11 +64,6 @@ def setup_monitors(display):
     return by_position[min(by_position)], by_position[max(by_position)]
 
 
-def decorate(window, pack=None):
-    window.add_css_class("ds-screen")
-    install_theme(window.get_display(), pack)
-
-
 def text(label, *styles, **kwargs):
     widget = Gtk.Label(label=label, **kwargs)
     for style in styles:
