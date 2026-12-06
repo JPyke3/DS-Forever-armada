@@ -5,6 +5,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Color, Element, Fill, Font, Length, Shadow, Shrink, Vector, window};
 
+use crate::launch::{LaunchChoice, LaunchPreferences};
 use crate::loading::Screen;
 use crate::skin::{self, EDGE, GOLD, INK, MUTED, PANEL, RAISED, SERIF, TEXT};
 
@@ -133,12 +134,26 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
             }
         };
     }
+    if matches!(launcher.page, Page::Graphics) {
+        let mut actions = vec![Action::SmartGraphics];
+        if launcher.launch_preferences.is_some() {
+            actions.extend(
+                LaunchChoice::FRAME
+                    .into_iter()
+                    .chain(LaunchChoice::VIDEO_MEMORY)
+                    .chain(LaunchChoice::LOW_MEMORY)
+                    .map(|(_, choice)| Action::LaunchChoice(choice)),
+            );
+        }
+        actions.push(Action::Back);
+        return actions;
+    }
     let mut actions = page_actions(launcher);
     if matches!(launcher.page, Page::Folder(_) | Page::Menu) {
         actions.extend(Region::ALL.map(Action::Region));
         actions.push(Action::Polestar);
     }
-    if matches!(launcher.page, Page::Folder(_) | Page::Graphics) {
+    if matches!(launcher.page, Page::Folder(_)) {
         actions.push(Action::SmartGraphics);
     }
     actions
@@ -214,10 +229,7 @@ fn page(launcher: &Launcher, compact: bool, width: f32) -> Element<'_, Message> 
             );
         }
         Page::Menu => ("Setup options", ""),
-        Page::Graphics => (
-            "Graphics",
-            "Armada applies this add-on option the next time you play.",
-        ),
+        Page::Graphics => ("Graphics", "These settings apply the next time you play."),
         Page::Failed(error) => ("WoW Forever couldn’t start", error.as_str()),
         Page::UpdateRequired(error) => ("The game needs an update", error.as_str()),
     };
@@ -271,6 +283,14 @@ fn page(launcher: &Launcher, compact: bool, width: f32) -> Element<'_, Message> 
             Action::SmartGraphics,
         ));
     }
+    if matches!(launcher.page, Page::Graphics) {
+        if let Some(preferences) = launcher.launch_preferences {
+            content = content.push(graphics_options(launcher, preferences));
+        }
+        if let Some(error) = &launcher.graphics_error {
+            content = content.push(body_text(error, compact).color(GOLD));
+        }
+    }
     if options {
         content = content.push(control(
             launcher,
@@ -284,6 +304,55 @@ fn page(launcher: &Launcher, compact: bool, width: f32) -> Element<'_, Message> 
         content = content.push(page_buttons(launcher, compact));
     }
     prompt(title, panel(content, compact), compact)
+}
+
+fn graphics_options(
+    launcher: &Launcher,
+    preferences: LaunchPreferences,
+) -> Element<'static, Message> {
+    let group = |title, choices: &[(&'static str, LaunchChoice)]| {
+        column![
+            skin::heading(title, 18),
+            row(choices.iter().map(|&(label, choice)| {
+                let focused = launcher.focus == Some(Action::LaunchChoice(choice));
+                control(
+                    launcher,
+                    Action::LaunchChoice(choice),
+                    label,
+                    Shrink,
+                    true,
+                    true,
+                )
+                .style(move |_, status| {
+                    let kind = if preferences.selected(choice) {
+                        skin::Button::Selected
+                    } else {
+                        skin::Button::Bronze
+                    };
+                    let mut style = skin::button_style(kind, status);
+                    if focused {
+                        style.border.color = GOLD;
+                        style.border.width = 2.0;
+                    }
+                    style
+                })
+                .height(34)
+                .padding([5, 9])
+                .into()
+            }))
+            .spacing(6)
+            .wrap(),
+        ]
+        .spacing(5)
+        .width(Fill)
+    };
+    column![
+        group("Frame limit", &LaunchChoice::FRAME),
+        group("Video memory cap", &LaunchChoice::VIDEO_MEMORY),
+        group("Low-memory graphics", &LaunchChoice::LOW_MEMORY),
+    ]
+    .spacing(10)
+    .into()
 }
 
 fn page_buttons(launcher: &Launcher, compact: bool) -> Element<'static, Message> {

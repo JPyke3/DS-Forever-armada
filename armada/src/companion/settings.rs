@@ -680,39 +680,22 @@ impl Companion {
                 tile(
                     "Frame limit",
                     column![
-                        choices(
-                            [
-                                ("Default", None),
-                                ("30 FPS", Some(30)),
-                                ("40 FPS", Some(40)),
-                                ("60 FPS", Some(60)),
-                                ("Off", Some(0)),
-                            ]
-                            .map(|(label, value)| (
-                                label,
-                                performance.frame_limit == value,
-                                LaunchChoice::FrameLimit(value),
-                            ))
-                        ),
+                        choices(LaunchChoice::FRAME.map(|(label, choice)| (
+                            label,
+                            performance.selected(choice),
+                            choice,
+                        ))),
                         note("Applies on the next game start."),
                     ],
                 ),
                 tile(
                     "Video memory cap",
                     column![
-                        choices(
-                            [
-                                ("Default", None),
-                                ("2 GB", Some(2048)),
-                                ("3 GB", Some(3072)),
-                                ("4 GB", Some(4096)),
-                            ]
-                            .map(|(label, value)| (
-                                label,
-                                performance.video_memory_limit == value,
-                                LaunchChoice::VideoMemoryLimit(value),
-                            ))
-                        ),
+                        choices(LaunchChoice::VIDEO_MEMORY.map(|(label, choice)| (
+                            label,
+                            performance.selected(choice),
+                            choice,
+                        ))),
                         note("Sets the memory WoW sees through DXVK on the next game start."),
                     ],
                 ),
@@ -748,10 +731,11 @@ impl Companion {
                         ].push_maybe(self.settings.launch_preferences.map(|launch| {
                             column![
                                 text("Low-memory graphics").size(15),
-                                choices([
-                                    ("Off", !launch.low_memory_graphics, LaunchChoice::LowMemoryGraphics(false)),
-                                    ("On", launch.low_memory_graphics, LaunchChoice::LowMemoryGraphics(true)),
-                                ]),
+                                choices(LaunchChoice::LOW_MEMORY.map(|(label, choice)| (
+                                    label,
+                                    launch.selected(choice),
+                                    choice,
+                                ))),
                                 note("Reduces the game's texture settings on the next start."),
                             ]
                             .spacing(7)

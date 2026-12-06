@@ -13,7 +13,7 @@ use iced::widget::text_input;
 use iced::{Settings as IcedSettings, Size, Subscription, Task, event, time, window};
 use regex::Regex;
 
-use crate::launch::{self, LoginCredentials, Settings};
+use crate::launch::{self, LaunchChoice, LaunchPreferences, LoginCredentials, Settings};
 use crate::loading::LoadingScene;
 use crate::platform::{self, PadButton, PadInput};
 use crate::skin;
@@ -122,6 +122,7 @@ enum Action {
     Region(Region),
     Polestar,
     SmartGraphics,
+    LaunchChoice(LaunchChoice),
     Edit(Field),
     Browse,
     UseFolder,
@@ -217,6 +218,8 @@ struct Launcher {
     region: Region,
     polestar: bool,
     smart_graphics: bool,
+    launch_preferences: Option<LaunchPreferences>,
+    graphics_error: Option<String>,
     ready_root: Option<PathBuf>,
     last_request: Option<Request>,
     active: Option<Active>,
@@ -269,6 +272,8 @@ impl Launcher {
             smart_graphics: stored
                 .as_ref()
                 .is_some_and(|settings| settings.smart_graphics),
+            launch_preferences: None,
+            graphics_error: None,
             ready_root: None,
             last_request: None,
             active: None,
@@ -550,6 +555,11 @@ impl Launcher {
             }
             Action::Back => self.back(),
             Action::Graphics => {
+                self.graphics_error = None;
+                self.launch_preferences = self
+                    .ready_root
+                    .as_deref()
+                    .and_then(|root| LaunchPreferences::read(&self.paths.settings(), root));
                 self.show(Page::Graphics);
                 Task::none()
             }
@@ -566,6 +576,19 @@ impl Launcher {
             Action::SmartGraphics => {
                 self.focus = Some(action);
                 self.smart_graphics = !self.smart_graphics;
+                Task::none()
+            }
+            Action::LaunchChoice(choice) => {
+                if let Some(root) = &self.ready_root {
+                    match LaunchPreferences::update(&self.paths.settings(), root, choice) {
+                        Ok(preferences) => {
+                            self.launch_preferences = Some(preferences);
+                            self.graphics_error = None;
+                        }
+                        Err(error) => self.graphics_error = Some(error),
+                    }
+                }
+                self.focus = Some(action);
                 Task::none()
             }
             Action::Edit(field) => {

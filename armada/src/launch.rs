@@ -252,10 +252,39 @@ pub(crate) enum LaunchChoice {
     AskGameAccount(bool),
 }
 
+impl LaunchChoice {
+    pub const FRAME: [(&'static str, Self); 5] = [
+        ("Default", Self::FrameLimit(None)),
+        ("30 FPS", Self::FrameLimit(Some(30))),
+        ("40 FPS", Self::FrameLimit(Some(40))),
+        ("60 FPS", Self::FrameLimit(Some(60))),
+        ("Off", Self::FrameLimit(Some(0))),
+    ];
+    pub const VIDEO_MEMORY: [(&'static str, Self); 4] = [
+        ("Default", Self::VideoMemoryLimit(None)),
+        ("2 GB", Self::VideoMemoryLimit(Some(2048))),
+        ("3 GB", Self::VideoMemoryLimit(Some(3072))),
+        ("4 GB", Self::VideoMemoryLimit(Some(4096))),
+    ];
+    pub const LOW_MEMORY: [(&'static str, Self); 2] = [
+        ("Off", Self::LowMemoryGraphics(false)),
+        ("On", Self::LowMemoryGraphics(true)),
+    ];
+}
+
 const FRAME_LIMITS: [u32; 4] = [30, 40, 60, 0];
 const VIDEO_MEMORY_LIMITS: [u32; 3] = [2048, 3072, 4096];
 
 impl LaunchPreferences {
+    pub fn selected(self, choice: LaunchChoice) -> bool {
+        match choice {
+            LaunchChoice::FrameLimit(value) => self.frame_limit == value,
+            LaunchChoice::VideoMemoryLimit(value) => self.video_memory_limit == value,
+            LaunchChoice::LowMemoryGraphics(value) => self.low_memory_graphics == value,
+            LaunchChoice::AskGameAccount(value) => self.ask_game_account == value,
+        }
+    }
+
     pub fn read(path: &Path, root: &Path) -> Option<Self> {
         let profile = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
         Self::from_profile(&profile, root)
