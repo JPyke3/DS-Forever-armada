@@ -110,6 +110,22 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(command, [str(runtime), "--", str(proton), "waitforexitandrun", str(exe), "-d3d11"])
         self.assertEqual(env["STEAM_COMPAT_TOOL_PATHS"], f"{proton.parent}:{runtime.parent}")
 
+    def test_installed_wow_compatibility_tool_takes_precedence(self):
+        steam = self.root / ".local/share/Steam"
+        common = steam / "steamapps/common"
+        experimental = common / "Proton Experimental (ARM64)/proton"
+        container = common / "SteamLinuxRuntime_4-arm64/run"
+        patched = steam / "compatibilitytools.d/proton-11.0-2e-arm64-fix/proton"
+        for path in (experimental, container, patched):
+            path.parent.mkdir(parents=True)
+            path.touch()
+            path.chmod(0o755)
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(runtime_at(self.root), Runtime(steam, patched, container))
+        with patch.dict(os.environ, {"DSF_PROTON": str(experimental.parent)}, clear=True):
+            self.assertEqual(runtime_at(self.root), Runtime(steam, experimental, container))
+
     def test_settings_survive_image_replacement(self):
         path = self.root / "settings.json"
         self.assertIsNone(Settings.read(path))
