@@ -256,7 +256,7 @@ impl Companion {
         initial_display: Display,
         assets: PathBuf,
         game_controls: bool,
-        settings: settings::State,
+        mut settings: settings::State,
     ) -> (Self, Task<Message>) {
         let size = if display == Display::GamingMode {
             platform::wayland_output_size().unwrap_or(INITIAL_SIZE)
@@ -275,6 +275,7 @@ impl Companion {
             .map(PathBuf::from)
             .or_else(|| crate::art::cached_art(game_root));
         loading.set_art(pack.as_deref());
+        settings.load_ground(pack.as_deref());
         let button_art = skin::ButtonArt::load(pack.as_deref());
         let fonts = crate::skin::load_fonts(pack.as_deref());
         let mut controls_status = String::new();
@@ -779,9 +780,6 @@ impl Companion {
         }
         if self.page == Page::EditHome {
             return self.show(Page::Settings);
-        }
-        if self.page == Page::Settings && self.settings.bottom.dismiss_confirmation() {
-            return focus::set("home-reset");
         }
         if self.keyboard.close() {
             return self.focus_page();

@@ -1,11 +1,14 @@
 mod addons;
+mod cards;
 mod theme;
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use iced::widget::{Column, Row, Space, button, column, container, row, scrollable, text, tooltip};
+use iced::widget::{
+    Column, Row, button, column, container, horizontal_rule, image, row, scrollable, text, tooltip,
+};
 use iced::{Alignment, Element, Fill, Length, Task};
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +17,8 @@ use crate::input_controls::{Choice, Group};
 use crate::launch::{LaunchChoice, LaunchPreferences, Settings};
 use crate::localization::{Choice as LanguageChoice, tr, tr_format};
 use crate::skin::{self, ButtonArt};
+
+pub(super) use cards::{Card, Picture, card_row, section};
 
 const SCROLL: &str = "settings-scroll";
 mod game_settings;
@@ -72,7 +77,8 @@ pub(super) enum Preference {
 #[derive(Debug, Clone)]
 pub(super) enum Event {
     Tab(Tab),
-    Theme(theme::Action),
+    ToggleCard(Picture),
+    Theme(crate::appearance::Choice),
     Scroll(bool),
     Preference(Preference),
     Language(LanguageChoice),
@@ -136,6 +142,8 @@ impl Preferences {
 
 pub(super) struct State {
     tab: Tab,
+    pub(super) open_card: Option<Picture>,
+    ground: Option<image::Handle>,
     pub(super) theme: theme::Picker,
     language: LanguageChoice,
     pub(super) prefs: Preferences,
@@ -163,6 +171,8 @@ impl State {
         let bottom = bottom::State::new(&path);
         Self {
             tab: Tab::default(),
+            open_card: None,
+            ground: None,
             theme: theme::Picker::new(),
             language: LanguageChoice::saved(),
             bottom,
@@ -194,8 +204,12 @@ impl State {
             )
         };
         column![
-            choices([option(LanguageChoice::System)]),
-            choices(LanguageChoice::OVERRIDES.map(option)),
+            choices([
+                option(LanguageChoice::System),
+                option(LanguageChoice::OVERRIDES[0]),
+                option(LanguageChoice::OVERRIDES[1]),
+                option(LanguageChoice::OVERRIDES[2]),
+            ]),
             note(tr("Reopen DS Forever to apply language changes.")),
         ]
         .spacing(5)
@@ -203,6 +217,7 @@ impl State {
 
     fn select(&mut self, tab: Tab, log_path: &Path) -> Task<Message> {
         self.tab = tab;
+        self.open_card = None;
         self.reset_confirmation = false;
         self.bottom.dismiss_confirmation();
         if tab == Tab::Addons {
@@ -227,6 +242,13 @@ impl State {
         self.select(self.tab, log_path)
     }
 
+    pub(super) fn load_ground(&mut self, pack: Option<&Path>) {
+        self.ground = pack
+            .map(|path| path.join("ui/kit/ground_rock.png"))
+            .filter(|path| path.is_file())
+            .map(image::Handle::from_path);
+    }
+
     pub(super) fn focus(&self) -> Task<Message> {
         focus::set(self.tab.id())
     }
@@ -236,6 +258,10 @@ impl State {
             Some(self.focus())
         } else if std::mem::take(&mut self.reset_confirmation) {
             Some(focus::set("settings-restore"))
+        } else if self.bottom.dismiss_confirmation() {
+            Some(focus::set("home-reset"))
+        } else if self.open_card.take().is_some() {
+            Some(Task::none())
         } else {
             None
         }
@@ -245,9 +271,14 @@ impl State {
 impl Companion {
     pub(super) fn update_settings(&mut self, event: Event) -> Task<Message> {
         match event {
-            Event::Theme(action) => return self.settings.theme.update(action),
+            Event::Theme(choice) => self.settings.theme.choose(choice),
             Event::Controller(change) => return self.update_controller(change),
             Event::Tab(tab) => return self.settings.select(tab, &self.log_path),
+            Event::ToggleCard(picture) => {
+                self.settings.bottom.dismiss_confirmation();
+                self.settings.open_card =
+                    (self.settings.open_card != Some(picture)).then_some(picture);
+            }
             Event::Scroll(down) if self.page == Page::Settings => {
                 return scrollable::scroll_by(
                     scrollable::Id::new(SCROLL),
@@ -368,67 +399,76 @@ impl Companion {
     }
 
     pub(super) fn settings_view(&self) -> Element<'_, Message> {
+        let compact = self.viewport.width < 950.0;
         let tabs = Row::with_children(Tab::ALL.into_iter().zip([7, 10, 8, 8, 7, 10]).map(
             |(tab, width)| {
-                let style = if tab == self.settings.tab {
-                    skin::Button::Selected
-                } else {
-                    skin::Button::Bronze
-                };
+                let active = tab == self.settings.tab;
                 focus::button_with_id(
-                    button(
-                        text(tr(tab.label()))
-                            .size(16)
-                            .center()
-                            .width(Fill)
-                            .height(Fill),
-                    )
-                    .style(move |theme, status| skin::button_style(theme, style, status))
-                    .width(Length::FillPortion(width))
-                    .height(42)
-                    .padding([4, 3]),
+                    self.button_art
+                        .tab(
+                            text(tr(tab.label()))
+                                .font(skin::body_font())
+                                .size(if compact { 15 } else { 24 })
+                                .line_height(1.0)
+                                .center()
+                                .width(Fill)
+                                .height(Fill),
+                            active,
+                            move |theme, status| cards::tab_style(theme, status, active),
+                        )
+                        .width(Length::FillPortion(width))
+                        .height(if compact { 42 } else { 60 }),
                     Message::Settings(Event::Tab(tab)),
                     Some(tab.id()),
                 )
             },
         ))
-        .spacing(5)
-        .padding([0, 16]);
+        .spacing(if compact { 4 } else { 8 });
+        let tabs = tabs.padding([0, 28]);
 
+        let open = self.settings.open_card;
         let content = match self.settings.tab {
             Tab::General => self.general_settings(),
             Tab::Bottom => self.bottom_settings(),
             Tab::Top => self.top_settings(),
             Tab::Controller => self
                 .controller
-                .view(&self.button_art)
-                .push(tiles([
-                    unavailable("Pet", "Pet recall requires the game controller router."),
-                    unavailable(
-                        "Smart Y",
-                        "Smart Y requires the game’s priority list and controller router.",
-                    ),
-                ]))
-                .push(self.game_group("Combat helpers", Group::Combat)),
-            Tab::Addons => self.settings.addons.view(&self.button_art),
+                .view(&self.button_art, open)
+                .push(section("Combat helpers"))
+                .push(card_row(
+                    open,
+                    3,
+                    [
+                        Card::new(
+                            Picture::Pet,
+                            "Pet",
+                            "Unavailable",
+                            column![note(tr("Pet recall requires the game controller router."))],
+                        ),
+                        self.game_group(Picture::Combat, "Combat helpers", Group::Combat),
+                    ],
+                )),
+            Tab::Addons => self.settings.addons.view(&self.button_art, open),
             Tab::Performance => self.performance_settings(),
         };
-        let content = scrollable(content.spacing(14).padding(16).width(Fill))
+        let content = scrollable(content.spacing(14).padding([16, 22]).width(Fill))
             .id(scrollable::Id::new(SCROLL))
             .height(Fill);
 
         container(
             column![
                 row![
-                    skin::heading(tr("Settings"), 28).width(Fill),
+                    skin::heading(tr("Settings"), if compact { 32 } else { 44 }).width(Fill),
                     control(&self.button_art, "Back to Home", Message::Show(Page::Home)),
                 ]
                 .align_y(Alignment::Center)
-                .padding([12, 16]),
+                .padding([if compact { 10 } else { 12 }, 28]),
                 tabs,
-                container(content).style(
-                    |theme| container::Style::default().background(skin::colors(theme).panel)
-                ),
+                horizontal_rule(1).style(|theme| iced::widget::rule::Style {
+                    color: skin::colors(theme).edge_dim,
+                    ..iced::widget::rule::default(theme)
+                }),
+                cards::ground(content, self.settings.ground.clone()),
             ]
             .push_maybe((!self.settings.feedback.is_empty()).then(|| {
                 container(note(&self.settings.feedback))
@@ -448,6 +488,7 @@ impl Companion {
 
     fn general_settings(&self) -> Column<'_, Message> {
         let art = &self.button_art;
+        let open = self.settings.open_card;
         let display = if self.display == Display::GamingMode {
             column![
                 text(tr("Gaming Mode")).size(15),
@@ -509,164 +550,209 @@ impl Companion {
                 Some("settings-restore"),
             )]
         };
-        let look = column![
-            section("Look"),
-            tiles([
-                tile("Theme", self.settings.theme.toggle()),
-                tile("Companion display", display),
-                tile("Language", self.settings.language_picker()),
-            ]),
-        ]
-        .push_maybe(self.settings.theme.view())
-        .spacing(14);
+        let account = match self.settings.launch_preferences {
+            Some(launch) => column![
+                choices([
+                    (
+                        "Remembered",
+                        !launch.ask_game_account,
+                        LaunchChoice::AskGameAccount(false)
+                    ),
+                    (
+                        "Ask each time",
+                        launch.ask_game_account,
+                        LaunchChoice::AskGameAccount(true)
+                    ),
+                ]),
+                note(tr("Applies on the next game start.")),
+            ],
+            None => column![note(tr(
+                "Choose this game in the Armada launcher to change account preferences."
+            ))],
+        };
         column![
-            look,
+            section("Look"),
+            card_row(
+                open,
+                5,
+                [
+                    Card::new(
+                        Picture::Theme,
+                        "Theme",
+                        self.settings.theme.preset().to_string(),
+                        self.settings.theme.view(),
+                    )
+                    .wide(),
+                    Card::new(
+                        Picture::Display,
+                        "Companion display",
+                        self.display.to_string(),
+                        display,
+                    ),
+                ]
+            ),
+            cards::line("Language", self.settings.language_picker()),
             section("Account"),
-            tiles([
-                if let Some(launch) = self.settings.launch_preferences {
-                    tile(
-                        "Game account",
-                        column![
-                            choices([
-                                (
-                                    "Remembered",
-                                    !launch.ask_game_account,
-                                    LaunchChoice::AskGameAccount(false)
-                                ),
-                                (
-                                    "Ask each time",
-                                    launch.ask_game_account,
-                                    LaunchChoice::AskGameAccount(true)
-                                ),
-                            ]),
-                            note(tr("Applies on the next game start.")),
-                        ],
-                    )
-                } else {
-                    unavailable(
-                        "Game account",
-                        "Choose this game in the Armada launcher to change account preferences.",
-                    )
-                },
-                Space::with_width(Fill).into(),
-                Space::with_width(Fill).into(),
-            ]),
+            cards::line("Game account", account),
             section("Help"),
-            tiles([
-                tile("Game connection", column![connection]),
-                unavailable("Reload game UI", "Use /reload in WoW."),
-                tile(
-                    "Problem report",
-                    column![control(
-                        art,
-                        "Save problem report",
-                        Message::Settings(Event::SaveReport)
-                    )]
-                ),
-            ]),
+            cards::line("Game connection", column![connection]),
+            cards::line("Reload game UI", column![note(tr("Use /reload in WoW."))]),
+            cards::line(
+                "Problem report",
+                column![control(
+                    art,
+                    "Save problem report",
+                    Message::Settings(Event::SaveReport)
+                )]
+            ),
             section("Reset"),
-            tiles([
-                tile("Companion settings", reset),
-                Space::with_width(Fill).into()
-            ]),
+            cards::line("Companion settings", reset),
             section("Support"),
-            tiles([
+            row![
                 control(
                     art,
                     "Support the Project",
                     Message::Settings(Event::Support)
                 ),
                 control(art, "Close companion", Message::Close),
-                Space::with_width(Fill).into(),
-            ]),
+            ]
+            .spacing(10),
         ]
     }
 
     fn top_settings(&self) -> Column<'_, Message> {
+        let open = self.settings.open_card;
         column![
-            self.game_group("Your HUD", Group::Hud),
-            self.game_group("Target", Group::Target),
-            self.game_group("Party", Group::Party),
-            self.game_group("Navigation", Group::Navigation),
-            self.game_group("Game windows", Group::Windows),
+            section("Your HUD"),
+            card_row(
+                open,
+                5,
+                [self.game_group(Picture::Hud, "Your HUD", Group::Hud)]
+            ),
+            section("Target"),
+            card_row(
+                open,
+                5,
+                [self.game_group(Picture::Target, "Target", Group::Target)]
+            ),
+            section("Party"),
+            card_row(
+                open,
+                5,
+                [self.game_group(Picture::Party, "Party", Group::Party)]
+            ),
+            section("Navigation"),
+            card_row(
+                open,
+                5,
+                [self.game_group(Picture::Navigation, "Navigation", Group::Navigation)]
+            ),
+            section("Game windows"),
+            card_row(
+                open,
+                5,
+                [self.game_group(Picture::Windows, "Game windows", Group::Windows)]
+            ),
         ]
     }
 
     fn performance_settings(&self) -> Column<'_, Message> {
-        let game = if let Some(performance) = self.settings.launch_preferences {
-            tiles([
-                tile(
-                    "Frame limit",
-                    column![
-                        choices(LaunchChoice::FRAME.map(|(label, choice)| (
-                            label,
-                            performance.selected(choice),
-                            choice,
-                        ))),
-                        note(tr("Applies on the next game start.")),
-                    ],
-                ),
-                tile(
-                    "Video memory cap",
-                    column![
-                        choices(LaunchChoice::VIDEO_MEMORY.map(|(label, choice)| (
-                            label,
-                            performance.selected(choice),
-                            choice,
-                        ))),
-                        note(tr(
-                            "Sets the memory WoW sees through DXVK on the next game start."
-                        )),
-                    ],
-                ),
-            ])
-            .into()
+        let launch = self.settings.launch_preferences;
+        let open = self.settings.open_card;
+        let (frame, memory) = if let Some(performance) = launch {
+            let frame = Card::new(
+                Picture::Frames,
+                "Frame limit",
+                LaunchChoice::FRAME
+                    .iter()
+                    .find(|(_, choice)| performance.selected(*choice))
+                    .map_or("", |(label, _)| *label),
+                column![
+                    choices(LaunchChoice::FRAME.map(|(label, choice)| (
+                        label,
+                        performance.selected(choice),
+                        choice,
+                    ))),
+                    note(tr("Applies on the next game start.")),
+                ],
+            );
+            let memory = Card::new(
+                Picture::VideoMemory,
+                "Video memory cap",
+                LaunchChoice::VIDEO_MEMORY
+                    .iter()
+                    .find(|(_, choice)| performance.selected(*choice))
+                    .map_or("", |(label, _)| *label),
+                column![
+                    choices(LaunchChoice::VIDEO_MEMORY.map(|(label, choice)| (
+                        label,
+                        performance.selected(choice),
+                        choice,
+                    ))),
+                    note(tr(
+                        "Sets the memory WoW sees through DXVK on the next game start."
+                    )),
+                ],
+            );
+            (frame, Some(memory))
         } else {
-            unavailable(
-                "Game launch options",
-                "Choose this game in the Armada launcher to set its frame limit and video memory cap.",
+            (
+                Card::new(
+                    Picture::Frames,
+                    "Game launch options",
+                    "Unavailable",
+                    column![note(tr(
+                        "Choose this game in the Armada launcher to set its frame limit and video memory cap."
+                    ))],
+                ),
+                None,
             )
         };
-        column![
-            section("Game graphics"),
-            game,
-            self.game_group("Smart Graphics", Group::Graphics),
-            section("Memory"),
-            tiles([
-                tile(
-                    "Companion resources",
-                    column![
-                        text(tr("Lighter mode")).size(15),
-                        choices([
-                            (
-                                "Off",
-                                !self.settings.prefs.lighter,
-                                Preference::Lighter(false)
-                            ),
-                            ("On", self.settings.prefs.lighter, Preference::Lighter(true)),
-                        ]),
-                        note(
-                            tr("Lighter mode pauses terrain rendering on Home. The full Map remains available.")
-                        ),
-                        ].push_maybe(self.settings.launch_preferences.map(|launch| {
-                            column![
-                                text(tr("Low-memory graphics")).size(15),
-                                choices(LaunchChoice::LOW_MEMORY.map(|(label, choice)| (
-                                    label,
-                                    launch.selected(choice),
-                                    choice,
-                                ))),
-                                note(tr("Reduces the game's texture settings on the next start.")),
-                            ]
-                            .spacing(7)
-                        })),
-                ),
-                Space::with_width(Fill).into(),
-            ]),
-        ]
+        let lighter = self.settings.prefs.lighter;
+        let resources = Card::new(
+            Picture::Memory,
+            "Companion resources",
+            if lighter {
+                "Lighter mode"
+            } else {
+                "Full detail"
+            },
+            column![
+                text(tr("Lighter mode")).size(15),
+                choices([
+                    ("Off", !lighter, Preference::Lighter(false)),
+                    ("On", lighter, Preference::Lighter(true)),
+                ]),
+                note(tr(
+                    "Lighter mode pauses terrain rendering on Home. The full Map remains available."
+                )),
+            ]
+            .push_maybe(launch.map(|launch| {
+                column![
+                    text(tr("Low-memory graphics")).size(15),
+                    choices(LaunchChoice::LOW_MEMORY.map(|(label, choice)| (
+                        label,
+                        launch.selected(choice),
+                        choice,
+                    ))),
+                    note(tr("Reduces the game's texture settings on the next start.")),
+                ]
+                .spacing(7)
+            })),
+        );
+        column![card_row(
+            open,
+            5,
+            [
+                frame,
+                resources,
+                self.game_group(Picture::Graphics, "Smart Graphics", Group::Graphics)
+            ]
+            .into_iter()
+            .chain(memory),
+        )]
     }
 }
-
 fn game_root(log_path: &Path) -> Option<PathBuf> {
     log_path.ancestors().nth(3)?.canonicalize().ok()
 }
@@ -695,24 +781,12 @@ pub(super) fn note<'a>(value: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(value).size(14).style(skin::muted_text)
 }
 
-fn section(title: &'static str) -> text::Text<'static> {
-    skin::heading(tr(title), 20)
-}
-
-pub(super) fn tiles<'a, const N: usize>(children: [Element<'a, Message>; N]) -> Row<'a, Message> {
-    Row::with_children(children).spacing(10).width(Fill)
-}
-
 pub(super) fn tile<'a>(title: &'static str, content: Column<'a, Message>) -> Element<'a, Message> {
     container(column![skin::heading(tr(title), 18), content.spacing(7)].spacing(8))
         .padding(10)
         .width(Fill)
         .style(skin::panel)
         .into()
-}
-
-fn unavailable(title: &'static str, detail: &'static str) -> Element<'static, Message> {
-    tile(title, column![note(tr(detail))])
 }
 
 pub(super) fn control(

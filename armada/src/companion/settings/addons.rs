@@ -3,15 +3,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::widget::{Column, column, row, scrollable, text};
-use iced::{Element, Task};
+use iced::{Element, Fill, Task};
 
-use super::{Message, SCROLL, control, focus, named_control, note, section, tile};
+use super::{
+    Card, Message, Picture, SCROLL, card_row, control, focus, named_control, note, section, tile,
+};
 use crate::dependencies::{
     Inventory, PACKAGES, Package, PackageState, Removal, Review, SPOKEN, SPOKEN_MODULES,
     game_for_log, install_managed,
 };
 use crate::launch::Game;
-use crate::skin::ButtonArt;
+use crate::localization::tr;
+use crate::skin::{self, ButtonArt};
 
 #[derive(Clone, Debug)]
 pub(in crate::companion) enum Event {
@@ -214,9 +217,9 @@ impl State {
         self.refresh(log);
     }
 
-    pub(super) fn view(&self, art: &ButtonArt) -> Column<'_, Message> {
+    pub(super) fn view(&self, art: &ButtonArt, open: Option<Picture>) -> Column<'_, Message> {
         match &self.phase {
-            Phase::Idle => self.inventory_view(art),
+            Phase::Idle => self.inventory_view(art, open),
             Phase::Picking => column![note("Choose one or more add-on ZIPs.")],
             Phase::Inspecting => column![note("Reading add-on ZIPs…")],
             Phase::Review(review) => review_view(art, review),
@@ -251,13 +254,19 @@ impl State {
         }
     }
 
-    fn inventory_view(&self, art: &ButtonArt) -> Column<'_, Message> {
+    fn inventory_view(&self, art: &ButtonArt, open: Option<Picture>) -> Column<'_, Message> {
         if let Some(issue) = &self.issue {
             return column![tile("Add-ons", column![note(issue)])];
         }
-        let mut list = column![named_control(
-            art,
-            "Import add-ons",
+        let import = art
+            .button(
+                text(tr("Import add-ons")).size(19).center().width(Fill),
+                [8, 12],
+                |theme, status| skin::button_style(theme, skin::Button::Red, status),
+            )
+            .width(Fill);
+        let mut list = column![focus::button_with_id(
+            import,
             Event::Pick.into(),
             Some("addon-import")
         )]
@@ -267,27 +276,55 @@ impl State {
             .as_ref()
             .is_some_and(|game| game.product == "wowf")
         {
-            for package in PACKAGES {
-                let installed = self.inventory.package(package);
-                let mut content =
-                    column![note(package.summary), package_row(art, package, installed)].spacing(8);
-                if std::ptr::eq(package, &SPOKEN)
-                    && matches!(
-                        installed,
-                        PackageState::Owned | PackageState::External { complete: true, .. }
-                    )
-                {
-                    for module in SPOKEN_MODULES {
-                        content =
-                            content.push(package_row(art, module, self.inventory.package(module)));
+            let pictures = [
+                Picture::Polestar,
+                Picture::Spoken,
+                Picture::Manners,
+                Picture::Sparkles,
+                Picture::Graphics,
+            ];
+            let cards = PACKAGES
+                .into_iter()
+                .zip(pictures)
+                .map(|(package, picture)| {
+                    let installed = self.inventory.package(package);
+                    let mut content =
+                        column![note(package.summary), package_row(art, package, installed)]
+                            .spacing(8);
+                    if std::ptr::eq(package, &SPOKEN)
+                        && matches!(
+                            installed,
+                            PackageState::Owned | PackageState::External { complete: true, .. }
+                        )
+                    {
+                        for module in SPOKEN_MODULES {
+                            content = content.push(package_row(
+                                art,
+                                module,
+                                self.inventory.package(module),
+                            ));
+                        }
                     }
-                }
-                list = list.push(tile(package.title, content));
-            }
+                    let value = match installed {
+                        PackageState::Missing => size(package.size),
+                        PackageState::Owned | PackageState::External { complete: true, .. } => {
+                            tr("Installed").to_owned()
+                        }
+                        _ => tr("Partial installation").to_owned(),
+                    };
+                    Card::new(picture, package.title, value, content)
+                });
+            list = list.push(card_row(open, 5, cards));
             if self.inventory.quest_trail {
-                list = list.push(tile(
-                    "QuestTrail",
-                    column![note("Manage this copy in WoW’s AddOns menu.")],
+                list = list.push(card_row(
+                    open,
+                    5,
+                    [Card::new(
+                        Picture::QuestTrail,
+                        "QuestTrail",
+                        "Installed",
+                        column![note("Manage this copy in WoW’s AddOns menu.")],
+                    )],
                 ));
             }
         }
