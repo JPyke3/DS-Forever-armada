@@ -84,6 +84,8 @@ def launched_by_steam(env: Mapping[str, str]) -> bool:
 def launch_spec(runtime: Runtime, game: Game, prefix: Path) -> tuple[list[str], dict[str, str]]:
     prefix.mkdir(mode=0o700, parents=True, exist_ok=True)
     env = os.environ.copy()
+    if env.pop("DSF_GTK_TU_DEBUG", None) == "flushall" and env.get("TU_DEBUG") == "flushall":
+        del env["TU_DEBUG"]
     env.update(
         STEAM_COMPAT_CLIENT_INSTALL_PATH=str(runtime.steam),
         STEAM_COMPAT_DATA_PATH=str(prefix),
