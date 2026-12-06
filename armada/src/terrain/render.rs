@@ -245,10 +245,10 @@ mod tests {
                 .unwrap();
             assert_eq!(frame.image.width(), 300);
             assert_eq!(frame.image.height(), 200);
-            assert_eq!(frame.yards_per_pixel, f64::from(yards) / 300.0);
-            let (x, y) = frame.marker_pixel(0.51, 0.5).unwrap();
-            assert!((x - (150.0 + 600.0 / f64::from(yards))).abs() < 0.001);
-            assert_eq!(y, 100.0);
+            assert_eq!(frame.projection.width / 300.0, f64::from(yards) / 300.0);
+            let (x, y) = frame.projection.marker(0.51, 0.5).unwrap();
+            assert!((x * 300.0 - (150.0 + 600.0 / f64::from(yards))).abs() < 0.001);
+            assert_eq!(y, 0.5);
         }
         let room = terrain
             .render(request.with_view(1.0, 0.0, 0.0), &mut |_| {
@@ -256,6 +256,6 @@ mod tests {
             })
             .unwrap()
             .unwrap();
-        assert_eq!(room.yards_per_pixel, 400.0 / 300.0);
+        assert_eq!(room.projection.width / 300.0, 400.0 / 300.0);
     }
 }

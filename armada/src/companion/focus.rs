@@ -5,7 +5,6 @@ use iced::advanced::layout::{Limits, Node};
 use iced::advanced::renderer::{Quad, Style};
 use iced::advanced::widget::{Id, Operation, Tree, operation, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget};
-use iced::keyboard::{self, Key, key::Named};
 use iced::widget::Button;
 use iced::{
     Color, Element, Event, Length, Rectangle, Renderer, Size, Task, Theme, event, mouse, touch,
@@ -139,19 +138,6 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
         viewport: &Rectangle,
     ) -> event::Status {
         let state = tree.state.downcast_mut::<Focus>();
-        if state.focused
-            && matches!(
-                event,
-                Event::Keyboard(keyboard::Event::KeyPressed {
-                    key: Key::Named(Named::Enter | Named::Space),
-                    modifiers,
-                    ..
-                }) if modifiers.is_empty()
-            )
-        {
-            shell.publish(self.action.clone());
-            return event::Status::Captured;
-        }
         if let Some((threshold, hold)) = &self.hold {
             let bounds = layout.bounds();
             let pointer_event = match event {

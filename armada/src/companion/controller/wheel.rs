@@ -310,7 +310,7 @@ impl Wheel {
                         let label = text(&entry.name).size(15).center().width(Fill).height(Fill);
                         button(label)
                             .on_press(Message::Wheel(Action::Inspect(i)))
-                            .style(move |_, status| skin::button_style(style, status))
+                            .style(move |theme, status| skin::button_style(theme, style, status))
                             .padding(4)
                             .width(Fill)
                             .height(Fill)
@@ -361,7 +361,7 @@ impl Wheel {
 
 fn control(label: &'static str, message: Message) -> Element<'static, Message> {
     button(text(label).size(15))
-        .style(|_, status| skin::button_style(skin::Button::Bronze, status))
+        .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status))
         .padding([6, 9])
         .on_press(message)
         .into()
@@ -485,6 +485,7 @@ impl Companion {
         match key {
             Named::Escape | Named::Backspace => self.back(),
             Named::Tab => self.move_focus(modifiers.shift()),
+            Named::Enter | Named::Space if modifiers.is_empty() => self.accept(),
             Named::PageUp | Named::PageDown if self.page == Page::Settings => {
                 self.update_settings(settings::Event::Scroll(key == Named::PageDown))
             }

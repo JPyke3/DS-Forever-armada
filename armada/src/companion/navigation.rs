@@ -67,7 +67,7 @@ impl Navigation {
             .spacing(3.0 * scale)
             .width(Fill)
         };
-        let mut home_face = stack![self.home_art.swirl(page != Page::Home, 140.0 * scale)];
+        let mut home_face = stack![self.home_art.swirl(page != Page::Home, swirl)];
         if page != Page::Home {
             let glyph: Element<'_, Message> = match badge_art {
                 Some(art) => image(art).width(32.0 * scale).height(32.0 * scale).into(),

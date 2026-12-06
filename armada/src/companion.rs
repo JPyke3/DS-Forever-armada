@@ -548,17 +548,23 @@ impl Companion {
         } else {
             match pad {
                 Some(PadButton::Back) => self.back(),
-                Some(PadButton::Accept) if matches!(self.page, Page::Room(_)) => Task::batch([
-                    focus::activate(),
-                    focus::activate::<rooms::Message>().map(Message::Room),
-                ]),
-                Some(PadButton::Accept) => focus::activate(),
+                Some(PadButton::Accept) => self.accept(),
                 Some(PadButton::Up | PadButton::Left) => self.move_focus(true),
                 Some(PadButton::Down | PadButton::Right) => self.move_focus(false),
                 None => Task::none(),
             }
         };
         Task::batch([page_focus, navigation, hud])
+    }
+
+    fn accept(&self) -> Task<Message> {
+        match self.page {
+            Page::Room(_) => Task::batch([
+                focus::activate(),
+                focus::activate::<rooms::Message>().map(Message::Room),
+            ]),
+            _ => focus::activate(),
+        }
     }
 
     fn can_replace_hud(&self) -> bool {

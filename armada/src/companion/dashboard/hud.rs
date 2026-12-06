@@ -264,7 +264,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                             &caption,
                             Point::new(x, y),
                             14.0,
-                            colors.gold,
+                            colors.accent,
                             Font::DEFAULT,
                         );
                         label(
@@ -306,7 +306,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
             {
                 if let Some(progress) = swing.as_ref().and_then(|swing| swing.progress()) {
                     let x = 3.0 + width * index as f32;
-                    frame.fill_rectangle(Point::new(x, y), Size::new(width, 5.0), INK);
+                    frame.fill_rectangle(Point::new(x, y), Size::new(width, 5.0), colors.ink);
                     frame.fill_rectangle(Point::new(x, y), Size::new(width * progress, 5.0), color);
                 }
             }
