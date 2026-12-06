@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::{Companion, Display, FrameRequest, Message, Page, focus};
 use crate::input_controls::Action;
 use crate::launch::{LaunchChoice, LaunchPreferences, Settings};
+use crate::localization::{Choice as LanguageChoice, tr, tr_format};
 use crate::skin;
 
 const SCROLL: &str = "settings-scroll";
@@ -76,6 +77,7 @@ pub(super) enum Event {
     Theme(theme::Action),
     Scroll(bool),
     Preference(Preference),
+    Language(LanguageChoice),
     Launch(LaunchChoice),
     ConfirmReset(bool),
     SaveReport,
@@ -182,6 +184,7 @@ const ADDONS: [Addon; 5] = [
 pub(super) struct State {
     tab: Tab,
     pub(super) theme: theme::Picker,
+    language: LanguageChoice,
     pub(super) prefs: Preferences,
     path: PathBuf,
     addons: [bool; ADDONS.len()],
@@ -197,12 +200,16 @@ impl State {
             Ok(prefs) => (prefs, String::new()),
             Err(error) => (
                 Preferences::default(),
-                format!("Could not read companion settings. {error}"),
+                tr_format(
+                    "Could not read companion settings. {error}",
+                    &[("error", &error)],
+                ),
             ),
         };
         Self {
             tab: Tab::default(),
             theme: theme::Picker::new(),
+            language: LanguageChoice::saved(),
             prefs,
             path,
             addons: [false; ADDONS.len()],
@@ -210,6 +217,32 @@ impl State {
             reset_confirmation: false,
             feedback,
         }
+    }
+
+    fn save_language(&mut self, language: LanguageChoice) {
+        match language.save() {
+            Ok(()) => {
+                self.language = language;
+                self.feedback.clear();
+            }
+            Err(_) => self.feedback = tr("Could not save the language choice.").into(),
+        }
+    }
+
+    fn language_picker(&self) -> Column<'static, Message> {
+        let option = |language: LanguageChoice| {
+            (
+                language.label(),
+                self.language == language,
+                Message::Settings(Event::Language(language)),
+            )
+        };
+        column![
+            choices([option(LanguageChoice::System)]),
+            choices(LanguageChoice::OVERRIDES.map(option)),
+            note(tr("Reopen DS Forever to apply language changes.")),
+        ]
+        .spacing(5)
     }
 
     fn select(&mut self, tab: Tab, log_path: &Path) -> Task<Message> {
@@ -265,6 +298,7 @@ impl Companion {
                 );
             }
             Event::Scroll(_) => {}
+            Event::Language(language) => self.settings.save_language(language),
             Event::Preference(Preference::Display(_))
                 if self.display == Display::GamingMode || self.monitor_count < 2 =>
             {
@@ -274,8 +308,10 @@ impl Companion {
                 let prefs = match Preferences::update(&self.settings.path, change) {
                     Ok(prefs) => prefs,
                     Err(error) => {
-                        self.settings.feedback =
-                            format!("Could not save companion settings. {error}");
+                        self.settings.feedback = tr_format(
+                            "Could not save companion settings. {error}",
+                            &[("error", &error)],
+                        );
                         return Task::none();
                     }
                 };
@@ -298,6 +334,7 @@ impl Companion {
                     Task::none()
                 };
                 return if matches!(change, Preference::Defaults) {
+                    self.settings.save_language(LanguageChoice::System);
                     Task::batch([placement, focus::set("settings-restore")])
                 } else {
                     placement
@@ -305,7 +342,7 @@ impl Companion {
             }
             Event::Launch(choice) => {
                 let result = game_root(&self.log_path)
-                    .ok_or_else(|| "Set up this game in the Armada launcher first.".to_owned())
+                    .ok_or_else(|| tr("Set up this game in the Armada launcher first.").to_owned())
                     .and_then(|root| LaunchPreferences::update(&Settings::path(), &root, choice));
                 match result {
                     Ok(preferences) => {
@@ -336,8 +373,14 @@ impl Companion {
                 );
                 return Task::perform(async move { save_report(&report) }, |result| {
                     let feedback = match result {
-                        Ok(path) => format!("Problem report saved to {}", path.display()),
-                        Err(error) => format!("Could not save the problem report. {error}"),
+                        Ok(path) => tr_format(
+                            "Problem report saved to {path}",
+                            &[("path", &path.display())],
+                        ),
+                        Err(error) => tr_format(
+                            "Could not save the problem report. {error}",
+                            &[("error", &error)],
+                        ),
                     };
                     Message::Settings(Event::Feedback(feedback))
                 });
@@ -347,7 +390,10 @@ impl Companion {
                     "https://ko-fi.com/yeslander",
                     gio::AppLaunchContext::NONE,
                 ) {
-                    self.settings.feedback = format!("Could not open the project page. {error}");
+                    self.settings.feedback = tr_format(
+                        "Could not open the project page. {error}",
+                        &[("error", &error)],
+                    );
                 }
             }
             Event::Feedback(feedback) => self.settings.feedback = feedback,
@@ -364,11 +410,17 @@ impl Companion {
                     skin::Button::Bronze
                 };
                 focus::button_with_id(
-                    button(text(tab.label()).size(16).center().width(Fill).height(Fill))
-                        .style(move |theme, status| skin::button_style(theme, style, status))
-                        .width(Length::FillPortion(width))
-                        .height(42)
-                        .padding([4, 3]),
+                    button(
+                        text(tr(tab.label()))
+                            .size(16)
+                            .center()
+                            .width(Fill)
+                            .height(Fill),
+                    )
+                    .style(move |theme, status| skin::button_style(theme, style, status))
+                    .width(Length::FillPortion(width))
+                    .height(42)
+                    .padding([4, 3]),
                     Message::Settings(Event::Tab(tab)),
                     Some(tab.id()),
                 )
@@ -392,7 +444,7 @@ impl Companion {
         container(
             column![
                 row![
-                    skin::heading("Settings", 28).width(Fill),
+                    skin::heading(tr("Settings"), 28).width(Fill),
                     control("Back to Home", Message::Show(Page::Home)),
                 ]
                 .align_y(Alignment::Center)
@@ -421,8 +473,8 @@ impl Companion {
     fn general_settings(&self) -> Column<'_, Message> {
         let display = if self.display == Display::GamingMode {
             column![
-                text("Gaming Mode").size(15),
-                note("Uses the Gaming Mode bottom display.")
+                text(tr("Gaming Mode")).size(15),
+                note(tr("Uses the Gaming Mode bottom display."))
             ]
         } else if self.monitor_count > 1 {
             column![choices_with_widths(
@@ -446,11 +498,11 @@ impl Companion {
                 [4, 4, 5]
             )]
         } else {
-            column![note("Connect a second display to change placement.")]
+            column![note(tr("Connect a second display to change placement."))]
         };
 
         let connection = tooltip(
-            note(&self.log.status),
+            note(tr(&self.log.status)),
             container(note(self.log_path.to_string_lossy().into_owned()))
                 .style(skin::panel)
                 .padding(8),
@@ -458,7 +510,9 @@ impl Companion {
         );
         let reset = if self.settings.reset_confirmation {
             column![
-                note("Restore display, Home layout, and resource preferences to their defaults?"),
+                note(tr(
+                    "Restore display, Home layout, language, and resource preferences to their defaults?"
+                )),
                 row![
                     named_control(
                         "Cancel",
@@ -481,7 +535,7 @@ impl Companion {
             tiles([
                 tile("Theme", self.settings.theme.toggle()),
                 tile("Companion display", display),
-                unavailable("Language", "This build uses English."),
+                tile("Language", self.settings.language_picker()),
             ]),
         ]
         .push_maybe(self.settings.theme.view())
@@ -506,7 +560,7 @@ impl Companion {
                                     LaunchChoice::AskGameAccount(true)
                                 ),
                             ]),
-                            note("Applies on the next game start."),
+                            note(tr("Applies on the next game start.")),
                         ],
                     )
                 } else {
@@ -551,7 +605,7 @@ impl Companion {
                 tile(
                     "Home",
                     column![
-                        text("Rest controller").size(15),
+                        text(tr("Rest controller")).size(15),
                         choices([
                             (
                                 "Thin row",
@@ -564,7 +618,7 @@ impl Companion {
                                 Preference::ThinController(false)
                             ),
                         ]),
-                        text("Focused quest").size(15),
+                        text(tr("Focused quest")).size(15),
                         choices([
                             ("On map", !prefs.dock_quest, Preference::DockQuest(false)),
                             ("Above chat", prefs.dock_quest, Preference::DockQuest(true)),
@@ -653,7 +707,7 @@ impl Companion {
                         frame_control("Hide target frame", Action::HideTarget, frames),
                     ]),
                 ]
-                .push_maybe((!status.is_empty()).then(|| note(status))),
+                .push_maybe((!status.is_empty()).then(|| note(tr(status)))),
             ),
         ]
     }
@@ -667,11 +721,11 @@ impl Companion {
             list = list.push(tile(
                 addon.title,
                 column![
-                    note(addon.summary),
+                    note(tr(addon.summary)),
                     text(if installed {
-                        "Present in AddOns"
+                        tr("Present in AddOns")
                     } else {
-                        "Not found in AddOns"
+                        tr("Not found in AddOns")
                     })
                     .size(15)
                 ],
@@ -694,7 +748,7 @@ impl Companion {
                             performance.selected(choice),
                             choice,
                         ))),
-                        note("Applies on the next game start."),
+                        note(tr("Applies on the next game start.")),
                     ],
                 ),
                 tile(
@@ -705,7 +759,9 @@ impl Companion {
                             performance.selected(choice),
                             choice,
                         ))),
-                        note("Sets the memory WoW sees through DXVK on the next game start."),
+                        note(tr(
+                            "Sets the memory WoW sees through DXVK on the next game start."
+                        )),
                     ],
                 ),
             ])
@@ -725,7 +781,7 @@ impl Companion {
                 tile(
                     "Companion resources",
                     column![
-                        text("Lighter mode").size(15),
+                        text(tr("Lighter mode")).size(15),
                         choices([
                             (
                                 "Off",
@@ -735,17 +791,17 @@ impl Companion {
                             ("On", self.settings.prefs.lighter, Preference::Lighter(true)),
                         ]),
                         note(
-                            "Lighter mode pauses terrain rendering on Home. The full Map remains available."
+                            tr("Lighter mode pauses terrain rendering on Home. The full Map remains available.")
                         ),
                         ].push_maybe(self.settings.launch_preferences.map(|launch| {
                             column![
-                                text("Low-memory graphics").size(15),
+                                text(tr("Low-memory graphics")).size(15),
                                 choices(LaunchChoice::LOW_MEMORY.map(|(label, choice)| (
                                     label,
                                     launch.selected(choice),
                                     choice,
                                 ))),
-                                note("Reduces the game's texture settings on the next start."),
+                                note(tr("Reduces the game's texture settings on the next start.")),
                             ]
                             .spacing(7)
                         })),
@@ -820,7 +876,7 @@ fn note<'a>(value: impl text::IntoFragment<'a>) -> text::Text<'a> {
 }
 
 fn section(title: &'static str) -> text::Text<'static> {
-    skin::heading(title, 20)
+    skin::heading(tr(title), 20)
 }
 
 fn tiles<'a, const N: usize>(children: [Element<'a, Message>; N]) -> Row<'a, Message> {
@@ -828,7 +884,7 @@ fn tiles<'a, const N: usize>(children: [Element<'a, Message>; N]) -> Row<'a, Mes
 }
 
 fn tile<'a>(title: &'static str, content: Column<'a, Message>) -> Element<'a, Message> {
-    container(column![skin::heading(title, 18), content.spacing(7)].spacing(8))
+    container(column![skin::heading(tr(title), 18), content.spacing(7)].spacing(8))
         .padding(10)
         .width(Fill)
         .style(skin::panel)
@@ -836,7 +892,7 @@ fn tile<'a>(title: &'static str, content: Column<'a, Message>) -> Element<'a, Me
 }
 
 fn unavailable(title: &'static str, detail: &'static str) -> Element<'static, Message> {
-    tile(title, column![note(detail)])
+    tile(title, column![note(tr(detail))])
 }
 
 fn control(label: &'static str, message: Message) -> Element<'static, Message> {
@@ -849,7 +905,7 @@ fn named_control(
     id: Option<&'static str>,
 ) -> Element<'static, Message> {
     focus::button_with_id(
-        button(text(label).size(15))
+        button(text(tr(label)).size(15))
             .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status))
             .padding([6, 9]),
         message,
@@ -890,7 +946,7 @@ fn choices_with_widths<const N: usize>(
                     skin::Button::Bronze
                 };
                 focus::button(
-                    button(text(label).size(13).center().width(Fill))
+                    button(text(tr(label)).size(13).center().width(Fill))
                         .style(move |theme, status| skin::button_style(theme, style, status))
                         .width(Length::FillPortion(width))
                         .padding([6, 4]),
@@ -906,7 +962,7 @@ fn frame_control(
     action: Action,
     available: bool,
 ) -> Element<'static, Message> {
-    let button = button(text(label).size(15))
+    let button = button(text(tr(label)).size(15))
         .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status))
         .padding(7)
         .width(Fill);

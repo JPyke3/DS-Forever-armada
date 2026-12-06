@@ -7,6 +7,7 @@ use iced::{Alignment, Border, Color, Element, Fill, Font, Length, Shadow, Shrink
 
 use crate::launch::{LaunchChoice, LaunchPreferences};
 use crate::loading::Screen;
+use crate::localization::tr;
 use crate::skin::{self, PANEL, SERIF};
 
 use super::{
@@ -98,7 +99,7 @@ fn footer(launcher: &Launcher, compact: bool) -> Element<'_, Message> {
         .push(
             framed(
                 container(
-                    text(launcher.checks.status.as_str())
+                    text(tr(&launcher.checks.status))
                         .font(SERIF)
                         .size(if compact { 19 } else { 25 })
                         .center(),
@@ -252,7 +253,7 @@ fn page(launcher: &Launcher, compact: bool, width: f32) -> Element<'_, Message> 
         content = content
             .push(
                 row![
-                    text("Game region").font(SERIF).size(17),
+                    text(tr("Game region")).font(SERIF).size(17),
                     row(Region::ALL.into_iter().map(|region| {
                         control(
                             launcher,
@@ -317,7 +318,7 @@ fn graphics_options(
 ) -> Element<'static, Message> {
     let group = |title, choices: &[(&'static str, LaunchChoice)]| {
         column![
-            skin::heading(title, 18),
+            skin::heading(tr(title), 18),
             row(choices.iter().map(|&(label, choice)| {
                 let focused = launcher.focus == Some(Action::LaunchChoice(choice));
                 control(
@@ -515,7 +516,7 @@ fn field<'a>(
     submit: Option<Action>,
     enabled: bool,
 ) -> text_input::TextInput<'a, Message> {
-    let input = text_input(placeholder, value)
+    let input = text_input(tr(placeholder), value)
         .id(field.id())
         .secure(field == Field::Password)
         .font(SERIF)
@@ -564,7 +565,7 @@ fn toggle(
     action: Action,
 ) -> Element<'static, Message> {
     let focused = launcher.focus == Some(action);
-    let toggle = checkbox(label, checked)
+    let toggle = checkbox(tr(label), checked)
         .font(SERIF)
         .size(20)
         .text_size(20)
@@ -619,7 +620,7 @@ fn control<'a>(
         _ => skin::Button::Red,
     };
     button(
-        text(label)
+        text(tr(label))
             .font(SERIF)
             .size(if compact { 19 } else { 24 })
             .width(if width == Shrink { Shrink } else { Fill })
@@ -732,7 +733,7 @@ fn prompt<'a>(
 }
 
 fn title_text(title: &str, size: u16) -> iced::widget::Text<'_> {
-    skin::heading(title, size)
+    skin::heading(tr(title), size)
         .font(Font {
             weight: iced::font::Weight::Bold,
             ..skin::title_font()
@@ -742,7 +743,7 @@ fn title_text(title: &str, size: u16) -> iced::widget::Text<'_> {
 }
 
 fn body_text(value: &str, compact: bool) -> iced::widget::Text<'_> {
-    text(value)
+    text(tr(value))
         .font(SERIF)
         .size(if compact { 19 } else { 24 })
         .width(Fill)
@@ -849,7 +850,7 @@ fn check_row(
                 .width(28)
                 .center()
                 .color(color),
-            text(title)
+            text(tr(title))
                 .font(SERIF)
                 .size(size)
                 .color(if mark == "✓" { normal } else { color }),

@@ -4,6 +4,7 @@ use iced::widget::{Column, Row, Space, button, text};
 use iced::{Alignment, Color, Element, Fill, Length};
 
 use crate::companion::focus;
+use crate::localization::tr;
 use crate::platform::touch::{GameKeys, TouchKey};
 use crate::skin;
 
@@ -160,15 +161,15 @@ impl Keyboard {
         let header = Row::new()
             .spacing(12)
             .align_y(Alignment::Center)
-            .push(skin::heading("Keyboard", 24))
+            .push(skin::heading(tr("Keyboard"), 24))
             .push(
-                text(self.status)
+                text(tr(self.status))
                     .style(skin::muted_text)
                     .size(15)
                     .width(Fill),
             )
             .push(focus::button_with_id(
-                button(text("Close keyboard").size(16))
+                button(text(tr("Close keyboard")).size(16))
                     .style(|theme, status| skin::button_style(theme, skin::Button::Red, status)),
                 message(Message::Close),
                 Some("keyboard-close"),
@@ -183,9 +184,9 @@ impl Keyboard {
                 }
                 if index == 3 && !self.symbols {
                     let shift = match self.shift {
-                        Shift::Off => "Shift",
-                        Shift::Once => "Shift on",
-                        Shift::Locked => "Caps lock",
+                        Shift::Off => tr("Shift"),
+                        Shift::Once => tr("Shift on"),
+                        Shift::Locked => tr("Caps lock"),
                     };
                     row = row.push(key(shift.into(), Message::Shift, 3, 17));
                 }
@@ -194,7 +195,7 @@ impl Keyboard {
                     row = row.push(Space::with_width(Length::FillPortion(1)));
                 }
                 if index == 3 {
-                    row = row.push(key("Backspace".into(), Message::Backspace, 3, 15));
+                    row = row.push(key(tr("Backspace").into(), Message::Backspace, 3, 15));
                 }
                 keys = keys.push(row);
             }
@@ -204,14 +205,14 @@ impl Keyboard {
             let mut last = Row::new()
                 .spacing(4)
                 .push(key(mode.into(), Message::Symbols, 3, 17))
-                .push(key("Tab".into(), Message::Tab, 3, 17))
+                .push(key(tr("Tab").into(), Message::Tab, 3, 17))
                 .push(letter(left))
-                .push(key("Space".into(), Message::Character(' '), 6, 17))
+                .push(key(tr("Space").into(), Message::Character(' '), 6, 17))
                 .push(letter(right));
             if self.symbols {
                 last = last.push(letter('.'));
             }
-            keys = keys.push(last.push(key("Enter".into(), Message::Enter, 4, 17)));
+            keys = keys.push(last.push(key(tr("Enter").into(), Message::Enter, 4, 17)));
         }
         Some(keys.into())
     }

@@ -1,3 +1,5 @@
+use crate::localization::{tr, tr_format};
+
 use super::{
     Art, EDGE, Entry, GOLD, INK, MUTED, Message, Pane, RoomState, SERIF, Surface, action, add_text,
     clean, color, count, entry_detail, flag, heading, hint, icon_id, image_at, joined, list,
@@ -99,13 +101,16 @@ pub(super) struct BagState {
 }
 
 pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
-    let mut header = row![heading("Bags")]
+    let mut header = row![heading(tr("Bags"))]
         .spacing(12)
         .align_y(iced::Alignment::Center);
     if let (Some(free), Some(total)) = (count(&doc["free"]), count(&doc["total"]))
         && free <= total
     {
-        header = header.push(note(format!("{free} free of {total}")));
+        header = header.push(note(tr_format(
+            "{free} free of {total}",
+            &[("free", &free), ("total", &total)],
+        )));
     }
     header = header.push(Space::with_width(Fill));
     if let Some(copper) = count(&doc["money"]) {
@@ -127,7 +132,7 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
             };
         }
     }
-    let search = text_input("Search", &state.query)
+    let search = text_input(tr("Search"), &state.query)
         .on_input(Message::BagQuery)
         .width(Fill)
         .padding([8, 11])
@@ -159,13 +164,13 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
         let info = bag.info.unwrap_or(&Value::Null);
         let name = or(word(&info["name"]), || {
             if id == 0 {
-                "Backpack".into()
+                tr("Backpack").into()
             } else {
-                format!("Bag {id}")
+                tr_format("Bag {id}", &[("id", &id)])
             }
         });
         let caption = number(&info["free"], 0, bag.slots as u64)
-            .map(|n| format!("{name}, {n} free"))
+            .map(|n| tr_format("{name}, {n} free", &[("name", &name), ("n", &n)]))
             .unwrap_or_else(|| name.clone());
         let shown = !state.closed.contains(&id);
         let face: Pane<'a> = if let Some(icon) = art.icon(icon_id(&info["icon"])).or_else(|| {
@@ -202,7 +207,7 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
                     .filter(|item| word(&item["name"]).to_lowercase().contains(&query))
                 {
                     matching = true;
-                    let name = or(word(&item["name"]), || "Unknown item".into());
+                    let name = or(word(&item["name"]), || tr("Unknown item").into());
                     let quantity = count(&item["count"]).filter(|n| *n > 1);
                     let quality = number(&item["quality"], 0, 8);
                     let quality_edge = quality
@@ -237,15 +242,15 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
                         let details = [
                             joined([word(&item["itype"]), word(&item["isub"])]),
                             if is_quest {
-                                "Quest item".into()
+                                tr("Quest item").into()
                             } else {
                                 String::new()
                             },
                             number(&item["ilvl"], 1, 10_000)
-                                .map(|n| format!("Item level {n}"))
+                                .map(|n| tr_format("Item level {n}", &[("n", &n)]))
                                 .unwrap_or_default(),
                             quantity
-                                .map(|n| format!("Stack of {n}"))
+                                .map(|n| tr_format("Stack of {n}", &[("n", &n)]))
                                 .unwrap_or_default(),
                         ];
                         inspection = Some(inspect(
@@ -307,14 +312,14 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
     let page = column![header].spacing(8).height(Fill);
     let body = if !visible_bags {
         column![note(if !doc["items"].is_array() {
-            "Waiting for your bags"
+            tr("Waiting for your bags")
         } else if buttons.is_empty() {
-            "No bag items"
+            tr("No bag items")
         } else {
-            "All bags closed"
+            tr("All bags closed")
         })]
     } else if !query.is_empty() && !matching {
-        column![note("No items match your search.")]
+        column![note(tr("No items match your search."))]
     } else {
         body
     };
@@ -351,7 +356,7 @@ fn inspect<'a>(
     let mut card = column![
         row![
             heading(title).color(tint).width(Fill),
-            press(action(text("Close").size(13), false), close),
+            press(action(text(tr("Close")).size(13), false), close),
         ]
         .spacing(7)
     ]
@@ -368,7 +373,7 @@ pub(super) fn character<'a>(fields: &Value, art: &Art, state: &RoomState) -> Pan
     let who = &doc["who"];
     let name = or(word(&who["name"]), || word(&player["name"]));
     if name.is_empty() {
-        return panel(note("Waiting for game data")).height(Fill).into();
+        return panel(note(tr("Waiting for game data"))).height(Fill).into();
     }
     let class = or(word(&who["cls"]), || word(&player["class"]));
     let identity = or(word(&who["line"]), || {
@@ -385,12 +390,12 @@ pub(super) fn character<'a>(fields: &Value, art: &Art, state: &RoomState) -> Pan
         .align_y(iced::Alignment::Center);
     let xp = &doc["xp"];
     let pages = [
-        ("", "Character"),
-        ("rep", "Reputation"),
-        ("sk", "Skills"),
-        ("pvp", "PvP"),
-        ("cur", "Currency"),
-        ("sx", "Statistics"),
+        ("", tr("Character")),
+        ("rep", tr("Reputation")),
+        ("sk", tr("Skills")),
+        ("pvp", tr("PvP")),
+        ("cur", tr("Currency")),
+        ("sx", tr("Statistics")),
     ];
     let current = state.character_page.min(pages.len() - 1);
     let navigation = container(
@@ -402,69 +407,68 @@ pub(super) fn character<'a>(fields: &Value, art: &Art, state: &RoomState) -> Pan
         .wrap(),
     )
     .center_x(Fill);
-    let body: Pane<'a> =
-        if current == 0 {
-            let equipped = fields
-                .get("equipped")
-                .filter(|v| v.is_object())
-                .unwrap_or(&fields["bags"]["equipped"]);
-            let (doll, detail) = equipment(
-                equipped,
-                &or(word(&who["clsFile"]), || class),
-                art,
-                state.equipment,
-            );
-            let sections = [("st", "Stats"), ("sets", "Gear sets"), ("pet", "Pet")];
-            let section = state.character_section.min(sections.len() - 1);
-            let mut sidebar = column![].spacing(6).height(Fill);
-            if let Some(detail) = detail {
-                sidebar = sidebar.push(pane_scroll(detail));
-            } else {
-                let (key, _) = sections[section];
-                let bar =
-                    tabs(sections.iter().enumerate().map(|(i, (_, name))| {
-                        tab(*name, i == section, Message::CharacterSection(i))
-                    }));
-                let mut entries = character_records(doc, &Value::Null, key, art);
-                if key == "st" {
-                    let place = location(&fields["map"]);
-                    let item_level = scalar(&equipped["ilvl"]);
-                    let experience = flag(&xp["show"])
-                        .then(|| or(word(&xp["text"]), || fraction(&xp["cur"], &xp["max"])))
-                        .unwrap_or_default();
-                    if !place.is_empty() || !item_level.is_empty() || !experience.is_empty() {
-                        entries = entries.push(panel(heading("Overview").size(17)).padding([3, 6]));
-                        for (label, value) in [
-                            ("Experience", experience),
-                            ("Item level", item_level),
-                            ("Location", place),
-                        ] {
-                            if !value.is_empty() {
-                                entries = entries.push(stat_line(label, value));
-                            }
-                        }
-                        if flag(&xp["show"])
-                            && let Some(fill) = ratio(&xp["cur"], &xp["max"])
-                        {
-                            entries = entries.push(progress_bar(0.0..=1.0, fill as f32).height(4));
+    let body: Pane<'a> = if current == 0 {
+        let equipped = fields
+            .get("equipped")
+            .filter(|v| v.is_object())
+            .unwrap_or(&fields["bags"]["equipped"]);
+        let (doll, detail) = equipment(
+            equipped,
+            &or(word(&who["clsFile"]), || class),
+            art,
+            state.equipment,
+        );
+        let sections = [("st", "Stats"), ("sets", "Gear sets"), ("pet", "Pet")];
+        let section = state.character_section.min(sections.len() - 1);
+        let mut sidebar = column![].spacing(6).height(Fill);
+        if let Some(detail) = detail {
+            sidebar = sidebar.push(pane_scroll(detail));
+        } else {
+            let (key, _) = sections[section];
+            let bar =
+                tabs(sections.iter().enumerate().map(|(i, (_, name))| {
+                    tab(tr(name), i == section, Message::CharacterSection(i))
+                }));
+            let mut entries = character_records(doc, &Value::Null, key, art);
+            if key == "st" {
+                let place = location(&fields["map"]);
+                let item_level = scalar(&equipped["ilvl"]);
+                let experience = flag(&xp["show"])
+                    .then(|| or(word(&xp["text"]), || fraction(&xp["cur"], &xp["max"])))
+                    .unwrap_or_default();
+                if !place.is_empty() || !item_level.is_empty() || !experience.is_empty() {
+                    entries = entries.push(panel(heading(tr("Overview")).size(17)).padding([3, 6]));
+                    for (label, value) in [
+                        ("Experience", experience),
+                        ("Item level", item_level),
+                        ("Location", place),
+                    ] {
+                        if !value.is_empty() {
+                            entries = entries.push(stat_line(tr(label), value));
                         }
                     }
+                    if flag(&xp["show"])
+                        && let Some(fill) = ratio(&xp["cur"], &xp["max"])
+                    {
+                        entries = entries.push(progress_bar(0.0..=1.0, fill as f32).height(4));
+                    }
                 }
-                sidebar = sidebar.push(bar).push(pane_scroll(entries));
             }
-            row![
-                surface_art(pane_scroll(doll), Surface::List, art.kit("pane_left"))
-                    .width(Length::FillPortion(6)),
-                surface_art(sidebar, Surface::Detail, art.kit("pane_right"))
-                    .width(Length::FillPortion(5))
-            ]
-            .spacing(8)
-            .height(Fill)
-            .into()
-        } else {
-            let entries = character_records(doc, &fields["pvp"], pages[current].0, art);
-            surface(pane_scroll(entries), Surface::Detail).into()
-        };
+            sidebar = sidebar.push(bar).push(pane_scroll(entries));
+        }
+        row![
+            surface_art(pane_scroll(doll), Surface::List, art.kit("pane_left"))
+                .width(Length::FillPortion(6)),
+            surface_art(sidebar, Surface::Detail, art.kit("pane_right"))
+                .width(Length::FillPortion(5))
+        ]
+        .spacing(8)
+        .height(Fill)
+        .into()
+    } else {
+        let entries = character_records(doc, &fields["pvp"], pages[current].0, art);
+        surface(pane_scroll(entries), Surface::Detail).into()
+    };
     column![overview, navigation, body]
         .spacing(7)
         .height(Fill)
@@ -511,7 +515,7 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
                 .map(|key| word(&pet[key]))
                 .to_vec();
             let entry = Entry {
-                title: or(word(&pet["name"]), || "Pet".into()),
+                title: or(word(&pet["name"]), || tr("Pet").into()),
                 subtitle: word(&pet["line"]),
                 icon: icon_id(&pet["icon"]),
                 details,
@@ -546,7 +550,7 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
         if flag(&rank["ok"]) {
             let entry = Entry {
                 title: or(word(&lines["rank"]), || {
-                    or(word(&rank["title"]), || "Rank".into())
+                    or(word(&rank["title"]), || tr("Rank").into())
                 }),
                 subtitle: or(word(&lines["progress"]), || scalar(&rank["level"])),
                 details: ["season", "seasonProgress", "desc"]
@@ -569,7 +573,7 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
         let honor = &pvp["honor"];
         let currency = &honor["currency"];
         let entry = Entry {
-            title: or(word(&currency["name"]), || "Honor".into()),
+            title: or(word(&currency["name"]), || tr("Honor").into()),
             subtitle: or(scalar(&currency["have"]), || scalar(&honor["unitHonor"])),
             icon: icon_id(&currency["icon"]),
             ..Entry::default()
@@ -579,8 +583,8 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
             character_record(&mut entries, &entry, art, None);
         }
         for (key, name) in [
-            ("hkToday", "Honorable kills today"),
-            ("hkLife", "Lifetime honorable kills"),
+            ("hkToday", tr("Honorable kills today")),
+            ("hkLife", tr("Lifetime honorable kills")),
         ] {
             let kills = stat(name, &honor[key]);
             shown |= !kills.is_empty();
@@ -608,13 +612,13 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
                 "sets" => (
                     joined([
                         if flag(&item["eq"]) {
-                            "Equipped".into()
+                            tr("Equipped").into()
                         } else {
                             String::new()
                         },
                         count(&item["lost"])
                             .filter(|n| *n > 0)
-                            .map(|n| format!("{n} missing"))
+                            .map(|n| tr_format("{n} missing", &[("n", &n)]))
                             .unwrap_or_default(),
                     ]),
                     None,
@@ -627,7 +631,7 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
                     .map(|line| joined([word(&line["l"]), scalar(&line["v"])])),
             );
             if flag(&item["fold"]) {
-                details.push("Collapsed in WoW".into());
+                details.push(tr("Collapsed in WoW").into());
             }
             shown = true;
             character_record(
@@ -648,9 +652,9 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
         add_text(
             &mut entries,
             if doc[key].is_array() || (key == "pvp" && pvp.is_object()) {
-                "No entries."
+                tr("No entries.")
             } else {
-                "WoW hasn’t published this data."
+                tr("WoW hasn’t published this data.")
             },
             MUTED,
         );
@@ -723,14 +727,14 @@ fn equipment<'a>(
         let item = slots.get(&slot).copied().unwrap_or(&Value::Null);
         let slot_name = or(word(&item["name"]), || {
             if slot == 18 && flag(&doc["relic"]) {
-                "Relic".into()
+                tr("Relic").into()
             } else {
-                name.into()
+                tr(name).into()
             }
         });
         let title = or(word(&item["item"]), || {
             if icon_id(&item["id"]).is_some() {
-                "Unknown item".into()
+                tr("Unknown item").into()
             } else {
                 String::new()
             }
@@ -771,7 +775,7 @@ fn equipment<'a>(
                 slot_name,
                 stat("Item level", &item["ilvl"]),
                 count(&item["dur"])
-                    .map(|n| format!("Durability {n}%"))
+                    .map(|n| tr_format("Durability {n}%", &[("n", &n)]))
                     .unwrap_or_default(),
                 stat("Quantity", &item["count"]),
             ];
@@ -779,7 +783,7 @@ fn equipment<'a>(
                 rows(&item["tip"], 30).map(|line| joined([word(&line["t"]), word(&line["r"])])),
             );
             detail = Some(inspect(
-                or(title, || "Empty slot".into()),
+                or(title, || tr("Empty slot").into()),
                 details,
                 number(&item["quality"], 0, 8),
                 Message::Equipment(None),

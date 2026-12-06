@@ -9,6 +9,7 @@ mod keyring;
 mod launch;
 mod launcher;
 mod loading;
+mod localization;
 mod platform;
 mod rooms;
 mod skin;
@@ -109,6 +110,7 @@ fn main() {
 }
 
 fn run(options: Options) -> Result<(), String> {
+    localization::init();
     let assets = assets_dir()?;
     if options.companion_only {
         let flavor = match (options.game_flavor, options.game_root) {

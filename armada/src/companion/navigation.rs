@@ -9,6 +9,7 @@ use iced::{
 };
 
 use super::{LEFT_ROOMS, Message, Page, RIGHT_ROOMS, Room, dashboard::Dashboard, focus, paint};
+use crate::localization::tr;
 use crate::skin;
 
 mod wheel;
@@ -69,7 +70,7 @@ impl Navigation {
             .style(|_, _| button::Style::default()),
             Message::Pick(Page::Home),
         );
-        let home = tooltip(home, "Home", tooltip::Position::Top);
+        let home = tooltip(home, tr("Home"), tooltip::Position::Top);
         let side = |icons| {
             column![
                 Space::with_height(track),
@@ -223,7 +224,7 @@ fn dock_button(icon: &NavigationIcon, active: bool, scale: f32) -> Element<'stat
         });
     tooltip(
         focus::button(control, Message::Pick(icon.page)),
-        text(icon.title).size(13),
+        text(tr(icon.title)).size(13),
         tooltip::Position::Top,
     )
     .into()

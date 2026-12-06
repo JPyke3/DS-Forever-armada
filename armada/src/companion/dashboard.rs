@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::icons::LiveIcons;
 use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
 use super::{CALENDAR, CHAT, MAP, Message, Page, focus};
+use crate::localization::{tr, tr_format};
 use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
 
@@ -157,7 +158,7 @@ impl Dashboard {
             clock: String::new(),
             bag_space: String::new(),
             xp: None,
-            zone: "Waiting for map data".into(),
+            zone: tr("Waiting for map data").into(),
             zone_color: GOLD,
             location: String::new(),
             party: None,
@@ -202,7 +203,7 @@ impl Dashboard {
     }
 
     fn update_map(&mut self, place: &Value) {
-        self.zone = "Waiting for map data".into();
+        self.zone = tr("Waiting for map data").into();
         self.zone_color = GOLD;
         self.location.clear();
         if place["ok"].as_bool() == Some(false) {
@@ -277,7 +278,7 @@ impl Dashboard {
                         _ => None,
                     };
                     return Slot {
-                        label: title_case(binding),
+                        label: tr(&title_case(binding)).into(),
                         art,
                         ..Slot::default()
                     };
@@ -443,7 +444,7 @@ impl Dashboard {
                         .height(53.0 * scale),
                     Message::Show(Page::Room(CALENDAR)),
                 ),
-                "Calendar",
+                tr("Calendar"),
                 tooltip::Position::Top,
             ),
         ]
@@ -554,7 +555,7 @@ impl Dashboard {
     fn party_view<'a>(&'a self, members: &'a [PartyMember], scale: f32) -> Element<'a, Message> {
         let mut contents: Column<'a, Message> = Column::new().spacing(3).width(Fill);
         if members.is_empty() {
-            contents = contents.push(text("No party members").size(14));
+            contents = contents.push(text(tr("No party members")).size(14));
         }
         for member in members {
             let size = 38.0 * scale;
@@ -621,7 +622,7 @@ impl Dashboard {
         let mut lines = Column::new().height(Length::Shrink).spacing(4);
         if self.chat.is_empty() {
             lines = lines.push(
-                text("Waiting for chat")
+                text(tr("Waiting for chat"))
                     .size(17.0 * scale)
                     .style(skin::muted_text),
             );
@@ -639,7 +640,7 @@ impl Dashboard {
             container(scroll).align_bottom(Fill).width(Fill),
             focus::button(
                 flat_button(
-                    text("Chat")
+                    text(tr("Chat"))
                         .style(skin::muted_text)
                         .size(18.0 * scale)
                         .center()
@@ -735,23 +736,23 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
         }
         has_pet |= unit == "pet";
         let kind = match unit.as_str() {
-            "player" => "You",
-            "pet" => "Pet",
+            "player" => tr("You"),
+            "pet" => tr("Pet"),
             _ => "",
         };
         let status = if member["off"].as_bool() == Some(true) {
-            "Offline"
+            tr("Offline")
         } else if member["dead"].as_bool() == Some(true) {
-            "Dead"
+            tr("Dead")
         } else if member["rng"].as_bool() == Some(false) {
-            "Out of range"
+            tr("Out of range")
         } else {
             ""
         };
         let level = member["lv"]
             .as_u64()
             .filter(|level| *level > 0)
-            .map(|level| format!("Level {level}"))
+            .map(|level| tr_format("Level {level}", &[("level", &level)]))
             .unwrap_or_default();
         let role = clean_text(&member["role"]);
         let detail = joined([
@@ -768,7 +769,7 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
         let name = clean_text(&member["n"]);
         members.push(PartyMember {
             name: if name.is_empty() {
-                "Unknown member".into()
+                tr("Unknown member").into()
             } else {
                 name
             },
@@ -784,11 +785,15 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
     if !has_pet && pet.is_object() {
         let name = clean_text(&pet["n"]);
         members.push(PartyMember {
-            name: if name.is_empty() { "Pet".into() } else { name },
-            detail: if pet["k"].as_str() == Some("call") {
-                "Pet away"
+            name: if name.is_empty() {
+                tr("Pet").into()
             } else {
-                "Pet dead"
+                name
+            },
+            detail: if pet["k"].as_str() == Some("call") {
+                tr("Pet away")
+            } else {
+                tr("Pet dead")
             }
             .into(),
             class: String::new(),
@@ -838,9 +843,9 @@ fn focused_quest(quests: &Value) -> Option<Quest> {
         })?;
     let title = clean_text(&quest["title"]);
     let status = [
-        ("failed", "Failed"),
-        ("ready", "Ready to turn in"),
-        ("done", "Complete"),
+        ("failed", tr("Failed")),
+        ("ready", tr("Ready to turn in")),
+        ("done", tr("Complete")),
     ]
     .into_iter()
     .find_map(|(flag, status)| (quest[flag].as_bool() == Some(true)).then_some(status));
@@ -862,7 +867,7 @@ fn focused_quest(quests: &Value) -> Option<Quest> {
         .join("\n");
     Some(Quest {
         title: if title.is_empty() {
-            "Untitled quest".into()
+            tr("Untitled quest").into()
         } else {
             title
         },
@@ -897,7 +902,7 @@ fn action_name(entry: &Value) -> String {
             let value = clean_text(&entry[key]);
             (!value.is_empty()).then(|| {
                 if matches!(key, "fx" | "k") {
-                    title_case(&value)
+                    tr(&title_case(&value)).into()
                 } else {
                     value
                 }

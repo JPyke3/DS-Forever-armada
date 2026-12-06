@@ -16,6 +16,7 @@ use regex::Regex;
 use crate::appearance::{Appearance, Presentation};
 use crate::launch::{self, LaunchChoice, LaunchPreferences, LoginCredentials, Settings};
 use crate::loading::LoadingScene;
+use crate::localization::{tr, tr_format};
 use crate::platform::{self, PadButton, PadInput};
 
 use session::{Event, Operation, Outcome, Paths, Request, SetupError, Step};
@@ -331,7 +332,7 @@ impl Launcher {
 
     fn title(&self, id: window::Id) -> String {
         if self.checks_window == Some(id) {
-            "DS Forever startup checks".into()
+            tr("DS Forever startup checks").into()
         } else {
             "DS Forever Armada".into()
         }
@@ -627,7 +628,7 @@ impl Launcher {
             return Task::none();
         };
         let directory = self.paths.expand_root(Path::new(path));
-        let mut dialog = rfd::AsyncFileDialog::new().set_title("Select WoW Forever folder");
+        let mut dialog = rfd::AsyncFileDialog::new().set_title(tr("Select WoW Forever folder"));
         if directory.is_dir() {
             dialog = dialog.set_directory(directory);
         }
@@ -651,9 +652,12 @@ impl Launcher {
         };
         for (label, value) in [("Email", &form.email), ("Password", &form.password)] {
             if value.is_empty() || value.contains(['\r', '\n', '\0']) {
-                form.notice = Some(format!(
-                    "{label} must be nonempty text without line breaks or NUL characters."
-                ));
+                let caption = if label == "Email" {
+                    "Email must be nonempty text without line breaks or NUL characters."
+                } else {
+                    "Password must be nonempty text without line breaks or NUL characters."
+                };
+                form.notice = Some(tr(caption).into());
                 return;
             }
         }
@@ -814,7 +818,11 @@ impl Launcher {
             });
         match worker {
             Ok(_) => Task::none(),
-            Err(error) => self.finish(Err(format!("Could not start setup: {error}").into())),
+            Err(error) => self.finish(Err(tr_format(
+                "Could not start setup: {error}",
+                &[("error", &error)],
+            )
+            .into())),
         }
     }
 
