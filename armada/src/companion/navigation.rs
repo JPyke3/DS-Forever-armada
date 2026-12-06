@@ -9,7 +9,7 @@ use iced::{
 };
 
 use super::{LEFT_ROOMS, Message, Page, RIGHT_ROOMS, Room, dashboard::Dashboard, focus, paint};
-use crate::skin::{self, MUTED};
+use crate::skin;
 
 mod wheel;
 
@@ -83,7 +83,7 @@ impl Navigation {
             container(track)
                 .width(Fill)
                 .height(height)
-                .style(|_| container::Style::default().background(skin::PANEL)),
+                .style(|theme| container::Style::default().background(skin::colors(theme).panel)),
             buttons,
         ]
         .width(Fill)
@@ -184,42 +184,40 @@ fn dock_button(icon: &NavigationIcon, active: bool, scale: f32) -> Element<'stat
             .height(62.0 * scale)
             .opacity(0.8_f32)
             .into(),
-        None if icon.key == "macros" => container(text("?").color(skin::GOLD).size(39.0 * scale))
-            .center_x(69.0 * scale)
-            .center_y(69.0 * scale)
-            .style(|_| {
-                container::Style::default().border(Border {
-                    color: skin::EDGE,
-                    width: 2.0,
-                    radius: 50.0.into(),
+        None if icon.key == "macros" => {
+            container(text("?").style(skin::accent_text).size(39.0 * scale))
+                .center_x(69.0 * scale)
+                .center_y(69.0 * scale)
+                .style(|theme| {
+                    container::Style::default().border(Border {
+                        color: skin::colors(theme).edge,
+                        width: 2.0,
+                        radius: 50.0.into(),
+                    })
                 })
-            })
-            .into(),
-        None => room_glyph(
-            icon.key,
-            25.0 * scale,
-            if active { skin::GOLD } else { MUTED },
-        )
-        .into(),
+                .into()
+        }
+        None => room_glyph(icon.key, 25.0 * scale, active).into(),
     };
     let control = button(container(icon_view).center_x(Fill).center_y(90.0 * scale))
         .padding(0)
         .width(Fill)
-        .style(move |_, status| {
+        .style(move |theme, status| {
+            let colors = skin::colors(theme);
             let highlighted =
                 active || matches!(status, button::Status::Pressed | button::Status::Hovered);
             button::Style {
-                background: highlighted.then_some(skin::INK.into()),
+                background: highlighted.then_some(colors.ink.into()),
                 border: Border {
                     color: if highlighted {
-                        skin::EDGE
+                        colors.edge
                     } else {
                         Color::TRANSPARENT
                     },
                     width: 1.5,
                     radius: 12.0.into(),
                 },
-                text_color: skin::TEXT,
+                text_color: colors.text,
                 ..button::Style::default()
             }
         });
@@ -233,7 +231,7 @@ fn dock_button(icon: &NavigationIcon, active: bool, scale: f32) -> Element<'stat
 
 pub(in crate::companion) struct RoomGlyph {
     key: &'static str,
-    color: Color,
+    active: bool,
 }
 
 impl canvas::Program<Message> for RoomGlyph {
@@ -243,13 +241,19 @@ impl canvas::Program<Message> for RoomGlyph {
         &self,
         _: &(),
         renderer: &Renderer,
-        _: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = paint::frame(renderer, bounds);
         let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-        draw_glyph(&mut frame, self.key, center, bounds.width, self.color);
+        let colors = skin::colors(theme);
+        let color = if self.active {
+            colors.accent
+        } else {
+            colors.muted
+        };
+        draw_glyph(&mut frame, self.key, center, bounds.width, color);
         vec![frame.into_geometry()]
     }
 }
@@ -257,9 +261,9 @@ impl canvas::Program<Message> for RoomGlyph {
 pub(in crate::companion) fn room_glyph(
     key: &'static str,
     size: f32,
-    color: Color,
+    active: bool,
 ) -> canvas::Canvas<RoomGlyph, Message> {
-    canvas(RoomGlyph { key, color }).width(size).height(size)
+    canvas(RoomGlyph { key, active }).width(size).height(size)
 }
 
 fn draw_glyph(frame: &mut canvas::Frame, key: &str, center: Point, size: f32, color: Color) {

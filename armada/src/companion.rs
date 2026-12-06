@@ -197,13 +197,14 @@ pub fn run(
         platform::require_bottom_display().map_err(|error| error.to_string())?;
         platform::pause_bottom_shell().map_err(|error| error.to_string())?;
     }
-    let theme = crate::skin::theme();
     iced::daemon(
         |_: &Companion, _| TITLE.to_owned(),
         Companion::update,
         Companion::view,
     )
-    .theme(move |_: &Companion, _: window::Id| theme.clone())
+    .theme(|companion: &Companion, _: window::Id| {
+        companion.settings.theme.presentation.theme.clone()
+    })
     .subscription(Companion::subscription)
     .run_with(move || {
         Companion::new(
@@ -724,11 +725,12 @@ impl Companion {
                 ]
                 .padding(12.0 * scale),
             )
-            .style(|_| {
+            .style(|theme| {
+                let colors = skin::colors(theme);
                 container::Style::default()
-                    .background(skin::INK)
+                    .background(colors.ink)
                     .border(Border {
-                        color: skin::EDGE,
+                        color: colors.edge,
                         width: 1.0,
                         radius: 4.0.into(),
                     })
@@ -764,14 +766,18 @@ impl Companion {
             )
             .center_x(Fill)
             .center_y(height)
-            .style(|_| {
-                container::Style::default()
-                    .background(Color::from_rgb8(29, 23, 15))
-                    .border(Border {
-                        color: skin::EDGE,
-                        width: 1.5,
-                        radius: 4.0.into(),
-                    })
+            .style(|theme| {
+                let colors = skin::colors(theme);
+                let fill = if skin::is_classic(theme) {
+                    Color::from_rgb8(29, 23, 15)
+                } else {
+                    colors.panel
+                };
+                container::Style::default().background(fill).border(Border {
+                    color: colors.edge,
+                    width: 1.5,
+                    radius: 4.0.into(),
+                })
             }),
             text(&self.log.status).size(13),
             tooltip::Position::Top,
@@ -803,10 +809,14 @@ impl Companion {
         if let Some(keyboard) = self.keyboard.view(Message::Keyboard) {
             content = content.push(opaque(container(keyboard).style(skin::panel).padding(12)));
         }
-        stack![self.loading.view(Screen::Single), content.push(strip)]
-            .width(Fill)
-            .height(Fill)
-            .into()
+        stack![
+            self.loading
+                .view(Screen::Single, self.settings.theme.presentation.art_light),
+            content.push(strip)
+        ]
+        .width(Fill)
+        .height(Fill)
+        .into()
     }
 }
 
@@ -823,7 +833,7 @@ fn red_action(
             .padding(1)
             .width(width)
             .height(height)
-            .style(|_, status| skin::button_style(skin::Button::Red, status)),
+            .style(|theme, status| skin::button_style(theme, skin::Button::Red, status)),
         message,
         id,
     )

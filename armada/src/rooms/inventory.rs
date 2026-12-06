@@ -133,13 +133,14 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
         .padding([8, 11])
         .style(|theme, status| {
             let mut style = text_input::default(theme, status);
-            style.background = skin::PANEL.into();
-            style.value = INK;
-            style.placeholder = MUTED;
+            let colors = skin::colors(theme);
+            style.background = colors.panel.into();
+            style.value = colors.text;
+            style.placeholder = colors.muted;
             style.border.color = if matches!(status, text_input::Status::Focused) {
-                GOLD
+                colors.accent
             } else {
-                EDGE
+                colors.edge
             };
             style
         });
@@ -260,13 +261,13 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
                                 .width(Fill)
                                 .height(88)
                                 .padding(3)
-                                .style(move |_, status| {
+                                .style(move |theme, status| {
                                     let kind = if selected {
                                         skin::Button::Selected
                                     } else {
                                         skin::Button::Bronze
                                     };
-                                    let mut style = skin::button_style(kind, status);
+                                    let mut style = skin::button_style(theme, kind, status);
                                     if !selected
                                         && matches!(status, iced::widget::button::Status::Active)
                                     {

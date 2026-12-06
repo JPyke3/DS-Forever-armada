@@ -217,7 +217,10 @@ impl Settings {
 
 type Profile = serde_json::Map<String, serde_json::Value>;
 
-fn edit_profile<T>(path: &Path, edit: impl FnOnce(&mut Profile) -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn edit_profile<T>(
+    path: &Path,
+    edit: impl FnOnce(&mut Profile) -> io::Result<T>,
+) -> io::Result<T> {
     // Share the lock with the GTK launcher and companion.
     let lock = OpenOptions::new()
         .write(true)

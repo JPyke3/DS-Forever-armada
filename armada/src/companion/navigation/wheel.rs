@@ -7,7 +7,7 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch}
 
 use super::{bundled_image, draw_glyph, icon_art, kit_art};
 use crate::companion::{CALENDAR, CHAT, LEFT_ROOMS, Message, Page, RIGHT_ROOMS, paint};
-use crate::skin::MUTED;
+use crate::skin::{self, SERIF};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::companion) enum WheelControl {
@@ -303,13 +303,20 @@ impl canvas::Program<Message> for PauseWheel {
         &self,
         _: &Self::State,
         renderer: &Renderer,
-        _: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        use crate::skin::{GOLD, INK, SERIF, TEXT};
         use paint::{at, bevel, label, outline};
 
+        let colors = skin::colors(theme);
+        let chrome = |classic, themed| {
+            if skin::is_classic(theme) {
+                classic
+            } else {
+                themed
+            }
+        };
         let layout = WheelLayout::new(bounds.size());
         let scale = layout.scale;
         let center = layout.center;
@@ -318,13 +325,13 @@ impl canvas::Program<Message> for PauseWheel {
             .and_then(|point| self.at(bounds.size(), point));
         let focused = |control| self.focus == control || hovered == Some(control);
         let mut frame = paint::frame(renderer, bounds);
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), INK);
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), colors.ink);
         let wheel = canvas::Path::circle(center, layout.radius);
-        frame.fill(&wheel, Color::from_rgb8(21, 16, 12));
+        frame.fill(&wheel, chrome(Color::from_rgb8(21, 16, 12), colors.panel));
         outline(
             &mut frame,
             &wheel,
-            Color::from_rgb8(100, 87, 65),
+            chrome(Color::from_rgb8(100, 87, 65), colors.edge),
             3.0 * scale,
         );
         for (index, entry) in self.entries().iter().enumerate() {
@@ -335,26 +342,26 @@ impl canvas::Program<Message> for PauseWheel {
             frame.fill(
                 &wedge,
                 if selected {
-                    Color::from_rgb8(58, 43, 20)
+                    chrome(Color::from_rgb8(58, 43, 20), colors.selected)
                 } else if enabled {
-                    Color::from_rgb8(10, 8, 6)
+                    chrome(Color::from_rgb8(10, 8, 6), colors.field)
                 } else {
-                    Color::from_rgb8(21, 18, 14)
+                    chrome(Color::from_rgb8(21, 18, 14), colors.panel)
                 },
             );
             outline(
                 &mut frame,
                 &wedge,
                 if selected {
-                    GOLD
+                    colors.accent
                 } else {
-                    Color::from_rgb8(80, 69, 53)
+                    chrome(Color::from_rgb8(80, 69, 53), colors.edge_dim)
                 },
                 4.0 * scale,
             );
             if let Some(entry) = entry {
                 let position = center + Vector::new(angle.cos(), angle.sin()) * (208.0 * scale);
-                let color = if enabled { GOLD } else { MUTED };
+                let color = if enabled { colors.accent } else { colors.muted };
                 if let Some(art) = self.art.get(entry.key) {
                     frame.draw_image(
                         at(position, 77.0 * scale),
@@ -392,13 +399,13 @@ impl canvas::Program<Message> for PauseWheel {
         let mut front = paint::frame(renderer, bounds);
         let ring = canvas::Path::circle(center, 36.0 * scale);
         if self.back.is_none() {
-            front.fill(&ring, Color::from_rgb8(30, 28, 25));
-            outline(&mut front, &ring, TEXT, 2.0 * scale);
-            label(&mut front, "B", center, 50.0 * scale, TEXT, SERIF);
+            front.fill(&ring, chrome(Color::from_rgb8(30, 28, 25), colors.raised));
+            outline(&mut front, &ring, colors.text, 2.0 * scale);
+            label(&mut front, "B", center, 50.0 * scale, colors.text, SERIF);
         }
         if focused(WheelControl::Resume) {
             let rim = canvas::Path::circle(center, 41.0 * scale);
-            outline(&mut front, &rim, GOLD, 2.0 * scale);
+            outline(&mut front, &rim, colors.accent, 2.0 * scale);
         }
 
         for (x, y, icon) in [
@@ -408,14 +415,14 @@ impl canvas::Program<Message> for PauseWheel {
         ] {
             let position = Point::new(x, y);
             let plate = bevel(at(position, 88.0 * scale), 11.0 * scale);
-            frame.fill(&plate, Color::from_rgb8(34, 21, 17));
+            frame.fill(&plate, chrome(Color::from_rgb8(34, 21, 17), colors.raised));
             outline(
                 &mut frame,
                 &plate,
-                Color::from_rgb8(74, 64, 52),
+                chrome(Color::from_rgb8(74, 64, 52), colors.edge),
                 4.0 * scale,
             );
-            draw_glyph(&mut frame, icon, position, 32.0 * scale, MUTED);
+            draw_glyph(&mut frame, icon, position, 32.0 * scale, colors.muted);
         }
 
         let start = Point::new(0.0, layout.footer);
@@ -446,17 +453,17 @@ impl canvas::Program<Message> for PauseWheel {
                 word,
                 footer + Vector::new(x, y) * scale,
                 26.0 * scale,
-                MUTED,
+                colors.muted,
                 SERIF,
             );
         }
-        draw_glyph(&mut frame, "dpad", footer, 38.0 * scale, MUTED);
+        draw_glyph(&mut frame, "dpad", footer, 38.0 * scale, colors.muted);
         label(
             &mut frame,
             "Main Menu",
             Point::new(center.x, 30.0 * scale),
             29.0 * scale,
-            TEXT,
+            colors.text,
             SERIF,
         );
         for (control, arrow) in [(WheelControl::Previous, "‹"), (WheelControl::Next, "›")] {
@@ -466,16 +473,34 @@ impl canvas::Program<Message> for PauseWheel {
             outline(
                 &mut frame,
                 &circle,
-                if focused(control) { GOLD } else { MUTED },
+                if focused(control) {
+                    colors.accent
+                } else {
+                    colors.muted
+                },
                 1.5 * scale,
             );
-            label(&mut frame, arrow, position, 23.0 * scale, TEXT, SERIF);
+            label(
+                &mut frame,
+                arrow,
+                position,
+                23.0 * scale,
+                colors.text,
+                SERIF,
+            );
         }
         for index in 0..WHEEL_PAGES.len() {
             let position = Point::new(center.x + (index as f32 - 1.0) * 16.0 * scale, 54.0 * scale);
             let dot = canvas::Path::circle(position, 4.0 * scale);
-            frame.fill(&dot, if index == self.page { GOLD } else { INK });
-            outline(&mut frame, &dot, MUTED, scale);
+            frame.fill(
+                &dot,
+                if index == self.page {
+                    colors.accent
+                } else {
+                    colors.ink
+                },
+            );
+            outline(&mut frame, &dot, colors.muted, scale);
         }
         vec![frame.into_geometry(), front.into_geometry()]
     }
