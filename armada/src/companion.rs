@@ -494,6 +494,20 @@ impl Companion {
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
                     match message {
+                        rooms::Message::Spell(action)
+                            if room.key == "spellbook" && self.log.world.in_world =>
+                        {
+                            if let Some(controls) = &mut self.controls {
+                                let _ = controls.spell_action(action);
+                                self.rooms.spell_status = controls.spell_status().into();
+                            } else {
+                                self.rooms.spell_status = if self.controls_status.is_empty() {
+                                    tr("Start WoW with the launcher to bind spells.").into()
+                                } else {
+                                    self.controls_status.clone()
+                                };
+                            }
+                        }
                         rooms::Message::OpenSpellWheel if room.key == "controller" => {
                             return self.open_wheel(WheelKind::Spell, false);
                         }
@@ -532,11 +546,7 @@ impl Companion {
         };
 
         if let Some(deadline) = self.closing_at {
-            let releasing = self
-                .controls
-                .as_mut()
-                .is_some_and(InputControls::service_pad_release);
-            if (self.hud_restored() && !releasing) || Instant::now() >= deadline {
+            if self.ready_to_exit() || Instant::now() >= deadline {
                 return iced::exit();
             }
             return Task::none();
@@ -598,6 +608,7 @@ impl Companion {
 
         if let Some(controls) = &mut self.controls {
             controls.tick(in_world);
+            self.rooms.spell_status = controls.spell_status().into();
         }
         let hud = if self.controls.is_some() && self.secondary_display() {
             let display = self.display;
@@ -615,22 +626,29 @@ impl Companion {
             .controls
             .as_mut()
             .and_then(InputControls::take_armada_pad);
+        let pad = self.pad.as_ref().and_then(PadInput::take);
         let navigation = if let Some(event) = relayed {
             self.handle_relayed_pad(event)
+        } else if self.game_has_spellbook_pad() {
+            Task::none()
         } else {
-            self.pad
-                .as_ref()
-                .and_then(PadInput::take)
-                .map_or_else(Task::none, |button| {
-                    let press = match (self.wheel.is_some(), button) {
-                        (true, PadButton::Left) => PadPress::PageLeft,
-                        (true, PadButton::Right) => PadPress::PageRight,
-                        _ => PadPress::Navigate(button),
-                    };
-                    self.navigate_pad(press)
-                })
+            pad.map_or_else(Task::none, |button| {
+                let press = match (self.wheel.is_some(), button) {
+                    (true, PadButton::Left) => PadPress::PageLeft,
+                    (true, PadButton::Right) => PadPress::PageRight,
+                    _ => PadPress::Navigate(button),
+                };
+                self.navigate_pad(press)
+            })
         };
         Task::batch([page_focus, navigation, hud])
+    }
+
+    fn game_has_spellbook_pad(&self) -> bool {
+        let ctl = &self.log.world.fields["spellsctl"];
+        matches!(self.page, Page::Room(room) if room.key == "spellbook")
+            && crate::input_controls::spellbook::book_room(ctl)
+            && ctl["on"] == true
     }
 
     fn sync_local_pad(&self) {
@@ -655,7 +673,17 @@ impl Companion {
             PadEvent::Released if self.relayed_pad => {
                 self.relayed_pad = false;
                 self.sync_local_pad();
-                self.show(Page::Home)
+                if self.game_has_spellbook_pad()
+                    || matches!(self.page, Page::Room(room) if room.key == "spellbook")
+                        && self
+                            .controls
+                            .as_ref()
+                            .is_some_and(InputControls::spell_request_pending)
+                {
+                    Task::none()
+                } else {
+                    self.show(Page::Home)
+                }
             }
             PadEvent::Press(press) if self.relayed_pad => self.navigate_pad(press),
             _ => Task::none(),
@@ -705,18 +733,30 @@ impl Companion {
 
     fn begin_close(&mut self) -> Task<Message> {
         self.keyboard.close();
-        let releasing = self.controls.as_mut().is_some_and(|controls| {
+        if let Some(controls) = &mut self.controls {
             controls.cancel_settings();
-            controls.release_armada_pad()
-        });
+            controls.release_armada_pad();
+            if matches!(self.page, Page::Room(room) if room.key == "spellbook") {
+                controls.leave_spellbook();
+            }
+        }
         if let Some(pad) = &self.pad {
             pad.set_active(false);
         }
         self.closing_at = Some(Instant::now() + HUD_CLOSE_TIME);
-        if self.hud_restored() && !releasing {
+        if self.ready_to_exit() {
             return iced::exit();
         }
         window::change_mode(self.window, window::Mode::Hidden)
+    }
+
+    fn ready_to_exit(&mut self) -> bool {
+        let released = self.controls.as_mut().is_none_or(|controls| {
+            let spellbook_released = controls.finish_spellbook();
+            let pad_releasing = controls.service_pad_release();
+            spellbook_released && !pad_releasing
+        });
+        released && self.hud_restored()
     }
 
     fn hud_restored(&mut self) -> bool {
@@ -735,6 +775,11 @@ impl Companion {
             return Task::none();
         }
         if let Page::Room(room) = self.page {
+            if room.key == "spellbook"
+                && let Some(controls) = &mut self.controls
+            {
+                controls.leave_spellbook();
+            }
             self.rooms.dismiss_detail(room.key);
         }
         self.keyboard.close();
@@ -745,6 +790,12 @@ impl Companion {
         }
         if self.page == Page::EditHome {
             self.settings.bottom.close_editor();
+        }
+        if matches!(page, Page::Room(room) if room.key == "spellbook") {
+            self.rooms.spell_status.clear();
+            if let Some(controls) = &mut self.controls {
+                controls.enter_spellbook();
+            }
         }
         self.page = page;
         if page == Page::HomeMenu {

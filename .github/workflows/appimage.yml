@@ -18,6 +18,7 @@ jobs:
       - name: Test
         run: |
           /usr/bin/python3 -m unittest discover -s armada/harvest -p 'test_*.py' -v
+          luajit armada/tests/spellbook-gesture.lua
           clang -std=c11 -Wall -Wextra -Werror armada/touch/test_post.c -o "$RUNNER_TEMP/test-post"
           "$RUNNER_TEMP/test-post"
       - name: Test and build Armada

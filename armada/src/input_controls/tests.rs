@@ -929,3 +929,167 @@ fn smart_graphics_requires_the_current_boot_and_a_matching_acknowledgement() {
     assert!(fixture.choose("Smart mode", 0).is_err());
     assert!(fixture.taps.try_recv().is_err());
 }
+
+fn spell_fixture() -> (Fixture, spellbook::Spell) {
+    let mut fixture = Fixture::new();
+    let mut report = hub();
+    let pad = &mut report["hub"]["pad"];
+    pad["rows"]["spells"] = json!(3);
+    pad["sizes"]["spells"] = json!(40);
+    fixture.observe(report);
+    let item = json!({"id":331,"a":332,"pv":168,"t":1,"ln":1});
+    let spell = spellbook::Spell::from_entry(&item, false).unwrap();
+    let mut win = json!({"guard":6,"vb12":26,"bfon":12,"bfoff":13,"mapRev":6});
+    for offset in 0..13 {
+        win[format!("vo{offset}")] = json!(27 + offset);
+    }
+    fixture.observe(json!({"type":"spells","s":{"lines":[{"k":1}], "items":[item], "win": win}}));
+    fixture.observe(json!({"type":"castbar","n":8,"pp":[39,19],"e":[],"f":[],"fl":1,"show":1}));
+    (fixture, spell)
+}
+
+fn guarded_request(fixture: &mut Fixture, action: spellbook::SpellAction, ctl: Value) {
+    fixture
+        .controls
+        .spell_action_at(action, fixture.now)
+        .unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (396., 18., 402., 20.));
+    fixture.advance(Duration::from_millis(150));
+    fixture.observe_at(json!({"type":"spellsctl","ctl":ctl}), fixture.now.wall);
+    fixture.controls.tick_at(true, fixture.now);
+}
+
+#[test]
+fn spellbook_routes_advertised_cells_and_all_eight_bar_slots() {
+    use spellbook::{Destination::*, SpellAction::*};
+    let (mut fixture, spell) = spell_fixture();
+    let book =
+        json!({"pg":"book","on":false,"mode":"book","note":"armada-ready","guard":5,"mapRev":6});
+    guarded_request(&mut fixture, Start(spell), book);
+    let first = fixture.receive();
+    let second = fixture.receive();
+    assert_eq!(coordinates(&first), (516., 18., 522., 20.));
+    assert_eq!(coordinates(&second), (594., 18., 600., 20.));
+    assert_eq!(first.expires, second.expires);
+    let bind = json!({"pg":"book","on":true,"via":"touch","sel":331,"bind":331,"mode":"bind","note":"armada-ready","guard":7,"mapRev":6});
+    for (dest, expected) in [
+        (Controller { combat: false }, 13),
+        (Controller { combat: true }, 12),
+        (Bar { combat: false }, 36),
+        (Bar { combat: true }, 37),
+    ] {
+        let (mut f, spell) = spell_fixture();
+        guarded_request(&mut f, Tab(spell, dest), bind.clone());
+        let x = 360. + 6. * expected as f64;
+        assert_eq!(coordinates(&f.receive()), (x, 18., x + 6., 20.));
+    }
+    for slot in 1..=8 {
+        let (mut f, spell) = spell_fixture();
+        let combat = slot % 2 == 0;
+        let mut ctl = bind.clone();
+        ctl["bcb"] = json!(1);
+        if combat {
+            ctl["bcf"] = json!(1);
+        }
+        guarded_request(&mut f, Slot(spell, combat, slot), ctl);
+        let x = 360. + 6. * f64::from(27 + slot);
+        assert_eq!(coordinates(&f.receive()), (x, 18., x + 6., 20.));
+    }
+}
+
+#[test]
+fn spellbook_clears_the_request_only_after_its_acknowledgement() {
+    let (mut f, spell) = spell_fixture();
+    guarded_request(
+        &mut f,
+        spellbook::SpellAction::Start(spell),
+        json!({"pg":"book","on":false,"mode":"book","note":"armada-ready","guard":5,"mapRev":6}),
+    );
+    f.receive();
+    f.receive();
+    f.observe_at(
+        json!({"type":"spellsctl","ctl":{"note":"bind-select","armadaAck":4}}),
+        f.now.wall,
+    );
+    f.controls.tick_at(true, f.now);
+    assert!(f.controls.spell_status().contains("Waiting"));
+    f.observe_at(
+        json!({"type":"spellsctl","ctl":{"note":"armada-refused","armadaAck":5}}),
+        f.now.wall,
+    );
+    f.observe_at(
+        json!({"type":"spellsctl","ctl":{"note":"move"}}),
+        f.now.wall,
+    );
+    f.controls.tick_at(true, f.now);
+    assert!(f.controls.spell_status().contains("changed"));
+}
+
+#[test]
+fn spellbook_release_uses_the_capture_even_after_the_cursor_moves() {
+    let (mut f, _) = spell_fixture();
+    guarded_request(
+        &mut f,
+        spellbook::SpellAction::Close(5),
+        json!({"pg":"book","on":true,"via":"touch","mode":"book","sel":17,
+               "note":"armada-ready","guard":6,"mapRev":6,"armadaCapture":5}),
+    );
+    assert_eq!(coordinates(&f.receive()), (522., 18., 528., 20.));
+}
+
+#[test]
+fn spellbook_rejects_changed_dialog_maps_and_disabled_bars() {
+    for (field, value) in [
+        ("bind", json!(332)),
+        ("sel", json!(332)),
+        ("croom", json!(true)),
+        ("ctrl", json!(true)),
+        ("pg", json!("talents")),
+        ("via", json!("bags")),
+        ("bitem", json!({"id":331})),
+        ("mapRev", json!(7)),
+        ("bcb", Value::Null),
+        ("bcf", json!(1)),
+        ("cboff", json!(true)),
+        ("mode", json!("confirm")),
+    ] {
+        let (mut f, spell) = spell_fixture();
+        let mut ctl = json!({"pg":"book","via":"touch","on":true,"bind":331,"sel":331,"mode":"bind","bcb":1,"guard":2,"note":"armada-ready","mapRev":6});
+        ctl[field] = value;
+        guarded_request(&mut f, spellbook::SpellAction::Slot(spell, false, 1), ctl);
+        assert!(f.taps.try_recv().is_err(), "{field}");
+        assert!(!f.controls.spell_status().is_empty(), "{field}");
+    }
+    for item in [
+        json!({"id":1,"pv":0,"t":2}),
+        json!({"id":1,"pv":0,"t":1,"pas":true}),
+        json!({"id":1,"pv":169,"t":1}),
+        json!({"id":1,"pc":4,"t":1}),
+    ] {
+        assert!(spellbook::Spell::from_entry(&item, false).is_none());
+    }
+}
+
+#[test]
+fn spellbook_ignores_old_receipts_and_requires_current_unique_rows() {
+    let (mut f, spell) = spell_fixture();
+    let ctl = json!({"type":"spellsctl","ctl":{"pg":"book","on":false,"mode":"book","note":"armada-ready","mapRev":6,"guard":1}});
+    f.observe(ctl);
+    let action = spellbook::SpellAction::Start(spell);
+    f.controls.spell_action_at(action, f.now).unwrap();
+    f.receive();
+    f.controls.tick_at(true, f.now);
+    assert!(f.taps.try_recv().is_err());
+    f.advance(seconds(2));
+    f.controls.tick_at(true, f.now);
+    assert!(f.controls.spell_status().contains("did not confirm"));
+    let mut bad = hub();
+    bad["hub"]["pad"]["rows"] = json!({"spells":3,"other":3});
+    bad["hub"]["pad"]["sizes"]["spells"] = json!(40);
+    f.observe(bad);
+    assert!(f.controls.spell_action_at(action, f.now).is_err());
+    f.controls.reset_log();
+    f.observe(hub());
+    assert!(f.controls.spell_action_at(action, f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+}
