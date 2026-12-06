@@ -107,7 +107,8 @@ class HomeFeedTests(unittest.TestCase):
                 "e": [{"s": 1, "k": "spell", "id": 133, "n": "Fireball", "i": 135812},
                       {"s": 8, "k": "item", "id": 4536, "n": "Shiny Red Apple", "ct": 4},
                       {"s": 9, "k": "spell", "id": 134, "n": "Outside the belt"}],
-                "f": [{"s": 1, "k": "macro", "n": "Combat macro", "miss": 1}],
+                "f": [{"s": 1, "k": "macro", "n": "Combat macro", "miss": 1},
+                      {"s": 2, "k": "spell", "id": 116, "n": "Frostbolt"}],
                 "p": [{"s": 1, "k": "command", "key": "inspect", "n": "Inspect"}]}
         self.append(document(1, PLAYER) + document(2, belt))
         slots = self.companion.poll()[1].cast_slots
@@ -125,9 +126,17 @@ class HomeFeedTests(unittest.TestCase):
         self.assertEqual(frame.cast_belt.combat[0].name, "Combat macro")
 
         self.append(document(5, {"type": "party", "p": {"on": True, "m": []}}))
-        self.assertEqual(self.companion.poll()[1].cast_slots[0].name, "Inspect")
+        slots = self.companion.poll()[1].cast_slots
+        self.assertEqual((slots[0].name, slots[1], slots[7].name), ("Inspect", None, "Shiny Red Apple"))
 
-        self.append(document(6, {"type": "bye"}))
+        self.append(document(6, belt))
+        frame = self.companion.poll()[1]
+        slots = frame.cast_slots
+        self.assertEqual((slots[0].name, slots[1].name if slots[1] else None, slots[7].name),
+                         ("Inspect", "Frostbolt", "Shiny Red Apple"))
+        self.assertFalse(frame.controller_band(0).fight)
+
+        self.append(document(7, {"type": "bye"}))
         self.assertEqual(self.companion.poll()[1].cast_slots, (None,) * 8)
 
     def test_live_party_quests_character_and_deltas(self):
@@ -386,7 +395,10 @@ class GtkSmokeTest(unittest.TestCase):
             from gi.repository import GLib, Gtk
 
             monitor_count = int(os.environ["ARMADA_GTK_SMOKE"])
-            game_log = document(1, PLAYER) + document(2, PARTY) + document(3, QUESTS)
+            watch, letter = QUESTS["q"]["list"]
+            focused = {**letter, "obj": [{"t": "Letter delivered 1/1", "have": 1, "need": 1, "f": True}]}
+            quests = {"type": "quests", "q": {"list": [watch, focused]}}
+            game_log = document(1, PLAYER) + document(2, PARTY) + document(3, quests)
             game_log += document(4, {"type": "chat", "chat": {"s": 1, "lines": [{"i": 1, "ch": "guild", "text": "Hello <guild>"}]}})
             expected_displays = ["lower", "upper", "windowed"] if monitor_count == 2 else ["windowed"]
             confirmed = []
@@ -442,7 +454,8 @@ class GtkSmokeTest(unittest.TestCase):
                     disc = controls["Home"]
                     fits = abs(disc.get_width() - disc.get_height()) <= 4 and disc.get_width() < window.get_width() / 4
                     spellbook = controls["Spellbook"].get_sensitive()
-                    workflow.append(("home", fits and spellbook))
+                    quest_status = "Ready to turn in\n•  Letter delivered 1/1" in labels
+                    workflow.append(("home", fits and spellbook and quest_status))
                     controls["Quests"].emit("clicked")
                 elif stage == 2 and "The Night Watch" in labels and "Hello <guild>" not in labels:
                     workflow.append(("quests", True))

@@ -27,7 +27,10 @@ DOCUMENTS = (
     {"type": "partycfg", "c": {"slots": {"a": {"id": 2061, "n": "Flash Heal", "i": 135907, "k": True}}}},
     {"type": "castbar", "e": [{"s": 1, "id": 35, "k": "item", "n": "Healing Potion", "i": 134829}],
      "f": [], "p": [], "fl": 1, "pl": 1},
-    {"type": "sradial", "r": {"list": [{"u": 1, "items": [{"id": 586, "n": "Fade", "i": 135994}]}]}},
+    {"type": "sradial", "r": {"list": [
+        {"u": 1, "items": [{"id": 586, "n": "Fade", "i": 135994}]},
+        {"u": 2, "ic": 135953, "items": [{"id": 139, "n": "Renew", "i": 135940}]},
+    ]}},
     {"type": "character", "c": {
         "who": {"name": "Proofrunner", "lvl": 12, "clsFile": "PRIEST", "line": "Level 12 Priest", "faction": "Alliance"},
         "xp": {"show": True, "cur": 20, "max": 100},
@@ -112,11 +115,14 @@ class RoomFixtureTest(unittest.TestCase):
         def visible(widget):
             return (child for child in children(widget) if child.get_mapped())
 
-        def click(widget, name):
+        def button(widget, name):
             found = next((child for child in visible(widget) if isinstance(child, Gtk.Button)
                           and name in (child.get_label(), child.get_tooltip_text())), None)
             self.assertIsNotNone(found, name)
-            found.emit("clicked")
+            return found
+
+        def click(widget, name):
+            button(widget, name).emit("clicked")
 
         def check(widget, label, photo=None):
             ctx = GLib.MainContext.default()
@@ -136,7 +142,11 @@ class RoomFixtureTest(unittest.TestCase):
                 sleep(.015)
             self.fail(f"{label!r} missing in mapped labels: {labels}")
 
+        pending_icons = {135953, 135940}
+
         def icon(fid):
+            if fid in pending_icons:
+                return None
             tint = (fid % 117 + 65, fid % 105 + 45, fid % 69 + 55, 255)
             return pixels(bytes(tint) * (48 * 48), 48, 48)
 
@@ -157,6 +167,24 @@ class RoomFixtureTest(unittest.TestCase):
         check(controller, "Flash Heal", "controller-party")
         click(controller, "Spell radial")
         check(controller, "Fade", "controller-radial")
+        tab = button(controller, "Radial 2")
+        self.assertTrue(tab.grab_focus())
+        tab.emit("clicked")
+        check(controller, "Renew")
+        with self.subTest("selecting a radial preserves tab focus"):
+            self.assertEqual(window.get_focus(), tab)
+            self.assertTrue(tab.get_active())
+            tab.emit("clicked")
+            self.assertTrue(tab.get_active())
+
+        spell = button(controller, "Renew")
+        self.assertTrue(spell.grab_focus())
+        self.assertFalse(any(isinstance(child, Gtk.Image) for child in visible(spell)))
+        pending_icons.clear()
+        controller.refresh_icons()
+        with self.subTest("late spell art appears without moving focus"):
+            self.assertTrue(any(isinstance(child, Gtk.Image) and child.get_paintable() for child in visible(spell)))
+            self.assertEqual(window.get_focus(), spell)
         click(controller, "Back to Home")
 
         character = CharacterView(texture, icon, lambda: back.append("character"))

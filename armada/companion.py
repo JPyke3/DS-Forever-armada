@@ -461,14 +461,15 @@ class CastBelt:
         return tuple(slots)
 
     def visible_slots(self, fight, party_mode):
+        party_enabled = party_mode and self.show_party
+        if fight and not (self.show_combat or party_enabled):
+            return ()
         base = self.base or EMPTY_CAST_BELT
-        if party_mode and self.show_party and self.party:
-            return tuple(override or slot for slot, override in zip(base, self.party))
-        if fight:
-            if not self.show_combat:
-                return ()
-            return tuple(override or slot for slot, override in zip(base, self.combat or EMPTY_CAST_BELT))
-        return base
+        combat = self.combat if fight and self.show_combat else None
+        party = self.party if party_enabled else None
+        return tuple(party_slot or combat_slot or base_slot
+                     for party_slot, combat_slot, base_slot in zip(party or EMPTY_CAST_BELT,
+                                                                  combat or EMPTY_CAST_BELT, base))
 
 
 @dataclass(frozen=True)
@@ -811,7 +812,7 @@ class HomeFrame:
         actions = next((actions for layer, actions in self.layers if layer == self.active_layer), ())
         toolbar = self.toolbar if self.active_layer == "n" else ()
         cast = self.cast if self.cast and self.cast.ends_at > now else None
-        return ControllerBand(self.fight, self.combat, self.hud_live, actions,
+        return ControllerBand(self.fight and not self.party_mode, self.combat, self.hud_live, actions,
                               toolbar, cast, self.copper, self.bag_space)
 
 
@@ -1113,7 +1114,7 @@ class Companion:
                 status += f" · Sequence gaps: {self.wcb.gaps}"
         state = self.hud_state
         combat = state.get("c") is True
-        fight = combat and (state.get("aa") is True or state.get("ar") is True) and not self.party_mode
+        fight = combat and (state.get("aa") is True or state.get("ar") is True)
         return status, HomeFrame(
             in_world=self.in_world, character=self._character(), party=self.party, quests=self.quests, chat=tuple(self.chat.values()),
             place=self.place, focused_quest=self.focused_quest, quest_log=self.quest_log,

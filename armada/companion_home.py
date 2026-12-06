@@ -1221,9 +1221,8 @@ class HomeView:
             title, detail = frame.focused_quest
             quest = next((quest for quest in frame.quest_log.entries if quest.focused), None) if frame.quest_log else None
             if quest and quest.objectives:
-                detail = "\n".join(
-                    f"•  {obj.have}/{obj.need} {obj.title}" if obj.have is not None and obj.need else f"•  {obj.title}"
-                    for obj in quest.objectives[:3])
+                objectives = (f"•  {line}" for obj in quest.objectives[:3] if (line := obj.line))
+                detail = "\n".join(filter(None, (quest.status, *objectives)))
             self.quest_title.set_markup(f'<span foreground="#ffd100">!   </span>{GLib.markup_escape_text(title)}')
             self.quest_detail.set_text(detail)
             if not self.previous.get("focused") or self.previous["focused"][0] != title:

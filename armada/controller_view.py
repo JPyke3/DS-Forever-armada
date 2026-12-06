@@ -125,6 +125,7 @@ class ControllerView(Gtk.Box):
         self.position = 1
         self.radial_index = self.spell_index = 0
         self.rendered = None
+        self.radial_numbers = ()
         self.radial_source = None
         self.tile_size = 46
 
@@ -248,7 +249,8 @@ class ControllerView(Gtk.Box):
         self.position = position
         self._render()
 
-    def _select_radial(self, _button, index):
+    def _select_radial(self, button, index):
+        button.set_active(True)
         self.radial_index, self.spell_index = index, 0
         self._render()
 
@@ -294,7 +296,7 @@ class ControllerView(Gtk.Box):
         if self.page == "radial":
             notices = "WoW hasn’t published spell radial data." if radials is None else "No spell radials."
             self.context.set_label("Spell radial assignments" if radials else notices)
-            self._render_radial(radials)
+            self._render_radial(radials, force=force)
             return
         if self.page == "live":
             active = dict(LAYERS).get(frame.active_layer, "Base")
@@ -380,39 +382,48 @@ class ControllerView(Gtk.Box):
             tile.set_tooltip_text(press.name if press else "Unassigned")
             self.castbar.append(tile)
 
-    def _render_radial(self, radials):
-        radial = radials[self.radial_index] if radials else None
-        if (radials, self.radial_index) != self.radial_source:
-            self.radial_source = radials, self.radial_index
-            for box in (self.radial_tabs, self.wheel):
-                while child := box.get_first_child():
-                    box.remove(child)
-            for index, item in enumerate(radials or ()):
-                choice = Gtk.ToggleButton(label=f"Radial {item.number}", active=index == self.radial_index,
-                                          css_classes=["controller-tab"])
+    def _render_radial(self, radials, *, force):
+        numbers = tuple(item.number for item in radials or ())
+        if numbers != self.radial_numbers:
+            self.radial_numbers = numbers
+            while child := self.radial_tabs.get_first_child():
+                self.radial_tabs.remove(child)
+            for index, number in enumerate(numbers):
+                choice = Gtk.ToggleButton(label=f"Radial {number}", css_classes=["controller-tab"])
                 choice.connect("clicked", self._select_radial, index)
                 self.radial_tabs.append(choice)
-            self.wheel.set_visible(radial is not None)
-            if radial:
-                center = self.texture("home_logo_base.png")
-                icon = self.icon_lookup(radial.icon) if radial.icon else None
-                middle = self._tile("", icon or center, 68)
-                middle.set_size_request(68, 68)
-                self.wheel.attach(middle, 2, 2, 1, 1)
-                positions = ((2, 0), (3, 1), (4, 2), (3, 3), (2, 4), (1, 3), (0, 2), (1, 1))
-                for index, (col, row) in enumerate(positions):
-                    if index >= len(radial.spells):
-                        self.wheel.attach(Gtk.Box(width_request=30, height_request=30), col, row, 1, 1)
-                        continue
-                    spell = radial.spells[index]
-                    button = Gtk.Button(css_classes=["controller-slot"], tooltip_text=spell.name)
-                    button.update_property([Gtk.AccessibleProperty.LABEL], [spell.name])
-                    icon = self.icon_lookup(spell.icon) if spell.icon else None
-                    button.set_child(self._tile(str(index + 1), icon))
-                    button.connect("clicked", self._select_spell, index)
-                    self.wheel.attach(button, col, row, 1, 1)
-        if radial:
-            spell = radial.spells[min(self.spell_index, len(radial.spells) - 1)] if radial.spells else None
-            self._detail(f"Radial {radial.number}", ControllerSlot(0, spell), empty="No spells assigned")
-        else:
+        for index, choice in enumerate(self.radial_tabs):
+            choice.set_active(index == self.radial_index)
+
+        radial = radials[self.radial_index] if radials else None
+        changed = radial != self.radial_source
+        positions = ((2, 0), (3, 1), (4, 2), (3, 3), (2, 4), (1, 3), (0, 2), (1, 1))
+        if changed:
+            self.radial_source = radial
+            while child := self.wheel.get_first_child():
+                self.wheel.remove(child)
+        self.wheel.set_visible(radial is not None)
+        if radial is None:
             self._detail("Spell radial", None, empty="No radial to inspect.")
+            return
+        if changed:
+            middle = _icon(None, 68)
+            middle.set_size_request(68, 68)
+            self.wheel.attach(middle, 2, 2, 1, 1)
+            for index, (col, row) in enumerate(positions):
+                if index >= len(radial.spells):
+                    self.wheel.attach(Gtk.Box(width_request=30, height_request=30), col, row, 1, 1)
+                    continue
+                spell = radial.spells[index]
+                button = Gtk.Button(css_classes=["controller-slot"], tooltip_text=spell.name)
+                button.update_property([Gtk.AccessibleProperty.LABEL], [spell.name])
+                button.connect("clicked", self._select_spell, index)
+                self.wheel.attach(button, col, row, 1, 1)
+        if changed or force:
+            art = self.icon_lookup(radial.icon) if radial.icon else None
+            self.wheel.get_child_at(2, 2).set_from_paintable(art or self.texture("home_logo_base.png"))
+            for index, (spell, (col, row)) in enumerate(zip(radial.spells, positions), 1):
+                art = self.icon_lookup(spell.icon) if spell.icon else None
+                self.wheel.get_child_at(col, row).set_child(self._tile(str(index), art))
+        spell = radial.spells[min(self.spell_index, len(radial.spells) - 1)] if radial.spells else None
+        self._detail(f"Radial {radial.number}", ControllerSlot(0, spell), empty="No spells assigned")
