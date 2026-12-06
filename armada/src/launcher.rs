@@ -1,4 +1,4 @@
-mod chooser;
+mod lower;
 mod session;
 mod view;
 
@@ -13,6 +13,7 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::widget::text_input;
 use iced::{Settings as IcedSettings, Size, Subscription, Task, event, time, window};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 
 use crate::appearance::{Appearance, Presentation};
 use crate::launch::{self, Game, LaunchChoice, LaunchPreferences, LoginCredentials, Settings};
@@ -21,11 +22,12 @@ use crate::localization::{tr, tr_format};
 use crate::platform::{self, PadButton, PadInput};
 use crate::skin::ButtonArt;
 
+use lower::{Context, LowerWindow, Press, Shortcut, SignIn, Snapshot, Status};
 use session::{Event, Operation, Outcome, Paths, Request, SetupError, Step};
 
 const WINDOW_SIZE: Size = Size::new(960.0, 720.0);
 
-pub(crate) use chooser::{LOWER_CHOOSER_ARG, run_lower_chooser};
+pub(crate) use lower::{LOWER_STATUS_ARG, run_lower_status};
 
 pub struct LauncherOptions {
     pub game_root: Option<PathBuf>,
@@ -112,7 +114,6 @@ impl fmt::Debug for Edit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
-    Local,
     Install,
     Choose,
     ConfigureLogin,
@@ -146,16 +147,14 @@ enum Message {
     WindowOpened(window::Id),
     WindowResized(window::Id, Size),
     WindowFocused(window::Id, bool),
-    CloseRequested,
+    CloseRequested(window::Id),
+    LowerPlaced(window::Id, bool),
+    Shortcut(Press),
     Animate,
     Tick,
 }
 
 enum Page {
-    ChooseMode {
-        local: Request,
-        lower: Option<chooser::LowerWindow>,
-    },
     Folder(String),
     Working,
     Opening,
@@ -185,7 +184,7 @@ struct LoginForm {
 
 #[derive(Clone)]
 enum Login {
-    Ask,
+    Discover,
     Manual,
     Once(PathBuf, Arc<LoginCredentials>),
     Saved(PathBuf),
@@ -195,15 +194,17 @@ struct Active {
     request: Request,
     cancel: Arc<AtomicBool>,
     events: mpsc::Receiver<Event>,
+    opening: Option<mpsc::Sender<bool>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 enum CheckState {
     Idle,
     Running,
     Failed,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Checks {
     step: Step,
     state: CheckState,
@@ -221,7 +222,10 @@ struct Launcher {
     checks_window: Option<window::Id>,
     main_size: Size,
     checks_size: Size,
-    split: bool,
+    desktop_split: bool,
+    lower: Option<LowerWindow>,
+    art: Option<PathBuf>,
+    shortcut_epoch: u64,
     monitor_count: u32,
     quit_after_play: bool,
     input: PadInput,
@@ -265,6 +269,8 @@ impl Launcher {
         let art = crate::art::cached_art(&paths.expand_root(&root));
         let mut scene = LoadingScene::new(&paths.assets);
         scene.set_art(art.as_deref());
+        let bottom = steam.then(platform::bottom_display).flatten();
+        let lower = bottom.as_deref().and_then(LowerWindow::open);
         let mut launcher = Self {
             paths,
             appearance: Appearance::read().presentation(),
@@ -274,7 +280,9 @@ impl Launcher {
             checks_window: None,
             main_size: WINDOW_SIZE,
             checks_size: WINDOW_SIZE,
-            split: platform::can_split_setup(),
+            desktop_split: bottom.is_none() && platform::can_split_setup(),
+            lower,
+            shortcut_epoch: 0,
             monitor_count: platform::monitor_count(),
             quit_after_play: steam
                 || options.game_root.is_some()
@@ -301,7 +309,7 @@ impl Launcher {
             saved_for: None,
             last_request: None,
             active: None,
-            login: Login::Ask,
+            login: Login::Discover,
             checks: Checks {
                 step: Step::Folder,
                 state: CheckState::Idle,
@@ -309,6 +317,7 @@ impl Launcher {
                 status: String::new(),
                 progress: None,
             },
+            art: art.clone(),
         };
 
         let windows = Task::batch([
@@ -341,25 +350,13 @@ impl Launcher {
             play,
             missing_ok: configured.is_none(),
         };
-        if !options.choose && !options.download && !options.update && options.game_root.is_none() {
-            let lower = if steam && !launcher.split {
-                chooser::LowerWindow::open(art.as_deref())
-            } else {
-                None
-            };
-            launcher.show(Page::ChooseMode {
-                local: request,
-                lower,
-            });
-            return (launcher, windows);
-        }
         let setup = launcher.begin(request);
         (launcher, Task::batch([windows, setup]))
     }
 
     fn title(&self, id: window::Id) -> String {
         if self.checks_window == Some(id) {
-            tr("DS Forever startup checks").into()
+            tr("DS Forever status").into()
         } else {
             "DS Forever Armada".into()
         }
@@ -369,7 +366,7 @@ impl Launcher {
         self.scene.advance();
         let settings = window::Settings {
             size: WINDOW_SIZE,
-            decorations: !self.split && !launch::launched_by_steam(),
+            decorations: !self.desktop_split && !launch::launched_by_steam(),
             exit_on_close_request: false,
             platform_specific: window::settings::PlatformSpecific {
                 application_id: "io.github.JPyke3.DSForeverArmada".into(),
@@ -378,7 +375,7 @@ impl Launcher {
             ..window::Settings::default()
         };
         let mut tasks = Vec::new();
-        if self.split {
+        if self.desktop_split {
             let (id, open) = window::open(settings.clone());
             self.checks_window = Some(id);
             tasks.push(open.map(Message::WindowOpened));
@@ -386,7 +383,7 @@ impl Launcher {
         let (id, open) = window::open(settings);
         self.main_window = Some(id);
         tasks.push(open.map(Message::WindowOpened));
-        Task::batch(tasks)
+        tasks.into_iter().fold(Task::none(), Task::chain)
     }
 
     fn hide_windows(&mut self) -> Task<Message> {
@@ -401,7 +398,7 @@ impl Launcher {
 
     fn subscription(&self) -> Subscription<Message> {
         let input = event::listen_with(|event, status, id| match event {
-            iced::Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
+            iced::Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested(id)),
             iced::Event::Window(window::Event::Resized(size)) => {
                 Some(Message::WindowResized(id, size))
             }
@@ -447,11 +444,13 @@ impl Launcher {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::WindowOpened(id) if self.checks_window == Some(id) => {
-                platform::place(id, "upper").discard()
+                platform::place_lower_setup(id).map(move |placed| Message::LowerPlaced(id, placed))
             }
             Message::WindowOpened(id) if self.main_window == Some(id) => {
-                if self.split {
-                    platform::place(id, "lower").discard()
+                if self.desktop_split {
+                    platform::place(id, "upper")
+                        .discard()
+                        .chain(window::gain_focus(id))
                 } else if launch::launched_by_steam() {
                     window::change_mode(id, window::Mode::Fullscreen)
                 } else {
@@ -473,7 +472,16 @@ impl Launcher {
                 }
                 Task::none()
             }
-            Message::CloseRequested => self.close(),
+            Message::CloseRequested(id) | Message::LowerPlaced(id, false)
+                if self.checks_window == Some(id) =>
+            {
+                self.desktop_split = false;
+                self.checks_window = None;
+                window::close(id)
+            }
+            Message::CloseRequested(id) if self.main_window == Some(id) => self.close(),
+            Message::CloseRequested(_) | Message::LowerPlaced(..) => Task::none(),
+            Message::Shortcut(press) => self.shortcut(press),
             Message::Key(id, button) if self.main_window == Some(id) => self.navigate(button),
             Message::Key(_, _) => Task::none(),
             Message::Action(action) => self.activate(action),
@@ -503,7 +511,7 @@ impl Launcher {
                 if let Some(Overlay::Login(form)) = &mut self.overlay {
                     match result {
                         Ok(saved_for) => {
-                            self.login = saved_for.clone().map_or(Login::Ask, Login::Saved);
+                            self.login = saved_for.clone().map_or(Login::Manual, Login::Saved);
                             self.saved_for = saved_for;
                             self.show(Page::Ready);
                         }
@@ -521,22 +529,110 @@ impl Launcher {
                 Task::none()
             }
             Message::Tick => {
-                if let Page::ChooseMode { lower, .. } = &mut self.page
-                    && let Some(result) = lower.as_mut().and_then(chooser::LowerWindow::poll)
-                {
-                    match result {
-                        chooser::Selection::Local => return self.activate(Action::Local),
-                        chooser::Selection::Closed => return self.close(),
-                        chooser::Selection::Unavailable => *lower = None,
+                let mut tasks = vec![self.poll_worker()];
+                match self.lower.as_mut().map(LowerWindow::poll) {
+                    Some(Ok(presses)) => {
+                        for press in presses {
+                            tasks.push(self.shortcut(press));
+                        }
                     }
+                    Some(Err(error)) => {
+                        eprintln!("Lower-screen status is unavailable: {error}");
+                        self.lower = None;
+                    }
+                    None => {}
                 }
-                let mut task = self.poll_worker();
                 while let Some(button) = self.input.take() {
-                    task = task.chain(self.navigate(button));
+                    tasks.push(self.navigate(button));
                 }
-                task
+                self.open_game_when_ready();
+                self.publish_status();
+                Task::batch(tasks)
             }
         }
+    }
+
+    fn split(&self) -> bool {
+        self.checks_window.is_some() || self.lower.as_ref().is_some_and(LowerWindow::ready)
+    }
+
+    fn sign_in(&self) -> SignIn {
+        match self.login {
+            Login::Discover | Login::Manual => SignIn::InGame,
+            Login::Once(..) => SignIn::Once,
+            Login::Saved(_) => SignIn::Saved,
+        }
+    }
+
+    fn status(&self) -> Status {
+        let context = match (&self.overlay, &self.page) {
+            (Some(Overlay::Folder { .. }), _) => Context::FolderEntry,
+            (Some(Overlay::Login(form)), _) => Context::BattleNet { busy: form.busy },
+            (None, Page::Folder(_)) => Context::Folder,
+            (None, Page::Ready) => Context::Ready,
+            (None, Page::Opening) => Context::Opening,
+            (None, Page::Failed(_)) => Context::Failed,
+            (None, Page::UpdateRequired(_)) => Context::UpdateRequired,
+            _ => Context::Checks,
+        };
+        Status {
+            context,
+            sign_in: self.ready_game.as_ref().map(|_| self.sign_in()),
+            epoch: self.shortcut_epoch,
+        }
+    }
+
+    fn shortcut(&mut self, press: Press) -> Task<Message> {
+        let Some(id) = self.main_window else {
+            return Task::none();
+        };
+        if !self.status().accepts(press) {
+            return Task::none();
+        }
+        let action = match press.shortcut {
+            Shortcut::Play => Action::Play,
+            Shortcut::BattleNet => Action::ConfigureLogin,
+            Shortcut::ChooseFolder => Action::Choose,
+            Shortcut::Retry => Action::Retry,
+        };
+        Task::batch([window::gain_focus(id), self.activate(action)])
+    }
+
+    fn publish_status(&mut self) {
+        if self.lower.is_none() {
+            return;
+        }
+        let snapshot = self.main_window.map(|_| Snapshot {
+            status: self.status(),
+            checks: self.checks.clone(),
+            art: self
+                .art
+                .as_ref()
+                .map(|path| path.as_os_str().as_encoded_bytes().to_vec()),
+        });
+        if let Some(lower) = &mut self.lower
+            && let Err(error) = lower.publish(snapshot)
+        {
+            eprintln!("Could not send lower-screen status: {error}");
+            self.lower = None;
+        }
+    }
+
+    fn focused_action(&self) -> Option<Action> {
+        self.focus.or_else(|| {
+            if self.overlay.is_some() {
+                return None;
+            }
+            match self.page {
+                Page::Folder(_) => Some(Action::Install),
+                Page::Ready => Some(Action::Play),
+                Page::Menu => Some(Action::Choose),
+                Page::Graphics => Some(Action::Back),
+                Page::Failed(_) => Some(Action::Retry),
+                Page::UpdateRequired(_) => Some(Action::Update),
+                Page::Working | Page::Opening => None,
+            }
+        })
     }
 
     fn navigate(&mut self, button: PadButton) -> Task<Message> {
@@ -548,7 +644,7 @@ impl Launcher {
             return Task::none();
         }
         let current = self
-            .focus
+            .focused_action()
             .and_then(|action| actions.iter().position(|candidate| *candidate == action));
         let next = match button {
             PadButton::Accept => return self.activate(actions[current.unwrap_or(0)]),
@@ -573,15 +669,9 @@ impl Launcher {
             return Task::none();
         }
         match action {
-            Action::Local => {
-                let Page::ChooseMode { local, .. } = &self.page else {
-                    return Task::none();
-                };
-                self.begin(local.clone())
-            }
             Action::Install => self.begin(Request::new(self.paths.game(), Operation::Install)),
             Action::Choose => {
-                self.overlay = Some(Overlay::Folder {
+                self.open_overlay(Overlay::Folder {
                     path: self
                         .ready_game
                         .as_ref()
@@ -592,7 +682,7 @@ impl Launcher {
                 text_input::focus(Field::Folder.id())
             }
             Action::ConfigureLogin => {
-                self.overlay = Some(Overlay::Login(LoginForm::default()));
+                self.open_overlay(Overlay::Login(LoginForm::default()));
                 self.focus = Some(Action::Edit(Field::Email));
                 text_input::focus(Field::Email.id())
             }
@@ -760,6 +850,7 @@ impl Launcher {
             return Task::none();
         }
         if self.overlay.take().is_some() {
+            self.shortcut_epoch += 1;
             self.folder_dialog = None;
             self.focus = None;
         } else {
@@ -769,7 +860,7 @@ impl Launcher {
                     self.focus = Some(Action::Graphics);
                 }
                 Page::Menu => self.show(Page::Ready),
-                Page::ChooseMode { .. } | Page::Working => return self.close(),
+                Page::Working => return self.close(),
                 _ => {}
             }
         }
@@ -792,7 +883,13 @@ impl Launcher {
         }
     }
 
+    fn open_overlay(&mut self, overlay: Overlay) {
+        self.shortcut_epoch += 1;
+        self.overlay = Some(overlay);
+    }
+
     fn show(&mut self, page: Page) {
+        self.shortcut_epoch += 1;
         self.page = page;
         self.overlay = None;
         self.folder_dialog = None;
@@ -837,6 +934,7 @@ impl Launcher {
             request: request.clone(),
             cancel: cancel.clone(),
             events,
+            opening: None,
         });
         self.checks.step = Step::Folder;
         self.checks.state = CheckState::Running;
@@ -876,19 +974,22 @@ impl Launcher {
 
     fn poll_worker(&mut self) -> Task<Message> {
         // Hide and Done can arrive in the same tick after a short game session.
-        let mut task = Task::none();
+        let mut tasks = Vec::new();
         while let Some(active) = &self.active {
-            match active.events.try_recv() {
-                Ok(Event::Done(result)) => return task.chain(self.finish(result)),
-                Ok(event) => task = task.chain(self.session_event(event)),
+            let result = match active.events.try_recv() {
+                Ok(Event::Done(result)) => result,
+                Ok(event) => {
+                    tasks.push(self.session_event(event));
+                    continue;
+                }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    return task
-                        .chain(self.finish(Err("The setup worker stopped unexpectedly.".into())));
+                    Err("The setup worker stopped unexpectedly.".into())
                 }
-            }
+            };
+            return Task::batch(tasks).chain(Task::batch([self.finish(result)]));
         }
-        task
+        Task::batch(tasks)
     }
 
     fn cancelled(&self) -> bool {
@@ -910,25 +1011,43 @@ impl Launcher {
             Event::Progress(_) => {}
             Event::Art(pack) => {
                 self.checks.art_ready = pack.is_some();
+                self.art.clone_from(&pack);
                 self.scene.set_art(pack.as_deref());
                 self.button_art = ButtonArt::load(pack.as_deref(), 1.0);
                 return crate::skin::load_fonts(pack.as_deref());
             }
             Event::Opening(ready) => {
-                let open = !self.cancelled();
-                if open {
-                    if matches!(self.login, Login::Once(..)) {
-                        self.login = Login::Manual;
-                    }
-                    self.checks.status = "Opening the game…".into();
-                    self.show(Page::Opening);
+                if let Some(active) = &mut self.active {
+                    active.opening = Some(ready);
                 }
-                let _ = ready.send(open);
             }
             Event::Hide => return self.hide_windows(),
             Event::Done(_) => unreachable!(),
         }
         Task::none()
+    }
+
+    fn open_game_when_ready(&mut self) {
+        let cancelled = self.cancelled();
+        // The companion can reuse the paused shell as soon as the status window opens.
+        if !cancelled && self.lower.as_ref().is_some_and(|lower| !lower.ready()) {
+            return;
+        }
+        let Some(opening) = self
+            .active
+            .as_mut()
+            .and_then(|active| active.opening.take())
+        else {
+            return;
+        };
+        if !cancelled {
+            if matches!(self.login, Login::Once(..)) {
+                self.login = Login::Manual;
+            }
+            self.checks.status = "Opening the game…".into();
+            self.show(Page::Opening);
+        }
+        let _ = opening.send(!cancelled);
     }
 
     fn finish(&mut self, result: Result<Outcome, SetupError>) -> Task<Message> {
@@ -956,7 +1075,7 @@ impl Launcher {
                 self.login = if saved_for.as_ref() == Some(&game.executable) {
                     Login::Saved(game.executable.clone())
                 } else {
-                    Login::Ask
+                    Login::Manual
                 };
                 self.ready_game = Some(game);
                 self.saved_for = saved_for;

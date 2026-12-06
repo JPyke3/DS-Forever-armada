@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 use super::Login;
 use crate::launch::{self, Game, LaunchPreferences, LoginCredentials, Settings};
 use crate::localization::tr_format;
@@ -102,7 +104,7 @@ impl Request {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(super) enum Step {
     Folder,
     Build,
@@ -270,15 +272,15 @@ pub(super) fn setup(
         Login::Saved(path) | Login::Once(path, _) => path != &game.executable,
         _ => false,
     };
-    let saved = if !request.play || changed_client || matches!(login, Login::Ask | Login::Saved(_))
-    {
-        crate::keyring::lookup().unwrap_or_else(|error| {
-            eprintln!("{error}");
+    let saved =
+        if !request.play || changed_client || matches!(login, Login::Discover | Login::Saved(_)) {
+            crate::keyring::lookup().unwrap_or_else(|error| {
+                eprintln!("{error}");
+                None
+            })
+        } else {
             None
-        })
-    } else {
-        None
-    };
+        };
     let saved_credentials = saved
         .as_ref()
         .and_then(|item| item.for_executable(&game.executable));
@@ -291,7 +293,7 @@ pub(super) fn setup(
     let credentials = match login {
         Login::Manual => None,
         Login::Once(_, credentials) => Some(credentials.as_ref()),
-        Login::Ask | Login::Saved(_) => saved_credentials,
+        Login::Discover | Login::Saved(_) => saved_credentials,
     };
 
     send(Event::Stage(Step::Game));

@@ -100,9 +100,9 @@ fn main() {
     }
 
     env_logger::init();
-    let result = if env::args_os().nth(1).as_deref() == Some(launcher::LOWER_CHOOSER_ARG.as_ref()) {
+    let result = if env::args_os().nth(1).as_deref() == Some(launcher::LOWER_STATUS_ARG.as_ref()) {
         localization::init();
-        assets_dir().and_then(launcher::run_lower_chooser)
+        assets_dir().and_then(launcher::run_lower_status)
     } else {
         run(Options::parse())
     };

@@ -5,65 +5,57 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Color, Element, Fill, Font, Length, Shadow, Shrink, Vector, window};
 
+use crate::appearance::Presentation;
 use crate::launch::{LaunchChoice, LaunchPreferences};
-use crate::loading::Screen;
+use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
 use crate::skin::{self, PANEL, SERIF};
 
+use super::lower::{Context, Press, Shortcut, SignIn, Status};
 use super::{
-    Action, CheckState, Edit, Field, Launcher, Login, Message, Overlay, Page, Region, Step, chooser,
+    Action, CheckState, Checks, Edit, Field, Launcher, Message, Overlay, Page, Region, Step,
 };
 
 pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message> {
-    if let Page::ChooseMode { lower, .. } = &launcher.page {
-        let upper = launcher.checks_window == Some(id) || lower.is_some();
-        let screen = if upper {
-            Screen::Top
-        } else if launcher.split {
-            Screen::Bottom
-        } else {
-            Screen::Single
-        };
-        return chooser::render(&launcher.scene, launcher.appearance.art_light, screen);
-    }
-
     if launcher.checks_window == Some(id) {
-        let size = launcher.checks_size;
-        let width = (size.width * 0.72).min(size.height * 0.93);
-        return stack![
-            launcher
-                .scene
-                .view(Screen::Top, launcher.appearance.art_light),
-            container(scrollable(
-                container(checks(launcher, size.height >= 800.0)).width(width)
-            ))
-            .padding(20)
-            .center(Fill),
-        ]
-        .into();
+        return lower(
+            &launcher.scene,
+            &launcher.appearance,
+            launcher.checks_size,
+            &launcher.checks,
+            launcher.status(),
+        );
     }
 
     let size = launcher.main_size;
     let compact = size.width < 1000.0;
     let margin = if compact { 20 } else { 36 };
-    let split = launcher.split;
+    let split = launcher.split();
+    let status = launcher.status();
     let opening = matches!(launcher.page, Page::Opening);
     let main = match &launcher.overlay {
         Some(Overlay::Folder { path, error }) => folder_picker(launcher, path, *error, compact),
         Some(Overlay::Login(form)) => login_form(launcher, form, compact),
-        None => page(launcher, compact, size.width),
+        None => page(launcher, compact),
     };
-    let body: Element<'_, _> = if split || opening {
-        main
-    } else if size.width >= 820.0 {
-        row![checks(launcher, false), main]
-            .spacing(24)
-            .align_y(Alignment::Center)
-            .into()
-    } else if launcher.overlay.is_some() {
+    let body: Element<'_, _> = if split || opening || (compact && launcher.overlay.is_some()) {
         main
     } else {
-        column![checks(launcher, false), main].spacing(24).into()
+        let checks = checks(
+            &launcher.checks,
+            status,
+            &launcher.appearance.theme,
+            false,
+            false,
+        );
+        if size.width >= 820.0 {
+            row![checks, main]
+                .spacing(24)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            column![main, checks].spacing(24).into()
+        }
     };
 
     let menu_page = matches!(launcher.page, Page::Menu | Page::Graphics);
@@ -75,17 +67,32 @@ pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message
     };
     stack![
         launcher.scene.view(
-            if split {
-                Screen::Bottom
-            } else {
-                Screen::Single
-            },
+            if split { Screen::Top } else { Screen::Single },
             launcher.appearance.art_light,
         ),
         container(column![body, footer(launcher, compact)].spacing(24))
             .padding(margin)
             .width(Fill)
             .height(Fill),
+    ]
+    .into()
+}
+
+pub(super) fn lower<'a>(
+    scene: &'a LoadingScene,
+    appearance: &Presentation,
+    size: iced::Size,
+    model: &Checks,
+    status: Status,
+) -> Element<'a, Message> {
+    let large = size.height >= 800.0;
+    let width = (size.width - 40.0).clamp(1.0, 700.0);
+    let content = checks(model, status, &appearance.theme, large, true);
+    stack![
+        scene.view(Screen::Bottom, appearance.art_light),
+        container(scrollable(content).width(width))
+            .padding(20)
+            .center(Fill),
     ]
     .into()
 }
@@ -149,6 +156,7 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
                 if can_forget_login(launcher) {
                     actions.push(Action::ForgetLogin);
                 }
+                actions.push(Action::Back);
                 actions
             }
         };
@@ -180,14 +188,10 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
 
 fn page_actions(launcher: &Launcher) -> Vec<Action> {
     match &launcher.page {
-        Page::ChooseMode { .. } => vec![Action::Local],
         Page::Folder(_) => vec![Action::Install, Action::Choose],
         Page::Working if !launcher.cancelled() => vec![Action::CancelSetup],
         Page::Working | Page::Opening => Vec::new(),
-        Page::Ready if matches!(launcher.login, Login::Ask) => {
-            vec![Action::ConfigureLogin, Action::ManualLogin, Action::Menu]
-        }
-        Page::Ready => vec![Action::Play, Action::Menu],
+        Page::Ready => vec![Action::Play, Action::ConfigureLogin, Action::Menu],
         Page::Menu => {
             let mut actions = vec![Action::Choose, Action::ConfigureLogin];
             if launcher
@@ -210,7 +214,7 @@ fn can_forget_login(launcher: &Launcher) -> bool {
     launcher.saved_for.is_some() || launcher.paths.config.join("use-saved-login").is_file()
 }
 
-fn page(launcher: &Launcher, compact: bool, width: f32) -> Element<'_, Message> {
+fn page(launcher: &Launcher, compact: bool) -> Element<'_, Message> {
     let (title, detail) = match &launcher.page {
         Page::Folder(detail) => (
             "Where is WoW Forever?",
@@ -229,22 +233,31 @@ fn page(launcher: &Launcher, compact: bool, width: f32) -> Element<'_, Message> 
                 }),
             "",
         ),
-        Page::ChooseMode { .. } | Page::Opening => return Space::new(Fill, 0).into(),
-        Page::Ready if matches!(launcher.login, Login::Ask) => (
-            "Your Battle.net login",
-            "Save your login for this client, use it once, or sign in directly in the game.",
-        ),
+        Page::Opening => return Space::new(Fill, 0).into(),
         Page::Ready => {
-            let card_width = if launcher.split {
-                (width * 0.53).min(700.0)
-            } else {
-                700.0
+            let sign_in = match launcher.sign_in() {
+                SignIn::InGame => "Sign in when the game opens.",
+                SignIn::Saved => "Use the saved Battle.net login for this client.",
+                SignIn::Once => "Use the entered Battle.net login for this launch.",
             };
+            let content =
+                column![
+                    control(launcher, Action::Play, "Play", Fill, true, compact)
+                        .height(if compact { 64 } else { 88 }),
+                    body_text(sign_in, compact),
+                    control(
+                        launcher,
+                        Action::ConfigureLogin,
+                        "Battle.net login",
+                        Fill,
+                        true,
+                        compact
+                    ),
+                ]
+                .spacing(14);
             return prompt(
                 "Play WoW Forever",
-                container(play_card(launcher, compact))
-                    .width(Fill)
-                    .max_width(card_width),
+                panel(content, compact).max_width(620),
                 compact,
             );
         }
@@ -380,9 +393,7 @@ fn page_buttons(launcher: &Launcher, compact: bool) -> Element<'static, Message>
         let label = match action {
             Action::Install => "Install directly",
             Action::Choose => "Choose folder",
-            Action::ConfigureLogin if matches!(launcher.page, Page::Menu) => "Battle.net login",
-            Action::ConfigureLogin => "Enter login",
-            Action::ManualLogin => "Use game sign-in",
+            Action::ConfigureLogin => "Battle.net login",
             Action::Update => "Update",
             Action::Retry => "Try again",
             Action::CancelSetup => "Cancel",
@@ -390,7 +401,7 @@ fn page_buttons(launcher: &Launcher, compact: bool) -> Element<'static, Message>
         };
         Some(control(launcher, action, label, Fill, true, compact).into())
     });
-    if launcher.split && launcher.main_size.width >= 600.0 {
+    if launcher.split() && launcher.main_size.width >= 600.0 {
         row(controls).spacing(14).width(Fill).into()
     } else {
         column(controls).spacing(14).width(Fill).into()
@@ -497,6 +508,14 @@ fn login_form<'a>(
             compact,
         ));
     }
+    buttons = buttons.push(control(
+        launcher,
+        Action::Back,
+        "Cancel",
+        Shrink,
+        enabled,
+        compact,
+    ));
     let notice = form.notice.as_deref().unwrap_or(
         "Save your login in system password storage for this client, or use it once. Armada writes a temporary login.txt beside the client when you play.",
     );
@@ -635,10 +654,12 @@ fn control<'a>(
     enabled: bool,
     compact: bool,
 ) -> Button<'a, Message> {
-    let focused = focused(launcher, action);
+    let focused = launcher.focused_action() == Some(action);
     let kind = match action {
         Action::Region(region) if launcher.region == region => skin::Button::Selected,
-        Action::Region(_) | Action::LaunchChoice(_) => skin::Button::Bronze,
+        Action::Region(_) | Action::LaunchChoice(_) | Action::ConfigureLogin => {
+            skin::Button::Bronze
+        }
         _ => skin::Button::Red,
     };
     let style = move |theme: &iced::Theme, status| {
@@ -671,23 +692,6 @@ fn control<'a>(
         .width(width)
         .height(if compact { 50 } else { 72 })
         .on_press_maybe(enabled.then_some(Message::Action(action)))
-}
-
-fn focused(launcher: &Launcher, action: Action) -> bool {
-    let default = match launcher.page {
-        Page::Folder(_) => Some(Action::Install),
-        Page::Ready if matches!(launcher.login, Login::Ask) => Some(Action::ConfigureLogin),
-        Page::Ready => Some(Action::Play),
-        Page::Menu => Some(Action::Choose),
-        Page::Graphics => Some(Action::Back),
-        Page::Failed(_) => Some(Action::Retry),
-        Page::UpdateRequired(_) => Some(Action::Update),
-        Page::ChooseMode { .. } | Page::Working | Page::Opening => None,
-    };
-    launcher
-        .focus
-        .or(default.filter(|_| launcher.overlay.is_none()))
-        == Some(action)
 }
 
 fn focus_glow(theme: &iced::Theme) -> Shadow {
@@ -750,11 +754,15 @@ fn prompt<'a>(
     content: container::Container<'a, Message>,
     compact: bool,
 ) -> Element<'a, Message> {
-    column![title_text(title, if compact { 33 } else { 46 }), content]
-        .spacing(24)
-        .width(Fill)
-        .align_x(Horizontal::Center)
-        .into()
+    container(
+        column![title_text(title, if compact { 33 } else { 46 }), content]
+            .spacing(24)
+            .width(Fill)
+            .max_width(860)
+            .align_x(Horizontal::Center),
+    )
+    .center_x(Fill)
+    .into()
 }
 
 fn title_text(title: &str, size: u16) -> iced::widget::Text<'_> {
@@ -776,11 +784,16 @@ fn body_text(value: &str, compact: bool) -> iced::widget::Text<'_> {
         .shaping(text::Shaping::Advanced)
 }
 
-fn checks(launcher: &Launcher, large: bool) -> Element<'_, Message> {
-    let model = &launcher.checks;
-    let colors = skin::colors(&launcher.appearance.theme);
+fn checks(
+    model: &Checks,
+    status: Status,
+    theme: &iced::Theme,
+    large: bool,
+    lower: bool,
+) -> Element<'static, Message> {
+    let colors = skin::colors(theme);
     let mut rows = column![
-        title_text("World of Warcraft: Forever", if large { 46 } else { 32 }),
+        title_text("World of Warcraft: Forever", if large { 39 } else { 32 }),
         container(Space::new(Fill, 1)).style(move |_| {
             container::Style::default().background(
                 iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
@@ -792,13 +805,13 @@ fn checks(launcher: &Launcher, large: bool) -> Element<'_, Message> {
     ]
     .spacing(if large { 12 } else { 8 });
     let size = if large { 29 } else { 21 };
-    if !matches!(launcher.page, Page::Opening) {
+    if status.context != Context::Opening {
         for (step, title) in [
             (Step::Folder, "Game folder"),
-            (Step::Art, "Game art"),
-            (Step::Addons, "Add-ons"),
             (Step::Build, "Client build"),
+            (Step::Art, "Game art"),
             (Step::Runtime, "ARM64 Proton"),
+            (Step::Addons, "Add-ons"),
             (Step::Game, "Start World of Warcraft"),
         ] {
             let (mark, color, title) = if step < model.step {
@@ -840,19 +853,62 @@ fn checks(launcher: &Launcher, large: bool) -> Element<'_, Message> {
                     .padding([0, 26]),
                 );
             }
-            if step == Step::Folder {
-                let (mark, color, title) = match launcher.login {
-                    Login::Ask => ("◆", colors.muted, "Battle.net login"),
-                    Login::Manual => ("✓", colors.accent, "Battle.net login (in game)"),
-                    Login::Saved(_) => ("✓", colors.accent, "Battle.net login (saved)"),
-                    Login::Once(..) => ("✓", colors.accent, "Battle.net login (use once)"),
-                };
-                rows = rows.push(check_row(mark, color, title, size, colors.text));
-            }
+        }
+        if let Some(sign_in) = status.sign_in {
+            let title = match sign_in {
+                SignIn::InGame => "Battle.net login (in game)",
+                SignIn::Saved => "Battle.net login (saved)",
+                SignIn::Once => "Battle.net login (use once)",
+            };
+            rows = rows.push(check_row("✓", colors.accent, title, size, colors.text));
         }
     }
-    if launcher.split && !model.status.is_empty() {
-        rows = rows.push(body_text(model.status.as_str(), !large).style(skin::accent_text));
+    if lower {
+        let detail = match status.context {
+            Context::FolderEntry => Some("Choose the game folder on the upper screen."),
+            Context::BattleNet { busy: false } => {
+                Some("Enter your Battle.net login on the upper screen.")
+            }
+            Context::BattleNet { busy: true } => Some("Opening Armada’s password storage…"),
+            Context::Failed => Some("See the upper screen for error details."),
+            Context::UpdateRequired => Some("Update WoW Forever on the upper screen."),
+            _ => None,
+        };
+        let summary = detail.unwrap_or(&model.status);
+        if !summary.is_empty() {
+            rows = rows.push(
+                text(tr(summary).to_owned())
+                    .font(SERIF)
+                    .size(if large { 23 } else { 19 })
+                    .width(Fill)
+                    .center()
+                    .style(skin::accent_text),
+            );
+        }
+        let buttons = status.context.shortcuts();
+        if !buttons.is_empty() {
+            rows = rows.push(
+                row(buttons.iter().copied().map(|shortcut| {
+                    let (label, kind) = match shortcut {
+                        Shortcut::Play => ("Play", skin::Button::Red),
+                        Shortcut::BattleNet => ("Battle.net login", skin::Button::Bronze),
+                        Shortcut::ChooseFolder => ("Choose folder", skin::Button::Bronze),
+                        Shortcut::Retry => ("Try again", skin::Button::Red),
+                    };
+                    button(text(tr(label)).font(SERIF).size(20).width(Fill).center())
+                        .style(move |theme, state| skin::button_style(theme, kind, state))
+                        .padding([10, 16])
+                        .width(Fill)
+                        .on_press(Message::Shortcut(Press {
+                            epoch: status.epoch,
+                            shortcut,
+                        }))
+                        .into()
+                }))
+                .width(Fill)
+                .spacing(12),
+            );
+        }
     }
     framed(
         container(rows).padding(if large { [42, 58] } else { [22, 26] }),
@@ -885,101 +941,5 @@ fn check_row(
         .spacing(10),
     )
     .padding(if size >= 29 { [6, 0] } else { [1, 0] })
-    .into()
-}
-
-fn play_card<'a>(launcher: &Launcher, compact: bool) -> Button<'a, Message> {
-    let focused = focused(launcher, Action::Play);
-    let card = column![
-        title_text("Local", if compact { 33 } else { 50 }),
-        handheld(compact),
-        body_text("WoW Forever runs on this device.", compact),
-        title_text("Play", if compact { 23 } else { 29 }),
-    ]
-    .spacing(12)
-    .align_x(Horizontal::Center);
-    let accept = container(text("A").font(SERIF).size(24).style(|theme| text::Style {
-        color: Some(skin::colors(theme).text),
-    }))
-    .center(36)
-    .style(|theme| {
-        let colors = skin::colors(theme);
-        container::Style::default()
-            .background(colors.ink)
-            .border(Border {
-                width: 2.0,
-                color: colors.muted,
-                radius: 18.0.into(),
-            })
-    });
-    let contents: Element<'_, _> = if focused {
-        stack![card, accept].into()
-    } else {
-        card.into()
-    };
-    button(contents)
-        .width(Fill)
-        .padding([18, 24])
-        .style(move |theme, status| {
-            let mut style = skin::button_style(theme, skin::Button::Bronze, status);
-            if status == button::Status::Active && skin::is_classic(theme) {
-                style.background = Some(Color::from_rgba8(20, 15, 9, 0.89).into());
-            }
-            style.border.width = if focused { 3.0 } else { 2.0 };
-            if focused {
-                style.border.color = skin::colors(theme).focus;
-                style.shadow = focus_glow(theme);
-            }
-            style
-        })
-        .on_press(Message::Action(Action::Play))
-}
-
-fn handheld(compact: bool) -> Element<'static, Message> {
-    let scale = if compact { 1.0 } else { 1.5 };
-    let gold = |width: f32, height: f32| {
-        container(Space::new(width * scale, height * scale)).style(|theme| {
-            container::Style::default()
-                .background(skin::colors(theme).accent)
-                .border(Border {
-                    radius: 5.0.into(),
-                    ..Border::default()
-                })
-        })
-    };
-    let dpad = stack![
-        container(gold(26., 4.)).center(26.0 * scale),
-        container(gold(4., 26.)).center(26.0 * scale),
-    ];
-    let buttons = column![
-        container(gold(8., 8.)).align_right(21.0 * scale),
-        container(gold(8., 8.)).align_left(21.0 * scale),
-    ]
-    .spacing(3.0 * scale);
-    let face = |contents: Element<'static, Message>| {
-        container(contents)
-            .center_x(102.0 * scale)
-            .center_y(72.0 * scale)
-            .style(move |theme| {
-                let accent = skin::colors(theme).accent;
-                container::Style::default()
-                    .background(Color { a: 0.26, ..accent })
-                    .border(Border {
-                        width: 4.0 * scale,
-                        color: accent,
-                        radius: (9.0 * scale).into(),
-                    })
-            })
-    };
-    column![
-        face(Space::new(0, 0).into()),
-        face(
-            row![dpad, buttons]
-                .align_y(Alignment::Center)
-                .spacing(22.0 * scale)
-                .into()
-        ),
-    ]
-    .spacing(9.0 * scale)
     .into()
 }
