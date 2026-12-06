@@ -1456,6 +1456,7 @@ local function document()
         mt = type(WC.meters) == "table" and type(WC.meters.doc) == "function" and WC.meters.doc() or nil,   -- hub61: the meters
         hs = type(HS.doc) == "function" and HS.doc() or nil,       -- hub63: the controller UI, the buffs, the XP bar
         gw = hub.windowDoc and hub.windowDoc() or nil,
+        armadapad = hub.armadaPadDoc and hub.armadaPadDoc() or nil,
         shotlog = hub.shotlogDoc(),  -- hub43: Combat Auto Shot's last moments (rides along, never a send of its own)
         rx = WC.pad and type(WC.pad.rxDoc) == "function" and WC.pad.rxDoc() or nil,   -- hub69: where the pad's presses landed (rides along)
         net = netDoc(),              -- hub75: the game's latency (rides along, never the key)
@@ -1614,6 +1615,7 @@ local byeOk = pcall(function() return byeFrame:RegisterEvent("PLAYER_LOGOUT") en
 if byeOk then
     byeFrame:SetScript("OnEvent", function()
         pcall(function()
+            if WC.armadaPad then WC.armadaPad.clear() end
             WC.send(WC.encode({ type = "bye", why = "logout", boot = BOOT, v = HV }))
             if type(WC.flush) == "function" then WC.flush() end
         end)
@@ -1654,7 +1656,7 @@ local barN = 0
 -- guestack answer) RIGHT BEHIND the barcmd in the same flush. ORDER MATTERS: the app opens the room on the barcmd, then the answer
 -- finds it shown; an answer first would find no room and be freed at once (the app's refree rule). The app frees it too if the
 -- command did not open that room (a toggle closing it): the same rule.
-local HOLDS = { map = "home", chat = "chat", home = "bar", radial = "radial", sradial = "radial", pause = "radial", smartor = "radial",
+local HOLDS = { map = "home", chat = "chat", home = "bar", radial = "radial", sradial = "radial", smartor = "radial",
                 talk = "chat" }   -- hub58 (the user's pick, 2026-11-17: "Push to talk (hold)"): the hold's presses never reach the game   -- hub8: the spell radial, hub9: the pause wheel, the same guest
 local function barCmd(k, r)
     barN = barN + 1
@@ -1679,13 +1681,96 @@ for name, k in pairs({ WowCompanionBarLeft = "left", WowCompanionBarRight = "rig
                        WowCompanionPadTalk = "talk", WowCompanionPadPolestarMenu = "psmenu",
                        -- hub8 (Spells, AGENT_LOG): the SPELL RADIAL -- put on a button from the Controller room's Extra tab
                        WowCompanionPadSpellRadial = "sradial",
-                       -- hub9 (Spells, AGENT_LOG e17fb7b): the PAUSE wheel -- Start on plain Home (Spells' router, PadMap m37)
-                       WowCompanionPadPause = "pause",
                        -- hub12: Smart buffs' OR row (PadMap m62): Y with none of the row's buffs up opens the app's wheel of them
                        WowCompanionPadSmartyOr = "smartor" }) do
     local b = CreateFrame("Button", name, UIParent)
     b:RegisterForClicks("AnyUp", "AnyDown")
     b:SetScript("OnClick", function() barCmd(k) end)
+end
+do
+    local ID, VERSION, LEASE_S = "pad:armada", "ap1", 7
+    local KEYS = { PADDUP = true, PADDDOWN = true, PADDLEFT = true, PADDRIGHT = true,
+                   PAD1 = true, PADLSHOULDER = true, PADRSHOULDER = true }
+    local expires, active, startDown, loading, seq = 0, false, false, false, 0
+    local function available()
+        return not loading and S(IsLoggedIn) == true and not inCombat() and not typing()
+    end
+    local function leased()
+        return GetTime() < expires and available()
+    end
+    local function emit(event, key)
+        seq = seq + 1
+        WC.emit({ type = "armadapad", v = VERSION, boot = BOOT, n = seq, event = event, key = key })
+    end
+    local function lost()
+        if not active then return end
+        active, startDown = false, false
+        emit("released")
+    end
+    local function release()
+        if active then
+            WC.capture.release(ID)
+            lost()
+        end
+    end
+    local function clear()
+        expires = 0
+        release()
+    end
+    local function press(key, down)
+        if not active then return end
+        if not leased() or key == "PAD2" then
+            release()
+        elseif key == "PADFORWARD" then
+            if down then startDown = true
+            elseif startDown then release() end
+        elseif KEYS[key] then
+            emit("press", key)
+        end
+    end
+    local function start()
+        local cap, pm = WC.capture, WC.padMap
+        if active or not leased() or not pm.armadaWorld() or cap.state().holder then return end
+        local ok, why = cap.take(ID, {
+            noFight = true, pass = { "PAD3", "PAD4" },
+            extra = { "PADFORWARD", "PADLSHOULDER", "PADRSHOULDER" },
+            both = { "PADFORWARD" }, press = press, lost = lost,
+        })
+        if not ok or why or cap.state().holder ~= ID then
+            cap.release(ID)
+            return
+        end
+        active, startDown = true, false
+        emit("acquired")
+    end
+    function hub.armadaPadDoc()
+        local row, cap, pm = WC.pauseRow, WC.capture, WC.padMap
+        if row and row.armada and cap and cap.version >= 22 and pm and pm.armadaWorld then
+            return { v = VERSION, row = row.armada.row, renew = row.armada.renew, release = row.armada.release }
+        end
+    end
+    WC.armadaPad = {
+        leased = leased,
+        renew = function()
+            if available() and hub.armadaPadDoc() then expires = GetTime() + LEASE_S end
+        end,
+        clear = clear,
+    }
+    local button = CreateFrame("Button", "WowCompanionPadPause", UIParent)
+    button:RegisterForClicks("AnyUp", "AnyDown")
+    button:SetScript("OnClick", start)
+    C_Timer.NewTicker(0.1, function()
+        if active and not inCombat()
+            and (WC.capture.state().holder ~= ID or not leased() or not WC.padMap.armadaWorld()) then
+            release()
+        end
+    end)
+    if type(WC.onLoadingScreen) == "function" then
+        hooksecurefunc(WC, "onLoadingScreen", function(on)
+            loading = on
+            if on then clear() end
+        end)
+    end
 end
 -- hub26 SEVERAL SPELL RADIALS (Spells' Radial.lua q2 / PadMap m105, the user's pick 2026-11-08 "Each its own button"): radial n's button
 for n = 2, 6 do

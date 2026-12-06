@@ -28,6 +28,7 @@ const PATH_CHARS: usize = 1024;
 const PATH_OFFSET: usize = 56;
 const PACKET_SIZE: usize = PATH_OFFSET + 2 * PATH_CHARS;
 
+#[derive(Clone, Copy)]
 pub(crate) struct TouchAim {
     pub width: u32,
     pub height: u32,

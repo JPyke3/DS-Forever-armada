@@ -13,7 +13,10 @@ use serde_json::{Map, Value};
 
 use crate::platform::touch::{TouchAim, bind_selected_game};
 
+mod pad;
 mod settings;
+pub(crate) use pad::{PadEvent, PadPress};
+use pad::{PadLayout, PadRelay, PadTap};
 use settings::{Attempt, Cell, Feed, Lane, Progress};
 pub(crate) use settings::{Choice, Group, SETTINGS, Setting, SettingView};
 
@@ -82,6 +85,7 @@ enum PostOrigin {
     Attack,
     Hud,
     Cast,
+    Pad(PadTap, u32),
 }
 
 pub(crate) struct InputControls {
@@ -265,10 +269,27 @@ impl InputControls {
         self.tick_at(in_world, Clock::now());
     }
 
+    pub(crate) fn take_armada_pad(&mut self) -> Option<PadEvent> {
+        self.state.armada_pad.take()
+    }
+
+    pub(crate) fn release_armada_pad(&mut self) -> bool {
+        self.state.armada_pad.request_release(Instant::now());
+        self.service_pad_release()
+    }
+
+    pub(crate) fn service_pad_release(&mut self) -> bool {
+        let now = Clock::now();
+        self.collect_reply();
+        self.service_armada_pad(false, now);
+        self.state.armada_pad.releasing(now.steady)
+    }
+
     fn tick_at(&mut self, in_world: bool, now: Clock) {
         self.collect_reply();
         if !in_world {
             self.state.clear_requests();
+            self.state.armada_pad.invalidate(false);
             return;
         }
         if let Some(mut attempt) = self.state.setting.take() {
@@ -289,6 +310,35 @@ impl InputControls {
             && let Err(error) = self.post(tap, PostOrigin::Attack, now.steady)
         {
             eprintln!("DS Forever start attack: {error}");
+        }
+        self.service_armada_pad(true, now);
+    }
+
+    fn service_armada_pad(&mut self, renew: bool, now: Clock) {
+        let Ok(hub) = self.state.fresh_hub(now) else {
+            self.state.armada_pad.invalidate(false);
+            return;
+        };
+        let Some(layout) = &hub.pad_layout else {
+            self.state.armada_pad.invalidate(false);
+            return;
+        };
+        if self.state.settings_ready(hub, now).is_err()
+            || self.pending.is_some()
+            || self.state.setting.is_some()
+            || self.state.next.is_some_and(|next| now.steady < next)
+        {
+            return;
+        }
+        let renew_tap = hub.tap(layout.aim(PadTap::Renew), now);
+        let release_tap = hub.tap(layout.aim(PadTap::Release), now);
+        let boot = self.state.boot.expect("fresh hub has a boot");
+        if let Some(command) = self.state.armada_pad.next_tap(renew, now.steady) {
+            let tap = match command {
+                PadTap::Renew => renew_tap,
+                PadTap::Release => release_tap,
+            };
+            let _ = self.post(tap, PostOrigin::Pad(command, boot), now.steady);
         }
     }
 
@@ -374,6 +424,12 @@ impl InputControls {
             }
         };
         self.pending = None;
+        if let PostOrigin::Pad(PadTap::Release, boot) = origin
+            && self.state.boot == Some(boot)
+            && result.is_ok()
+        {
+            self.state.armada_pad.release_posted();
+        }
         if let Err(error) = result {
             match origin {
                 PostOrigin::Setting => {
@@ -385,6 +441,7 @@ impl InputControls {
                 PostOrigin::Attack => eprintln!("DS Forever start attack: {error}"),
                 PostOrigin::Hud => eprintln!("DS Forever controller HUD: {error}"),
                 PostOrigin::Cast => eprintln!("DS Forever touch cast: {error}"),
+                PostOrigin::Pad(..) => {}
             }
         }
     }
@@ -442,6 +499,7 @@ struct ControlState {
     hud_attempt: Option<HudAttempt>,
     next: Option<Instant>,
     settled_at: Option<Instant>,
+    armada_pad: PadRelay,
 }
 
 impl ControlState {
@@ -461,6 +519,7 @@ impl ControlState {
             hud_attempt: None,
             next: None,
             settled_at: None,
+            armada_pad: PadRelay::default(),
         }
     }
 
@@ -476,6 +535,7 @@ impl ControlState {
         self.hub = None;
         self.live_cast_hud = false;
         self.feed = Feed::default();
+        self.armada_pad.invalidate(false);
         self.clear_requests();
     }
 
@@ -508,6 +568,7 @@ impl ControlState {
                     self.hub = None;
                     self.live_cast_hud = false;
                     self.feed.clear_loading();
+                    self.armada_pad.invalidate(false);
                     self.clear_requests();
                     if self.phase != WorldPhase::LoggedOut {
                         self.phase = if on {
@@ -546,9 +607,20 @@ impl ControlState {
                         self.clear_requests();
                     }
                     self.boot = boot;
+                    self.armada_pad.invalidate(true);
                     self.hub_first = Some(stamp);
                     self.hud_attempt = None;
                     self.attack_seen = 0;
+                }
+                let pad_layout = if hub["combat"].as_bool() == Some(false)
+                    && hub["typing"].as_bool() == Some(false)
+                {
+                    PadLayout::parse(hub)
+                } else {
+                    None
+                };
+                if pad_layout.is_none() {
+                    self.armada_pad.invalidate(false);
                 }
                 self.hub = Some(FreshHub {
                     published: stamp,
@@ -556,7 +628,17 @@ impl ControlState {
                     expires: now.steady + FRESH_TIME - age,
                     data: hub.clone(),
                     layout: HudLayout::parse(hub),
+                    pad_layout,
                 });
+            }
+            Some("armadapad") => {
+                if let Ok(hub) = self.fresh_hub(now)
+                    && hub.pad_layout.is_some()
+                    && let Some(stamp) = stamp().filter(|at| *at >= hub.first_published)
+                    && let Some(boot) = self.boot
+                {
+                    self.armada_pad.observe(doc, boot, stamp, now);
+                }
             }
             Some("atkgo") if self.phase == WorldPhase::Ready => {
                 self.attack = None;
@@ -737,6 +819,7 @@ struct FreshHub {
     first_published: SystemTime,
     data: Value,
     layout: Option<HudLayout>,
+    pad_layout: Option<PadLayout>,
 }
 
 impl FreshHub {

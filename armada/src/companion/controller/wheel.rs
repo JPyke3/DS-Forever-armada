@@ -400,7 +400,10 @@ impl Companion {
 
     pub(in crate::companion) fn close_wheel(&mut self) -> Task<Message> {
         match self.wheel.take() {
-            Some(active) if active.input.kind == Kind::Pause => self.show(Page::Home),
+            Some(active) if active.input.kind == Kind::Pause => {
+                self.release_relayed_pad();
+                self.show(Page::Home)
+            }
             Some(_) => self.focus_page(),
             None => Task::none(),
         }
@@ -574,17 +577,18 @@ impl Companion {
 
     pub(in crate::companion) fn wheel_pad(
         &mut self,
-        pad: Option<crate::platform::PadButton>,
+        press: crate::input_controls::PadPress,
     ) -> Task<Message> {
+        use crate::input_controls::PadPress::{Navigate, PageLeft, PageRight};
         use crate::platform::PadButton;
 
         let active = self
             .wheel
             .as_ref()
             .expect("wheel input requires an open wheel");
-        match pad {
-            Some(PadButton::Back) => self.close_wheel(),
-            Some(PadButton::Accept)
+        match press {
+            Navigate(PadButton::Back) => self.close_wheel(),
+            Navigate(PadButton::Accept)
                 if active.input.rules.pick == Pick::Accept
                     || active
                         .preview
@@ -593,10 +597,12 @@ impl Companion {
             {
                 self.confirm_wheel()
             }
-            Some(PadButton::Left) => self.update_wheel(Action::Turn(-1)),
-            Some(PadButton::Right) => self.update_wheel(Action::Turn(1)),
-            Some(PadButton::Up | PadButton::Down) => {
-                self.move_wheel_focus(pad == Some(PadButton::Up));
+            PageLeft => self.update_wheel(Action::Turn(-1)),
+            PageRight => self.update_wheel(Action::Turn(1)),
+            Navigate(
+                button @ (PadButton::Up | PadButton::Down | PadButton::Left | PadButton::Right),
+            ) => {
+                self.move_wheel_focus(matches!(button, PadButton::Up | PadButton::Left));
                 Task::none()
             }
             _ => Task::none(),

@@ -11,7 +11,9 @@ use iced::{Border, Color, Element, Fill, Font, Size, Subscription, Task, event, 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::input_controls::{HUD_CLOSE_TIME, HudPlacement, InputControls, TouchCast};
+use crate::input_controls::{
+    HUD_CLOSE_TIME, HudPlacement, InputControls, PadEvent, PadPress, TouchCast,
+};
 use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
@@ -238,6 +240,8 @@ struct Companion {
     controls_status: String,
     closing_at: Option<Instant>,
     pad: Option<PadInput>,
+    focused: bool,
+    relayed_pad: bool,
     navigation: Navigation,
     pause: PauseWheel,
     controller: controller::State,
@@ -325,6 +329,8 @@ impl Companion {
                 controls_status,
                 closing_at: None,
                 pad: (display != Display::GamingMode).then(PadInput::new),
+                focused: false,
+                relayed_pad: false,
                 navigation,
                 pause,
                 controller,
@@ -387,12 +393,17 @@ impl Companion {
             Message::Closed(id) if id == self.window => self.begin_close(),
             Message::Opened(_) | Message::Closed(_) => Task::none(),
             Message::Focused(focused) => {
-                if let Some(pad) = &self.pad {
-                    pad.set_active(focused);
+                self.focused = focused;
+                if focused && self.relayed_pad {
+                    self.release_relayed_pad();
+                } else {
+                    self.sync_local_pad();
                 }
                 if !focused {
                     self.wheel_keys.clear();
-                    return self.close_wheel();
+                    if !self.relayed_pad {
+                        return self.close_wheel();
+                    }
                 }
                 Task::none()
             }
@@ -520,7 +531,11 @@ impl Companion {
         };
 
         if let Some(deadline) = self.closing_at {
-            if self.hud_restored() || Instant::now() >= deadline {
+            let releasing = self
+                .controls
+                .as_mut()
+                .is_some_and(InputControls::service_pad_release);
+            if (self.hud_restored() && !releasing) || Instant::now() >= deadline {
                 return iced::exit();
             }
             return Task::none();
@@ -594,19 +609,80 @@ impl Companion {
             self.hud_restored();
             Task::none()
         };
-        let pad = self.pad.as_ref().and_then(PadInput::take);
-        let navigation = if self.wheel.is_some() {
-            self.wheel_pad(pad)
+        let relayed = self
+            .controls
+            .as_mut()
+            .and_then(InputControls::take_armada_pad);
+        let navigation = if let Some(event) = relayed {
+            self.handle_relayed_pad(event)
         } else {
-            match pad {
-                Some(PadButton::Back) => self.back(),
-                Some(PadButton::Accept) => self.accept(),
-                Some(PadButton::Up | PadButton::Left) => self.move_focus(true),
-                Some(PadButton::Down | PadButton::Right) => self.move_focus(false),
-                None => Task::none(),
-            }
+            self.pad
+                .as_ref()
+                .and_then(PadInput::take)
+                .map_or_else(Task::none, |button| {
+                    let press = match (self.wheel.is_some(), button) {
+                        (true, PadButton::Left) => PadPress::PageLeft,
+                        (true, PadButton::Right) => PadPress::PageRight,
+                        _ => PadPress::Navigate(button),
+                    };
+                    self.navigate_pad(press)
+                })
         };
         Task::batch([page_focus, navigation, hud])
+    }
+
+    fn sync_local_pad(&self) {
+        if let Some(pad) = &self.pad {
+            pad.set_active(self.focused && !self.relayed_pad);
+        }
+    }
+
+    fn handle_relayed_pad(&mut self, event: PadEvent) -> Task<Message> {
+        match event {
+            PadEvent::Acquired if self.log.world.in_world => {
+                if self.page == Page::EditHome || self.keyboard.is_open() {
+                    if let Some(controls) = &mut self.controls {
+                        controls.release_armada_pad();
+                    }
+                    return Task::none();
+                }
+                self.relayed_pad = true;
+                self.sync_local_pad();
+                self.show(Page::HomeMenu)
+            }
+            PadEvent::Released if self.relayed_pad => {
+                self.relayed_pad = false;
+                self.sync_local_pad();
+                self.show(Page::Home)
+            }
+            PadEvent::Press(press) if self.relayed_pad => self.navigate_pad(press),
+            _ => Task::none(),
+        }
+    }
+
+    fn release_relayed_pad(&mut self) {
+        if self.relayed_pad {
+            self.relayed_pad = false;
+            self.sync_local_pad();
+            if let Some(controls) = &mut self.controls {
+                controls.release_armada_pad();
+            }
+        }
+    }
+
+    fn navigate_pad(&mut self, press: PadPress) -> Task<Message> {
+        use PadPress::Navigate;
+
+        if self.wheel.is_some() {
+            return self.wheel_pad(press);
+        }
+        match press {
+            Navigate(PadButton::Back) => self.back(),
+            Navigate(PadButton::Accept) => self.accept(),
+            Navigate(PadButton::Up | PadButton::Left) => self.move_focus(true),
+            Navigate(PadButton::Down | PadButton::Right) => self.move_focus(false),
+            PadPress::PageLeft | PadPress::PageRight => Task::none(),
+        }
     }
 
     fn accept(&self) -> Task<Message> {
@@ -627,14 +703,15 @@ impl Companion {
 
     fn begin_close(&mut self) -> Task<Message> {
         self.keyboard.close();
-        if let Some(controls) = &mut self.controls {
+        let releasing = self.controls.as_mut().is_some_and(|controls| {
             controls.cancel_settings();
-        }
+            controls.release_armada_pad()
+        });
         if let Some(pad) = &self.pad {
             pad.set_active(false);
         }
         self.closing_at = Some(Instant::now() + HUD_CLOSE_TIME);
-        if self.hud_restored() {
+        if self.hud_restored() && !releasing {
             return iced::exit();
         }
         window::change_mode(self.window, window::Mode::Hidden)
@@ -727,7 +804,7 @@ impl Companion {
 
     fn select_pause(&mut self, control: WheelControl) -> Task<Message> {
         match control {
-            WheelControl::Resume => self.show(Page::Home),
+            WheelControl::Resume => self.close_wheel(),
             WheelControl::Previous => {
                 self.pause.turn(-1);
                 Task::none()

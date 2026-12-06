@@ -26,6 +26,8 @@ To add in-game graphics tuning, open **Menu** and select **Install Forever Smart
 
 In Thor Gaming Mode, select **Local** on the lower display, then select **Play** in the launcher. Gamescope runs WoW on the upper display and the companion on the lower display. The lower-screen shell returns when the companion exits. With one display, the chooser and WoW use the same display.
 
+In Desktop Mode or Gaming Mode, press **Start** while WoW has focus and you're out of combat to open the companion's pause wheel. Use the D-pad to move the selection, the bumpers to change wheel pages, and **A** to open the selected room. The D-pad and **A** also navigate room controls. Press **B** or **Start** to give the controller back to WoW. Entering combat returns it automatically.
+
 Use Steam’s **Performance Overlay Level** to show MangoHud. For Armada’s per-game tweaks, including Auto HDR, set the shortcut’s **Launch Options** to `/usr/libexec/armada/armada-game-launch %command%` and choose the HDR mode in Armada Control.
 
 When you update the AppImage, replace it at the same path to keep using the same Steam shortcut and controller layout. You can use the project icon as the shortcut icon. [DS Forever Armada icon](armada/io.github.JPyke3.DSForeverArmada.png)

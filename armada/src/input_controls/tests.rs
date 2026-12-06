@@ -31,6 +31,22 @@ fn hub() -> Value {
     })
 }
 
+fn armada_pad_hub() -> Value {
+    let mut report = hub();
+    report["hub"]["armadapad"] = json!({"v": "ap1", "row": "pause", "renew": 18, "release": 19});
+    report["hub"]["pad"]["rows"]["pause"] = json!(10);
+    report["hub"]["pad"]["sizes"]["pause"] = json!(40);
+    report
+}
+
+fn armada_pad_event(boot: u32, n: u32, event: &str, key: Option<&str>) -> Value {
+    let mut report = json!({"type": "armadapad", "v": "ap1", "boot": boot, "n": n, "event": event});
+    if let Some(key) = key {
+        report["key"] = json!(key);
+    }
+    report
+}
+
 fn layout(hidden: bool) -> Value {
     let mut doc = hub();
     let hub = doc["hub"].as_object_mut().unwrap();
@@ -192,6 +208,124 @@ impl Fixture {
         }
         tap
     }
+}
+
+#[test]
+fn armada_pad_only_requests_lease_cells_from_a_live_safe_layout() {
+    let mut fixture = Fixture::new();
+    let mut report = armada_pad_hub();
+    report["hub"]["armadapad"]["renew"] = json!(29);
+    fixture.observe(report);
+    fixture.controls.tick_at(true, fixture.now);
+    assert!(fixture.taps.try_recv().is_err());
+
+    fixture.observe(armada_pad_hub());
+    fixture.controls.tick_at(true, fixture.now);
+    assert_eq!(coordinates(&fixture.receive()), (474., 32., 480., 34.));
+
+    fixture.advance(COOLDOWN);
+    fixture.controls.tick_at(true, fixture.now);
+    assert_eq!(coordinates(&fixture.receive()), (468., 32., 474., 34.));
+    fixture.advance(COOLDOWN);
+    fixture.controls.tick_at(true, fixture.now);
+    assert!(fixture.taps.try_recv().is_err());
+
+    fixture.advance(seconds(2));
+    fixture.controls.tick_at(true, fixture.now);
+    assert_eq!(coordinates(&fixture.receive()), (468., 32., 474., 34.));
+
+    fixture.advance(seconds(2));
+    fixture.controls.tick_at(false, fixture.now);
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn armada_pad_replays_only_current_boot_navigation_between_take_and_release() {
+    use crate::platform::PadButton;
+
+    let mut fixture = Fixture::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("General.log");
+    let mut log = WorldLog::new(path.clone());
+    let mut writer = OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    let mut sequence = 0;
+    let mut send = |fixture: &mut Fixture, report: Value, stamp: SystemTime| {
+        sequence += 1;
+        write!(
+            writer,
+            "{}",
+            wire(sequence, 1, 1, stamp, &report.to_string())
+        )
+        .unwrap();
+        fixture.poll(&mut log);
+        fixture.controls.take_armada_pad()
+    };
+    let first = fixture.now.wall;
+    assert_eq!(send(&mut fixture, armada_pad_hub(), first), None);
+    fixture.advance(seconds(3));
+    let live = fixture.now.wall;
+    let press = |boot, n, key| armada_pad_event(boot, n, "press", Some(key));
+    let acquire = |boot, n| armada_pad_event(boot, n, "acquired", None);
+    assert_eq!(send(&mut fixture, press(12, 1, "PAD1"), live), None);
+    assert_eq!(send(&mut fixture, acquire(12, 2), first), None);
+    assert_eq!(send(&mut fixture, acquire(11, 8), live), None);
+    assert_eq!(
+        send(&mut fixture, acquire(12, 3), live),
+        Some(PadEvent::Acquired)
+    );
+    assert_eq!(send(&mut fixture, press(12, 4, "SPACE"), live), None);
+    assert_eq!(
+        send(&mut fixture, press(12, 4, "PADRSHOULDER"), live),
+        Some(PadEvent::Press(PadPress::PageRight))
+    );
+    assert_eq!(send(&mut fixture, press(12, 4, "PAD1"), live), None);
+    assert_eq!(
+        send(&mut fixture, press(12, 5, "PADDDOWN"), live),
+        Some(PadEvent::Press(PadPress::Navigate(PadButton::Down)))
+    );
+    assert_eq!(
+        send(
+            &mut fixture,
+            armada_pad_event(12, 6, "released", None),
+            live
+        ),
+        Some(PadEvent::Released)
+    );
+    assert_eq!(send(&mut fixture, press(12, 7, "PAD1"), live), None);
+    assert_eq!(
+        send(&mut fixture, acquire(12, 8), live),
+        Some(PadEvent::Acquired)
+    );
+
+    let mut new_boot = armada_pad_hub();
+    new_boot["hub"]["boot"] = json!(13);
+    assert_eq!(
+        send(&mut fixture, new_boot.clone(), live),
+        Some(PadEvent::Released)
+    );
+    assert_eq!(send(&mut fixture, acquire(12, 9), live), None);
+    assert_eq!(
+        send(&mut fixture, acquire(13, 1), live),
+        Some(PadEvent::Acquired)
+    );
+    let mut combat = new_boot.clone();
+    combat["hub"]["combat"] = json!(true);
+    assert_eq!(send(&mut fixture, combat, live), Some(PadEvent::Released));
+    assert_eq!(send(&mut fixture, acquire(13, 2), live), None);
+    assert_eq!(send(&mut fixture, new_boot, live), None);
+    assert_eq!(
+        send(&mut fixture, acquire(13, 3), live),
+        Some(PadEvent::Acquired)
+    );
+    assert_eq!(
+        send(&mut fixture, json!({"type": "bye", "boot": 13}), live),
+        Some(PadEvent::Released)
+    );
+    assert_eq!(send(&mut fixture, acquire(13, 4), live), None);
 }
 
 #[test]
