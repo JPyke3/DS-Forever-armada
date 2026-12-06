@@ -3,7 +3,7 @@ use iced::widget::{
     Button, Column, Row, Scrollable, Text, button, column, container, image, progress_bar, row,
     scrollable, stack, text, tooltip,
 };
-use iced::{Color, ContentFit, Element, Fill, Length, Theme};
+use iced::{Color, ContentFit, Element, Fill, Length, Task, Theme};
 use serde_json::Value;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -19,6 +19,7 @@ use crate::skin::{self, EDGE, GOLD, MUTED, SERIF, TEXT as INK};
 use crate::terrain_view::TerrainView;
 
 mod calendar;
+pub(crate) mod chat;
 mod inventory;
 mod records;
 
@@ -26,7 +27,7 @@ type Pane<'a> = Element<'a, Message>;
 
 #[derive(Clone, Debug)]
 pub enum Message {
-    Chat(usize),
+    Chat(chat::Message),
     Quest(QuestKey),
     BagQuery(String),
     BagToggle(u64),
@@ -41,7 +42,7 @@ pub enum Message {
 }
 
 pub struct RoomState {
-    chat: usize,
+    pub(crate) chat: chat::State,
     quest: Option<QuestKey>,
     bags: inventory::BagState,
     character_page: usize,
@@ -56,7 +57,7 @@ pub struct RoomState {
 impl RoomState {
     pub(crate) fn new(live_icons: Rc<LiveIcons>) -> Self {
         Self {
-            chat: 0,
+            chat: chat::State::default(),
             quest: None,
             bags: Default::default(),
             character_page: 0,
@@ -69,9 +70,9 @@ impl RoomState {
         }
     }
 
-    pub fn update(&mut self, message: Message) {
+    pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Chat(channel) => self.chat = channel,
+            Message::Chat(message) => return self.chat.update(message),
             Message::Quest(quest) => self.quest = Some(quest),
             Message::BagQuery(query) => {
                 self.bags.query = query;
@@ -96,6 +97,7 @@ impl RoomState {
             Message::Record(message) => self.records.update(message),
             Message::Map(_) | Message::OpenSpellWheel => {}
         }
+        Task::none()
     }
 
     pub fn dismiss_detail(&mut self, room: &str) -> bool {
@@ -103,6 +105,7 @@ impl RoomState {
             "bags" => self.bags.item.take().is_some(),
             "character" => self.equipment.take().is_some(),
             "calendar" => self.calendar.dismiss_detail(),
+            "chat" => self.chat.dismiss_board(),
             _ => false,
         }
     }
@@ -137,7 +140,7 @@ pub fn view<'a>(
         "bags" => inventory::bags(&fields["bags"], &art, &state.bags),
         "quests" => quests(&fields["quests"], &art, state.quest.as_ref()),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar),
-        "chat" => chat(&fields["chat"], state.chat),
+        "chat" => state.chat.view(&fields["chat"]),
         "controller" => records::controller(fields, &art, &state.records, controller),
         name => records::view(name, fields, &art, &state.records),
     };
@@ -602,22 +605,6 @@ fn quest_color(quest: &Value, doc: &Value) -> &'static str {
     }
 }
 
-fn chat_color(channel: &str) -> &'static str {
-    match channel {
-        "say" => "#fff5e1",
-        "yell" => "#ff5555",
-        "party" => "#aaaaff",
-        "raid" => "#ff803f",
-        "guild" => "#40ff40",
-        "officer" => "#40c040",
-        "whisper" => "#ff80ff",
-        "channel" | "general" | "trade" => "#ffc0a3",
-        "loot" => "#5cff69",
-        "system" => "#ffff38",
-        _ => "#e8dcc0",
-    }
-}
-
 fn point(value: &Value) -> Option<(f64, f64)> {
     let coordinate = |c: &Value| c.as_f64().filter(|n| (0. ..=1.).contains(n));
     Some((coordinate(&value["x"])?, coordinate(&value["y"])?))
@@ -963,69 +950,6 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
     has_rewards |= !summary.is_empty();
     add_text(&mut paper, summary, PAPER_INK);
     has_rewards.then_some(paper)
-}
-
-const CHANNELS: &[(&str, &[&str])] = &[
-    ("All", &[]),
-    ("Say", &["say"]),
-    ("Yell", &["yell"]),
-    ("Party", &["party"]),
-    ("Raid", &["raid"]),
-    ("Guild", &["guild", "officer"]),
-    ("Whisper", &["whisper"]),
-    ("Channels", &["channel", "general", "trade"]),
-];
-
-fn chat<'a>(doc: &Value, selected: usize) -> Pane<'a> {
-    let selected = selected.min(CHANNELS.len() - 1);
-    let filter = CHANNELS[selected].1;
-    let mut messages = rows(&doc["lines"], 200)
-        .map(|entry| (word(&entry["ch"]), clean(&entry["text"], 800, false)))
-        .filter(|(channel, text)| {
-            !text.is_empty() && (filter.is_empty() || filter.contains(&channel.as_str()))
-        })
-        .peekable();
-    let lines = if messages.peek().is_none() {
-        column![note(if filter.is_empty() {
-            tr("Waiting for chat")
-        } else {
-            tr("No messages in this channel.")
-        })]
-    } else {
-        column(messages.map(|(channel, message)| {
-            let mut chars = channel.chars();
-            let line = if let Some(first) = chars.next() {
-                format!("[{}{}] {message}", first.to_uppercase(), chars.as_str())
-            } else {
-                message
-            };
-            text(line).color(color(chat_color(&channel))).into()
-        }))
-        .spacing(6)
-    };
-    column![
-        row(CHANNELS.iter().enumerate().map(|(index, (name, keys))| {
-            let mut label = text(tr(name)).font(SERIF).size(16).center().width(Fill);
-            if let Some(channel) = keys.first() {
-                label = label.color(color(chat_color(channel)));
-            }
-            press(
-                action(label, index == selected).width(Fill).height(34),
-                Message::Chat(index),
-            )
-        }))
-        .spacing(4)
-        .width(Fill),
-        surface(
-            container(pane_scroll(lines).height(Length::Shrink).anchor_bottom())
-                .width(Fill)
-                .align_bottom(Fill),
-            Surface::List,
-        ),
-    ]
-    .spacing(4)
-    .height(Fill)
-    .into()
 }
 
 fn map_room<'a>(place: &Value, map: &'a TerrainView) -> Pane<'a> {

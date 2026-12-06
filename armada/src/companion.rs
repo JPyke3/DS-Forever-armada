@@ -438,10 +438,11 @@ impl Companion {
                         rooms::Message::OpenSpellWheel if room.key == "controller" => {
                             return self.open_wheel(WheelKind::Spell, false);
                         }
+                        rooms::Message::Chat(_) if room != CHAT || !self.log.world.in_world => {}
                         rooms::Message::Map(message) if room == MAP => {
                             self.room_map.update(message)
                         }
-                        message => self.rooms.update(message),
+                        message => return self.rooms.update(message).map(Message::Room),
                     }
                 }
                 Task::none()
