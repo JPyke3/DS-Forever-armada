@@ -13,10 +13,10 @@ use iced::widget::text_input;
 use iced::{Settings as IcedSettings, Size, Subscription, Task, event, time, window};
 use regex::Regex;
 
+use crate::appearance::{Appearance, Presentation};
 use crate::launch::{self, LaunchChoice, LaunchPreferences, LoginCredentials, Settings};
 use crate::loading::LoadingScene;
 use crate::platform::{self, PadButton, PadInput};
-use crate::skin;
 
 use session::{Event, Operation, Outcome, Paths, Request, SetupError, Step};
 
@@ -31,13 +31,12 @@ pub struct LauncherOptions {
 }
 
 pub fn run(options: LauncherOptions, assets: PathBuf) -> Result<(), String> {
-    let theme = skin::theme();
     iced::daemon(Launcher::title, Launcher::update, view::render)
         .settings(IcedSettings {
             id: Some("io.github.JPyke3.DSForeverArmada".into()),
             ..IcedSettings::default()
         })
-        .theme(move |_, _| theme.clone())
+        .theme(|launcher: &Launcher, _| launcher.appearance.theme.clone())
         .subscription(Launcher::subscription)
         .run_with(move || Launcher::start(options, assets))
         .map_err(|error| error.to_string())
@@ -201,6 +200,7 @@ struct Checks {
 
 struct Launcher {
     paths: Arc<Paths>,
+    appearance: Presentation,
     scene: LoadingScene,
     main_window: Option<window::Id>,
     checks_window: Option<window::Id>,
@@ -251,6 +251,7 @@ impl Launcher {
         scene.set_art(art.as_deref());
         let mut launcher = Self {
             paths,
+            appearance: Appearance::read().presentation(),
             scene,
             main_window: None,
             checks_window: None,

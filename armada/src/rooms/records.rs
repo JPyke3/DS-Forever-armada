@@ -402,8 +402,8 @@ fn section_view<'a>(
         let active = selected == Some(index);
         let mut control = action(face, active).width(Fill);
         if book {
-            control = control.style(move |_, status| {
-                let mut style = skin::button_style(skin::Button::Bronze, status);
+            control = control.style(move |theme, status| {
+                let mut style = skin::button_style(theme, skin::Button::Bronze, status);
                 let visible = active || status != iced::widget::button::Status::Active;
                 style.background = visible.then(|| color("#b5864c").scale_alpha(0.37).into());
                 style.border.width = if visible { 1.0 } else { 0.0 };

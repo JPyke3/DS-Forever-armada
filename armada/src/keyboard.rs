@@ -152,7 +152,7 @@ impl Keyboard {
             )
             .width(Length::FillPortion(share))
             .height(56)
-            .style(move |_, status| key_style(status, selected));
+            .style(move |theme, status| key_style(theme, status, selected));
             focus::button(control, message(action))
         };
         let letter = |ch| key(self.shifted(ch).to_string(), Message::Character(ch), 2, 26);
@@ -161,10 +161,15 @@ impl Keyboard {
             .spacing(12)
             .align_y(Alignment::Center)
             .push(skin::heading("Keyboard", 24))
-            .push(text(self.status).color(skin::MUTED).size(15).width(Fill))
+            .push(
+                text(self.status)
+                    .style(skin::muted_text)
+                    .size(15)
+                    .width(Fill),
+            )
             .push(focus::button_with_id(
                 button(text("Close keyboard").size(16))
-                    .style(|_, status| skin::button_style(skin::Button::Red, status)),
+                    .style(|theme, status| skin::button_style(theme, skin::Button::Red, status)),
                 message(Message::Close),
                 Some("keyboard-close"),
             ));
@@ -219,9 +224,9 @@ impl Keyboard {
     }
 }
 
-fn key_style(status: button::Status, selected: bool) -> button::Style {
+fn key_style(theme: &iced::Theme, status: button::Status, selected: bool) -> button::Style {
     if selected || matches!(status, button::Status::Hovered | button::Status::Pressed) {
-        return skin::button_style(skin::Button::Selected, status);
+        return skin::button_style(theme, skin::Button::Selected, status);
     }
     button::Style {
         background: Some(Color::from_rgb8(43, 42, 40).into()),

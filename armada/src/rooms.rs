@@ -239,7 +239,7 @@ fn heading<'a>(title: impl Into<String>) -> Text<'a> {
 }
 
 fn note<'a>(value: impl Into<String>) -> Text<'a> {
-    text(value.into()).size(15).color(MUTED)
+    text(value.into()).size(15).style(skin::muted_text)
 }
 
 fn add_text<'a>(pane: &mut Column<'a, Message>, value: impl Into<String>, tint: Color) {
@@ -268,6 +268,9 @@ enum Surface {
 
 impl Surface {
     fn style(self, theme: &Theme) -> container::Style {
+        if matches!(self, Self::Stone | Self::List | Self::Detail) && !skin::is_classic(theme) {
+            return skin::panel(theme);
+        }
         let stops: &[(f32, &str)] = match self {
             Self::Stone => &[(0.0, "#302b25"), (1.0, "#211e1b")],
             Self::List => &[(0.0, "#302418"), (1.0, "#100c08")],
@@ -304,14 +307,14 @@ impl Surface {
                 )
                 .into(),
         );
-        style.text_color = Some(self.text_color());
+        style.text_color = Some(self.text_color(theme));
         style
     }
 
-    fn text_color(self) -> Color {
+    fn text_color(self, theme: &Theme) -> Color {
         match self {
             Self::Paper | Self::BookLeft | Self::BookRight => PAPER_INK,
-            _ => INK,
+            _ => skin::colors(theme).text,
         }
     }
 }
@@ -356,7 +359,7 @@ fn surface_art<'a>(
             .width(Fill)
             .height(Fill)
             .padding(10)
-            .style(move |_| container::Style::default().color(material.text_color())),
+            .style(move |theme| container::Style::default().color(material.text_color(theme))),
     ])
     .width(Fill)
     .height(Fill)
@@ -380,7 +383,7 @@ fn action<'a>(content: impl Into<Pane<'a>>, selected: bool) -> Button<'a, Messag
     };
     button(content)
         .padding([6, 10])
-        .style(move |_, status| skin::button_style(kind, status))
+        .style(move |theme, status| skin::button_style(theme, kind, status))
 }
 
 fn hint<'a>(content: impl Into<Pane<'a>>, description: impl Into<String>) -> Pane<'a> {

@@ -1,3 +1,5 @@
+mod theme;
+
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -71,6 +73,7 @@ pub(super) enum Preference {
 #[derive(Debug, Clone)]
 pub(super) enum Event {
     Tab(Tab),
+    Theme(theme::Action),
     Scroll(bool),
     Preference(Preference),
     Launch(LaunchChoice),
@@ -178,6 +181,7 @@ const ADDONS: [Addon; 5] = [
 
 pub(super) struct State {
     tab: Tab,
+    pub(super) theme: theme::Picker,
     pub(super) prefs: Preferences,
     path: PathBuf,
     addons: [bool; ADDONS.len()],
@@ -198,6 +202,7 @@ impl State {
         };
         Self {
             tab: Tab::default(),
+            theme: theme::Picker::new(),
             prefs,
             path,
             addons: [false; ADDONS.len()],
@@ -248,6 +253,7 @@ impl State {
 impl Companion {
     pub(super) fn update_settings(&mut self, event: Event) -> Task<Message> {
         match event {
+            Event::Theme(action) => return self.settings.theme.update(action),
             Event::Tab(tab) => return self.settings.select(tab, &self.log_path),
             Event::Scroll(down) if self.page == Page::Settings => {
                 return scrollable::scroll_by(
@@ -324,8 +330,9 @@ impl Companion {
                     "Waiting for game data"
                 };
                 let report = format!(
-                    "DS Forever Armada problem report\nCompanion: {connection}\nDisplay: {}\n\nWhat happened?\n",
-                    self.display
+                    "DS Forever Armada problem report\nCompanion: {connection}\nDisplay: {}\nTheme: {}\n\nWhat happened?\n",
+                    self.display,
+                    self.settings.theme.preset()
                 );
                 return Task::perform(async move { save_report(&report) }, |result| {
                     let feedback = match result {
@@ -358,7 +365,7 @@ impl Companion {
                 };
                 focus::button_with_id(
                     button(text(tab.label()).size(16).center().width(Fill).height(Fill))
-                        .style(move |_, status| skin::button_style(style, status))
+                        .style(move |theme, status| skin::button_style(theme, style, status))
                         .width(Length::FillPortion(width))
                         .height(42)
                         .padding([4, 3]),
@@ -391,7 +398,9 @@ impl Companion {
                 .align_y(Alignment::Center)
                 .padding([12, 16]),
                 tabs,
-                container(content).style(|_| container::Style::default().background(skin::PANEL)),
+                container(content).style(
+                    |theme| container::Style::default().background(skin::colors(theme).panel)
+                ),
             ]
             .push_maybe((!self.settings.feedback.is_empty()).then(|| {
                 container(note(&self.settings.feedback))
@@ -400,10 +409,11 @@ impl Companion {
             }))
             .height(Fill),
         )
-        .style(|_| {
+        .style(|theme| {
+            let colors = skin::colors(theme);
             container::Style::default()
-                .background(skin::INK)
-                .color(skin::TEXT)
+                .background(colors.ink)
+                .color(colors.text)
         })
         .into()
     }
@@ -466,19 +476,18 @@ impl Companion {
                 Some("settings-restore"),
             )]
         };
-        column![
+        let look = column![
             section("Look"),
             tiles([
-                tile(
-                    "Theme",
-                    column![
-                        text("Classic Bronze").size(15),
-                        note("Theme customization is unavailable.")
-                    ]
-                ),
+                tile("Theme", self.settings.theme.toggle()),
                 tile("Companion display", display),
                 unavailable("Language", "This build uses English."),
             ]),
+        ]
+        .push_maybe(self.settings.theme.view())
+        .spacing(14);
+        column![
+            look,
             section("Account"),
             tiles([
                 if let Some(launch) = self.settings.launch_preferences {
@@ -807,7 +816,7 @@ fn save_report(report: &str) -> io::Result<PathBuf> {
 }
 
 fn note<'a>(value: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(value).size(14).color(skin::MUTED)
+    text(value).size(14).style(skin::muted_text)
 }
 
 fn section(title: &'static str) -> text::Text<'static> {
@@ -841,7 +850,7 @@ fn named_control(
 ) -> Element<'static, Message> {
     focus::button_with_id(
         button(text(label).size(15))
-            .style(|_, status| skin::button_style(skin::Button::Bronze, status))
+            .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status))
             .padding([6, 9]),
         message,
         id,
@@ -882,7 +891,7 @@ fn choices_with_widths<const N: usize>(
                 };
                 focus::button(
                     button(text(label).size(13).center().width(Fill))
-                        .style(move |_, status| skin::button_style(style, status))
+                        .style(move |theme, status| skin::button_style(theme, style, status))
                         .width(Length::FillPortion(width))
                         .padding([6, 4]),
                     change.into(),
@@ -898,7 +907,7 @@ fn frame_control(
     available: bool,
 ) -> Element<'static, Message> {
     let button = button(text(label).size(15))
-        .style(|_, status| skin::button_style(skin::Button::Bronze, status))
+        .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status))
         .padding(7)
         .width(Fill);
     if available {

@@ -7,13 +7,13 @@ use iced::widget::{
     Column, Space, button, canvas, column, container, image, opaque, row, scrollable, stack, text,
     tooltip,
 };
-use iced::{Alignment, Border, Color, Element, Fill, Length};
+use iced::{Alignment, Border, Color, Element, Fill, Length, Theme};
 use serde_json::Value;
 
 use super::icons::LiveIcons;
 use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
 use super::{CALENDAR, CHAT, MAP, Message, Page, focus};
-use crate::skin::{GOLD, INK, MUTED, PANEL, SERIF, TEXT};
+use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
 
 mod hud;
@@ -393,10 +393,13 @@ impl Dashboard {
                     container(text(&quest.detail).font(SERIF).size(23.0 * scale)).padding([1, 12])
                 }),
             );
-            container(stack![contents.padding([4, 12]).width(Fill), accent(GOLD),])
-                .clip(true)
-                .width(Fill)
-                .style(|_| framed(Color::from_rgba(0.085, 0.069, 0.08, 0.88)))
+            container(stack![
+                contents.padding([4, 12]).width(Fill),
+                accent(|theme| skin::colors(theme).accent),
+            ])
+            .clip(true)
+            .width(Fill)
+            .style(|theme| framed(theme, Color::from_rgba(0.085, 0.069, 0.08, 0.88)))
         });
         let (left_quest, map_quest) = if self.quest_docked {
             (quest, None)
@@ -409,7 +412,7 @@ impl Dashboard {
                 .width(30.0 * scale)
                 .height(30.0 * scale)
                 .into(),
-            None => room_glyph("calendar", 22.0 * scale, GOLD).into(),
+            None => room_glyph("calendar", 22.0 * scale, true).into(),
         };
         let map_header = row![
             focus::button_with_id(
@@ -417,7 +420,13 @@ impl Dashboard {
                     text(&self.zone)
                         .font(SERIF)
                         .size(31.0 * scale)
-                        .color(self.zone_color)
+                        .style(move |theme| text::Style {
+                            color: Some(if self.zone_color == GOLD {
+                                skin::colors(theme).accent
+                            } else {
+                                self.zone_color
+                            }),
+                        })
                         .wrapping(iced::widget::text::Wrapping::None)
                         .center()
                         .width(Fill)
@@ -481,7 +490,7 @@ impl Dashboard {
                     .width(Fill)
                     .height(Fill),
                 container(map_contents)
-                    .style(|_| framed(Color::from_rgb8(37, 59, 121)))
+                    .style(|theme| framed(theme, Color::from_rgb8(37, 59, 121)))
                     .padding(9.0 * scale)
                     .width(Fill)
                     .height(Fill),
@@ -561,7 +570,7 @@ impl Dashboard {
                     )
                     .center_x(size)
                     .center_y(size)
-                    .style(|_| framed(Color::from_rgb8(30, 33, 39)))
+                    .style(|theme| framed(theme, Color::from_rgb8(30, 33, 39)))
                     .into()
                 }
             };
@@ -569,15 +578,12 @@ impl Dashboard {
                 .font(SERIF)
                 .size(24.0 * scale)
                 .color(Color::from_rgb8(72, 197, 226));
-            let entry = column![title].push_maybe(
-                (!member.detail.is_empty())
-                    .then(|| text(&member.detail).size(16.0 * scale).color(MUTED)),
-            );
-            let edge = if member.selected {
-                GOLD
-            } else {
-                Color::from_rgb8(61, 182, 209)
-            };
+            let entry = column![title].push_maybe((!member.detail.is_empty()).then(|| {
+                text(&member.detail)
+                    .size(16.0 * scale)
+                    .style(skin::muted_text)
+            }));
+            let selected = member.selected;
             contents = contents.push(
                 container(stack![
                     row![avatar, entry]
@@ -585,20 +591,26 @@ impl Dashboard {
                         .spacing(10.0 * scale)
                         .padding([5, 11])
                         .width(Fill),
-                    accent(edge),
+                    accent(move |theme| if selected {
+                        skin::colors(theme).accent
+                    } else {
+                        Color::from_rgb8(61, 182, 209)
+                    }),
                 ])
                 .width(Fill)
-                .style(move |_| {
-                    container::Style::default().background(if member.selected {
-                        Color::from_rgb8(43, 33, 17)
-                    } else {
-                        INK
-                    })
+                .style(move |theme| {
+                    let colors = skin::colors(theme);
+                    let color = match (selected, skin::is_classic(theme)) {
+                        (true, true) => Color::from_rgb8(43, 33, 17),
+                        (true, false) => colors.selected,
+                        (false, _) => colors.ink,
+                    };
+                    container::Style::default().background(color)
                 }),
             );
         }
         container(scrollable(contents).height(Length::Shrink))
-            .style(|_| framed(PANEL))
+            .style(|theme| framed(theme, skin::PANEL))
             .padding(7.0 * scale)
             .max_height(160.0 * scale)
             .width(Fill)
@@ -608,7 +620,11 @@ impl Dashboard {
     fn chat_view(&self, scale: f32) -> Element<'_, Message> {
         let mut lines = Column::new().height(Length::Shrink).spacing(4);
         if self.chat.is_empty() {
-            lines = lines.push(text("Waiting for chat").size(17.0 * scale).color(MUTED));
+            lines = lines.push(
+                text("Waiting for chat")
+                    .size(17.0 * scale)
+                    .style(skin::muted_text),
+            );
         }
         lines = lines.extend(self.chat.iter().map(|line| {
             text(&line.message)
@@ -624,7 +640,7 @@ impl Dashboard {
             focus::button(
                 flat_button(
                     text("Chat")
-                        .color(MUTED)
+                        .style(skin::muted_text)
                         .size(18.0 * scale)
                         .center()
                         .width(Fill)
@@ -635,55 +651,74 @@ impl Dashboard {
         ])
         .height(Fill)
         .width(Fill)
-        .style(|_| framed(PANEL))
+        .style(|theme| framed(theme, skin::PANEL))
         .into()
     }
 }
 
-fn accent(color: Color) -> Element<'static, Message> {
+fn accent(color: impl Fn(&Theme) -> Color + 'static) -> Element<'static, Message> {
     container(Space::new(4, Fill))
-        .style(move |_| container::Style::default().background(color))
+        .style(move |theme| container::Style::default().background(color(theme)))
         .into()
 }
 
-fn framed(color: Color) -> container::Style {
+fn framed(theme: &Theme, classic_fill: Color) -> container::Style {
+    let colors = skin::colors(theme);
+    let classic = skin::is_classic(theme);
     container::Style::default()
-        .background(color)
+        .background(if classic { classic_fill } else { colors.panel })
         .border(Border {
-            color: FRAME_EDGE,
+            color: if classic { FRAME_EDGE } else { colors.edge },
             width: 3.0,
             radius: 9.0.into(),
         })
 }
 
 fn flat_button<'a>(content: impl Into<Element<'a, Message>>) -> button::Button<'a, Message> {
-    button(content)
-        .padding([4, 8])
-        .style(|_, status| button::Style {
+    button(content).padding([4, 8]).style(|theme, status| {
+        let colors = skin::colors(theme);
+        let hover = if skin::is_classic(theme) {
+            Color::from_rgb8(50, 39, 24)
+        } else {
+            colors.selected
+        };
+        button::Style {
             background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Color::from_rgb8(50, 39, 24).into()),
-            text_color: TEXT,
+                .then_some(hover.into()),
+            text_color: colors.text,
             ..button::Style::default()
-        })
+        }
+    })
 }
 
 fn map_button<'a>(content: impl Into<Element<'a, Message>>) -> button::Button<'a, Message> {
-    button(content)
-        .padding([1, 6])
-        .style(|_, status| button::Style {
-            text_color: GOLD,
-            background: Some(Color::from_rgb8(14, 20, 39).into()),
+    button(content).padding([1, 6]).style(|theme, status| {
+        let colors = skin::colors(theme);
+        let classic = skin::is_classic(theme);
+        button::Style {
+            text_color: colors.accent,
+            background: Some(
+                if classic {
+                    Color::from_rgb8(14, 20, 39)
+                } else {
+                    colors.field
+                }
+                .into(),
+            ),
             border: Border {
                 color: if status == button::Status::Hovered {
-                    GOLD
-                } else {
+                    colors.accent
+                } else if classic {
                     Color::from_rgb8(129, 115, 95)
+                } else {
+                    colors.edge
                 },
                 width: 3.0,
                 radius: 9.0.into(),
             },
             ..button::Style::default()
-        })
+        }
+    })
 }
 
 fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
