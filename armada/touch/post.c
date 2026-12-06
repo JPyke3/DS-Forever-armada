@@ -42,10 +42,14 @@ IMPORT int PostMessageW(Handle, Dword, uintptr_t, intptr_t);
 #define WM_MOUSEMOVE 0x0200
 #define WM_LBUTTONDOWN 0x0201
 #define WM_LBUTTONUP 0x0202
+#define WM_RBUTTONDOWN 0x0204
+#define WM_RBUTTONUP 0x0205
 #define MK_LBUTTON 1
+#define MK_RBUTTON 2
 #define HOLD_MS 16
 #define FRESH_TICKS 200000000ULL
 #define KEYBOARD_TAG 0x44534b42u
+#define POINTER_TAG 0x44535054u
 #define WM_KEYDOWN 0x0100
 #define WM_KEYUP 0x0101
 #define WM_CHAR 0x0102
@@ -63,8 +67,17 @@ typedef struct {
     Wide path[PATH_CHARS];
 } KeyRequest;
 
+typedef struct {
+    uint64_t published, deadline;
+    Dword tag, kind, x, y, reserved[6];
+    Wide path[PATH_CHARS];
+} PointerRequest;
+
+enum PointerAction { MOVE, LEFT_CLICK, RIGHT_CLICK };
+
 _Static_assert(sizeof(Request) == 2104, "Python request layout");
 _Static_assert(sizeof(KeyRequest) == sizeof(Request), "Python key request layout");
+_Static_assert(sizeof(PointerRequest) == sizeof(Request), "Pointer request layout");
 
 typedef struct {
     const Wide *path;
@@ -83,8 +96,6 @@ static int fresh(uint64_t published, uint64_t deadline) {
     uint64_t t = ticks(now);
     return published <= t && t - published < FRESH_TICKS && t < deadline;
 }
-
-static int current(const Request *r) { return fresh(r->published, r->deadline); }
 
 static int candidate(Handle window, intptr_t context) {
     Target *target = (Target *)context;
@@ -120,10 +131,18 @@ static int find(const Wide *path, uint64_t published, Target *target) {
         && GetClientRect(target->window, &target->rect);
 }
 
+static int same_window(const Target *a, const Target *b) {
+    return a->window == b->window && a->pid == b->pid && a->created == b->created;
+}
+
 static int same(const Target *a, const Target *b) {
-    return a->window == b->window && a->pid == b->pid && a->created == b->created
-        && a->rect.left == b->rect.left && a->rect.top == b->rect.top
+    return same_window(a, b) && a->rect.left == b->rect.left && a->rect.top == b->rect.top
         && a->rect.right == b->rect.right && a->rect.bottom == b->rect.bottom;
+}
+
+static int valid_rect(Rect rect) {
+    return !rect.left && !rect.top && rect.right > 0 && rect.bottom > 0
+        && rect.right <= 32767 && rect.bottom <= 32767;
 }
 
 static int client_pixel(double lo, double hi, Dword game, int client) {
@@ -141,27 +160,54 @@ static int game_path(const Wide *path) {
     return length >= 2 + end && CompareStringOrdinal(path + length - end, end, suffix, end, 1) == 2;
 }
 
+static int post_point(const Target *first, uint64_t published, uint64_t deadline,
+                      int x, int y, enum PointerAction action) {
+    Target again;
+    intptr_t point = ((Dword)y << 16) | (Dword)x;
+    if (!find(first->path, published, &again) || !same(first, &again)
+            || !fresh(published, deadline)) return 3;
+    if (!PostMessageW(first->window, WM_MOUSEMOVE, 0, point)) return 5;
+    if (action == MOVE) return 0;
+    if (!find(first->path, published, &again) || !same(first, &again)
+            || !fresh(published, deadline)) return 3;
+    Dword down = action == LEFT_CLICK ? WM_LBUTTONDOWN : WM_RBUTTONDOWN;
+    Dword up = action == LEFT_CLICK ? WM_LBUTTONUP : WM_RBUTTONUP;
+    Dword state = action == LEFT_CLICK ? MK_LBUTTON : MK_RBUTTON;
+    if (!PostMessageW(first->window, down, state, point)) return 5;
+    Sleep(HOLD_MS);
+    if (!find(first->path, published, &again) || !same(first, &again)
+            || !PostMessageW(first->window, up, 0, point)) return 6;
+    return 0;
+}
+
 static int click(const Request *r) {
     if (!game_path(r->path) || r->width < 100 || r->width > 16384 || r->height < 100 || r->height > 16384
             || !(0 <= r->left && r->left + 1 < r->right && r->right <= r->width
-              && 0 <= r->top && r->top + 1 < r->bottom && r->bottom <= r->height) || !current(r)) return 2;
-    Target first, again;
+              && 0 <= r->top && r->top + 1 < r->bottom && r->bottom <= r->height)
+            || !fresh(r->published, r->deadline)) return 2;
+    Target first;
     if (!SetProcessDpiAwarenessContext((Handle)(intptr_t)-4) || !find(r->path, r->published, &first)) return 3;
     int w = first.rect.right, h = first.rect.bottom;
-    if (first.rect.left || first.rect.top || w <= 0 || h <= 0 || w > 32767 || h > 32767) return 4;
+    if (!valid_rect(first.rect)) return 4;
     double shape = (double)w / h - (double)r->width / r->height;
     if (shape < -0.02 || shape > 0.02) return 4;
     int x = client_pixel(r->left, r->right, r->width, w);
     int y = client_pixel(r->top, r->bottom, r->height, h);
     if (x < 0 || y < 0) return 4;
-    intptr_t point = ((Dword)y << 16) | (Dword)x;
-    if (!current(r) || !find(r->path, r->published, &again) || !same(&first, &again)) return 3;
-    if (!PostMessageW(first.window, WM_MOUSEMOVE, 0, point)) return 5;
-    if (!find(r->path, r->published, &again) || !same(&first, &again) || !current(r)) return 3;
-    if (!PostMessageW(first.window, WM_LBUTTONDOWN, MK_LBUTTON, point)) return 5;
-    Sleep(HOLD_MS);
-    if (!find(r->path, r->published, &again) || !same(&first, &again) || !PostMessageW(first.window, WM_LBUTTONUP, 0, point)) return 6;
-    return 0;
+    return post_point(&first, r->published, r->deadline, x, y, LEFT_CLICK);
+}
+
+static int pointer(const PointerRequest *r, Target *bound) {
+    if (!game_path(r->path) || r->kind > RIGHT_CLICK || r->x > UINT16_MAX || r->y > UINT16_MAX
+            || !fresh(r->published, r->deadline)) return 2;
+    for (unsigned i = 0; i < 6; ++i) if (r->reserved[i]) return 2;
+    Target first;
+    if (!find(r->path, r->published, &first) || (bound->window && !same_window(bound, &first))) return 3;
+    if (!valid_rect(first.rect)) return 4;
+    int x = (r->x * (first.rect.right - 1) + UINT16_MAX / 2) / UINT16_MAX;
+    int y = (r->y * (first.rect.bottom - 1) + UINT16_MAX / 2) / UINT16_MAX;
+    *bound = first;
+    return post_point(&first, r->published, r->deadline, x, y, r->kind);
 }
 
 static int key(const KeyRequest *r) {
@@ -220,7 +266,9 @@ static int read_packet(Handle input, void *packet, Dword size) {
     return 1;
 }
 
-static int keyboard(Handle input, Wide *name, KeyRequest *request) {
+typedef union { Request tap; KeyRequest key; PointerRequest pointer; } Packet;
+
+static int channel(Handle input, Wide *name, Packet *request) {
     static const Wide suffix[] = u".ack";
     unsigned n = 0;
     while (name[n]) ++n;
@@ -228,9 +276,15 @@ static int keyboard(Handle input, Wide *name, KeyRequest *request) {
     for (unsigned i = 0; i < sizeof(suffix) / sizeof(*suffix); ++i) name[n + i] = suffix[i];
     Handle replies = CreateFileW(name, 0x40000000u, 1, 0, 3, 0, 0);
     if (replies == (Handle)(intptr_t)-1) return 9;
+    Dword tag = request->key.tag;
+    int dpi_ready = tag != POINTER_TAG || SetProcessDpiAwarenessContext((Handle)(intptr_t)-4);
+    Target bound = {0};
     unsigned char status;
     do {
-        status = request->tag == KEYBOARD_TAG ? key(request) : 2;
+        if (request->key.tag != tag) status = 2;
+        else if (tag == KEYBOARD_TAG) status = key(&request->key);
+        else if (dpi_ready) status = pointer(&request->pointer, &bound);
+        else status = 3;
         Dword written;
         if (!WriteFile(replies, &status, 1, &written, 0) || written != 1) status = 9;
     } while (!status && read_packet(input, request, sizeof(*request)));
@@ -239,12 +293,13 @@ static int keyboard(Handle input, Wide *name, KeyRequest *request) {
 }
 
 void entry(void) {
-    union { Request tap; KeyRequest key; } request;
+    Packet request;
     static Wide name[PATH_CHARS];
     Handle input = input_channel(name);
     Dword status = 9;
     if (read_packet(input, &request, sizeof(request)))
-        status = request.key.tag == KEYBOARD_TAG ? keyboard(input, name, &request.key) : click(&request.tap);
+        status = request.key.tag == KEYBOARD_TAG || request.key.tag == POINTER_TAG
+            ? channel(input, name, &request) : click(&request.tap);
     CloseHandle(input);
     ExitProcess(status);
 }

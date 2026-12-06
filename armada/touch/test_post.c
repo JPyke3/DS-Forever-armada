@@ -11,7 +11,7 @@ static const Handle wow = (Handle)1;
 static const Handle duplicate = (Handle)2;
 static const Handle unrelated = (Handle)3;
 static uint64_t now, birth;
-static int have_wow, have_duplicate, gone_on_move, gone_on_hold, resize_on_move;
+static int have_wow, have_duplicate, gone_on_move, gone_on_hold, resize_on_move, expire_on_move;
 static Dword refused_message;
 static Rect area;
 static struct { Dword msg; uintptr_t state; intptr_t point; } sent[3];
@@ -21,8 +21,11 @@ static FileTime filetime(uint64_t n) { return (FileTime){(Dword)n, (Dword)(n >> 
 void GetSystemTimeAsFileTime(FileTime *out) { *out = filetime(now); }
 int IsWindowVisible(Handle window) { return window != 0; }
 int IsWindowEnabled(Handle window) { return window != 0; }
-int IsIconic(Handle window) { assert(window == wow); return 0; }
-Handle GetWindow(Handle window, Dword mode) { assert(window == wow && mode == GW_OWNER); return 0; }
+int IsIconic(Handle window) { assert(window == wow || window == duplicate); return 0; }
+Handle GetWindow(Handle window, Dword mode) {
+    assert((window == wow || window == duplicate) && mode == GW_OWNER);
+    return 0;
+}
 Dword GetWindowThreadProcessId(Handle window, Dword *out) { return *out = (Dword)(intptr_t)window; }
 Handle OpenProcess(Dword access, int inherit, Dword pid) {
     assert(access == QUERY_LIMITED_INFORMATION && !inherit);
@@ -52,7 +55,11 @@ int GetProcessTimes(Handle proc, FileTime *created, FileTime *exited, FileTime *
 int EnumWindows(EnumCallback callback, intptr_t arg) {
     return callback(unrelated, arg) && (!have_wow || callback(wow, arg)) && (!have_duplicate || callback(duplicate, arg));
 }
-int GetClientRect(Handle window, Rect *rect) { assert(window == wow); *rect = area; return 1; }
+int GetClientRect(Handle window, Rect *rect) {
+    assert(window == wow || window == duplicate);
+    *rect = area;
+    return 1;
+}
 int PostMessageW(Handle window, Dword msg, uintptr_t state, intptr_t point) {
     assert(window == wow && have_wow && sent_count < 3);
     if (msg == refused_message) return 0;
@@ -61,6 +68,7 @@ int PostMessageW(Handle window, Dword msg, uintptr_t state, intptr_t point) {
     sent[sent_count++].point = point;
     if (msg == WM_MOUSEMOVE && gone_on_move) have_wow = 0;
     if (msg == WM_MOUSEMOVE && resize_on_move) area.right -= 100;
+    if (msg == WM_MOUSEMOVE && expire_on_move) now += FRESH_TICKS;
     return 1;
 }
 void Sleep(Dword ms) { assert(ms == 16); if (gone_on_hold) have_wow = 0; }
@@ -73,9 +81,57 @@ static Request request(void) {
     birth = r.published - 1000000;
     area = (Rect){0, 0, 1920, 1080};
     have_wow = 1;
-    have_duplicate = gone_on_move = gone_on_hold = resize_on_move = 0;
+    have_duplicate = gone_on_move = gone_on_hold = resize_on_move = expire_on_move = 0;
     refused_message = sent_count = 0;
     return r;
+}
+
+static void test_pointer(void) {
+    Request r = request();
+    PointerRequest p = { .published = r.published, .deadline = r.deadline,
+                         .tag = POINTER_TAG, .kind = MOVE, .x = 65535, .y = 0 };
+    memcpy(p.path, game, sizeof(game));
+    Target bound = {0};
+    assert(pointer(&p, &bound) == 0 && sent_count == 1);
+    assert(sent[0].msg == 0x200 && sent[0].state == 0 && sent[0].point == 1919);
+
+    request(); area = (Rect){0, 0, 1280, 720}; p.kind = LEFT_CLICK; p.x = 32768; p.y = 32768;
+    assert(pointer(&p, &bound) == 0 && sent_count == 3);
+    assert(sent[0].msg == 0x200 && sent[1].msg == 0x201 && sent[2].msg == 0x202);
+    assert(sent[0].state == 0 && sent[1].state == 1 && sent[2].state == 0);
+    for (unsigned i = 0; i < 3; ++i) assert(sent[i].point == (360 << 16 | 640));
+
+    request(); p.kind = RIGHT_CLICK; p.x = 0; p.y = 65535;
+    assert(pointer(&p, &bound) == 0 && sent_count == 3);
+    assert(sent[0].msg == 0x200 && sent[1].msg == 0x204 && sent[2].msg == 0x205);
+    assert(sent[0].state == 0 && sent[1].state == 2 && sent[2].state == 0);
+    for (unsigned i = 0; i < 3; ++i) assert(sent[i].point == (1079 << 16));
+
+    request(); have_wow = 0;
+    assert(pointer(&p, &bound) == 3 && sent_count == 0);
+    request(); have_duplicate = 1;
+    assert(pointer(&p, &bound) == 3 && sent_count == 0);
+    have_wow = 0;
+    assert(pointer(&p, &bound) == 3 && sent_count == 0);
+    request(); ++birth;
+    assert(pointer(&p, &bound) == 3 && sent_count == 0);
+    request(); now = p.deadline;
+    assert(pointer(&p, &bound) == 2 && sent_count == 0);
+    request(); p.x = 65536;
+    assert(pointer(&p, &bound) == 2 && sent_count == 0);
+    p.x = 0; p.kind = 3;
+    assert(pointer(&p, &bound) == 2 && sent_count == 0);
+    p.kind = RIGHT_CLICK; p.reserved[5] = 1;
+    assert(pointer(&p, &bound) == 2 && sent_count == 0);
+    p.reserved[5] = 0; area.right = 0;
+    assert(pointer(&p, &bound) == 4 && sent_count == 0);
+
+    request(); expire_on_move = 1;
+    assert(pointer(&p, &bound) == 3 && sent_count == 1 && sent[0].msg == WM_MOUSEMOVE);
+    request(); gone_on_hold = 1;
+    assert(pointer(&p, &bound) == 6 && sent_count == 2 && sent[1].msg == WM_RBUTTONDOWN);
+    request(); refused_message = WM_RBUTTONUP;
+    assert(pointer(&p, &bound) == 6 && sent_count == 2);
 }
 
 int main(void) {
@@ -123,5 +179,6 @@ int main(void) {
     assert(key(&k) == 2 && sent_count == 0);
     r = request(); k.value = 32;
     assert(key(&k) == 2 && sent_count == 0);
+    test_pointer();
     puts("post helper: all scenarios passed");
 }
