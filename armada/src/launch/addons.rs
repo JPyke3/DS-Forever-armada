@@ -20,9 +20,10 @@ pub fn install_bundled_addons_for_region(
     assets: &Path,
     game: &Game,
     region: &str,
+    region_selected: bool,
     preferences: LaunchPreferences,
 ) -> Result<(), String> {
-    prepare(assets, game, region, preferences)
+    prepare(assets, game, region, region_selected, preferences)
         .map_err(|error| format!("Could not prepare the bundled add-ons. {error}"))
 }
 
@@ -30,6 +31,7 @@ fn prepare(
     assets: &Path,
     game: &Game,
     region: &str,
+    region_selected: bool,
     preferences: LaunchPreferences,
 ) -> io::Result<()> {
     let files = bundled_files(assets)?;
@@ -50,7 +52,12 @@ fn prepare(
 
     let config_path = PathBuf::from(CONFIG);
     let current = read_existing(game.flavor(), &config_path)?;
-    let updated = configure(current.as_ref().map_or(&[], |(data, _)| data), game, region);
+    let updated = configure(
+        current.as_ref().map_or(&[], |(data, _)| data),
+        game,
+        region,
+        region_selected,
+    );
     let recovery = PathBuf::from(TEXTURE_JOURNAL);
     let saved = read_existing(game.flavor(), &recovery)?;
     let update = game_config::prepare(
@@ -259,7 +266,7 @@ fn enable_addons(config: &[u8], managed: &BTreeSet<String>) -> Vec<u8> {
         .into_owned()
 }
 
-fn configure(existing: &[u8], game: &Game, region: &str) -> Vec<u8> {
+fn configure(existing: &[u8], game: &Game, region: &str, region_selected: bool) -> Vec<u8> {
     static CVAR: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?im-u)^((?:\xEF\xBB\xBF)?[ \t]*SET[ \t]+([A-Za-z0-9_]+)[ \t]+")([^"\r\n]*)""#,
@@ -281,7 +288,12 @@ fn configure(existing: &[u8], game: &Game, region: &str) -> Vec<u8> {
     let forced = ["developerLog", "GamePadEnable", "InputDeviceInterfaceStyle"];
     let mut config = CVAR
         .replace_all(existing, |groups: &Captures<'_>| {
-            if forced
+            if region_selected
+                && game.product == "wowf"
+                && groups[2].eq_ignore_ascii_case(b"portal")
+            {
+                [&groups[1], portal.as_bytes(), b"\""].concat()
+            } else if forced
                 .iter()
                 .any(|key| groups[2].eq_ignore_ascii_case(key.as_bytes()))
             {

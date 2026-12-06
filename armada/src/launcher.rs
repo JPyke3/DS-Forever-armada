@@ -216,6 +216,7 @@ struct Launcher {
     folder_dialog: Option<u64>,
     next_dialog: u64,
     region: Region,
+    region_selected: bool,
     polestar: bool,
     smart_graphics: bool,
     launch_preferences: Option<LaunchPreferences>,
@@ -268,6 +269,10 @@ impl Launcher {
             folder_dialog: None,
             next_dialog: 0,
             region,
+            region_selected: options.region.is_some()
+                || stored
+                    .as_ref()
+                    .is_some_and(|settings| settings.region_selected),
             polestar: stored.as_ref().is_some_and(|settings| settings.polestar),
             smart_graphics: stored
                 .as_ref()
@@ -566,6 +571,7 @@ impl Launcher {
             Action::Region(region) => {
                 self.focus = Some(action);
                 self.region = region;
+                self.region_selected = true;
                 Task::none()
             }
             Action::Polestar => {
@@ -767,6 +773,7 @@ impl Launcher {
         let settings = Settings {
             root: request.root.clone(),
             region: self.region.code().into(),
+            region_selected: self.region_selected,
             polestar: self.polestar,
             smart_graphics: self.smart_graphics,
         };

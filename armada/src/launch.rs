@@ -175,6 +175,8 @@ pub struct Settings {
     pub root: PathBuf,
     pub region: String,
     #[serde(default, deserialize_with = "literal_true")]
+    pub region_selected: bool,
+    #[serde(default, deserialize_with = "literal_true")]
     pub polestar: bool,
     #[serde(default, deserialize_with = "literal_true")]
     pub smart_graphics: bool,

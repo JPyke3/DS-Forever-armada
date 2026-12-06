@@ -230,6 +230,7 @@ pub(super) fn setup(
             &paths.assets.join("assets"),
             &game,
             &settings.region,
+            settings.region_selected,
             preferences,
         )?;
         if game.product == "wowf" {

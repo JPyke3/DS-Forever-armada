@@ -96,6 +96,7 @@ fn selects_arm64_executable_and_preserves_steam_runtime_order() {
     Settings {
         root: game.root.clone(),
         region: "us".into(),
+        region_selected: false,
         polestar: false,
         smart_graphics: false,
     }
@@ -183,7 +184,8 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
     .unwrap();
 
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    install_bundled_addons_for_region(&assets, &game, "tw", LaunchPreferences::default()).unwrap();
+    install_bundled_addons_for_region(&assets, &game, "tw", false, LaunchPreferences::default())
+        .unwrap();
     let prepared = fs::read(&config).unwrap();
     assert!(prepared.starts_with(b"\xef\xbb\xbfSET developerLog \"1\"\r\nSET gxApi \"D3D12\"\r\n"));
     assert!(String::from_utf8_lossy(&prepared).contains("SET portal \"kr\"\r\n"));
@@ -199,8 +201,16 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
         fs::read_to_string(game.flavor().join(".flavor.info")).unwrap(),
         "Product Flavor!STRING:0\nwowf\n"
     );
-    install_bundled_addons_for_region(&assets, &game, "tw", LaunchPreferences::default()).unwrap();
-    assert_eq!(fs::read(config).unwrap(), prepared);
+    install_bundled_addons_for_region(&assets, &game, "tw", false, LaunchPreferences::default())
+        .unwrap();
+    assert_eq!(fs::read(&config).unwrap(), prepared);
+    install_bundled_addons_for_region(&assets, &game, "eu", true, LaunchPreferences::default())
+        .unwrap();
+    assert!(
+        fs::read_to_string(config)
+            .unwrap()
+            .contains("SET portal \"eu\"\r\n")
+    );
 }
 
 #[test]
@@ -247,7 +257,7 @@ fn launch_config_preserves_selected_account_identity_and_restores_managed_textur
         low_memory_graphics: true,
         ..LaunchPreferences::default()
     };
-    install_bundled_addons_for_region(&assets, &game, "us", launch).unwrap();
+    install_bundled_addons_for_region(&assets, &game, "us", false, launch).unwrap();
     let reduced = fs::read_to_string(&config).unwrap();
     assert!(reduced.starts_with("\u{feff}SET accountName \"fixture@example.invalid\"\r\n"));
     assert!(!reduced.contains("accountList"));
@@ -261,7 +271,8 @@ fn launch_config_preserves_selected_account_identity_and_restores_managed_textur
         reduced.replace("SET RAIDworldBaseMip \"2\"", "SET RAIDworldBaseMip \"1\""),
     )
     .unwrap();
-    install_bundled_addons_for_region(&assets, &game, "us", LaunchPreferences::default()).unwrap();
+    install_bundled_addons_for_region(&assets, &game, "us", false, LaunchPreferences::default())
+        .unwrap();
     let restored = fs::read_to_string(&config).unwrap();
     assert!(restored.contains("SET worldBaseMip \"0\"\r\n"));
     assert!(restored.contains("SET RAIDworldBaseMip \"1\""));
