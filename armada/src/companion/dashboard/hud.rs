@@ -425,54 +425,8 @@ impl canvas::Program<Message> for DockTrack<'_> {
                 Size::new(width - 16.0, height * 0.72),
             );
             draw_cast(&mut frame, track, cast, progress, colors, edge);
-        } else {
-            let background = if skin::is_classic(theme) {
-                Color::from_rgb8(20, 18, 20)
-            } else {
-                colors.panel
-            };
-            frame.fill_rectangle(Point::ORIGIN, bounds.size(), background);
-            if let Some(xp) = &self.dashboard.xp {
-                let inset = height * 0.08;
-                let gap = height * 4.24;
-                let at =
-                    |fraction| (width - gap) * fraction + if fraction > 0.5 { gap } else { 0.0 };
-                for (progress, color) in [
-                    (xp.rested, Color::from_rgb8(41, 54, 113)),
-                    (
-                        xp.fill,
-                        if xp.rested > xp.fill {
-                            Color::from_rgb8(60, 90, 220)
-                        } else {
-                            Color::from_rgb8(150, 70, 170)
-                        },
-                    ),
-                ] {
-                    frame.fill_rectangle(
-                        Point::new(0.0, inset),
-                        Size::new(at(progress), height - 2.0 * inset),
-                        color,
-                    );
-                }
-                if self.dashboard.art.contains_key("track_pip") {
-                    for segment in [1, 2, 3, 4, 6, 7, 8, 9] {
-                        frame.fill_rectangle(
-                            Point::new(at(segment as f32 / 10.0) - 1.0, inset),
-                            Size::new(2.0, height - 2.0 * inset),
-                            edge,
-                        );
-                    }
-                }
-            }
-            outline(
-                &mut frame,
-                &canvas::Path::rectangle(
-                    Point::new(0.5, 0.5),
-                    Size::new(width - 1.0, height - 1.0),
-                ),
-                edge,
-                1.0,
-            );
+        } else if let Some(image) = self.dashboard.tracking.image(bounds.size(), theme) {
+            frame.draw_image(Rectangle::with_size(bounds.size()), &image);
         }
         vec![frame.into_geometry()]
     }
