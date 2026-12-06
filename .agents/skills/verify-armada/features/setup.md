@@ -13,7 +13,7 @@ Choose a region and use an existing Windows ARM64 client or let Armada download 
 ## How to get to it (user POV)
 
 - Open the AppImage with an empty profile and select **Local**. Choose **Install directly** or **Choose folder** on **Where is WoW Forever?**
-- With a configured client, choose how to sign in after the startup checks, then select **Play**. Open **Menu** for folder, region, and login options. Open **Graphics** there to change the Forever Smart Graphics option. A managed client also has an **Update** action.
+- With a configured client, choose how to sign in after the startup checks, then select **Play**. A saved login for that client skips the account prompt and shows **Play** with **Battle.net login (saved)**. Open **Menu** for folder, region, Polestar, and login options. Open **Graphics** there for **Install Forever Smart Graphics**. Once `settings.json` matches that root, **Graphics** also has **Frame limit**, **Video memory cap**, and **Low-memory graphics**. A managed client also has an **Update** action.
 - Use `--game-root` for a specific existing client, `--download` to install at the default path, or `--update` for a managed client. Each requests a game launch after preparation. Use `--choose` for interactive setup or `--region eu` to select EU.
 
 ## Verify setup
@@ -30,5 +30,5 @@ In `session launcher-ready`, select **Local**, then **Use game sign-in**. Open *
 ## Gotchas
 
 - The private sessions cover the chooser, setup prompts, and failure recovery with a stub. Use Thor and a usable runtime to verify a full install and launch.
-- On X11 with two distinct outputs, startup uses both displays. In Thor Gaming Mode, the chooser uses the lower Gamescope display when available. Wayland desktop startup uses one window.
-- **Update** requires a configured root with `.ds-streamed`. An update proof also needs a different remote build.
+- On X11 with two distinct outputs, startup uses both displays. The upper window says **Choose how to play on the lower screen.** The Local and Remote cards are on the lower window. In Thor Gaming Mode, the chooser uses the lower Gamescope display when available. Wayland desktop startup uses one window.
+- **Update** requires a configured root with `.ds-streamed`. An update proof also needs a different remote build. A leftover `.dsf-update` directory also shows **The game needs an update**, with **An interrupted update needs to finish before you can play.** That page has **Update** and **Choose folder**.

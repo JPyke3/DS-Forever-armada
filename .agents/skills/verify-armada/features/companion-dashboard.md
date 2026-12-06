@@ -26,7 +26,7 @@ The companion shows a waiting screen before game data arrives. The dashboard and
    cp .agents/skills/verify-armada/fixtures/world.log "$log"
    ```
 
-3. Capture the dashboard with Raven Hill, Trailkeeper, the chat message, and **Deliver the Letter**. Open **Map** and **Chat** and check the fixture location and chat message in their rooms.
+3. Wait for the next log poll, then capture the dashboard with Raven Hill, Trailkeeper, the chat message, and **Deliver the Letter**. A capture in the same instant as the copy can still show the waiting screen. Open **Map** and **Chat** and check the fixture location and chat message in their rooms.
 4. Open **Character** and check for Proofrunner. Open **Bags** and inspect Linen Cloth. Open **Quests** and check **Deliver the Letter**. Open **Calendar** using the button beside the zone and select **Patrol briefing**. Capture the room and detail states before returning home.
 5. Append the logout record.
 
@@ -42,4 +42,5 @@ To check other rooms, replay records for the room and capture the populated rows
 ## Gotchas
 
 - The fixture has no Blizzard terrain art or spell, talent, profession, group finder, social, or macro records. A populated room journey needs those input records. A room title or empty state alone does not prove it renders data.
+- The companion polls the log about every 150 ms. After an idle poll, a same-size rewrite is ignored until the file timestamp changes or about 2 seconds pass. Copying the fixture and appending the logout line both change the file size, so those steps are visible on the next poll.
 - The Xvfb run exercises the real log parser and Iced views with synthetic records. Real add-on output, timing, and art from the installed client need a live run.

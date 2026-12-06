@@ -9,7 +9,7 @@ Read the [feature map](features/README.md) and the entry for your change. Run co
 
 ## Launch
 
-Use Linux with Bash, Git, Xvfb, xauth, mcookie, dbus-run-session, Python 3, xdotool, and ImageMagick's `import`. On Fedora the display package is `xorg-x11-server-Xvfb`.
+Use Linux with Bash, Git, Xvfb, xauth, mcookie, dbus-run-session, Python 3, xdotool, and ImageMagick's `import`. The launcher and companion also need `libxkbcommon-x11.so`. On Fedora the display package is `xorg-x11-server-Xvfb`.
 
 ```bash
 cargo build --locked --release --manifest-path armada/Cargo.toml
