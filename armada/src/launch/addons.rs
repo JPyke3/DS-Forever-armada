@@ -298,6 +298,11 @@ fn configure(existing: &[u8], game: &Game, region: &str) -> Vec<u8> {
             append(&mut config, key, value);
         }
     }
+    // WoW's automatic scale at Android's default 720p is 1.0. Keep either saved scale key.
+    if !keys.contains(b"useuiscale".as_slice()) && !keys.contains(b"uiscale".as_slice()) {
+        append(&mut config, "useUiScale", "1");
+        append(&mut config, "uiScale", "1");
+    }
     config
 }
 

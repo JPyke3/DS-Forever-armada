@@ -74,11 +74,10 @@ class PrepareTests(unittest.TestCase):
         for line in (b'SET textLocale "enUS"', b'SET audioLocale "enGB"', b'SET gxApi "D3D12"',
                      b'SET agentUID "wowf"', b'SET portal "eu"', b'SET GamePadEnable "1"',
                      b'SET gxWindowedResolution "1920x1080"', b'SET InputDeviceInterfaceStyle "1"',
-                     b'SET GamepadDisableTooltips "1"', b'SET GamePadTurnWithCamera "1"'):
+                     b'SET GamepadDisableTooltips "1"', b'SET GamePadTurnWithCamera "1"',
+                     b'SET useUiScale "1"', b'SET uiScale "1"'):
             self.assertIn(line + b"\r\n", config)
         self.assertEqual(config.count(b"audioLocale"), 1)
-        self.assertNotIn(b'SET useUiScale ', config)
-        self.assertNotIn(b'SET uiScale ', config)
         prepare(self.flavor, self.assets, product="wowf", region="eu")
         self.assertEqual(self.config.read_bytes(), config)
 
@@ -101,6 +100,16 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(config.count(b'SET GamepadDisableTooltips '), 1)
         prepare(self.flavor, self.assets, product="wowf")
         self.assertEqual(self.config.read_bytes(), config)
+
+    def test_one_scale_line_is_enough_to_keep_the_players_choice(self):
+        self.bundle({"WowCompanion/WowCompanion.toc": b"addon"})
+        for setting in (b'\xef\xbb\xbfSeT\tUSEUISCALE "0"', b'SET UISCALE "0.85"'):
+            with self.subTest(setting=setting):
+                self.write(self.config, setting)
+                prepare(self.flavor, self.assets, product="wowf")
+                scale_lines = [line for line in self.config.read_bytes().splitlines()
+                               if b"uiscale" in line.lower()]
+                self.assertEqual(scale_lines, [setting])
 
     def test_relaunch_changes_only_differing_listed_files(self):
         toc = "WowCompanion/WowCompanion.toc"
