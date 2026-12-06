@@ -52,6 +52,19 @@ fn layout(hidden: bool) -> Value {
     doc
 }
 
+fn shared_layout(hidden: u32) -> Value {
+    let mut doc = layout(hidden & 2 != 0);
+    let ids = ["minimap", "hud", "tracker", "chat", "dialogs"];
+    let elements: Vec<_> = ids
+        .into_iter()
+        .enumerate()
+        .map(|(bit, id)| json!({"id": id, "bit": bit, "hidden": hidden & (1 << bit) != 0}))
+        .collect();
+    doc["hub"]["want"] = json!(hidden);
+    doc["hub"]["els"] = json!(elements);
+    doc
+}
+
 fn prefix(at: SystemTime) -> String {
     let local = local_time(at).unwrap();
     format!(
@@ -143,7 +156,30 @@ impl Fixture {
     }
 
     fn sync(&mut self, hide: bool) -> bool {
-        self.controls.sync_hud_at(hide, self.now)
+        let placement = if hide {
+            HudPlacement::Companion {
+                minimap: true,
+                controller: true,
+            }
+        } else {
+            HudPlacement::Game
+        };
+        self.controls.sync_hud_at(placement, self.now)
+    }
+
+    fn sync_companion(&mut self, minimap: bool, controller: bool) -> bool {
+        self.controls.sync_hud_at(
+            HudPlacement::Companion {
+                minimap,
+                controller,
+            },
+            self.now,
+        )
+    }
+
+    fn expect_layout(&mut self, column: u32) {
+        let x = 360.0 + f64::from(column) * 6.0;
+        assert_eq!(coordinates(&self.receive()), (x, 14., x + 6., 16.));
     }
 
     fn receive(&mut self) -> Tap {
@@ -454,6 +490,91 @@ fn fullscreen_companion_hides_mirrored_ui_and_restores_its_changes() {
 }
 
 #[test]
+fn companion_resyncs_minimap_and_controller_independently_of_other_bits() {
+    const DIALOGS: u32 = 16;
+    let mut fixture = Fixture::new();
+    fixture.observe(shared_layout(DIALOGS));
+    assert!(!fixture.sync_companion(false, false));
+    fixture.expect_layout(DIALOGS | TRACKER_BIT | CHAT_BIT);
+    fixture.advance(COOLDOWN);
+    fixture.observe(shared_layout(28));
+    assert!(!fixture.sync_companion(false, true));
+    fixture.expect_layout(30);
+    fixture.advance(COOLDOWN);
+    fixture.observe(shared_layout(30));
+    assert!(!fixture.sync_companion(true, true));
+    fixture.expect_layout(31);
+    fixture.advance(COOLDOWN);
+    fixture.observe(shared_layout(31));
+    assert!(!fixture.sync_companion(false, false));
+    fixture.expect_layout(28);
+    fixture.advance(COOLDOWN);
+    fixture.observe(shared_layout(28));
+    assert!(fixture.sync_companion(false, false));
+
+    fixture.observe(shared_layout(28 | MINIMAP_BIT));
+    assert!(!fixture.sync(false));
+    fixture.expect_layout(17);
+}
+
+#[test]
+fn combat_deferral_is_left_alone_until_armada_owns_a_hide_then_cancelled_on_close() {
+    const DIALOGS: u32 = 16;
+    let mut fixture = Fixture::new();
+    let mut other = shared_layout(0);
+    other["hub"]["want"] = json!(8);
+    other["hub"]["pending"] = json!(true);
+    other["hub"]["combat"] = json!(true);
+    fixture.observe(other);
+    assert!(!fixture.sync(true));
+    assert!(fixture.sync(false));
+    assert!(fixture.taps.try_recv().is_err());
+
+    let mut fresh = shared_layout(0);
+    fresh["hub"].as_object_mut().unwrap().remove("want");
+    fixture.observe(fresh);
+    assert!(!fixture.sync(true));
+    fixture.expect_layout(15);
+    fixture.advance(COOLDOWN);
+    let mut deferred = shared_layout(2);
+    deferred["hub"]["want"] = json!(DIALOGS | 15);
+    deferred["hub"]["pending"] = json!(true);
+    deferred["hub"]["combat"] = json!(true);
+    fixture.controls.reset_log();
+    fixture.observe(deferred.clone());
+    assert!(!fixture.sync(true));
+    assert!(fixture.taps.try_recv().is_err());
+    assert!(!fixture.sync(false));
+    fixture.expect_layout(16);
+    deferred["hub"]["want"] = json!(16);
+    deferred["hub"]["els"][1]["hidden"] = json!(false);
+    deferred["hub"]["hs"]["ch"] = json!(false);
+    fixture.observe(deferred);
+    assert!(fixture.sync(false));
+}
+
+#[test]
+fn split_hud_uses_the_shared_bit_and_retains_unadvertised_bits() {
+    const UNADVERTISED: u32 = 16;
+    let mut fixture = Fixture::new();
+    let mut doc = layout(false);
+    doc["hub"]["hs"] = json!({"v": "hs2", "c": "on", "x": "off", "xh": true});
+    doc["hub"]["want"] = json!(UNADVERTISED | TRACKER_BIT);
+    fixture.observe(doc);
+    assert!(!fixture.sync(true));
+    fixture.expect_layout(22);
+    fixture.advance(COOLDOWN);
+
+    let mut split = layout(true);
+    split["hub"]["hs"] = json!({"v": "hs2", "bit": true, "c": "on", "x": "off", "xh": true});
+    split["hub"]["want"] = json!(22);
+    fixture.observe(split);
+    assert!(fixture.sync(true));
+    assert!(!fixture.sync(false));
+    fixture.expect_layout(20);
+}
+
+#[test]
 fn hud_waits_for_loading_settle_and_other_layout_changes() {
     let mut fixture = Fixture::new();
     fixture.observe(json!({"type": "load", "on": true}));
@@ -485,8 +606,11 @@ fn hud_retries_once_and_releases_ownership_on_a_new_boot() {
     assert!(!fixture.sync(true));
     fixture.receive();
     fixture.advance(HUD_REPLY_TIME);
-    fixture.observe(layout(false));
+    let mut unrelated_change = layout(false);
+    unrelated_change["hub"]["want"] = json!(20);
+    fixture.observe(unrelated_change);
     assert!(!fixture.sync(true));
+    assert!(fixture.controls.pending.is_none());
     assert!(fixture.taps.try_recv().is_err());
 
     let mut new_boot = layout(true);

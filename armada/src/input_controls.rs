@@ -24,7 +24,33 @@ const HUD_SETTLE_TIME: Duration = Duration::from_secs(3);
 const HUD_REPLY_TIME: Duration = Duration::from_secs(20);
 pub(crate) const HUD_CLOSE_TIME: Duration =
     HUD_REPLY_TIME.saturating_mul(2).saturating_add(POST_TIME);
+const MINIMAP_BIT: u32 = 1;
 const HUD_BIT: u32 = 1 << 1;
+const TRACKER_BIT: u32 = 1 << 2;
+const CHAT_BIT: u32 = 1 << 3;
+
+#[derive(Clone, Copy)]
+pub(crate) enum HudPlacement {
+    Game,
+    Companion { minimap: bool, controller: bool },
+}
+
+impl HudPlacement {
+    fn hide_mask(self) -> u32 {
+        match self {
+            Self::Game => 0,
+            Self::Companion {
+                minimap,
+                controller,
+            } => {
+                TRACKER_BIT
+                    | CHAT_BIT
+                    | (u32::from(minimap) * MINIMAP_BIT)
+                    | (u32::from(controller) * HUD_BIT)
+            }
+        }
+    }
+}
 
 static LOG_TIME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -265,14 +291,14 @@ impl InputControls {
         }
     }
 
-    /// Return true when the desired HUD state is observed or no restore is owed.
-    pub(crate) fn sync_hud(&mut self, hide: bool) -> bool {
-        self.sync_hud_at(hide, Clock::now())
+    /// Return true when the desired shared layout is observed or no restore is owed.
+    pub(crate) fn sync_hud(&mut self, placement: HudPlacement) -> bool {
+        self.sync_hud_at(placement, Clock::now())
     }
 
-    fn sync_hud_at(&mut self, hide: bool, now: Clock) -> bool {
+    fn sync_hud_at(&mut self, placement: HudPlacement, now: Clock) -> bool {
         self.collect_reply();
-        if !hide && self.state.hud_attempt.is_none() {
+        if matches!(placement, HudPlacement::Game) && self.state.hud_attempt.is_none() {
             return true;
         }
         if self.pending.is_some()
@@ -281,7 +307,7 @@ impl InputControls {
         {
             return false;
         }
-        match self.state.sync_hud(hide, now) {
+        match self.state.sync_hud(placement.hide_mask(), now) {
             HudSync::Done => true,
             HudSync::Waiting => false,
             HudSync::Post(tap, attempt) => {
@@ -354,7 +380,9 @@ enum WorldPhase {
 
 #[derive(Clone, Copy)]
 struct HudAttempt {
-    hidden: bool,
+    owned: u32,
+    column: u32,
+    changed: u32,
     count: u8,
     reply_by: Instant,
 }
@@ -566,41 +594,75 @@ impl ControlState {
         Some(tap)
     }
 
-    fn sync_hud(&mut self, hide: bool, now: Clock) -> HudSync {
+    fn sync_hud(&mut self, requested: u32, now: Clock) -> HudSync {
         let Ok(hub) = self.fresh_hub(now) else {
             return HudSync::Waiting;
         };
         let Some(layout) = &hub.layout else {
             return HudSync::Waiting;
         };
-        let hidden = layout.mask & HUD_BIT != 0;
-        if self
-            .hud_attempt
-            .is_some_and(|attempt| hidden != attempt.hidden && now.steady < attempt.reply_by)
-        {
-            return HudSync::Waiting;
-        }
-        if hidden == hide {
-            if !hide {
-                self.hud_attempt = None;
+        let requested = requested & layout.managed;
+        let mut last = self.hud_attempt;
+        let owned = last.map_or(0, |attempt| attempt.owned);
+        let restore = owned & layout.managed & !requested;
+        let changing = (layout.want ^ layout.hidden) & layout.advertised;
+        if let Some(attempt) = &mut last {
+            let accepted = (layout.want ^ attempt.column) & attempt.changed == 0;
+            if accepted && changing & attempt.changed == 0 {
+                attempt.changed = 0;
+                attempt.count = 0;
+            } else if now.steady < attempt.reply_by && !(accepted && restore & layout.want != 0) {
+                return HudSync::Waiting;
             }
-            return HudSync::Done;
         }
-        let count = self
-            .hud_attempt
-            .filter(|attempt| attempt.hidden == hide)
+
+        // Hub applies deferred changes from its last absolute mask when combat ends.
+        let settled = !layout.pending && changing == 0;
+        let hide = if settled {
+            requested & !layout.hidden
+        } else {
+            0
+        };
+        let observed = layout.hidden | (layout.want & !layout.advertised);
+        let (base, retry, show) = if layout.pending {
+            (layout.want, 0, restore & layout.want)
+        } else {
+            let retry = requested & owned & layout.want & !layout.hidden;
+            (observed, retry, restore & (layout.want | layout.hidden))
+        };
+        let column = (base | hide | retry) & !restore;
+        let changed = hide | retry | show;
+        let owned = owned & (!restore | layout.want | layout.hidden);
+        if changed == 0 {
+            let done = owned & !requested == 0
+                && (requested == 0 || settled && requested & !layout.hidden == 0);
+            self.hud_attempt = last.filter(|_| owned != 0).map(|mut attempt| {
+                attempt.owned = owned;
+                attempt
+            });
+            return if done {
+                HudSync::Done
+            } else {
+                HudSync::Waiting
+            };
+        }
+        let count = last
+            .filter(|attempt| {
+                changed & !attempt.changed == 0 && (attempt.column ^ column) & changed == 0
+            })
             .map_or(0, |attempt| attempt.count);
         if count >= 2 || self.next.is_some_and(|next| now.steady < next) {
             return HudSync::Waiting;
         }
-        let column = layout.mask ^ HUD_BIT;
         let Some(aim) = layout.row.as_ref().and_then(|row| row.aim(column).ok()) else {
             return HudSync::Waiting;
         };
         HudSync::Post(
             hub.tap(aim, now),
             HudAttempt {
-                hidden: hide,
+                owned: owned | hide,
+                column,
+                changed,
                 count: count + 1,
                 reply_by: now.steady + HUD_REPLY_TIME,
             },
@@ -637,7 +699,11 @@ fn setting_tap(hub: &FreshHub, cell: Cell, now: Clock) -> Result<Tap, &'static s
 }
 
 struct HudLayout {
-    mask: u32,
+    advertised: u32,
+    managed: u32,
+    hidden: u32,
+    want: u32,
+    pending: bool,
     row: Option<TapRow>,
 }
 
@@ -648,22 +714,17 @@ impl HudLayout {
         if hub["row"].as_str() != Some("ui")
             || pad["rows"]["ui"].as_u64() != Some(1)
             || integer(&pad["sizes"]["ui"], 32, 40).is_none()
-            || hs["v"].as_str() != Some("hs2")
-            || hub["pending"].as_bool() != Some(false)
         {
             return None;
         }
-        let controller_hidden = match hs.get("ch") {
-            None => false,
-            Some(value) => value.as_bool()?,
-        };
+        let pending = hub["pending"].as_bool()?;
         let elements = hub["els"].as_array()?;
         if !(1..=5).contains(&elements.len()) {
             return None;
         }
         let mut seen = 0;
         let mut mask = 0;
-        let mut has_hud = false;
+        let mut managed = 0;
         for element in elements {
             let bit = 1 << integer(&element["bit"], 0, 4)?;
             let hidden = element["hidden"].as_bool()?;
@@ -671,33 +732,56 @@ impl HudLayout {
                 return None;
             }
             seen |= bit;
-            if element["id"].as_str() == Some("hud") {
+            let fixed = match element["id"].as_str()? {
+                "minimap" => MINIMAP_BIT,
+                "hud" => HUD_BIT,
+                "tracker" => TRACKER_BIT,
+                "chat" => CHAT_BIT,
+                _ => 0,
+            };
+            if fixed != 0 && bit != fixed {
+                return None;
+            }
+            managed |= fixed;
+            if fixed == HUD_BIT {
+                if hs["v"].as_str() != Some("hs2") {
+                    return None;
+                }
+                let controller_hidden = match hs.get("ch") {
+                    None => false,
+                    Some(value) => value.as_bool()?,
+                };
+                let shared_hidden = match hs.get("bit") {
+                    None => false,
+                    Some(value) => value.as_bool()?,
+                };
                 let consistent = match hs.get("c") {
                     None => hidden == controller_hidden,
                     Some(value) => match value.as_str()? {
-                        "on" => hs["bit"].as_bool() == Some(hidden) && !controller_hidden,
-                        "off" => hs["bit"].as_bool() == Some(hidden) && controller_hidden,
+                        "on" => shared_hidden == hidden && !controller_hidden,
+                        "off" => shared_hidden == hidden && controller_hidden,
                         _ => false,
                     },
                 };
-                if bit != HUD_BIT || !consistent {
+                if !consistent {
                     return None;
                 }
-                has_hud = true;
             }
             if hidden {
                 mask |= bit;
             }
         }
         let wanted = match hub.get("want") {
-            None => mask,
+            None if !pending => mask,
+            None => return None,
             Some(value) => integer(value, 0, 31)?,
         };
-        if !has_hud || (wanted ^ mask) & !HUD_BIT != 0 {
-            return None;
-        }
         Some(Self {
-            mask,
+            advertised: seen,
+            managed,
+            hidden: mask,
+            want: wanted,
+            pending,
             row: TapRow::parse(pad, "ui").ok(),
         })
     }
