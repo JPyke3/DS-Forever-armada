@@ -6,7 +6,7 @@ pub(crate) mod touch;
 
 pub(crate) use display::{
     can_split_setup, gamescope_bottom_window, lower_fullscreen, monitor_count, place,
-    wayland_output_size,
+    place_lower_setup, wayland_output_size,
 };
 pub(crate) use gamepad::{PadButton, PadInput, desktop_gamepad, steam_face_swap};
 

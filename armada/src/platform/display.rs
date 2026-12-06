@@ -66,6 +66,17 @@ pub(crate) fn place(id: window::Id, display: &str) -> Task<()> {
     })
 }
 
+pub(crate) fn place_lower_setup(id: window::Id) -> Task<bool> {
+    window::run_with_handle(id, |handle| {
+        x11_window(handle.as_raw()).is_some_and(|window| {
+            request_x11_placement(window, Some(OutputEdge::Lower), false).unwrap_or_else(|error| {
+                eprintln!("Could not place the lower-screen status window: {error}");
+                false
+            })
+        })
+    })
+}
+
 /// Gamescope presents native Wayland windows on the startup-validated secondary socket
 /// even when it reports them as windowed.
 pub(crate) fn gamescope_bottom_window(id: window::Id) -> Task<bool> {
@@ -165,7 +176,7 @@ fn request_x11_placement(
     window: Window,
     target: Option<OutputEdge>,
     overlay: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<bool, Box<dyn std::error::Error>> {
     let (connection, _) = x11rb::connect(None)?;
     let root = connection.get_geometry(window)?.reply()?.root;
     let position = target.and_then(|edge| {
@@ -207,7 +218,7 @@ fn request_x11_placement(
             set_state(fullscreen, true)?;
         }
     }
-    Ok(())
+    Ok(position.is_some())
 }
 
 fn uses_wayland() -> bool {

@@ -18,7 +18,7 @@ cargo build --locked --release --manifest-path armada/Cargo.toml
 .agents/skills/verify-armada/scripts/session companion
 ```
 
-Run one session at a time. Each opens a shell with `armada-ui` on `PATH`. Use `launcher` for empty-profile setup, `launcher-ready` for the sign-in and Play prompts, or `companion` for a windowed companion with an empty `Logs/` directory.
+Run one session at a time. Each opens a shell with `armada-ui` on `PATH`. Use `launcher` for empty-profile setup, `launcher-ready` for Play and optional Battle.net login, or `companion` for a windowed companion with an empty `Logs/` directory.
 
 Each session owns its X display, session bus, home directory, and XDG directories. The ready profile uses an empty game executable and a Proton stub that exits with status 125 when you select **Play**. **Install directly** still contacts the Blizzard downloader. Use the [physical Thor procedure](features/local-play.md) for live installation or play.
 
@@ -39,9 +39,8 @@ Run `armada-ui doctor` inside each session before driving it. It checks for the 
 
 After Doctor, check the first prompt. Use `armada-ui snapshot` to capture it.
 
-- Both launcher fixtures start at **How do you want to play?** Select **Local** to continue.
-- `launcher` shows **Where is WoW Forever?** at local setup.
-- `launcher-ready` shows **Your Battle.net login** at local setup.
+- `launcher` runs the startup check and shows **Where is WoW Forever?**
+- `launcher-ready` runs the startup checks and shows **Play WoW Forever**, with **Play** focused and **Battle.net login** available.
 - `companion` shows **Waiting for the world.**
 
 ## Drive
