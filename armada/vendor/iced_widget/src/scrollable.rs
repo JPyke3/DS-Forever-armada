@@ -40,6 +40,10 @@ use crate::core::{
 use crate::runtime::task::{self, Task};
 use crate::runtime::Action;
 
+mod gesture;
+
+use gesture::{Axes, Contact, Drag, Fling, Phase};
+
 pub use operation::scrollable::{AbsoluteOffset, RelativeOffset};
 
 /// A widget that can vertically display an infinite amount of content with a
@@ -516,18 +520,63 @@ where
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) -> event::Status {
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
-        let cursor_over_scrollable = cursor.position_over(bounds);
-
         let content = layout.children().next().unwrap();
         let content_bounds = content.bounds();
+        let visible_bounds = bounds
+            .intersection(viewport)
+            .unwrap_or_else(|| Rectangle::with_size(Size::ZERO));
+        let axes = Axes {
+            x: self.direction.horizontal().map_or(0.0, |_| {
+                (content_bounds.width - bounds.width).max(0.0)
+            }),
+            y: self.direction.vertical().map_or(0.0, |_| {
+                (content_bounds.height - bounds.height).max(0.0)
+            }),
+        };
 
+        match event {
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                if let Some(fling) = state.fling {
+                    let (delta, velocity) = fling.step(now);
+                    state.scroll(axes.project(delta), bounds, content_bounds);
+                    state.fling = Fling::new(
+                        axes.limit(
+                            state.absolute_offset(bounds, content_bounds),
+                            velocity,
+                        ),
+                        now,
+                    );
+                    if state.fling.is_some() {
+                        shell.request_redraw(window::RedrawRequest::NextFrame);
+                    }
+                }
+            }
+            Event::Touch(touch::Event::FingerPressed { .. })
+            | Event::Mouse(
+                mouse::Event::ButtonPressed(_)
+                | mouse::Event::WheelScrolled { .. },
+            )
+            | Event::Keyboard(keyboard::Event::KeyPressed { .. })
+            | Event::Window(window::Event::Unfocused) => state.fling = None,
+            _ => {}
+        }
+
+        // A window can deliver several touch events with the same shared cursor.
+        let touch = match event {
+            Event::Touch(event) => Some((event, gesture::position(event))),
+            _ => None,
+        };
+        let (finger, cursor, hit_bounds) =
+            touch.map_or((None, cursor, bounds), |(_, (id, position))| {
+                (Some(id), mouse::Cursor::Available(position), visible_bounds)
+            });
+        let cursor_over_scrollable = cursor.position_over(hit_bounds);
         let scrollbars =
             Scrollbars::new(state, self.direction, bounds, content_bounds);
-
         let (mouse_over_y_scrollbar, mouse_over_x_scrollbar) =
             scrollbars.is_mouse_over(cursor);
 
@@ -549,145 +598,236 @@ where
             }
         }
 
-        if let Some(scroller_grabbed_at) = state.y_scroller_grabbed_at {
-            match event {
-                Event::Mouse(mouse::Event::CursorMoved { .. })
-                | Event::Touch(touch::Event::FingerMoved { .. }) => {
-                    if let Some(scrollbar) = scrollbars.y {
-                        let Some(cursor_position) = cursor.position() else {
-                            return event::Status::Ignored;
-                        };
-
-                        state.scroll_y_to(
-                            scrollbar.scroll_percentage_y(
-                                scroller_grabbed_at,
-                                cursor_position,
-                            ),
-                            bounds,
-                            content_bounds,
-                        );
-
-                        let _ = notify_scroll(
-                            state,
-                            &self.on_scroll,
-                            bounds,
-                            content_bounds,
-                            shell,
-                        );
-
+        if let Some(grab) = state.scroller_grab {
+            if finger == grab.finger {
+                match event {
+                    Event::Mouse(mouse::Event::CursorMoved { .. })
+                    | Event::Touch(touch::Event::FingerMoved { .. }) => {
+                        if let Some(position) = cursor.position() {
+                            scrollbars.move_grab(
+                                state,
+                                grab,
+                                position,
+                                bounds,
+                                content_bounds,
+                            );
+                            let _ = notify_scroll(
+                                state,
+                                &self.on_scroll,
+                                bounds,
+                                content_bounds,
+                                shell,
+                            );
+                            return event::Status::Captured;
+                        }
+                    }
+                    Event::Touch(
+                        touch::Event::FingerLifted { .. }
+                        | touch::Event::FingerLost { .. },
+                    ) => {
+                        state.scroller_grab = None;
                         return event::Status::Captured;
                     }
-                }
-                _ => {}
-            }
-        } else if mouse_over_y_scrollbar {
-            match event {
-                Event::Mouse(mouse::Event::ButtonPressed(
-                    mouse::Button::Left,
-                ))
-                | Event::Touch(touch::Event::FingerPressed { .. }) => {
-                    let Some(cursor_position) = cursor.position() else {
-                        return event::Status::Ignored;
-                    };
-
-                    if let (Some(scroller_grabbed_at), Some(scrollbar)) = (
-                        scrollbars.grab_y_scroller(cursor_position),
-                        scrollbars.y,
-                    ) {
-                        state.scroll_y_to(
-                            scrollbar.scroll_percentage_y(
-                                scroller_grabbed_at,
-                                cursor_position,
-                            ),
-                            bounds,
-                            content_bounds,
-                        );
-
-                        state.y_scroller_grabbed_at = Some(scroller_grabbed_at);
-
-                        let _ = notify_scroll(
-                            state,
-                            &self.on_scroll,
-                            bounds,
-                            content_bounds,
-                            shell,
-                        );
+                    Event::Mouse(mouse::Event::ButtonReleased(
+                        mouse::Button::Left,
+                    )) => {
+                        state.scroller_grab = None;
                     }
-
-                    return event::Status::Captured;
+                    _ => {}
                 }
-                _ => {}
+            }
+
+            if finger.is_some() {
+                return event::Status::Ignored;
+            }
+        } else if state.contact.is_none()
+            && matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                    | Event::Touch(touch::Event::FingerPressed { .. })
+            )
+        {
+            let axis = match (mouse_over_y_scrollbar, mouse_over_x_scrollbar) {
+                (true, _) => Some(Axis::Vertical),
+                (_, true) => Some(Axis::Horizontal),
+                _ => None,
+            };
+            if let (Some(axis), Some(position)) = (axis, cursor_over_scrollable)
+            {
+                let offset = match axis {
+                    Axis::Horizontal => scrollbars.grab_x_scroller(position),
+                    Axis::Vertical => scrollbars.grab_y_scroller(position),
+                };
+                if let Some(offset) = offset {
+                    let grab = ScrollerGrab {
+                        axis,
+                        offset,
+                        finger,
+                    };
+                    state.scroller_grab = Some(grab);
+                    scrollbars.move_grab(
+                        state,
+                        grab,
+                        position,
+                        bounds,
+                        content_bounds,
+                    );
+                    let _ = notify_scroll(
+                        state,
+                        &self.on_scroll,
+                        bounds,
+                        content_bounds,
+                        shell,
+                    );
+                }
+                return event::Status::Captured;
             }
         }
 
-        if let Some(scroller_grabbed_at) = state.x_scroller_grabbed_at {
-            match event {
-                Event::Mouse(mouse::Event::CursorMoved { .. })
-                | Event::Touch(touch::Event::FingerMoved { .. }) => {
-                    let Some(cursor_position) = cursor.position() else {
+        let translation =
+            state.translation(self.direction, bounds, content_bounds);
+        let hit = cursor_over_scrollable
+            .filter(|_| !(mouse_over_x_scrollbar || mouse_over_y_scrollbar));
+        let mut send_to_content =
+            |event, hit: Option<Point>, shell: &mut Shell<'_, Message>| {
+                let (event, bounds) = match event {
+                    Event::Touch(event) => (
+                        Event::Touch(gesture::translate(event, translation)),
+                        visible_bounds,
+                    ),
+                    event => (event, bounds),
+                };
+
+                self.content.as_widget_mut().on_event(
+                    &mut tree.children[0],
+                    event,
+                    content,
+                    hit.map_or(mouse::Cursor::Unavailable, |position| {
+                        mouse::Cursor::Available(position + translation)
+                    }),
+                    renderer,
+                    clipboard,
+                    shell,
+                    &Rectangle {
+                        x: bounds.x + translation.x,
+                        y: bounds.y + translation.y,
+                        ..bounds
+                    },
+                )
+            };
+
+        if matches!(event, Event::Window(window::Event::Unfocused)) {
+            state.scroller_grab = None;
+            if let Some(Contact {
+                id,
+                phase: Phase::Pending { origin, .. },
+            }) = state.contact.take()
+            {
+                let lost = touch::Event::FingerLost {
+                    id,
+                    position: origin,
+                };
+                let _ = send_to_content(Event::Touch(lost), None, shell);
+            }
+        }
+
+        if let Some((touch, (id, position))) = touch {
+            let contact = state.contact;
+            if contact.is_some_and(|contact| contact.id != id) {
+                return event::Status::Ignored;
+            }
+
+            match touch {
+                touch::Event::FingerPressed { .. } => {
+                    if contact.is_none() && hit.is_some() {
+                        state.contact = Some(Contact {
+                            id,
+                            phase: Phase::Pending {
+                                origin: position,
+                                pressed_at: Instant::now(),
+                            },
+                        });
+                    }
+                    return send_to_content(event, hit, shell);
+                }
+                touch::Event::FingerMoved { .. } => {
+                    let Some(contact) = contact else {
                         return event::Status::Ignored;
                     };
+                    let mut drag = match contact.phase {
+                        Phase::Pending { origin, pressed_at } => {
+                            if send_to_content(event, Some(position), shell)
+                                == event::Status::Captured
+                            {
+                                return event::Status::Captured;
+                            }
+                            if !axes.accepts(position - origin) {
+                                return event::Status::Ignored;
+                            }
 
-                    if let Some(scrollbar) = scrollbars.x {
-                        state.scroll_x_to(
-                            scrollbar.scroll_percentage_x(
-                                scroller_grabbed_at,
-                                cursor_position,
-                            ),
-                            bounds,
-                            content_bounds,
-                        );
-
-                        let _ = notify_scroll(
-                            state,
-                            &self.on_scroll,
-                            bounds,
-                            content_bounds,
-                            shell,
-                        );
+                            let lost =
+                                touch::Event::FingerLost { id, position };
+                            let _ = send_to_content(
+                                Event::Touch(lost),
+                                None,
+                                shell,
+                            );
+                            Drag::new(origin, pressed_at)
+                        }
+                        Phase::Dragging(drag) => drag,
+                    };
+                    let delta =
+                        drag.move_to(position, Instant::now(), |delta| {
+                            self.direction.align(axes.project(delta))
+                        });
+                    state.contact = Some(Contact {
+                        id,
+                        phase: Phase::Dragging(drag),
+                    });
+                    state.scroll(delta, bounds, content_bounds);
+                    if notify_viewport(
+                        state,
+                        &self.on_scroll,
+                        bounds,
+                        content_bounds,
+                        shell,
+                    ) {
+                        shell.request_redraw(window::RedrawRequest::NextFrame);
                     }
-
                     return event::Status::Captured;
                 }
-                _ => {}
-            }
-        } else if mouse_over_x_scrollbar {
-            match event {
-                Event::Mouse(mouse::Event::ButtonPressed(
-                    mouse::Button::Left,
-                ))
-                | Event::Touch(touch::Event::FingerPressed { .. }) => {
-                    let Some(cursor_position) = cursor.position() else {
-                        return event::Status::Ignored;
+                touch::Event::FingerLifted { .. }
+                | touch::Event::FingerLost { .. } => {
+                    state.contact = None;
+                    return match contact.map(|contact| contact.phase) {
+                        Some(Phase::Pending { .. }) => {
+                            send_to_content(event, hit, shell)
+                        }
+                        Some(Phase::Dragging(drag)) => {
+                            if matches!(
+                                touch,
+                                touch::Event::FingerLifted { .. }
+                            ) {
+                                let now = Instant::now();
+                                let velocity = axes.limit(
+                                    state.absolute_offset(
+                                        bounds,
+                                        content_bounds,
+                                    ),
+                                    drag.release(now),
+                                );
+                                state.fling = Fling::new(velocity, now);
+                                if state.fling.is_some() {
+                                    shell.request_redraw(
+                                        window::RedrawRequest::NextFrame,
+                                    );
+                                }
+                            }
+                            event::Status::Captured
+                        }
+                        None => event::Status::Ignored,
                     };
-
-                    if let (Some(scroller_grabbed_at), Some(scrollbar)) = (
-                        scrollbars.grab_x_scroller(cursor_position),
-                        scrollbars.x,
-                    ) {
-                        state.scroll_x_to(
-                            scrollbar.scroll_percentage_x(
-                                scroller_grabbed_at,
-                                cursor_position,
-                            ),
-                            bounds,
-                            content_bounds,
-                        );
-
-                        state.x_scroller_grabbed_at = Some(scroller_grabbed_at);
-
-                        let _ = notify_scroll(
-                            state,
-                            &self.on_scroll,
-                            bounds,
-                            content_bounds,
-                            shell,
-                        );
-
-                        return event::Status::Captured;
-                    }
                 }
-                _ => {}
             }
         }
 
@@ -696,55 +836,8 @@ where
         {
             event::Status::Ignored
         } else {
-            let cursor = match cursor_over_scrollable {
-                Some(cursor_position)
-                    if !(mouse_over_x_scrollbar || mouse_over_y_scrollbar) =>
-                {
-                    mouse::Cursor::Available(
-                        cursor_position
-                            + state.translation(
-                                self.direction,
-                                bounds,
-                                content_bounds,
-                            ),
-                    )
-                }
-                _ => mouse::Cursor::Unavailable,
-            };
-
-            let translation =
-                state.translation(self.direction, bounds, content_bounds);
-
-            self.content.as_widget_mut().on_event(
-                &mut tree.children[0],
-                event.clone(),
-                content,
-                cursor,
-                renderer,
-                clipboard,
-                shell,
-                &Rectangle {
-                    y: bounds.y + translation.y,
-                    x: bounds.x + translation.x,
-                    ..bounds
-                },
-            )
+            send_to_content(event.clone(), hit, shell)
         };
-
-        if matches!(
-            event,
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                | Event::Touch(
-                    touch::Event::FingerLifted { .. }
-                        | touch::Event::FingerLost { .. }
-                )
-        ) {
-            state.scroll_area_touched_at = None;
-            state.x_scroller_grabbed_at = None;
-            state.y_scroller_grabbed_at = None;
-
-            return content_status;
-        }
 
         if let event::Status::Captured = content_status {
             return event::Status::Captured;
@@ -816,56 +909,6 @@ where
                     event::Status::Ignored
                 }
             }
-            Event::Touch(event)
-                if state.scroll_area_touched_at.is_some()
-                    || !mouse_over_y_scrollbar && !mouse_over_x_scrollbar =>
-            {
-                match event {
-                    touch::Event::FingerPressed { .. } => {
-                        let Some(cursor_position) = cursor.position() else {
-                            return event::Status::Ignored;
-                        };
-
-                        state.scroll_area_touched_at = Some(cursor_position);
-                    }
-                    touch::Event::FingerMoved { .. } => {
-                        if let Some(scroll_box_touched_at) =
-                            state.scroll_area_touched_at
-                        {
-                            let Some(cursor_position) = cursor.position()
-                            else {
-                                return event::Status::Ignored;
-                            };
-
-                            let delta = Vector::new(
-                                scroll_box_touched_at.x - cursor_position.x,
-                                scroll_box_touched_at.y - cursor_position.y,
-                            );
-
-                            state.scroll(
-                                self.direction.align(delta),
-                                bounds,
-                                content_bounds,
-                            );
-
-                            state.scroll_area_touched_at =
-                                Some(cursor_position);
-
-                            // TODO: bubble up touch movements if not consumed.
-                            let _ = notify_scroll(
-                                state,
-                                &self.on_scroll,
-                                bounds,
-                                content_bounds,
-                                shell,
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-
-                event::Status::Captured
-            }
             Event::Window(window::Event::RedrawRequested(_)) => {
                 let _ = notify_viewport(
                     state,
@@ -920,16 +963,10 @@ where
             _ => mouse::Cursor::Unavailable,
         };
 
-        let status = if state.y_scroller_grabbed_at.is_some()
-            || state.x_scroller_grabbed_at.is_some()
-        {
+        let status = if let Some(grab) = state.scroller_grab {
             Status::Dragged {
-                is_horizontal_scrollbar_dragged: state
-                    .x_scroller_grabbed_at
-                    .is_some(),
-                is_vertical_scrollbar_dragged: state
-                    .y_scroller_grabbed_at
-                    .is_some(),
+                is_horizontal_scrollbar_dragged: grab.axis == Axis::Horizontal,
+                is_vertical_scrollbar_dragged: grab.axis == Axis::Vertical,
             }
         } else if cursor_over_scrollable.is_some() {
             Status::Hovered {
@@ -1092,7 +1129,7 @@ where
             scrollbars.is_mouse_over(cursor);
 
         if (mouse_over_x_scrollbar || mouse_over_y_scrollbar)
-            || state.scrollers_grabbed()
+            || state.scroller_grab.is_some()
         {
             mouse::Interaction::None
         } else {
@@ -1279,11 +1316,11 @@ fn notify_viewport<Message>(
 
 #[derive(Debug, Clone, Copy)]
 struct State {
-    scroll_area_touched_at: Option<Point>,
+    contact: Option<Contact>,
+    fling: Option<Fling>,
+    scroller_grab: Option<ScrollerGrab>,
     offset_y: Offset,
-    y_scroller_grabbed_at: Option<f32>,
     offset_x: Offset,
-    x_scroller_grabbed_at: Option<f32>,
     keyboard_modifiers: keyboard::Modifiers,
     last_notified: Option<Viewport>,
     last_scrolled: Option<Instant>,
@@ -1292,11 +1329,11 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            scroll_area_touched_at: None,
+            contact: None,
+            fling: None,
+            scroller_grab: None,
             offset_y: Offset::Absolute(0.0),
-            y_scroller_grabbed_at: None,
             offset_x: Offset::Absolute(0.0),
-            x_scroller_grabbed_at: None,
             keyboard_modifiers: keyboard::Modifiers::default(),
             last_notified: None,
             last_scrolled: None,
@@ -1474,12 +1511,14 @@ impl State {
 
     /// Snaps the scroll position to a [`RelativeOffset`].
     pub fn snap_to(&mut self, offset: RelativeOffset) {
+        self.fling = None;
         self.offset_x = Offset::Relative(offset.x.clamp(0.0, 1.0));
         self.offset_y = Offset::Relative(offset.y.clamp(0.0, 1.0));
     }
 
     /// Scroll to the provided [`AbsoluteOffset`].
     pub fn scroll_to(&mut self, offset: AbsoluteOffset) {
+        self.fling = None;
         self.offset_x = Offset::Absolute(offset.x.max(0.0));
         self.offset_y = Offset::Absolute(offset.y.max(0.0));
     }
@@ -1491,6 +1530,7 @@ impl State {
         bounds: Rectangle,
         content_bounds: Rectangle,
     ) {
+        self.fling = None;
         self.scroll(Vector::new(offset.x, offset.y), bounds, content_bounds);
     }
 
@@ -1535,11 +1575,29 @@ impl State {
         )
     }
 
-    /// Returns whether any scroller is currently grabbed or not.
-    pub fn scrollers_grabbed(&self) -> bool {
-        self.x_scroller_grabbed_at.is_some()
-            || self.y_scroller_grabbed_at.is_some()
+    fn absolute_offset(
+        &self,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+    ) -> Vector {
+        Vector::new(
+            self.offset_x.absolute(bounds.width, content_bounds.width),
+            self.offset_y.absolute(bounds.height, content_bounds.height),
+        )
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ScrollerGrab {
+    axis: Axis,
+    offset: f32,
+    finger: Option<touch::Finger>,
 }
 
 #[derive(Debug)]
@@ -1756,6 +1814,36 @@ impl Scrollbars {
             })
         } else {
             None
+        }
+    }
+
+    fn move_grab(
+        &self,
+        state: &mut State,
+        grab: ScrollerGrab,
+        position: Point,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+    ) {
+        match grab.axis {
+            Axis::Horizontal => {
+                if let Some(scrollbar) = self.x {
+                    state.scroll_x_to(
+                        scrollbar.scroll_percentage_x(grab.offset, position),
+                        bounds,
+                        content_bounds,
+                    );
+                }
+            }
+            Axis::Vertical => {
+                if let Some(scrollbar) = self.y {
+                    state.scroll_y_to(
+                        scrollbar.scroll_percentage_y(grab.offset, position),
+                        bounds,
+                        content_bounds,
+                    );
+                }
+            }
         }
     }
 

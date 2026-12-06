@@ -245,6 +245,11 @@ where
     }
 }
 
+struct State<P: text::Paragraph> {
+    label: widget::text::State<P>,
+    finger: Option<touch::Finger>,
+}
+
 impl<'a, Message, Theme, Renderer> Widget<Message, Theme, Renderer>
     for Checkbox<'a, Message, Theme, Renderer>
 where
@@ -252,11 +257,14 @@ where
     Theme: Catalog,
 {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<widget::text::State<Renderer::Paragraph>>()
+        tree::Tag::of::<State<Renderer::Paragraph>>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(widget::text::State::<Renderer::Paragraph>::default())
+        tree::State::new(State::<Renderer::Paragraph> {
+            label: widget::text::State::default(),
+            finger: None,
+        })
     }
 
     fn size(&self) -> Size<Length> {
@@ -277,12 +285,11 @@ where
             self.spacing,
             |_| layout::Node::new(Size::new(self.size, self.size)),
             |limits| {
-                let state = tree
-                    .state
-                    .downcast_mut::<widget::text::State<Renderer::Paragraph>>();
+                let state =
+                    tree.state.downcast_mut::<State<Renderer::Paragraph>>();
 
                 widget::text::layout(
-                    state,
+                    &mut state.label,
                     renderer,
                     limits,
                     self.width,
@@ -302,28 +309,56 @@ where
 
     fn on_event(
         &mut self,
-        _tree: &mut Tree,
+        tree: &mut Tree,
         event: Event,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         _renderer: &Renderer,
         _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
+        viewport: &Rectangle,
     ) -> event::Status {
-        match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-            | Event::Touch(touch::Event::FingerPressed { .. }) => {
-                let mouse_over = cursor.is_over(layout.bounds());
+        let state = tree.state.downcast_mut::<State<Renderer::Paragraph>>();
+        let in_bounds = |position| {
+            layout.bounds().contains(position) && viewport.contains(position)
+        };
 
-                if mouse_over {
-                    if let Some(on_toggle) = &self.on_toggle {
-                        shell.publish((on_toggle)(!self.is_checked));
-                        return event::Status::Captured;
-                    }
-                }
+        let activate = match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                cursor.is_over(layout.bounds())
             }
-            _ => {}
+            Event::Touch(touch::Event::FingerPressed { id, position })
+                if state.finger.is_none()
+                    && self.on_toggle.is_some()
+                    && in_bounds(position) =>
+            {
+                state.finger = Some(id);
+                return event::Status::Captured;
+            }
+            Event::Touch(touch::Event::FingerLifted { id, position })
+                if state.finger == Some(id) =>
+            {
+                state.finger = None;
+                in_bounds(position)
+            }
+            Event::Touch(touch::Event::FingerLost { id, .. })
+                if state.finger == Some(id) =>
+            {
+                state.finger = None;
+                false
+            }
+            Event::Window(crate::core::window::Event::Unfocused) => {
+                state.finger = None;
+                false
+            }
+            _ => false,
+        };
+
+        if activate {
+            if let Some(on_toggle) = &self.on_toggle {
+                shell.publish((on_toggle)(!self.is_checked));
+                return event::Status::Captured;
+            }
         }
 
         event::Status::Ignored
@@ -414,14 +449,13 @@ where
 
         {
             let label_layout = children.next().unwrap();
-            let state: &widget::text::State<Renderer::Paragraph> =
-                tree.state.downcast_ref();
+            let state = tree.state.downcast_ref::<State<Renderer::Paragraph>>();
 
             crate::text::draw(
                 renderer,
                 defaults,
                 label_layout,
-                state.0.raw(),
+                state.label.0.raw(),
                 crate::text::Style {
                     color: style.text_color,
                 },
