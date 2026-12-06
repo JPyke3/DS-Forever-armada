@@ -21,6 +21,15 @@ Run one command at a time in the same terminal. Each opens a shell with `armada-
 
 Each session owns its X display, session bus, and data directories. The system bus and real Proton are unavailable. The ready profile uses an empty game executable and a stub that exits with status 125 if you press **Play**. **Install directly** still contacts the Blizzard downloader. Use the [physical Thor procedure](features/local-play.md) for live installation or play.
 
+To verify a Rust build, set `ARMADA_BINARY` to the absolute path to the native executable. For a packaged check, extract the AppImage and use `squashfs-root/armada/ds-forever-armada`. The session still uses the same profile and game-log fixtures.
+
+Xvfb runs without a window manager. If fullscreen setup stays clipped, size the launcher window before capturing it.
+
+```sh
+window=$(xdotool search --onlyvisible --name '^DS Forever Armada$' | head -1)
+xdotool windowsize "$window" 1240 1080
+```
+
 For a scripted run, pass a command after the session name. For example, use `session companion bash -e` with a here-document as shown in [Companion dashboard](features/companion-dashboard.md).
 
 ## Doctor

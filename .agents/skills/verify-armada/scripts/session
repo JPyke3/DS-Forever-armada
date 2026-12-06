@@ -76,7 +76,15 @@ export GIO_USE_VFS=local GTK_USE_PORTAL=0 GDK_DEBUG=no-portals GTK_A11Y=atspi
 export GDK_BACKEND=x11 GDK_SCALE=1 GSK_RENDERER=cairo PYTHONDONTWRITEBYTECODE=1 LC_ALL=C.UTF-8
 unset DSF_ART_DIR NO_AT_BRIDGE
 export PATH="$scripts:$PATH"
-export ARMADA_ATSPI_REGISTRY ARMADA_ENTRY="$repo/armada/$surface.py"
+export ARMADA_ATSPI_REGISTRY ARMADA_BINARY
+if [[ -n ${ARMADA_BINARY:-} ]]; then
+    ARMADA_BINARY=$(realpath -e -- "$ARMADA_BINARY")
+    if [[ ! -x $ARMADA_BINARY ]]; then
+        echo "ARMADA_BINARY must be executable." >&2
+        exit 2
+    fi
+fi
+export ARMADA_ENTRY="${ARMADA_BINARY:-$repo/armada/$surface.py}"
 export ARMADA_SURFACE=$surface ARMADA_REVISION
 ARMADA_REVISION=$(git -C "$repo" rev-parse HEAD)
 {
@@ -126,7 +134,14 @@ dbus-run-session -- bash -euo pipefail -c '
     if [[ $ARMADA_SURFACE == companion ]]; then
         app_args=("$ARMADA_GAME_FLAVOR" --display windowed)
     fi
-    /usr/bin/python3 -u "$ARMADA_ENTRY" "${app_args[@]}" > "$ARMADA_EVIDENCE/app.log" 2>&1 &
+    if [[ -n ${ARMADA_BINARY:-} ]]; then
+        if [[ $ARMADA_SURFACE == companion ]]; then
+            app_args=(--companion-only "${app_args[@]}")
+        fi
+        "$ARMADA_ENTRY" "${app_args[@]}" > "$ARMADA_EVIDENCE/app.log" 2>&1 &
+    else
+        /usr/bin/python3 -u "$ARMADA_ENTRY" "${app_args[@]}" > "$ARMADA_EVIDENCE/app.log" 2>&1 &
+    fi
     app=$!
     export ARMADA_APP_PID=$app
     printf "Display: %s\nApp PID: %s\n" "$DISPLAY" "$app" >> "$ARMADA_EVIDENCE/run.txt"

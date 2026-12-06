@@ -1,0 +1,507 @@
+//! Local CASC terrain for the dashboard and Map room.
+//!
+//! Share one [TerrainWorker] per game install. Call [MapRequest::from_map] with
+//! the live map object and the canvas dimensions, then submit to its [MapView].
+//! Submit `None` when the view closes or loses the player's outdoor position.
+//! Poll [TerrainWorker::take_frame] on the GTK thread. Keep the last image
+//! during movement and clear it when the world or map changes, or when a
+//! completed request returns no terrain. Scale image-space marker and player
+//! coordinates by the same factors as the image when drawing.
+//!
+//! Use [RgbaImage::pixbuf] for a Cairo drawing area or [RgbaImage::texture]
+//! for a GTK picture. The worker handles all game reads, decoding, and scaling.
+
+mod loose;
+mod render;
+
+use render::Terrain;
+
+use crate::art::{HarvestControl, casc, pixels};
+use gtk::gdk;
+use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
+use gtk::glib::Bytes;
+use gtk::prelude::*;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const MAP_DB2: u32 = 1349477;
+const MAX_VIEW_PX: f64 = 720.0;
+const MAX_ICON_QUEUE: usize = 32;
+const MAX_ICON_IDS: usize = 512;
+const RETRY: Duration = Duration::from_secs(15);
+const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+const SESSION_IDLE: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WorldPoint {
+    continent: u32,
+    north: f64,
+    west: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+struct MapRect(u32, f64, f64, f64, f64);
+
+impl MapRect {
+    fn from_map(place: &Value) -> Option<Self> {
+        let rect = &place["rect"];
+        let result = Self(
+            id(&rect["c"])?,
+            rect["t"].as_f64()?,
+            rect["b"].as_f64()?,
+            rect["l"].as_f64()?,
+            rect["r"].as_f64()?,
+        );
+        result.valid().then_some(result)
+    }
+
+    fn valid(self) -> bool {
+        let Self(_, top, bottom, left, right) = self;
+        [top, bottom, left, right].into_iter().all(f64::is_finite)
+            && top - bottom > 1.0
+            && left - right > 1.0
+    }
+
+    fn project(self, x: f64, y: f64) -> Option<WorldPoint> {
+        let Self(continent, top, bottom, left, right) = self;
+        (unit(x) && unit(y)).then_some(WorldPoint {
+            continent,
+            north: top - y * (top - bottom),
+            west: left - x * (left - right),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Recipe {
+    rects: HashMap<u32, MapRect>,
+    #[serde(default)]
+    assign: HashMap<u32, serde::de::IgnoredAny>,
+}
+
+static RECTS: LazyLock<Result<HashMap<u32, MapRect>, String>> = LazyLock::new(|| {
+    let Recipe { mut rects, assign } = serde_json::from_str(include_str!("../maps/worldmap.json"))
+        .map_err(|err| format!("Read world map rectangles: {err}"))?;
+    rects.retain(|id, _| !assign.contains_key(id));
+    if rects.values().any(|rect| !rect.valid()) {
+        return Err("Invalid world map rectangle".into());
+    }
+    Ok(rects)
+});
+
+fn unit(value: f64) -> bool {
+    (0.0..=1.0).contains(&value)
+}
+
+fn id(value: &Value) -> Option<u32> {
+    let value = value.as_f64()?;
+    (value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value)).then_some(value as u32)
+}
+
+fn round(value: f64, digits: f64) -> f64 {
+    (value * digits).round() / digits
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MapRequest {
+    map_id: Option<u32>,
+    position: Option<(f64, f64)>,
+    world: Option<WorldPoint>,
+    rect: Option<MapRect>,
+    width: i32,
+    height: i32,
+    zoom: f64,
+    offset: (f64, f64),
+}
+
+impl MapRequest {
+    pub(crate) fn map_id(self) -> Option<u32> {
+        self.map_id
+    }
+
+    pub(crate) fn from_map(place: &Value, width: i32, height: i32) -> Option<Self> {
+        if width < 2
+            || height < 2
+            || place["ok"].as_bool() == Some(false)
+            || place["indoors"].as_bool() == Some(true)
+        {
+            return None;
+        }
+        let world = match (
+            id(&place["cont"]),
+            place["wx"].as_f64(),
+            place["wy"].as_f64(),
+        ) {
+            (Some(continent), Some(north), Some(west)) => Some(WorldPoint {
+                continent,
+                north: round(north, 10.0),
+                west: round(west, 10.0),
+            }),
+            _ => None,
+        };
+        let position = place["x"]
+            .as_f64()
+            .zip(place["y"].as_f64())
+            .filter(|&(x, y)| unit(x) && unit(y))
+            .map(|(x, y)| (round(x, 100_000.0), round(y, 100_000.0)));
+        let map_id = id(&place["mapID"]);
+        if world.is_none() && (map_id.is_none() || position.is_none()) {
+            return None;
+        }
+        let factor = (MAX_VIEW_PX / f64::from(width.max(height))).min(1.0);
+        Some(Self {
+            map_id,
+            position,
+            world,
+            rect: MapRect::from_map(place),
+            width: ((f64::from(width) * factor) as i32).max(2),
+            height: ((f64::from(height) * factor) as i32).max(2),
+            zoom: 1.0,
+            offset: (0.0, 0.0),
+        })
+    }
+
+    /// The offset moves the image right and down by a fraction of the viewport.
+    pub(crate) fn with_view(mut self, zoom: f64, offset_x: f64, offset_y: f64) -> Self {
+        self.zoom = zoom;
+        self.offset = (offset_x, offset_y);
+        self
+    }
+
+    fn projection(self) -> Result<Option<(WorldPoint, Option<MapRect>)>, String> {
+        let rect = self.rect.or_else(|| {
+            let recipe = RECTS.as_ref().ok()?;
+            recipe.get(&self.map_id?).copied()
+        });
+        if let Some(world) = self.world {
+            return Ok(Some((world, rect)));
+        }
+        if self.rect.is_none() {
+            RECTS.as_ref().map_err(Clone::clone)?;
+        }
+        Ok(rect
+            .zip(self.position)
+            .and_then(|(rect, (x, y))| rect.project(x, y).map(|point| (point, Some(rect)))))
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct RgbaImage {
+    bytes: Bytes,
+    width: i32,
+    height: i32,
+    stride: i32,
+}
+
+impl RgbaImage {
+    fn from_pixbuf(image: Pixbuf) -> Self {
+        Self {
+            bytes: image.read_pixel_bytes(),
+            width: image.width(),
+            height: image.height(),
+            stride: image.rowstride(),
+        }
+    }
+
+    pub(crate) fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub(crate) fn height(&self) -> i32 {
+        self.height
+    }
+
+    pub(crate) fn pixbuf(&self) -> Pixbuf {
+        Pixbuf::from_bytes(
+            &self.bytes,
+            Colorspace::Rgb,
+            true,
+            8,
+            self.width,
+            self.height,
+            self.stride,
+        )
+    }
+
+    pub(crate) fn texture(&self) -> gdk::Texture {
+        gdk::MemoryTexture::new(
+            self.width,
+            self.height,
+            gdk::MemoryFormat::R8g8b8a8,
+            &self.bytes,
+            self.stride as usize,
+        )
+        .upcast()
+    }
+}
+
+pub(crate) struct MapFrame {
+    pub(crate) image: RgbaImage,
+    pub(crate) map_id: Option<u32>,
+    center: WorldPoint,
+    player: WorldPoint,
+    rect: Option<MapRect>,
+    yards_per_pixel: f64,
+}
+
+impl MapFrame {
+    pub(crate) fn player_pixel(&self) -> (f64, f64) {
+        self.pixel(self.player)
+    }
+
+    pub(crate) fn marker_pixel(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let point = self.rect?.project(x, y)?;
+        (point.continent == self.center.continent).then(|| self.pixel(point))
+    }
+
+    fn pixel(&self, point: WorldPoint) -> (f64, f64) {
+        (
+            f64::from(self.image.width) / 2.0
+                + (self.center.west - point.west) / self.yards_per_pixel,
+            f64::from(self.image.height) / 2.0
+                + (self.center.north - point.north) / self.yards_per_pixel,
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MapView {
+    Dashboard,
+    Room,
+}
+
+type FrameResult = Result<Option<MapFrame>, String>;
+
+#[derive(Default)]
+struct MapSlot {
+    request: Option<MapRequest>,
+    generation: u64,
+    result: Option<FrameResult>,
+    retry_at: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Queue {
+    maps: [MapSlot; 2],
+    pending_maps: VecDeque<MapView>,
+    pending_icons: VecDeque<u32>,
+    icon_ids: HashSet<u32>,
+    icons: VecDeque<(u32, Option<RgbaImage>)>,
+}
+
+enum Job {
+    Map(MapView, u64, MapRequest),
+    Icon(u32),
+}
+
+impl Queue {
+    fn pop(&mut self) -> Option<Job> {
+        if let Some(view) = self.pending_maps.pop_front() {
+            let slot = &self.maps[view as usize];
+            return slot
+                .request
+                .map(|request| Job::Map(view, slot.generation, request));
+        }
+        self.pending_icons.pop_front().map(Job::Icon)
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+    cancelled: AtomicBool,
+}
+
+pub(crate) struct TerrainWorker {
+    shared: Arc<Shared>,
+}
+
+impl TerrainWorker {
+    pub(crate) fn start(game_root: &Path, assets: &Path) -> io::Result<Self> {
+        let helper = assets.join("harvest/dsf-casc-read");
+        let root = game_root.to_path_buf();
+        let shared = Arc::new(Shared::default());
+        let thread_state = shared.clone();
+        thread::Builder::new()
+            .name("armada-terrain".into())
+            .spawn(move || run(&thread_state, &helper, &root, cache_root().as_deref()))?;
+        Ok(Self { shared })
+    }
+
+    /// Replace the pending request for this view. Repeated requests avoid duplicate renders.
+    pub(crate) fn request_frame(&self, view: MapView, request: Option<MapRequest>) {
+        let mut queue = self.shared.queue.lock().unwrap();
+        let slot = &mut queue.maps[view as usize];
+        if slot.request == request && slot.retry_at.is_none_or(|time| Instant::now() < time) {
+            return;
+        }
+        slot.request = request;
+        slot.generation = slot.generation.wrapping_add(1);
+        slot.result = None;
+        slot.retry_at = None;
+        queue
+            .pending_maps
+            .retain(|&pending| pending as usize != view as usize);
+        if request.is_some() {
+            queue.pending_maps.push_back(view);
+            self.shared.ready.notify_one();
+        }
+    }
+
+    /// Take the latest completion. `Some(Ok(None))` means no visible art.
+    pub(crate) fn take_frame(&self, view: MapView) -> Option<FrameResult> {
+        self.shared.queue.lock().unwrap().maps[view as usize]
+            .result
+            .take()
+    }
+
+    /// Queue an icon for the shared worker. A full queue can accept a later request.
+    pub(crate) fn request_icon(&self, fid: u32) {
+        let mut queue = self.shared.queue.lock().unwrap();
+        if fid != 0
+            && queue.pending_icons.len() < MAX_ICON_QUEUE
+            && queue.icon_ids.len() < MAX_ICON_IDS
+            && queue.icon_ids.insert(fid)
+        {
+            queue.pending_icons.push_back(fid);
+            self.shared.ready.notify_one();
+        }
+    }
+
+    /// Drain icon completions from one GTK consumer. A missing icon has no image.
+    pub(crate) fn take_icon(&self) -> Option<(u32, Option<RgbaImage>)> {
+        self.shared.queue.lock().unwrap().icons.pop_front()
+    }
+}
+
+impl Drop for TerrainWorker {
+    fn drop(&mut self) {
+        let _queue = self.shared.queue.lock().unwrap();
+        self.shared.cancelled.store(true, Ordering::Relaxed);
+        self.shared.ready.notify_one();
+    }
+}
+
+impl Shared {
+    fn next_job(&self, idle: Option<Duration>) -> Option<Job> {
+        let pending = |queue: &mut Queue| {
+            !self.cancelled.load(Ordering::Relaxed)
+                && queue.pending_maps.is_empty()
+                && queue.pending_icons.is_empty()
+        };
+        let queue = self.queue.lock().unwrap();
+        let mut queue = match idle {
+            Some(idle) => {
+                self.ready
+                    .wait_timeout_while(queue, idle, pending)
+                    .unwrap()
+                    .0
+            }
+            None => self.ready.wait_while(queue, pending).unwrap(),
+        };
+        if self.cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        queue.pop()
+    }
+}
+
+fn cache_root() -> Option<PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .map(|root| root.join("ds-forever-armada/map-objects"))
+}
+
+fn run(shared: &Shared, helper: &Path, root: &Path, cache: Option<&Path>) {
+    let mut terrain = Terrain::default();
+    let mut open_error: Option<(Instant, String)> = None;
+    let mut attempted = HashSet::new();
+    while let Some(mut job) = shared.next_job(None) {
+        let control = HarvestControl {
+            deadline: Instant::now() + SESSION_TIMEOUT,
+            cancelled: &shared.cancelled,
+        };
+        let mut reader = None;
+        loop {
+            let mut read = |fid| {
+                if reader.is_none() {
+                    if let Some((retry_at, err)) = &open_error
+                        && Instant::now() < *retry_at
+                    {
+                        return Err(err.clone());
+                    }
+                    match casc::Reader::open(helper, root, cache, &control) {
+                        Ok(new) => {
+                            reader = Some(new);
+                            open_error = None;
+                        }
+                        Err(err) => {
+                            open_error = Some((Instant::now() + RETRY, err.clone()));
+                            return Err(err);
+                        }
+                    }
+                }
+                let mut result = reader.as_mut().unwrap().read(fid);
+                if let (Ok(Err(missing)), Some(cache)) = (&result, cache)
+                    && let Some((_, key)) = loose::object_path(missing)
+                    && attempted.len() < 12
+                    && attempted.insert(key.to_owned())
+                    && crate::installer::cache_map_object(root, cache, key, &shared.cancelled)
+                {
+                    result = reader.as_mut().unwrap().read(fid);
+                }
+                match result {
+                    Ok(Ok(blob)) => Ok(Some(blob.data)),
+                    Ok(Err(missing)) if fid == MAP_DB2 => loose::map_sections(cache, &missing)
+                        .map(Some)
+                        .map_err(|err| format!("Read Map.db2: {missing}. {err}")),
+                    Ok(Err(_)) => Ok(None),
+                    Err(err) => {
+                        reader = None;
+                        Err(err)
+                    }
+                }
+            };
+            match job {
+                Job::Map(view, generation, request) => {
+                    let result = terrain.render(request, &mut read);
+                    let mut queue = shared.queue.lock().unwrap();
+                    let slot = &mut queue.maps[view as usize];
+                    if slot.generation == generation {
+                        if !matches!(&result, Ok(Some(_))) {
+                            slot.retry_at = Some(Instant::now() + RETRY);
+                        }
+                        slot.result = Some(result);
+                    }
+                }
+                Job::Icon(fid) => {
+                    let icon = read(fid).ok().flatten().and_then(|data| {
+                        pixels::blp(&data)
+                            .ok()?
+                            .scale_simple(48, 48, InterpType::Bilinear)
+                            .map(RgbaImage::from_pixbuf)
+                    });
+                    shared.queue.lock().unwrap().icons.push_back((fid, icon));
+                }
+            }
+            let remaining = control.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let Some(next) = shared.next_job(Some(remaining.min(SESSION_IDLE))) else {
+                break;
+            };
+            job = next;
+        }
+    }
+}

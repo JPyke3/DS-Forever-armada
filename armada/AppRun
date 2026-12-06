@@ -9,6 +9,9 @@ fi
 if [ -d "$here/armada/layer-shell" ]; then
     export GI_TYPELIB_PATH="$here/armada/layer-shell${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
 fi
+if [ -x "$here/armada/ds-forever-armada" ]; then
+    exec "$here/armada/ds-forever-armada" "$@"
+fi
 if [ "${1:-}" = --companion-only ]; then
     shift
     exec /usr/bin/python3 "$here/armada/companion.py" "$@"

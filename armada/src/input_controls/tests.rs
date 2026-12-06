@@ -1,0 +1,436 @@
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::process::Command;
+
+use serde_json::json;
+
+use super::*;
+use crate::world::{LogObservation, WorldLog};
+
+const TIMEOUT: Duration = Duration::from_secs(3);
+
+fn seconds(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+fn hub() -> Value {
+    json!({
+        "type": "hub",
+        "hub": {
+            "boot": 12, "typing": false, "combat": false,
+            "sw": {
+                "row": "uisw",
+                "cols": {"PLAYER_SHOW": 0, "PLAYER_HIDE": 1, "TARGET_SHOW": 2, "TARGET_HIDE": 3}
+            },
+            "pad": {
+                "v": "pad27", "x": 360, "y": 12, "cw": 6, "ch": 2, "cols": 40,
+                "pw": 960, "ph": 540, "popupTop": 94.9,
+                "rows": {"uisw": 0}, "sizes": {"uisw": 40}
+            }
+        }
+    })
+}
+
+fn layout(hidden: bool) -> Value {
+    let mut doc = hub();
+    let hub = doc["hub"].as_object_mut().unwrap();
+    hub.extend([
+        ("row".into(), json!("ui")),
+        ("pending".into(), json!(false)),
+        ("want".into(), json!(if hidden { 6 } else { 4 })),
+        ("hs".into(), json!({"v": "hs2", "ch": hidden})),
+        (
+            "els".into(),
+            json!([
+                {"bit": 1, "id": "hud", "hidden": hidden},
+                {"bit": 2, "id": "tracker", "hidden": true}
+            ]),
+        ),
+    ]);
+    hub.get_mut("pad").unwrap()["rows"]["ui"] = json!(1);
+    hub.get_mut("pad").unwrap()["sizes"]["ui"] = json!(40);
+    doc
+}
+
+fn prefix(at: SystemTime) -> String {
+    let local = local_time(at).unwrap();
+    format!(
+        "{}/{} {:02}:{:02}:{:02}.{:03}  [N][Lua] ",
+        local.tm_mon + 1,
+        local.tm_mday,
+        local.tm_hour,
+        local.tm_min,
+        local.tm_sec,
+        at.duration_since(UNIX_EPOCH).unwrap().subsec_millis()
+    )
+}
+
+fn wire(seq: u32, part: u32, total: u32, at: SystemTime, payload: &str) -> String {
+    format!("{}WCB1|{seq}|{part}/{total}|{payload}\r\n", prefix(at))
+}
+
+fn coordinates(tap: &Tap) -> (f64, f64, f64, f64) {
+    (tap.aim.left, tap.aim.top, tap.aim.right, tap.aim.bottom)
+}
+
+struct Fixture {
+    controls: InputControls,
+    taps: Receiver<Tap>,
+    now: Clock,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let (transport, taps) = mpsc::channel();
+        let start = UNIX_EPOCH + seconds(1_796_472_000);
+        let controls = InputControls::with_transport(start, move |tap| {
+            transport.send(tap).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        Self {
+            controls,
+            taps,
+            now: Clock {
+                wall: start + seconds(2),
+                steady: Instant::now(),
+            },
+        }
+    }
+
+    fn observe(&mut self, doc: Value) {
+        self.observe_at(doc, self.now.wall - seconds(1));
+    }
+
+    fn observe_at(&mut self, doc: Value, time: SystemTime) {
+        self.observe_line(doc, &wire(1, 1, 1, time, "{}"));
+    }
+
+    fn observe_line(&mut self, doc: Value, line: &str) {
+        self.controls
+            .state
+            .observe(doc.as_object().unwrap(), line.as_bytes(), self.now);
+    }
+
+    fn poll(&mut self, log: &mut WorldLog) {
+        let now = self.now;
+        log.poll_with(|event| match event {
+            LogObservation::Restart => self.controls.reset_log(),
+            LogObservation::Invalidated => self.controls.invalidate_log(),
+            LogObservation::Document(doc, line) => self.controls.state.observe(doc, line, now),
+        });
+    }
+
+    fn advance(&mut self, duration: Duration) {
+        self.now.wall += duration;
+        self.now.steady += duration;
+    }
+
+    fn press(&mut self, action: Action) -> io::Result<()> {
+        self.controls.press_at(action, self.now)
+    }
+
+    fn sync(&mut self, hide: bool) -> bool {
+        self.controls.sync_hud_at(hide, self.now)
+    }
+
+    fn receive(&mut self) -> Tap {
+        let tap = self.taps.recv_timeout(TIMEOUT).unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        while self.controls.pending.is_some() {
+            assert!(Instant::now() < deadline, "worker did not reply");
+            self.controls.collect_reply();
+            thread::yield_now();
+        }
+        tap
+    }
+}
+
+#[test]
+fn fragmented_log_arms_only_a_named_single_press_and_caps_its_lifetime() {
+    let mut fixture = Fixture::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("General.log");
+    let mut writer = OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let mut log = WorldLog::new(path);
+
+    let payload = hub().to_string();
+    let (first, second) = payload.split_at(payload.len() / 2);
+    let published = fixture.now.wall - seconds(1);
+    write!(writer, "{}", wire(1, 1, 2, published, first)).unwrap();
+    fixture.poll(&mut log);
+    assert!(fixture.press(Action::ShowPlayer).is_err());
+    write!(writer, "{}", wire(2, 2, 2, published, second)).unwrap();
+    fixture.poll(&mut log);
+    assert!(fixture.taps.try_recv().is_err());
+
+    fixture.press(Action::HideTarget).unwrap();
+    let tap = fixture.receive();
+    assert_eq!((tap.aim.width, tap.aim.height), (960, 540));
+    assert_eq!(coordinates(&tap), (378., 12., 384., 14.));
+    assert_eq!(tap.published, published);
+    assert_eq!(tap.expires, fixture.now.wall + POST_TIME);
+    assert!(fixture.controls.take_press_result().unwrap().is_ok());
+    assert!(fixture.press(Action::ShowTarget).is_err());
+
+    fixture.advance(seconds(18));
+    fixture.press(Action::ShowTarget).unwrap();
+    let tap = fixture.receive();
+    assert_eq!(coordinates(&tap), (372., 12., 378., 14.));
+    assert_eq!(tap.expires, published + FRESH_TIME);
+
+    write!(writer, "{}", wire(4, 1, 2, fixture.now.wall, "{\"type\":")).unwrap();
+    fixture.poll(&mut log);
+    fixture.advance(COOLDOWN);
+    assert!(fixture.press(Action::ShowPlayer).is_err());
+}
+
+#[test]
+fn an_invalid_replacement_hub_disarms_a_previously_valid_cell() {
+    let mut fixture = Fixture::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("General.log");
+    let mut writer = OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let mut log = WorldLog::new(path);
+    let payload = hub().to_string();
+    let stamp = fixture.now.wall - seconds(1);
+    write!(writer, "{}", wire(1, 1, 1, stamp, &payload)).unwrap();
+    fixture.poll(&mut log);
+    fixture.press(Action::ShowPlayer).unwrap();
+    fixture.receive();
+    fixture.advance(COOLDOWN);
+
+    let invalid = payload.replace("\"cw\":6", "\"cw\":NaN");
+    assert_ne!(invalid, payload);
+    write!(writer, "{}", wire(2, 1, 1, stamp, &invalid)).unwrap();
+    fixture.poll(&mut log);
+    assert!(fixture.press(Action::ShowPlayer).is_err());
+}
+
+#[test]
+fn addon_encoder_and_sink_publish_the_tappad_offset() {
+    const LUA: &str = r#"
+C_Log = {LogMessage = function(line) print(prefix .. line) end}
+dofile("Safety.lua")
+dofile("Sink.lua")
+local w = WowCompanion
+w.send(w.encode({ type = "hub", hub = {
+    boot = 12, typing = false, combat = false, padding = string.rep("x", 1000),
+    sw = {row = "uisw", cols = {PLAYER_SHOW = 0, PLAYER_HIDE = 1, TARGET_SHOW = 2, TARGET_HIDE = 3}},
+    pad = {v = "pad27", x = 360, y = 12, cw = 6, ch = 2, cols = 40, pw = 960, ph = 540,
+           popupTop = 94.9, rows = {uisw = 0}, sizes = {uisw = 40}, off = {uisw = 13.1}}
+}}))
+"#;
+    let mut fixture = Fixture::new();
+    let published = fixture.now.wall - seconds(1);
+    let program = format!("local prefix = {:?}\n{LUA}", prefix(published));
+    let output = match Command::new("luajit")
+        .args(["-e", &program])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/addons/WowCompanion"))
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            eprintln!("Skipping addon encoder fixture: luajit was unavailable");
+            return;
+        }
+        Err(error) => panic!("could not run addon encoder: {error}"),
+    };
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("WCB1|2|2/2|"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("General.log");
+    std::fs::write(&path, output.stdout).unwrap();
+    fixture.poll(&mut WorldLog::new(path));
+    fixture.press(Action::HidePlayer).unwrap();
+    let tap = fixture.receive();
+    assert_eq!(coordinates(&tap), (366., 13.1, 372., 15.1));
+    assert_eq!(tap.published, published);
+}
+
+#[test]
+fn only_a_fresh_lua_stamp_can_arm_input() {
+    let mut fixture = Fixture::new();
+    for line in [
+        hub().to_string(),
+        wire(1, 1, 1, fixture.now.wall - seconds(1), "{}").replace("[N][Lua]", "[N][Chat]"),
+        "2/30 12:00:00.000 [N][Lua] WCB1|1|1/1|{}".into(),
+    ] {
+        fixture.observe_line(hub(), &line);
+        assert!(fixture.press(Action::ShowPlayer).is_err());
+    }
+    fixture.observe_at(hub(), fixture.now.wall - seconds(3));
+    assert!(fixture.press(Action::ShowPlayer).is_err());
+    fixture.observe_at(hub(), fixture.now.wall + seconds(1));
+    assert!(fixture.press(Action::ShowPlayer).is_err());
+    fixture.observe(hub());
+    fixture.now.steady += FRESH_TIME;
+    assert!(fixture.press(Action::ShowPlayer).is_err());
+    fixture.observe(hub());
+    fixture.now.wall += FRESH_TIME;
+    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn logout_reset_and_read_failure_invalidate_previous_geometry() {
+    let mut fixture = Fixture::new();
+    fixture.observe(hub());
+    fixture.observe(json!({"type": "bye", "boot": 12}));
+    fixture.observe(json!({"type": "load", "on": false}));
+    fixture.observe(hub());
+    assert!(fixture.press(Action::ShowPlayer).is_err());
+    fixture.observe(json!({"type": "hello"}));
+    fixture.observe(hub());
+    fixture.controls.invalidate_log();
+    assert!(fixture.press(Action::ShowPlayer).is_err());
+    fixture.observe(hub());
+    fixture.controls.reset_log();
+    fixture.observe_at(hub(), fixture.now.wall - seconds(3));
+    assert!(fixture.press(Action::ShowPlayer).is_err());
+    fixture.observe(hub());
+    fixture.press(Action::ShowPlayer).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (360., 12., 366., 14.));
+}
+
+#[test]
+fn malformed_switch_advertisement_and_unsafe_pad_geometry_refuse_input() {
+    let mut fixture = Fixture::new();
+    for (path, value) in [
+        ("/hub/sw/cols/PLAYER_SHOW", json!(false)),
+        ("/hub/sw/cols/PLAYER_SHOW", json!(0.0)),
+        ("/hub/sw/cols/PLAYER_SHOW", json!(12)),
+        ("/hub/pad/sizes/uisw", json!(0)),
+        ("/hub/pad/rows", json!({"uisw": 0, "ui": 0})),
+        ("/hub/pad/cw", Value::Null),
+        ("/hub/pad/off", json!({"uisw": 94.8})),
+        ("/hub/pad/off", Value::Null),
+        ("/hub/pad/x", json!(959)),
+        ("/hub/pad/v", json!("pad-next")),
+        ("/hub/typing", json!(true)),
+        ("/hub/combat", json!(true)),
+    ] {
+        fixture.observe(hub());
+        let mut doc = hub();
+        if let Some(target) = doc.pointer_mut(path) {
+            *target = value;
+        } else {
+            doc["hub"]["pad"]["off"] = value;
+        }
+        fixture.observe(doc);
+        assert!(fixture.press(Action::ShowPlayer).is_err(), "{path}");
+    }
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn a_busy_worker_refuses_other_taps_and_reports_the_original_result() {
+    let mut fixture = Fixture::new();
+    let (started, started_rx) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    fixture.controls = InputControls::with_transport(fixture.now.wall - seconds(2), move |tap| {
+        started.send(tap).unwrap();
+        released.recv_timeout(TIMEOUT).unwrap();
+        Err(io::ErrorKind::TimedOut.into())
+    })
+    .unwrap();
+    fixture.observe(layout(false));
+    fixture.press(Action::ShowPlayer).unwrap();
+    started_rx.recv_timeout(TIMEOUT).unwrap();
+    fixture.advance(seconds(1));
+    assert!(fixture.press(Action::HidePlayer).is_err());
+    assert!(!fixture.sync(true));
+    release.send(()).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if let Some(result) = fixture.controls.take_press_result() {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            break;
+        }
+        assert!(Instant::now() < deadline, "worker did not reply");
+        thread::yield_now();
+    }
+    assert!(matches!(started_rx.try_recv(), Err(TryRecvError::Empty)));
+}
+
+#[test]
+fn hud_sync_preserves_layout_and_only_restores_a_hide_it_posted() {
+    let mut fixture = Fixture::new();
+    fixture.observe(layout(true));
+    assert!(fixture.sync(false));
+    assert!(fixture.taps.try_recv().is_err());
+
+    fixture.observe(layout(false));
+    assert!(!fixture.sync(true));
+    assert_eq!(coordinates(&fixture.receive()), (396., 14., 402., 16.));
+    fixture.advance(COOLDOWN);
+    assert!(!fixture.sync(false));
+    assert!(fixture.taps.try_recv().is_err());
+
+    let mut hidden = layout(true);
+    hidden["hub"]["typing"] = json!(true);
+    hidden["hub"]["combat"] = json!(true);
+    fixture.controls.reset_log();
+    fixture.observe(hidden);
+    assert!(fixture.sync(true));
+    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(!fixture.sync(false));
+    assert_eq!(coordinates(&fixture.receive()), (384., 14., 390., 16.));
+    fixture.observe(layout(false));
+    assert!(fixture.sync(false));
+}
+
+#[test]
+fn hud_waits_for_loading_settle_and_other_layout_changes() {
+    let mut fixture = Fixture::new();
+    fixture.observe(json!({"type": "load", "on": true}));
+    fixture.observe(layout(false));
+    assert!(!fixture.sync(true));
+    fixture.observe(json!({"type": "load", "on": false}));
+    fixture.observe(layout(false));
+    assert!(!fixture.sync(true));
+    fixture.advance(HUD_SETTLE_TIME);
+    let mut changing = layout(false);
+    changing["hub"]["want"] = json!(8);
+    fixture.observe(changing);
+    assert!(!fixture.sync(true));
+    assert!(fixture.taps.try_recv().is_err());
+
+    fixture.observe(layout(false));
+    assert!(!fixture.sync(true));
+    assert_eq!(coordinates(&fixture.receive()), (396., 14., 402., 16.));
+}
+
+#[test]
+fn hud_retries_once_and_releases_ownership_on_a_new_boot() {
+    let mut fixture = Fixture::new();
+    fixture.observe(layout(false));
+    assert!(!fixture.sync(true));
+    fixture.receive();
+    fixture.advance(HUD_REPLY_TIME);
+    fixture.observe(layout(false));
+    assert!(!fixture.sync(true));
+    fixture.receive();
+    fixture.advance(HUD_REPLY_TIME);
+    fixture.observe(layout(false));
+    assert!(!fixture.sync(true));
+    assert!(fixture.taps.try_recv().is_err());
+
+    let mut new_boot = layout(true);
+    new_boot["hub"]["boot"] = json!(13);
+    fixture.observe(new_boot);
+    assert!(fixture.sync(false));
+    assert!(fixture.taps.try_recv().is_err());
+}
