@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use crate::platform::touch::{TouchAim, bind_selected_game};
 
 mod settings;
-use settings::{Attempt, Cell, Feed, Lane, Progress, Selection};
+use settings::{Attempt, Cell, Feed, Lane, Progress};
 pub(crate) use settings::{Choice, Group, SETTINGS, Setting, SettingView};
 
 const FRESH_TIME: Duration = Duration::from_secs(20);
@@ -191,7 +191,7 @@ impl InputControls {
             .copied()
             .flatten()
             .ok_or_else(|| io::Error::other("WoW did not advertise this choice."))?;
-        let tap = setting_tap(hub, &selection, cell, now).map_err(io::Error::other)?;
+        let tap = setting_tap(hub, cell, now).map_err(io::Error::other)?;
         self.post(tap, PostOrigin::Setting, now.steady)?;
         self.state.setting = Some(Attempt::new(choice, cell, selection.readback, now));
         self.state.setting_error = None;
@@ -257,7 +257,7 @@ impl InputControls {
                 self.state
                     .settings_ready(hub, now)
                     .map_err(io::Error::other)?;
-                let tap = setting_tap(hub, &selection, cell, now).map_err(io::Error::other)?;
+                let tap = setting_tap(hub, cell, now).map_err(io::Error::other)?;
                 self.post(tap, PostOrigin::Setting, now.steady)?;
                 attempt.advance(cell, selection.readback, now);
                 Ok(false)
@@ -632,17 +632,8 @@ struct AttackEvent {
     version: String,
 }
 
-fn setting_tap(
-    hub: &FreshHub,
-    selection: &Selection,
-    cell: Cell,
-    now: Clock,
-) -> Result<Tap, &'static str> {
-    let mut tap = hub.tap(cell.aim(&hub.data).ok_or(BAD_CELL)?, now);
-    if cell.0 == Lane::Layout && matches!(cell.1, 36..=38) {
-        tap.expires = tap.expires.min(selection.stamp + POST_TIME);
-    }
-    Ok(tap)
+fn setting_tap(hub: &FreshHub, cell: Cell, now: Clock) -> Result<Tap, &'static str> {
+    Ok(hub.tap(cell.aim(&hub.data).ok_or(BAD_CELL)?, now))
 }
 
 struct HudLayout {

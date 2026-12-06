@@ -79,7 +79,9 @@ fn setting_row(setting: &'static Setting, state: SettingView) -> Element<'static
         },
     ))
     .spacing(4);
-    let mut content = column![text(setting.label).size(15), choices].spacing(4);
+    let mut content = column![text(setting.label).size(15)]
+        .push_maybe((!setting.choices.is_empty()).then_some(choices))
+        .spacing(4);
     if !state.detail.is_empty() {
         content = content.push(note(state.detail));
     }

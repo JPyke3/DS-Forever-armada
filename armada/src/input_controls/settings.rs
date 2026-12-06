@@ -105,12 +105,7 @@ use Group::*;
 pub(crate) static SETTINGS: &[Setting] = &[
     flag(Hud, "Resource bar", "prd", ("PRD_OFF", 6), ("PRD_ON", 7)),
     flag(Hud, "Pet bar", "pet", ("PET_OFF", 32), ("PET_ON", 33)),
-    row(
-        Hud,
-        "HUD width",
-        &["Narrower", "Wider", "Reset to default"],
-        Kind::Width,
-    ),
+    row(Hud, "HUD width", &[], Kind::Width),
     flag(Target, "Target bar", "uft", ("UFT_OFF", 20), ("UFT_ON", 21)),
     row(
         Target,
@@ -301,20 +296,8 @@ impl Cell {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum WidthAxis {
-    Height,
-    Width,
-    Scale,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Readback {
     Value,
-    Width {
-        pixels: u32,
-        axis: WidthAxis,
-        destinations: [u32; 3],
-    },
     Window {
         count: u32,
         ack: Option<Ack>,
@@ -507,7 +490,7 @@ impl Feed {
                 };
                 Some(selection)
             }
-            Kind::Width => width(hub, stamp, now),
+            Kind::Width => width(hub, stamp),
             Kind::Health => health(sw, stamp),
             Kind::Interact(kind) => {
                 let report = self.interact.as_ref().filter(|report| report.fresh(now))?;
@@ -672,50 +655,20 @@ fn shot(sw: &Value, stamp: SystemTime) -> Option<Selection> {
     Some(selection)
 }
 
-fn width(hub: &Value, stamp: SystemTime, now: Clock) -> Option<Selection> {
-    if hub["row"].as_str() != Some("ui") || hub["sw"]["prd"].as_bool() != Some(true) {
+fn width(hub: &Value, stamp: SystemTime) -> Option<Selection> {
+    if hub["sw"]["prd"].as_bool() != Some(true) {
         return None;
     }
     let prd = &hub["prd"];
-    let low = integer(&prd["wmin"], 1, u32::MAX)?;
-    let high = integer(&prd["wmax"], low.checked_add(1)?, u32::MAX)?;
-    let pixels = integer(&prd["w"], low, high)?;
-    let default = integer(&prd["wdef"], low, high)?;
-    let step = integer(&prd["wstep"], 1, high - low)?;
-    let axis = match prd["sel"].as_str()? {
-        "y" => WidthAxis::Height,
-        "w" => WidthAxis::Width,
-        "s" => WidthAxis::Scale,
-        _ => return None,
-    };
-    let cell = |allowed: bool, col| {
-        let column = if axis == WidthAxis::Width {
-            // The add-on resets the selector to height four seconds after a press.
-            (now.wall.duration_since(stamp).ok()? < Duration::from_secs(2)).then_some(col)?
-        } else {
-            39
-        };
-        allowed.then_some(Cell(Lane::Layout, column))
-    };
+    let pixels = integer(&prd["w"], 1, u32::MAX)?;
+    let default = integer(&prd["wdef"], 1, u32::MAX)?;
     Some(Selection {
         value: None,
-        cells: vec![
-            cell(pixels > low, 36),
-            cell(pixels < high, 37),
-            cell(pixels != default, 38),
-        ],
-        readback: Readback::Width {
-            pixels,
-            axis,
-            destinations: [
-                pixels.saturating_sub(step).max(low),
-                pixels.saturating_add(step).min(high),
-                default,
-            ],
-        },
+        cells: Vec::new(),
+        readback: Readback::Value,
         stamp,
         detail: format!("{pixels} px · default {default} px"),
-        note: "",
+        note: "Change HUD width in WoW.",
     })
 }
 
@@ -818,7 +771,6 @@ impl Attempt {
             sent_at: now.wall,
             reply_by: now.steady + Duration::from_secs(3),
             remaining: match choice.setting.kind {
-                Kind::Width => 2,
                 Kind::Health | Kind::Shot => 1,
                 _ => 0,
             },
@@ -851,35 +803,11 @@ impl Attempt {
                     ..
                 },
             ) => return self.named_reply(count, ack, target && active_matches),
-            (
-                Readback::Width {
-                    pixels,
-                    destinations,
-                    ..
-                },
-                Readback::Width { pixels: after, .. },
-            ) => {
-                if self.cell.1 != 39 {
-                    if after == destinations[self.choice.index] {
-                        return Progress::Confirmed;
-                    }
-                    return if after == pixels {
-                        Progress::Waiting
-                    } else {
-                        REFUSED
-                    };
-                }
-                if pixels != after {
-                    return REFUSED;
-                }
-            }
             (Readback::Value, Readback::Value) if target => return Progress::Confirmed,
             _ => {}
         }
         if let Some(cell) = selection.cells.get(self.choice.index).copied().flatten()
-            && (cell != self.cell
-                || matches!((self.before, selection.readback),
-                (Readback::Width { axis: before, .. }, Readback::Width { axis: after, .. }) if before != after))
+            && cell != self.cell
             && now.steady < self.reply_by
         {
             return if self.remaining > 0 {

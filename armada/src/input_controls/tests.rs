@@ -467,32 +467,20 @@ fn hud_retries_once_and_releases_ownership_on_a_new_boot() {
 }
 
 #[test]
-fn width_waits_for_the_selector_and_the_requested_pixel_readback() {
+fn fresh_width_report_with_an_expired_selector_never_posts_a_nudge() {
     let mut fixture = Fixture::new();
     let mut doc = layout(false);
     doc["hub"]["sw"]["prd"] = json!(true);
     doc["hub"]["prd"] =
-        json!({"w": 242, "wmin": 200, "wmax": 300, "wdef": 240, "wstep": 2, "sel": "s"});
+        json!({"w": 242, "wmin": 200, "wmax": 300, "wdef": 240, "wstep": 2, "sel": "w"});
     fixture.observe(doc.clone());
-    fixture.choose("HUD width", 1).unwrap();
-    assert_eq!(coordinates(&fixture.receive()), (594., 14., 600., 16.));
-
-    for axis in ["y", "w"] {
-        fixture.advance(COOLDOWN);
-        doc["hub"]["prd"]["sel"] = json!(axis);
-        fixture.observe_at(doc.clone(), fixture.now.wall);
-        fixture.controls.tick_at(true, fixture.now);
-        let tap = fixture.receive();
-        let left = if axis == "y" { 594. } else { 582. };
-        assert_eq!(coordinates(&tap), (left, 14., left + 6., 16.));
-    }
-    fixture.advance(COOLDOWN);
-    doc["hub"]["prd"]["w"] = json!(244);
+    fixture.advance(Duration::from_secs(5));
     fixture.observe_at(doc, fixture.now.wall);
-    fixture.controls.tick_at(true, fixture.now);
+
     let state = fixture.reported("HUD width");
-    assert_eq!(state.detail, "244 px · default 240 px");
-    assert!(state.note.is_empty());
+    assert_eq!(state.detail, "242 px · default 240 px");
+    assert!(state.enabled.is_empty());
+    assert!(fixture.choose("HUD width", 1).is_err());
     assert!(fixture.taps.try_recv().is_err());
 }
 
