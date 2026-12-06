@@ -1742,12 +1742,25 @@ do
         release(false)
         syncSticks()
     end
+    local function startPress(down)
+        if down then
+            startDown = startDown or "dismiss"
+        else
+            local edge = startDown
+            startDown = nil
+            if edge == "open" then
+                emit("openerup")
+            elseif edge == "dismiss" then
+                if phase == "tool" then emit("press", "PADFORWARD")
+                else release(true) end
+            end
+        end
+    end
     local function press(key, down)
         if not phase then return end
         if not leased() then release(false)
         elseif key == "PADFORWARD" then
-            if down then startDown = true
-            elseif startDown then release(true) end
+            startPress(down)
         elseif DPAD[key] then
             if down then
                 dpadDown = key
@@ -1756,25 +1769,30 @@ do
                 dpadDown = nil
                 if phase == "wheel" then emit("dpad", key) end
             end
-        elseif KEYS[key] or (phase == "tool" and TRIGGERS[key]) then
+        elseif KEYS[key] or (phase == "tool" and (TRIGGERS[key] or key == "PAD4"))
+            or (phase == "wheel" and key == "PADRSTICK") then
             emit("press", key)
         end
     end
     local function take(target)
         local cap = WC.capture
         local extra = { "PADFORWARD", "PADLSHOULDER", "PADRSHOULDER" }
+        local pass = { "PAD3", "PAD4" }
         if target == "tool" then
             extra[#extra + 1] = "PADLTRIGGER"
             extra[#extra + 1] = "PADRTRIGGER"
+            pass = { "PAD3" }
+        elseif target == "wheel" then
+            extra[#extra + 1] = "PADRSTICK"
         end
         local ok, why = cap.take(ID, {
-            noFight = true, pass = { "PAD3", "PAD4" }, extra = extra,
+            noFight = true, pass = pass, extra = extra,
             both = { "PADFORWARD", "PADDUP", "PADDDOWN", "PADDLEFT", "PADDRIGHT" },
             press = press, lost = lost,
         })
         return ok and not why and cap.state().holder == ID
     end
-    local function start()
+    local function start(fromPad)
         local cap, pm, catcher = WC.capture, WC.padMap, WC.armadaStick
         if phase or not leased() or not pm.armadaWorld() or cap.state().holder or not catcher or not catcher.ready() then return end
         if not take("wheel") then
@@ -1782,14 +1800,15 @@ do
             return
         end
         phase, handoffUntil = "wheel", nil
+        startDown = fromPad and "open" or nil
         left, right = catcher.sample()
         syncSticks()
-        emit("acquired")
+        emit(fromPad and "acquired" or "touch")
     end
     local function enter(target)
         if not phase or phase == target then return end
         if not leased() or not WC.padMap.armadaWorld() then release(false); return end
-        if (phase == "tool" or target == "tool") and not take(target) then
+        if not take(target) then
             release(false)
             return
         end
@@ -1845,14 +1864,18 @@ do
     end
     WC.armadaPad = {
         leased = leased, clear = clear, abort = abort, room = function() enter("room") end,
-        tool = function() enter("tool") end, wheel = start, sticks = sticks, stick = stick,
+        tool = function() enter("tool") end, wheel = function() start(false) end, sticks = sticks, stick = stick,
+        startEdge = function(down)
+            if phase then
+                press("PADFORWARD", down)
+            elseif down then
+                start(true)
+            end
+        end,
         renew = function()
             if available() and hub.armadaPadDoc() then expires = GetTime() + LEASE_S end
         end,
     }
-    local button = CreateFrame("Button", "WowCompanionPadPause", UIParent)
-    button:RegisterForClicks("AnyUp", "AnyDown")
-    button:SetScript("OnClick", start)
     C_Timer.NewTicker(0.1, function()
         local holder = WC.capture and WC.capture.state().holder
         if phase and (inCombat() or holder ~= ID or not leased() or not WC.padMap.armadaWorld()) then

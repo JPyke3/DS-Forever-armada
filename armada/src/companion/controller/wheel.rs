@@ -591,7 +591,8 @@ impl Companion {
         &mut self,
         press: crate::input_controls::PadPress,
     ) -> Task<Message> {
-        use crate::input_controls::PadPress::{Navigate, PageLeft, PageRight};
+        use crate::input_controls::PadPress::{CancelAim, Navigate, PageLeft, PageRight};
+        use crate::input_controls::WheelShortcut;
         use crate::platform::PadButton;
 
         let active = self
@@ -618,11 +619,23 @@ impl Companion {
             }
             PageLeft => self.update_wheel(Action::Turn(-1)),
             PageRight => self.update_wheel(Action::Turn(1)),
+            CancelAim if active.input.kind == Kind::Pause => {
+                self.pause.cancel_stick();
+                Task::none()
+            }
             Navigate(
                 button @ (PadButton::Up | PadButton::Down | PadButton::Left | PadButton::Right),
             ) => {
-                if !self.relayed_pad || active.input.kind != Kind::Pause {
+                if active.input.kind != Kind::Pause {
                     self.move_wheel_focus(matches!(button, PadButton::Up | PadButton::Left));
+                } else if !self.relayed_pad {
+                    return self.wheel_shortcut(match button {
+                        PadButton::Up => WheelShortcut::Emotes,
+                        PadButton::Down => WheelShortcut::SitStand,
+                        PadButton::Left => WheelShortcut::Trackpad,
+                        PadButton::Right => WheelShortcut::Keyboard,
+                        _ => unreachable!("matched D-pad direction"),
+                    });
                 }
                 Task::none()
             }

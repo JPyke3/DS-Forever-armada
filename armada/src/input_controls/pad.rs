@@ -57,7 +57,9 @@ pub(crate) enum WheelShortcut {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PadEvent {
     Acquired,
+    Touch,
     Released,
+    OpenerUp,
     Press(PadPress),
     Shortcut(WheelShortcut),
     Aim(Sector),
@@ -73,7 +75,9 @@ impl PadEvent {
             doc.get("sector"),
         ) {
             ("acquired", None, None) => Self::Acquired,
+            ("touch", None, None) => Self::Touch,
             ("released", None, None) => Self::Released,
+            ("openerup", None, None) => Self::OpenerUp,
             ("neutral", None, None) => Self::StickNeutral,
             ("aim", None, Some(sector)) => Self::Aim(Sector(integer(sector, 0, 7)?)),
             ("center", None, Some(sector)) => Self::Center(Sector(integer(sector, 0, 7)?)),
@@ -95,6 +99,9 @@ impl PadEvent {
                 "PADRSHOULDER" => PadPress::PageRight,
                 "PADLTRIGGER" => PadPress::TriggerLeft,
                 "PADRTRIGGER" => PadPress::TriggerRight,
+                "PADFORWARD" => PadPress::Start,
+                "PAD4" => PadPress::FaceTop,
+                "PADRSTICK" => PadPress::CancelAim,
                 _ => return None,
             }),
             _ => return None,
@@ -110,6 +117,9 @@ pub(crate) enum PadPress {
     PageRight,
     TriggerLeft,
     TriggerRight,
+    Start,
+    FaceTop,
+    CancelAim,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -214,7 +224,7 @@ impl PadRelay {
         }
         self.seen = n;
         match event {
-            PadEvent::Acquired if !self.held && !self.releasing(now.steady) => {
+            PadEvent::Acquired | PadEvent::Touch if !self.held && !self.releasing(now.steady) => {
                 self.held = true;
                 self.events.push_back(event);
             }
@@ -223,7 +233,7 @@ impl PadRelay {
                 self.tool = false;
                 self.intent = None;
             }
-            PadEvent::Acquired => {}
+            PadEvent::Acquired | PadEvent::Touch => {}
             _ if self.held && self.events.len() < MAX_EVENTS => self.events.push_back(event),
             _ if self.held => self.request_release(now.steady),
             _ => {}

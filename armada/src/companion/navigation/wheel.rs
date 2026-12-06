@@ -215,7 +215,7 @@ impl PauseWheel {
 
     pub(in crate::companion) fn emotes(&mut self) {
         self.page = WheelPage::Emotes;
-        self.reset_page_aim();
+        self.cancel_stick();
     }
 
     pub(in crate::companion) fn back_from_emotes(&mut self) -> bool {
@@ -223,7 +223,7 @@ impl PauseWheel {
             return false;
         }
         self.page = WheelPage::Main(DEFAULT_PAGE);
-        self.reset_page_aim();
+        self.cancel_stick();
         true
     }
 
@@ -255,7 +255,7 @@ impl PauseWheel {
         }
     }
 
-    fn reset_page_aim(&mut self) {
+    pub(in crate::companion) fn cancel_stick(&mut self) {
         self.focus = WheelControl::Resume;
         if matches!(self.stick, StickAim::Aiming) {
             self.stick = StickAim::WaitForCenter;
@@ -267,7 +267,7 @@ impl PauseWheel {
             self.page = WheelPage::Main(
                 (page as i32 + direction).rem_euclid(WHEEL_PAGES.len() as i32) as usize,
             );
-            self.reset_page_aim();
+            self.cancel_stick();
         }
     }
 
