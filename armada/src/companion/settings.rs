@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::{Companion, Display, FrameRequest, Message, Page, focus};
 use crate::input_controls::Action;
+use crate::launch::{Performance, PerformanceChoice, Settings};
 use crate::skin;
 
 const SCROLL: &str = "settings-scroll";
@@ -72,6 +73,7 @@ pub(super) enum Event {
     Tab(Tab),
     Scroll(bool),
     Preference(Preference),
+    Performance(PerformanceChoice),
     ConfirmReset(bool),
     SaveReport,
     Support,
@@ -179,6 +181,7 @@ pub(super) struct State {
     pub(super) prefs: Preferences,
     path: PathBuf,
     addons: [bool; ADDONS.len()],
+    performance: Option<Performance>,
     reset_confirmation: bool,
     feedback: String,
 }
@@ -198,6 +201,7 @@ impl State {
             prefs,
             path,
             addons: [false; ADDONS.len()],
+            performance: None,
             reset_confirmation: false,
             feedback,
         }
@@ -214,6 +218,10 @@ impl State {
                 let folder = addons.join(addon.folder);
                 folder.join(format!("{}.toc", addon.folder)).is_file()
             });
+        }
+        if tab == Tab::Performance {
+            self.performance =
+                game_root(log_path).and_then(|root| Performance::read(&Settings::path(), &root));
         }
         Task::batch([
             scrollable::snap_to(
@@ -288,6 +296,18 @@ impl Companion {
                 } else {
                     placement
                 };
+            }
+            Event::Performance(choice) => {
+                let result = game_root(&self.log_path)
+                    .ok_or_else(|| "Set up this game in the Armada launcher first.".to_owned())
+                    .and_then(|root| Performance::update(&Settings::path(), &root, choice));
+                match result {
+                    Ok(performance) => {
+                        self.settings.performance = Some(performance);
+                        self.settings.feedback.clear();
+                    }
+                    Err(error) => self.settings.feedback = error,
+                }
             }
             Event::ConfirmReset(confirm) => {
                 self.settings.reset_confirmation = confirm;
@@ -432,7 +452,7 @@ impl Companion {
                         Message::Settings(Event::ConfirmReset(false)),
                         Some("settings-cancel-reset"),
                     ),
-                    control("Reset settings", preference(Preference::Defaults)),
+                    control("Reset settings", Preference::Defaults.into()),
                 ]
                 .spacing(8),
             ]
@@ -628,7 +648,59 @@ impl Companion {
     }
 
     fn performance_settings(&self) -> Column<'_, Message> {
+        let game = if let Some(performance) = self.settings.performance {
+            tiles([
+                tile(
+                    "Frame limit",
+                    column![
+                        choices(
+                            [
+                                ("Default", None),
+                                ("30 FPS", Some(30)),
+                                ("40 FPS", Some(40)),
+                                ("60 FPS", Some(60)),
+                                ("Off", Some(0)),
+                            ]
+                            .map(|(label, value)| (
+                                label,
+                                performance.frame_limit == value,
+                                PerformanceChoice::FrameLimit(value),
+                            ))
+                        ),
+                        note("Applies on the next game start."),
+                    ],
+                ),
+                tile(
+                    "Video memory cap",
+                    column![
+                        choices(
+                            [
+                                ("Default", None),
+                                ("2 GB", Some(2048)),
+                                ("3 GB", Some(3072)),
+                                ("4 GB", Some(4096)),
+                            ]
+                            .map(|(label, value)| (
+                                label,
+                                performance.video_memory_limit == value,
+                                PerformanceChoice::VideoMemoryLimit(value),
+                            ))
+                        ),
+                        note("Sets the memory WoW sees through DXVK on the next game start."),
+                    ],
+                ),
+            ])
+            .into()
+        } else {
+            unavailable(
+                "Game launch options",
+                "Choose this game in the Armada launcher to set its frame limit and video memory cap.",
+            )
+        };
         column![
+            section("Game graphics"),
+            game,
+            unavailable("Smart Graphics", GAME_OPTIONS),
             section("Memory"),
             tiles([
                 tile(
@@ -650,12 +722,6 @@ impl Companion {
                 ),
                 Space::with_width(Fill).into(),
             ]),
-            section("Game graphics"),
-            unavailable(
-                "Game launch options",
-                "Frame limit, low-memory graphics, and video memory cap are unavailable."
-            ),
-            unavailable("Smart Graphics", GAME_OPTIONS),
         ]
     }
 }
@@ -693,6 +759,10 @@ fn controller_settings() -> Column<'static, Message> {
             unavailable("Combat helpers", GAME_OPTIONS),
         ]),
     ]
+}
+
+fn game_root(log_path: &Path) -> Option<PathBuf> {
+    log_path.ancestors().nth(3)?.canonicalize().ok()
 }
 
 fn storage(variable: &str, fallback: &str) -> PathBuf {
@@ -757,12 +827,20 @@ fn named_control(
     )
 }
 
-fn preference(change: Preference) -> Message {
-    Message::Settings(Event::Preference(change))
+impl From<Preference> for Message {
+    fn from(change: Preference) -> Self {
+        Self::Settings(Event::Preference(change))
+    }
+}
+
+impl From<PerformanceChoice> for Message {
+    fn from(choice: PerformanceChoice) -> Self {
+        Self::Settings(Event::Performance(choice))
+    }
 }
 
 fn choices<const N: usize>(
-    options: [(&'static str, bool, Preference); N],
+    options: [(&'static str, bool, impl Into<Message>); N],
 ) -> Row<'static, Message> {
     Row::with_children(options.map(|(label, selected, change)| {
         let style = if selected {
@@ -775,7 +853,7 @@ fn choices<const N: usize>(
                 .style(move |_, status| skin::button_style(style, status))
                 .width(Fill)
                 .padding([6, 4]),
-            preference(change),
+            change.into(),
         )
     }))
     .spacing(4)
