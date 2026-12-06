@@ -40,37 +40,22 @@ To reopen setup from Steam, use `%command% --choose`. Put any ARM64 Proton or gr
 
 ## Build the AppImage
 
-Build on AArch64 Linux with Bash, curl, Python 3, a C++ compiler, zlib headers, LLVM’s `clang`, `llvm-dlltool`, and `lld-link`, GNU coreutils, and squashfs-tools 4.6 or later. Building GTK4 Layer Shell also requires Meson, GLib and GTK 4 development files, Wayland development files and protocols, and GObject Introspection. The target needs Armada with Python 3, GTK 4.14 or later, PyGObject, Cairo, Pillow, and ARM64 Proton.
+Iced draws the launcher and companion with the tiny-skia software renderer. On a Wayland desktop, the compositor chooses the companion's fullscreen output. In Gaming Mode on Thor, the companion uses the dedicated Gamescope bottom-screen socket.
 
-```sh
-python3 -m unittest discover -s armada/tests -v
-armada/build-casc.sh dist/dsf-casc-read
-bash armada/touch/build-post.sh "$PWD/dist/post.exe"
-bash armada/build-layer-shell.sh dist/layer-shell
-APPIMAGE_CASC_HELPER=dist/dsf-casc-read APPIMAGE_TOUCH_HELPER=dist/post.exe \
-    APPIMAGE_LAYER_SHELL=dist/layer-shell \
-    armada/build.sh dist/DS-Forever-Armada-aarch64.AppImage
-```
-
-`armada/build.sh` fetches the pinned AppImage runtime and checks its digest before packaging. Run `armada/build-appimage.sh --help` for the offline inputs.
-
-## Build the Rust preview
-
-The Rust preview runs the launcher, installer, and companion in one native executable. Iced draws the interface with the tiny-skia software renderer. The AppImage uses the existing game folder, XDG profile, and Proton prefix. It needs Wayland or X11, GLib, GdkPixbuf, and curl at runtime.
-
-On Wayland desktop, the compositor chooses the companion's fullscreen output. In Gaming Mode on Thor, the companion uses the dedicated Gamescope bottom-screen socket.
-
-Install Rust 1.89 or later and the GLib, GdkPixbuf, fontconfig, and xkbcommon development files. Build the CASC and touch helpers above before packaging the preview.
+Build on AArch64 Linux with Rust 1.89 or later, Bash, curl, Git, Python 3, a C++ compiler, GNU coreutils, and squashfs-tools 4.6 or later. Install the GLib, GdkPixbuf, fontconfig, xkbcommon, and zlib development files, plus LLVM's `clang`, `llvm-dlltool`, and `lld-link`.
 
 ```sh
 cargo test --locked --manifest-path armada/Cargo.toml
 cargo build --locked --release --manifest-path armada/Cargo.toml
+armada/build-casc.sh dist/dsf-casc-read
+bash armada/touch/build-post.sh "$PWD/dist/post.exe"
 APPIMAGE_CASC_HELPER=dist/dsf-casc-read APPIMAGE_TOUCH_HELPER=dist/post.exe \
-    APPIMAGE_RUST_BINARY=armada/target/release/ds-forever-armada \
-    armada/build.sh dist/DS-Forever-Armada-rust-preview-aarch64.AppImage
+    armada/build.sh dist/DS-Forever-Armada-aarch64.AppImage
 ```
 
-Open the Rust preview AppImage with the same arguments as the current release. CI builds both artifacts. Use a disposable profile for fixture verification. The physical Thor release checks are in the [UI parity gate](docs/ui-parity.md).
+`armada/build.sh` packages the release binary from `armada/target/release/`. Set `APPIMAGE_RUST_BINARY` if you built it elsewhere. The script fetches the pinned AppImage runtime and checks its digest. Run `armada/build-appimage.sh --help` for offline inputs.
+
+The AppImage needs Wayland or X11, GLib, GdkPixbuf, and curl at runtime. For game launch it also needs ARM64 Proton. Use a disposable profile for [fixture verification](.agents/skills/verify-armada/SKILL.md).
 
 ## Licenses
 

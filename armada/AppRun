@@ -1,19 +1,4 @@
 #!/bin/sh
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-if [ -x "$here/armada/ds-forever-armada" ]; then
-    exec "$here/armada/ds-forever-armada" "$@"
-fi
-# Turnip cache flushes prevent GTK text and texture corruption on the Thor.
-if [ -z "${TU_DEBUG+x}" ] && [ -r /proc/device-tree/compatible ] &&
-    grep -Fzxq 'ayn,thor' /proc/device-tree/compatible; then
-    export TU_DEBUG=flushall DSF_GTK_TU_DEBUG=flushall
-fi
-if [ -d "$here/armada/layer-shell" ]; then
-    export GI_TYPELIB_PATH="$here/armada/layer-shell${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
-fi
-if [ "${1:-}" = --companion-only ]; then
-    shift
-    exec /usr/bin/python3 "$here/armada/companion.py" "$@"
-fi
-exec /usr/bin/python3 "$here/armada/launcher.py" "$@"
+exec "$here/armada/ds-forever-armada" "$@"

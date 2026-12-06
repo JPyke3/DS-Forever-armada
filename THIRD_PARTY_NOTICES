@@ -30,22 +30,15 @@ read-only adapter, patches, and build recipe are in `armada/harvest/`.
 The launcher derives art from the player’s own game files and writes it to
 a private cache, not to the AppImage.
 
-## GTK4 Layer Shell
-
-The companion uses [GTK4 Layer Shell 1.3.0](https://github.com/wmww/gtk4-layer-shell/tree/v1.3.0)
-for its fullscreen Wayland window. Its MIT notice is in
-`armada/layer-shell/LICENSE` inside the AppImage.
-
 ## System and game files
 
-Python, GTK, PyGObject, Cairo, Pillow, and Proton come from the installed Armada system.
-The AppImage does not include any of them. The client installer downloads the
-game from Blizzard and does not redistribute game files. World of Warcraft and
+GLib, GdkPixbuf, curl, and Proton come from the installed Armada system.
+The client installer downloads the game from Blizzard. World of Warcraft and
 Battle.net are their owners’ marks.
 
-## Rust preview
+## Rust dependencies
 
-The native preview links the Rust dependencies pinned in `armada/Cargo.lock`.
+The Armada executable uses the Rust dependencies pinned in `armada/Cargo.lock`.
 The AppImage lists the crate versions and license identifiers in
 `notices/rust/crates.txt` and includes the license and notice files supplied
 with those crates.
