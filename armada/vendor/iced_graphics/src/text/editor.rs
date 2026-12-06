@@ -20,6 +20,7 @@ struct Internal {
     editor: cosmic_text::Editor<'static>,
     font: Font,
     bounds: Size,
+    follow_cursor: bool,
     topmost_line_changed: Option<usize>,
     version: text::Version,
 }
@@ -250,11 +251,8 @@ impl editor::Editor for Editor {
         let mut internal = Arc::try_unwrap(editor)
             .expect("Editor cannot have multiple strong references");
 
+        internal.follow_cursor = !matches!(action, Action::Scroll { .. });
         let editor = &mut internal.editor;
-        let follow_cursor = matches!(
-            action,
-            Action::Edit(_) | Action::Move(_) | Action::Select(_) | Action::SelectAll
-        );
 
         match action {
             // Motion events
@@ -422,11 +420,6 @@ impl editor::Editor for Editor {
             }
         }
 
-        if follow_cursor {
-            editor.shape_as_needed(font_system.raw(), false);
-            scroll_to_wrapped_cursor(editor, font_system.raw());
-        }
-
         self.0 = Some(Arc::new(internal));
     }
 
@@ -528,6 +521,9 @@ impl editor::Editor for Editor {
         }
 
         internal.editor.shape_as_needed(font_system.raw(), false);
+        if std::mem::take(&mut internal.follow_cursor) {
+            scroll_to_wrapped_cursor(&mut internal.editor, font_system.raw());
+        }
 
         self.0 = Some(Arc::new(internal));
     }
@@ -639,6 +635,7 @@ impl Default for Internal {
             )),
             font: Font::default(),
             bounds: Size::ZERO,
+            follow_cursor: false,
             topmost_line_changed: None,
             version: text::Version::default(),
         }

@@ -381,23 +381,34 @@ mod tests {
         use iced::advanced::text::{Editor, Wrapping, editor::Cursor, highlighter::PlainText};
         use iced::{Font, Pixels, Size};
 
-        let mut editor = GraphicsEditor::with_text(
-            "Meet at the inn and then run past the crossroads to the river.",
-        );
         let viewport = Size::new(240.0, DRAFT_HEIGHT - 2.0 * DRAFT_PADDING);
-        editor.update(
-            viewport,
-            Font::DEFAULT,
-            Pixels(CHAT_DRAFT_SIZE),
-            DRAFT_LINE_HEIGHT.into(),
-            Wrapping::Word,
-            &mut PlainText,
-        );
-
-        editor.perform(Action::Move(Motion::DocumentEnd));
-        let Cursor::Caret(caret) = editor.cursor() else {
-            panic!("moving to the end should show a caret");
+        let layout = |editor: &mut GraphicsEditor| {
+            editor.update(
+                viewport,
+                Font::DEFAULT,
+                Pixels(CHAT_DRAFT_SIZE),
+                DRAFT_LINE_HEIGHT.into(),
+                Wrapping::Word,
+                &mut PlainText,
+            );
         };
-        assert!(caret.y >= 0.0 && caret.y + CHAT_DRAFT_SIZE * DRAFT_LINE_HEIGHT <= viewport.height);
+
+        for laid_out in [false, true] {
+            let mut editor = GraphicsEditor::with_text(
+                "Meet at the inn and then run past the crossroads to the river.",
+            );
+            if laid_out {
+                layout(&mut editor);
+            }
+            editor.perform(Action::Move(Motion::DocumentEnd));
+            layout(&mut editor);
+
+            let Cursor::Caret(caret) = editor.cursor() else {
+                panic!("moving to the end should show a caret");
+            };
+            assert!(
+                caret.y >= 0.0 && caret.y + CHAT_DRAFT_SIZE * DRAFT_LINE_HEIGHT <= viewport.height
+            );
+        }
     }
 }
