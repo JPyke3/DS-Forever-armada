@@ -15,18 +15,19 @@ from zipfile import BadZipFile
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import GLib, Gtk, Pango
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 import addons
 from dependencies import install_dependencies
 from game_art import cached_art, prepare_art
-from gaming_mode import bottom_display, bottom_environment
+from gaming_mode import bottom_display, bottom_environment, pause_bottom_shell
 import keyring
 from launch import Settings, game_at, launch_spec, launched_by_steam, runtime_at, wait_for_game_window
 from loading_scene import LoadingScene
 from login import LoginCredentials, LoginError, stage_login
 from pad import desktop_gamepad, watch as watch_pad
-from ui import decorate, install_theme, setup_monitors, text
+from ui import install_theme, setup_monitors, text
 
 
 APP_ID = "io.github.JPyke3.DSForeverArmada"
@@ -146,13 +147,38 @@ class Launcher(Gtk.Application):
         self.window.present()
         self.window.set_focus_visible(True)
 
+    def setup_monitor_pair(self, primary):
+        if self.steam_launch and (socket := bottom_display(os.environ)):
+            secondary = Gdk.Display.open(str(socket))
+            if secondary is not None:
+                upper = primary.get_monitors().get_item(0)
+                lower = secondary.get_monitors().get_item(0)
+                if upper is not None and lower is not None:
+                    try:
+                        pause_bottom_shell()
+                    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                        print(f"Could not use the bottom screen for setup: {exc}", file=sys.stderr)
+                    else:
+                        return upper, lower
+                secondary.close()
+        return setup_monitors(primary)
+
+    def apply_setup_theme(self):
+        displays = {self.window.get_display()}
+        if self.top:
+            displays.add(self.top.get_display())
+        for display in displays:
+            install_theme(display, self.art)
+
     def setup_windows(self):
         self.window = Gtk.ApplicationWindow(application=self, title="DS Forever Armada", decorated=False)
+        self.displays = self.setup_monitor_pair(self.window.get_display())
+        if self.displays:
+            self.window.set_display(self.displays[1].get_display())
         self.window.connect("close-request", self.close_requested)
         watch_pad(self.window, self.pad_pressed)
-        decorate(self.window, self.art)
+        self.window.add_css_class("ds-screen")
         self.window.add_css_class("ds-startup")
-        self.displays = setup_monitors(self.window.get_display())
         self.scene = LoadingScene(self.art)
         page = Gtk.Overlay()
         page.set_child(self.scene.widget("bottom" if self.displays else "single"))
@@ -178,6 +204,7 @@ class Launcher(Gtk.Application):
         else:
             main.append(self.build_checks())
             width = 580
+        self.apply_setup_theme()
 
         self.card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.card.add_css_class("ds-panel")
@@ -444,7 +471,7 @@ class Launcher(Gtk.Application):
             self.art = pack
             self.scene.set_art(pack)
             if pack:
-                install_theme(self.window.get_display(), pack)
+                self.apply_setup_theme()
         return GLib.SOURCE_REMOVE
 
     def set_stage(self, step, *, failed=False, working=True):

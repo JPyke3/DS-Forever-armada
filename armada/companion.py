@@ -993,7 +993,10 @@ def main(argv=None):
     try:
         app = create_application(path, args.display, args.game_controls)
         if args.display == "gaming-mode":
-            from gaming_mode import pause_bottom_shell
+            from gaming_mode import bottom_display, pause_bottom_shell
+            socket = bottom_display(os.environ)
+            if socket is None or os.environ.get("WAYLAND_DISPLAY") != str(socket):
+                raise RuntimeError("The Gaming Mode companion needs Armada’s bottom display.")
             pause_bottom_shell()
     except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f"DS Forever Companion could not start: {exc}", file=sys.stderr)

@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from gaming_mode import bottom_display, bottom_environment
+from gaming_mode import bottom_display, bottom_environment, pause_bottom_shell
 from launch import Game, Runtime, Settings, game_at, launch_spec, runtime_at
 
 
@@ -90,6 +90,21 @@ class LauncherTest(unittest.TestCase):
         self.assertNotIn("SteamOverlayGameId", companion)
         self.assertNotIn("WAYLAND_SOCKET", companion)
         self.assertEqual(env["SteamOverlayGameId"], "123")
+
+    def test_setup_owns_shell_restore_across_companion_handoff(self):
+        with (
+            patch("gaming_mode.subprocess.check_output", side_effect=["activating\n", "inactive\n"]),
+            patch("gaming_mode.subprocess.run") as command,
+        ):
+            command.return_value.returncode = 0
+            pause_bottom_shell()
+            pause_bottom_shell()
+
+        commands = [call.args[0] for call in command.call_args_list]
+        self.assertEqual(len(commands), 3)
+        self.assertEqual(commands[1][0], "systemd-run")
+        self.assertEqual(commands[1][-2:], ["--restore-bottom", str(os.getpid())])
+        self.assertEqual(commands[2], ["systemctl", "--user", "stop", "armada-bottom-screen.service"])
 
     def test_steam_experimental_uses_the_arm64_runtime(self):
         steam = self.root / ".local/share/Steam"
