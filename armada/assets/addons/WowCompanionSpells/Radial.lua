@@ -787,9 +787,22 @@ catch.n, catch.pass, catch.mode = 0, 0, nil
 -- r22 REPLACES it (the user 2026-11-16: "I think that either stick should work those wheels.", pick: "Both sticks aim, no walking"): the
 -- class wheel aims with either stick (the app reads both), so it keeps both, as the item / spell / pause wheels do: the character does
 -- not walk while a class wheel is open. catch.mode still says "class" (the radialstick doc); `pass` stays 0
+local function armadaSide(stick)
+    if type(stick) ~= "string" then return nil end
+    if stick:find("Left") or stick:find("Move") then return "left" end
+    if stick:find("Right") or stick:find("Camera") or stick:find("Look") then return "right" end
+end
 catch:SetScript("OnGamePadStick", function(_, stick, x, y, len)
     catch.lastStick = stick
     catch.n = catch.n + 1
+    if catch.mode == "armada" then
+        if type(x) ~= "number" or type(y) ~= "number" then return false end
+        local ok, pass = pcall(WC.armadaPad.stick, armadaSide(stick), x, y)
+        if ok then return pass end
+        pcall(WC.armadaPad.abort)
+        catch:Hide()
+        return true
+    end
     return false
 end)
 local function enableSticks()
@@ -808,7 +821,7 @@ local stickSync
 -- r8: the SPELL RADIAL's button (Hub hub8, SpellRadial.lua) arms it too: the same guest "radial" holds both wheels
 -- r11: the PAUSE wheel's button too (Hub hub9, Home's radial pause menu: Start on plain Home): every wheel shares the guest
 -- r17 / r19: the other spell radials' buttons too (Hub hub47, q3: WowCompanionPadSpellRadial2..6)
-local EXTRA_ARM = { "WowCompanionPadSpellRadial", "WowCompanionPadPause", "WowCompanionPadSpellRadial2", "WowCompanionPadSpellRadial3",
+local EXTRA_ARM = { "WowCompanionPadSpellRadial", "WowCompanionPadSpellRadial2", "WowCompanionPadSpellRadial3",
                     "WowCompanionPadSpellRadial4", "WowCompanionPadSpellRadial5", "WowCompanionPadSpellRadial6" }
 local extraHooked = {}
 -- r22 (the user, 2026-11-16: "the control sticks arent working on the party inspect radials, they are still walking and looking around"):
@@ -868,8 +881,9 @@ stickSync = function()
     if partyMenu() then pmenuSince = pmenuSince or now else pmenuSince = nil end
     if partyHeldAt and now - partyHeldAt >= PARTY_MAX then partyHeldAt = nil end
     local party = (pmenuSince ~= nil and now - pmenuSince < PARTY_MAX) or partyHeldAt ~= nil
-    local want = (wheel or party) and stickOn
-    catch.mode = holder == "pad:class" and "class" or nil
+    local armada = WC.armadaPad and WC.armadaPad.sticks()
+    local want = (wheel or party or armada) and stickOn
+    catch.mode = armada and "armada" or holder == "pad:class" and "class" or nil
     local realWheel = (want and wheel) and true or false
     if realWheel and not wheelSent then
         -- r6 (the user, b65: "A sometimes doesn't use it" -- MEASURED: after an app restart every wheel had 0 items, because this doc is
@@ -891,6 +905,22 @@ stickSync = function()
         WC.push()
     end
 end
+WC.armadaStick = {
+    ready = enableSticks,
+    sync = stickSync,
+    sample = function()
+        local left, right = 0, 0
+        pcall(function()
+            local st = C_GamePad.GetDeviceMappedState()
+            for i, axis in ipairs(st.sticks) do
+                local side = armadaSide(C_GamePad.StickIndexToConfigName(i - 1))
+                local m = math.sqrt(axis.x * axis.x + axis.y * axis.y)
+                if side == "left" then left = m elseif side == "right" then right = m end
+            end
+        end)
+        return left, right
+    end,
+}
 pcall(enableSticks)
 if type(C_Timer) == "table" and type(C_Timer.NewTicker) == "function" then
     pcall(C_Timer.NewTicker, 0.1, function() pcall(stickSync) end)
@@ -1339,9 +1369,9 @@ spellRadial()
 -- ==================================================================== THE PAUSE ROW (r11) =====
 -- Home's RADIAL PAUSE MENU (the user's sign-off 2026-10-08; wow-companion-pulse/RADIAL_PAUSE_MENU.md): Start on plain Home opens OUR rebuild of
 -- the game's GamepadRadial (PadMap m37 routes the key). Its one-shot actions ride ONE plain pad row "pause" (the pad owner's count: 46 of 54),
--- fixed columns, fired on the press, fine in fights, each answered at once with { type = "pauseack", col, cmd, ok, why | restricted }:
---    0 sit    the game's ToggleSit (the radial's own D-pad Down). If this client blocks it from add-on code (ADDON_ACTION_BLOCKED), the
---             game's Sit / Stand emotes from then on (remembered), the companion keeping its own sitting flag (moving stands you up)
+-- fixed columns, fired on the press. Sit and emotes emit pauseack immediately. PvP waits for the blocked-action event.
+-- Armada lease and phase changes do not emit pauseack.
+--    0 sit    the game's Sit / Stand emotes, with a sitting flag reset as soon as the player moves
 --    1 pvp    C_PvP.TogglePVP (the radial's PvP slice); the app confirms first
 --    2-9      the radial's Emotes page, C_ChatInfo.PerformEmote with the game's own tokens (Dance, Point, Wave, Kneel, Train, Chicken,
 --             Angry, Cheer); `restricted` when the game refused it (the call answers false, or throws)
@@ -1357,7 +1387,7 @@ local function pauseRow()
     local PRV = "pr4"   -- pr4: column 11 "wininfo" = the game windows' `gwin` document, fresh (r31; its own answer, never a pauseack); pr3: columns 20-27 = PadMap m175 RESET TO DEFAULTS (WC.dsfReset answers itself: {type = "dsfreset"})
     local EMOTES = { [2] = "Dance", [3] = "Point", [4] = "Wave", [5] = "Kneel", [6] = "Train", [7] = "Chicken", [8] = "Angry", [9] = "Cheer" }
     local CMDS = { [0] = "sit", [1] = "pvp", [10] = "menu", [11] = "wininfo" }
-    local armada = { row = "pause", renew = 18, release = 19 }
+    local armada = { row = "pause", renew = 18, release = 19, room = 36, tool = 37, wheel = 38, close = 39 }
     local smart = { v = "fs1", row = "pause", off = 28, on = 29 }
     local presets = { v = "fsp1", row = "pause", cols = { ow = {}, city = {} } }
     local byColumn = {}
@@ -1415,17 +1445,28 @@ local function pauseRow()
             if WC.armadaPad then WC.armadaPad.renew() end
         elseif col == armada.release then
             if WC.armadaPad then WC.armadaPad.clear() end
-        elseif col == 0 then
-            -- pr2 (the user, streaming 2026-11-10: "I got a lua error when logging out" = ADDON_ACTION_FORBIDDEN ToggleSit() from this
-            -- cell): this client forbids ToggleSit from add-on code, and a fresh saved file (a new PC, a new character) tried it once
-            -- before falling back. The game's Sit / Stand emotes always; ToggleSit is never called
-            local ok, token = sitEmote()
-            ack(col, { ok = ok, via = token, restricted = (not ok) or nil })
+        elseif col == armada.close then
+            if WC.armadaPad then WC.armadaPad.close() end
+        elseif col == armada.room or col == armada.tool or col == armada.wheel then
+            if WC.armadaPad then
+                if col == armada.room then WC.armadaPad.room()
+                elseif col == armada.tool then WC.armadaPad.tool()
+                else WC.armadaPad.wheel() end
+            end
+        elseif col == 0 or EMOTES[col] then
+            if inCombat() or type(S(GetCurrentKeyBoardFocus)) == "table"
+                or WC.padMap and not WC.padMap.armadaWorld() then
+                ack(col, { ok = false, why = "input unavailable" })
+            elseif col == 0 then
+                -- This client forbids ToggleSit from add-on code. Use the game's Sit and Stand emotes.
+                local ok, token = sitEmote()
+                ack(col, { ok = ok, via = token, restricted = (not ok) or nil })
+            else
+                local ok = emote(EMOTES[col])
+                ack(col, { ok = ok, restricted = (not ok) or nil })
+            end
         elseif col == 1 then
             guarded(col, function() C_PvP.TogglePVP() end)
-        elseif EMOTES[col] then
-            local ok = emote(EMOTES[col])
-            ack(col, { ok = ok, restricted = (not ok) or nil })
         elseif col == 11 then
             -- pr4 (r31): the pause wheel's Minimap Settings asks where the game's tracking button is now (its own answer: the doc)
             if type(WC.gameWin) == "table" and type(WC.gameWin.doc) == "function" then pcall(WC.gameWin.doc, "info")

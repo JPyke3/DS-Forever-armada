@@ -7559,10 +7559,11 @@ function N.release(why, who)
     end
     -- the game's window comes back first: it must never stay invisible with nobody driving it
     N.unhide()
+    pcall(function() padGrab:Hide() end)
+    if inCombat() then return end
     pcall(function() padGrab:EnableGamePadButton(false) end)
     pcall(function() padGrab:EnableGamePadStick(false) end)
     N.stickOn = false
-    pcall(function() padGrab:Hide() end)
     if not N.holding then return end
     -- Not in combat: bindings cannot be changed there. Outside v8, combat never finds us holding, because
     -- PLAYER_REGEN_DISABLED lets go first.

@@ -2435,7 +2435,7 @@ end
 -- THE GAME MENU, THE SECURE WAY (the pause row's column 10, Radial.lua): menuArm() points Start at the game's own TOGGLEGAMEMENU binding for
 -- ONE press (until the Game Menu shows, or MENU_S pass): the hardware press runs Blizzard's own binding, nothing of Blizzard's is called
 -- from here. Out of combat only (a binding change).
-local PAUSE_BTN, MENU_S = "WowCompanionPadPause", 8
+local MENU_S = 8
 local function startKey()
     local ctx = bindCtx()
     return TS(function() return GetBindingKey("OPENRADIAL", nil, ctx) end) or TS(function() return GetBindingKey("OPENRADIAL") end)
@@ -2444,10 +2444,11 @@ end
 local function routerStart()
     if R.sbtn or inCombat() then return R.sbtn end
     pcall(function()
-        local b = CreateFrame("Button", "WowCompanionFaceStart", UIParent, "SecureActionButtonTemplate")
-        b:RegisterForClicks("AnyUp", "AnyDown")                 -- the secure template acts on ONE edge (the key-down, ActionButtonUseKeyDown)
-        b:SetAttribute("type", "macro")
-        b:SetAttribute("macrotext", "/click " .. PAUSE_BTN)
+        local b = CreateFrame("Button", "WowCompanionFaceStart", UIParent)
+        b:RegisterForClicks("AnyUp", "AnyDown")
+        b:SetScript("OnClick", function(_, _, down)
+            if WC.armadaPad then WC.armadaPad.startEdge(down) end
+        end)
         R.sbtn = b
     end)
     return R.sbtn

@@ -401,11 +401,23 @@ impl Companion {
     pub(in crate::companion) fn close_wheel(&mut self) -> Task<Message> {
         match self.wheel.take() {
             Some(active) if active.input.kind == Kind::Pause => {
-                self.release_relayed_pad();
+                if self.relayed_pad {
+                    self.release_relayed_pad();
+                } else if let Some(controls) = &mut self.controls {
+                    controls.close_armada_pad();
+                }
                 self.show(Page::Home)
             }
             Some(_) => self.focus_page(),
             None => Task::none(),
+        }
+    }
+
+    pub(in crate::companion) fn back_wheel(&mut self) -> Task<Message> {
+        if self.page == Page::HomeMenu && self.pause.back_from_emotes() {
+            Task::none()
+        } else {
+            self.close_wheel()
         }
     }
 
@@ -467,7 +479,7 @@ impl Companion {
                 {
                     wheel.input.arrow(key, pressed)
                 }
-                Named::Escape | Named::Backspace if pressed => Motion::Close,
+                Named::Escape | Named::Backspace if pressed => return self.back_wheel(),
                 Named::Enter | Named::Space if pressed && modifiers.is_empty() => {
                     if wheel.input.rules.pick == Pick::Accept
                         || wheel
@@ -592,7 +604,10 @@ impl Companion {
         &mut self,
         press: crate::input_controls::PadPress,
     ) -> Task<Message> {
-        use crate::input_controls::PadPress::{Navigate, PageLeft, PageRight};
+        use crate::input_controls::PadPress::{
+            CancelAim, FaceLeft, FaceTop, Navigate, PageLeft, PageRight, Select,
+        };
+        use crate::input_controls::WheelShortcut;
         use crate::platform::PadButton;
 
         let active = self
@@ -600,7 +615,7 @@ impl Companion {
             .as_ref()
             .expect("wheel input requires an open wheel");
         match press {
-            Navigate(PadButton::Back) => self.close_wheel(),
+            Navigate(PadButton::Back) => self.back_wheel(),
             Navigate(PadButton::Accept)
                 if active.input.rules.pick == Pick::Accept
                     || active
@@ -608,14 +623,40 @@ impl Companion {
                         .as_ref()
                         .is_some_and(|preview| !preview.showing_entries()) =>
             {
-                self.confirm_wheel()
+                if self.relayed_pad
+                    && active.input.kind == Kind::Pause
+                    && self.pause.focus == WheelControl::Resume
+                {
+                    Task::none()
+                } else {
+                    self.confirm_wheel()
+                }
             }
             PageLeft => self.update_wheel(Action::Turn(-1)),
             PageRight => self.update_wheel(Action::Turn(1)),
+            Select if active.input.kind == Kind::Pause => self.select_pause(WheelControl::Power),
+            FaceLeft if active.input.kind == Kind::Pause => {
+                self.select_pause(WheelControl::EditHome)
+            }
+            FaceTop if active.input.kind == Kind::Pause => self.select_pause(WheelControl::Screens),
+            CancelAim if active.input.kind == Kind::Pause => {
+                self.pause.cancel_stick();
+                Task::none()
+            }
             Navigate(
                 button @ (PadButton::Up | PadButton::Down | PadButton::Left | PadButton::Right),
             ) => {
-                self.move_wheel_focus(matches!(button, PadButton::Up | PadButton::Left));
+                if active.input.kind != Kind::Pause {
+                    self.move_wheel_focus(matches!(button, PadButton::Up | PadButton::Left));
+                } else if !self.relayed_pad {
+                    return self.wheel_shortcut(match button {
+                        PadButton::Up => WheelShortcut::Emotes,
+                        PadButton::Down => WheelShortcut::SitStand,
+                        PadButton::Left => WheelShortcut::Trackpad,
+                        PadButton::Right => WheelShortcut::Keyboard,
+                        _ => unreachable!("matched D-pad direction"),
+                    });
+                }
                 Task::none()
             }
             _ => Task::none(),

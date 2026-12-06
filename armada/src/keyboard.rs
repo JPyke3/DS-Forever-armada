@@ -5,6 +5,7 @@ use iced::{Alignment, Color, Element, Fill, Length};
 
 use crate::companion::focus;
 use crate::localization::tr;
+use crate::platform::PadButton;
 use crate::platform::touch::{GameKeys, TouchKey};
 use crate::skin;
 
@@ -109,6 +110,15 @@ impl Keyboard {
         }
     }
 
+    pub(crate) fn navigate(&mut self, button: PadButton) {
+        if !self.open || !self.helper.is_file() {
+            return;
+        }
+        if let Some(action) = self.board.navigate(button) {
+            self.update(action);
+        }
+    }
+
     pub(crate) fn view<M: Clone + 'static>(
         &self,
         message: impl Fn(Message) -> M,
@@ -130,6 +140,7 @@ impl Keyboard {
 pub(crate) struct Board {
     symbols: bool,
     shift: Shift,
+    cursor: Option<(usize, usize)>,
 }
 
 pub(crate) enum Layout {
@@ -137,7 +148,91 @@ pub(crate) enum Layout {
     Chat,
 }
 
+struct KeyRow {
+    keys: Vec<(Message, u16)>,
+    inset: u16,
+}
+
+impl KeyRow {
+    fn center(&self, column: usize) -> f32 {
+        let width: u16 = self.keys.iter().map(|&(_, width)| width).sum();
+        let before: u16 = self.keys[..column].iter().map(|&(_, width)| width).sum();
+        f32::from(2 * (self.inset + before) + self.keys[column].1)
+            / f32::from(2 * (width + 2 * self.inset))
+    }
+}
+
 impl Board {
+    fn rows(&self, chat: bool) -> Vec<KeyRow> {
+        use Message::{Backspace, Character, Enter, Shift, Symbols, Tab};
+        let letters = if self.symbols { SYMBOLS } else { LETTERS };
+        let mut rows: Vec<_> = letters
+            .into_iter()
+            .enumerate()
+            .map(|(index, letters)| {
+                let mut keys: Vec<_> = letters.chars().map(|ch| (Character(ch), 2)).collect();
+                if index == 3 {
+                    if !self.symbols {
+                        keys.insert(0, (Shift, 3));
+                    }
+                    keys.push((Backspace, 3));
+                }
+                KeyRow {
+                    keys,
+                    inset: u16::from(index == 2 && !self.symbols),
+                }
+            })
+            .collect();
+        let (left, right) = if self.symbols { ('?', '>') } else { (',', '.') };
+        let mut keys = vec![(Symbols, 3)];
+        if !chat {
+            keys.push((Tab, 3));
+        }
+        keys.extend([
+            (Character(left), 2),
+            (Character(' '), 6),
+            (Character(right), 2),
+        ]);
+        if self.symbols {
+            keys.push((Character('.'), 2));
+        }
+        if !chat {
+            keys.push((Enter, 4));
+        }
+        rows.push(KeyRow { keys, inset: 0 });
+        rows
+    }
+
+    fn navigate(&mut self, button: PadButton) -> Option<Message> {
+        let rows = self.rows(false);
+        let (row, column) = *self.cursor.get_or_insert((2, 0));
+        let current = &rows[row];
+        let next = match button {
+            PadButton::Accept => return Some(current.keys[column].0),
+            PadButton::Back => return Some(Message::Close),
+            PadButton::Left => (row, (column + current.keys.len() - 1) % current.keys.len()),
+            PadButton::Right => (row, (column + 1) % current.keys.len()),
+            PadButton::Up | PadButton::Down => {
+                let next = if button == PadButton::Up {
+                    row.saturating_sub(1)
+                } else {
+                    (row + 1).min(rows.len() - 1)
+                };
+                let x = current.center(column);
+                let closest = (0..rows[next].keys.len())
+                    .min_by(|&a, &b| {
+                        (rows[next].center(a) - x)
+                            .abs()
+                            .total_cmp(&(rows[next].center(b) - x).abs())
+                    })
+                    .expect("keyboard rows have keys");
+                (next, closest)
+            }
+        };
+        self.cursor = Some(next);
+        None
+    }
+
     pub(crate) fn key(&mut self, message: Message) -> Option<TouchKey> {
         Some(match message {
             Message::Close => return None,
@@ -151,6 +246,9 @@ impl Board {
             }
             Message::Symbols => {
                 self.symbols = !self.symbols;
+                if let Some((row, column)) = self.cursor {
+                    self.cursor = Some((row, column.min(self.rows(false)[row].keys.len() - 1)));
+                }
                 return None;
             }
             Message::Character(ch) => {
@@ -174,8 +272,9 @@ impl Board {
         message: impl Fn(Message) -> M,
     ) -> Element<'_, M> {
         let chat = matches!(layout, Layout::Chat);
-        let key = |label: String, action, share, size| {
-            let selected = (matches!(action, Message::Shift) && !matches!(self.shift, Shift::Off))
+        let key = |label: String, action, share, size, cursor| {
+            let selected = cursor
+                || (matches!(action, Message::Shift) && !matches!(self.shift, Shift::Off))
                 || (matches!(action, Message::Symbols) && self.symbols);
             let control = button(
                 text(label)
@@ -189,8 +288,6 @@ impl Board {
             .style(move |theme, status| key_style(theme, status, selected));
             focus::button(control, message(action))
         };
-        let letter = |ch| key(self.shifted(ch).to_string(), Message::Character(ch), 2, 26);
-
         let header = Row::new()
             .spacing(12)
             .align_y(Alignment::Center)
@@ -215,49 +312,48 @@ impl Board {
         if matches!(layout, Layout::Game { available: false }) {
             return keys.into();
         }
-        let rows = if self.symbols { SYMBOLS } else { LETTERS };
-        for (index, letters) in rows.into_iter().enumerate() {
-            let mut row = Row::new().spacing(4);
-            if index == 2 && !self.symbols {
-                row = row.push(Space::with_width(Length::FillPortion(1)));
+        for (index, row) in self.rows(chat).into_iter().enumerate() {
+            let mut controls = Row::new().spacing(4);
+            if row.inset > 0 {
+                controls = controls.push(Space::with_width(Length::FillPortion(row.inset)));
             }
-            if index == 3 && !self.symbols {
-                let shift = match self.shift {
-                    Shift::Off => tr("Shift"),
-                    Shift::Once => tr("Shift on"),
-                    Shift::Locked => tr("Caps lock"),
-                };
-                row = row.push(key(shift.into(), Message::Shift, 3, 17));
+            controls = controls.extend(row.keys.into_iter().enumerate().map(
+                |(column, (action, share))| {
+                    let (label, size) = match action {
+                        Message::Character(' ') => (tr("Space").into(), 17),
+                        Message::Character(ch) => (self.shifted(ch).to_string(), 26),
+                        Message::Shift => (
+                            match self.shift {
+                                Shift::Off => tr("Shift"),
+                                Shift::Once => tr("Shift on"),
+                                Shift::Locked => tr("Caps lock"),
+                            }
+                            .into(),
+                            17,
+                        ),
+                        Message::Symbols => {
+                            ((if self.symbols { "ABC" } else { "?123" }).into(), 17)
+                        }
+                        Message::Backspace => (tr("Backspace").into(), 15),
+                        Message::Tab => (tr("Tab").into(), 17),
+                        Message::Enter => (tr("Enter").into(), 17),
+                        Message::Close => unreachable!("close is in the keyboard header"),
+                    };
+                    key(
+                        label,
+                        action,
+                        share,
+                        size,
+                        self.cursor == Some((index, column)),
+                    )
+                },
+            ));
+            if row.inset > 0 {
+                controls = controls.push(Space::with_width(Length::FillPortion(row.inset)));
             }
-            row = row.extend(letters.chars().map(letter));
-            if index == 2 && !self.symbols {
-                row = row.push(Space::with_width(Length::FillPortion(1)));
-            }
-            if index == 3 {
-                row = row.push(key(tr("Backspace").into(), Message::Backspace, 3, 15));
-            }
-            keys = keys.push(row);
+            keys = keys.push(controls);
         }
-
-        let mode = if self.symbols { "ABC" } else { "?123" };
-        let (left, right) = if self.symbols { ('?', '>') } else { (',', '.') };
-        let mut last = Row::new()
-            .spacing(4)
-            .push(key(mode.into(), Message::Symbols, 3, 17));
-        if !chat {
-            last = last.push(key(tr("Tab").into(), Message::Tab, 3, 17));
-        }
-        last = last
-            .push(letter(left))
-            .push(key(tr("Space").into(), Message::Character(' '), 6, 17))
-            .push(letter(right));
-        if self.symbols {
-            last = last.push(letter('.'));
-        }
-        if !chat {
-            last = last.push(key(tr("Enter").into(), Message::Enter, 4, 17));
-        }
-        keys.push(last).into()
+        keys.into()
     }
 
     fn shifted(&self, ch: char) -> char {

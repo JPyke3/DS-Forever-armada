@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::input_controls::{
-    HUD_CLOSE_TIME, HudPlacement, InputControls, PadEvent, PadPress, TouchCast,
+    HUD_CLOSE_TIME, HudPlacement, InputControls, PadEvent, PadPhase, PadPress, PauseAction,
+    TouchCast, WheelShortcut,
 };
 use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::loading::{LoadingScene, Screen};
@@ -33,6 +34,7 @@ mod navigation;
 mod paint;
 mod power;
 mod settings;
+mod trackpad;
 
 use controller::{Kind as WheelKind, wheel};
 use dashboard::{Dashboard, Mode as DashboardMode};
@@ -71,6 +73,21 @@ impl EditorOrigin {
 struct Room {
     key: &'static str,
     title: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PauseTool {
+    TrackPad,
+    Keyboard,
+}
+
+impl PauseTool {
+    fn label(self) -> &'static str {
+        match self {
+            Self::TrackPad => "Track Pad",
+            Self::Keyboard => "Keyboard",
+        }
+    }
 }
 
 const MAP: Room = Room {
@@ -187,6 +204,8 @@ enum Message {
     Show(Page),
     KeyboardToggle,
     Keyboard(game_keyboard::Message),
+    TrackPad(trackpad::Message),
+    Tool(PauseTool),
     Settings(settings::Event),
     Bottom(bottom::Event),
     QuestExpand,
@@ -263,6 +282,7 @@ struct Companion {
     settings: settings::State,
     dashboard: Dashboard,
     keyboard: Keyboard,
+    trackpad: trackpad::Trackpad,
     rooms: rooms::RoomState,
     terrain: Option<TerrainWorker>,
     icons: Rc<icons::LiveIcons>,
@@ -343,6 +363,7 @@ impl Companion {
         let navigation = Navigation::new(&assets);
         let controller = controller::State::new();
         let pause = PauseWheel::new(&assets, controller.display().glyphs);
+        let trackpad = trackpad::Trackpad::new(flavor.clone(), &assets, game_controls);
         let keyboard = Keyboard::new(flavor, &assets, game_controls);
         (
             Self {
@@ -362,6 +383,7 @@ impl Companion {
                 settings,
                 dashboard,
                 keyboard,
+                trackpad,
                 rooms: rooms::RoomState::new(Rc::clone(&icons)),
                 terrain,
                 icons,
@@ -388,7 +410,12 @@ impl Companion {
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
-            iced::time::every(Duration::from_millis(150)).map(|_| Message::Tick),
+            iced::time::every(Duration::from_millis(if self.relayed_pad {
+                50
+            } else {
+                150
+            }))
+            .map(|_| Message::Tick),
             platform::termination().map(|()| Message::Close),
             event::listen_with(|event, status, id| match event {
                 iced::Event::Window(window::Event::CloseRequested) => Some(Message::Close),
@@ -457,15 +484,18 @@ impl Companion {
             Message::Closed(id) if id == self.window => self.begin_close(),
             Message::Opened(_) | Message::Closed(_) => Task::none(),
             Message::Focused(focused) => {
+                let changed = self.focused != focused;
                 self.focused = focused;
-                if focused && self.relayed_pad {
+                if changed && self.relayed_pad && (focused || self.power == Power::Idle) {
                     self.release_relayed_pad();
-                } else {
-                    self.sync_local_pad();
+                    if self.page == Page::HomeMenu && self.power == Power::Idle {
+                        return self.show(Page::Home);
+                    }
                 }
+                self.sync_local_pad();
                 if !focused {
                     self.wheel_keys.clear();
-                    if !self.relayed_pad && self.power == Power::Idle {
+                    if self.power == Power::Idle {
                         return self.close_wheel();
                     }
                 }
@@ -539,10 +569,21 @@ impl Companion {
             Message::Keyboard(action) => {
                 self.keyboard.update(action);
                 if matches!(action, game_keyboard::Message::Close) {
+                    self.release_relayed_pad();
                     return self.focus_page();
                 }
                 Task::none()
             }
+            Message::TrackPad(action) => {
+                self.trackpad.update(action);
+                if matches!(action, trackpad::Message::Close) {
+                    self.release_relayed_pad();
+                    return self.focus_page();
+                }
+                Task::none()
+            }
+            Message::Tool(tool) if self.pause_tool().is_some() => self.open_pause_tool(tool),
+            Message::Tool(_) => Task::none(),
             Message::Settings(event) => self.update_settings(event),
             Message::Bottom(event) => self.update_bottom(event),
             Message::QuestExpand => {
@@ -660,6 +701,7 @@ impl Companion {
         }
 
         self.keyboard.refresh();
+        self.trackpad.refresh();
         let in_world = self.log.world.in_world;
         let editor_closed = (changed || was_in_world != in_world)
             && self
@@ -672,6 +714,7 @@ impl Companion {
             self.show(origin.return_page())
         } else if was_in_world != in_world && self.power != Power::Waiting {
             self.keyboard.close();
+            self.trackpad.close();
             self.wheel = None;
             self.settings.game_exit_confirmation = false;
             if self.page == Page::Settings {
@@ -739,31 +782,38 @@ impl Companion {
             self.hud_restored();
             Task::none()
         };
-        let relayed = self
+        let mut navigation = Task::none();
+        let mut relayed = false;
+        while let Some(event) = self
             .controls
             .as_mut()
-            .and_then(InputControls::take_armada_pad);
-        let pad = self.pad.as_ref().and_then(PadInput::take);
-        let navigation = if let Some(event) = relayed {
-            self.handle_relayed_pad(event)
-        } else if self.game_has_spellbook_pad() {
-            Task::none()
-        } else {
-            pad.map_or_else(Task::none, |button| {
-                let press = match (self.wheel.is_some(), button) {
-                    (true, PadButton::Left) => PadPress::PageLeft,
-                    (true, PadButton::Right) => PadPress::PageRight,
-                    _ => PadPress::Navigate(button),
-                };
-                self.navigate_pad(press)
-            })
-        };
+            .and_then(InputControls::take_armada_pad)
+        {
+            relayed = true;
+            navigation = navigation.chain(self.handle_relayed_pad(event));
+        }
+        if !relayed
+            && !self.relayed_pad
+            && !self.game_has_spellbook_pad()
+            && let Some(button) = self.pad.as_ref().and_then(PadInput::take)
+        {
+            let preview_open = self
+                .wheel
+                .as_ref()
+                .is_some_and(|wheel| wheel.preview.is_some());
+            let press = match (preview_open, button) {
+                (true, PadButton::Left) => PadPress::PageLeft,
+                (true, PadButton::Right) => PadPress::PageRight,
+                _ => PadPress::Navigate(button),
+            };
+            navigation = self.navigate_pad(press);
+        }
         let portrait = self
             .rooms
             .portrait
             .read(&self.screenshots)
             .map(|(requested, image)| Message::PortraitLoaded(requested, image));
-        Task::batch([page_focus, navigation, hud, portrait])
+        Task::batch([page_focus.chain(navigation), hud, portrait])
     }
 
     fn game_has_spellbook_pad(&self) -> bool {
@@ -781,9 +831,12 @@ impl Companion {
 
     fn handle_relayed_pad(&mut self, event: PadEvent) -> Task<Message> {
         match event {
-            PadEvent::Acquired if self.log.world.in_world => {
-                if matches!(self.page, Page::EditHome(_))
+            PadEvent::Acquired | PadEvent::Touch => {
+                if !self.log.world.in_world
+                    || matches!(self.page, Page::EditHome(_))
                     || self.keyboard.is_open()
+                    || self.trackpad.is_open()
+                    || (event == PadEvent::Touch && self.page != Page::HomeMenu)
                     || self.power != Power::Idle
                 {
                     if let Some(controls) = &mut self.controls {
@@ -798,9 +851,35 @@ impl Companion {
             PadEvent::Released if self.relayed_pad => {
                 self.relayed_pad = false;
                 self.sync_local_pad();
+                if self.close_tools() {
+                    return self.focus_page();
+                }
                 self.return_from_relayed_pad()
             }
             PadEvent::Press(press) if self.relayed_pad => self.navigate_pad(press),
+            PadEvent::OpenerUp if self.relayed_pad && self.page == Page::HomeMenu => {
+                if self.controller.rules(WheelKind::Pause).open == controller::Open::Hold {
+                    self.close_wheel()
+                } else {
+                    Task::none()
+                }
+            }
+            PadEvent::Aim(sector)
+                if self.relayed_pad && self.page == Page::HomeMenu && self.power == Power::Idle =>
+            {
+                self.pause.aim_stick(sector);
+                Task::none()
+            }
+            PadEvent::Center(sector) if self.relayed_pad && self.page == Page::HomeMenu => {
+                let picks = self.power == Power::Idle
+                    && self.controller.rules(WheelKind::Pause).pick == controller::Pick::Release;
+                self.pause
+                    .center_stick(sector, picks)
+                    .map_or_else(Task::none, |control| self.select_pause(control))
+            }
+            PadEvent::Shortcut(shortcut) if self.relayed_pad && self.page == Page::HomeMenu => {
+                self.wheel_shortcut(shortcut)
+            }
             _ => Task::none(),
         }
     }
@@ -824,7 +903,7 @@ impl Companion {
             self.relayed_pad = false;
             self.sync_local_pad();
             if let Some(controls) = &mut self.controls {
-                controls.release_armada_pad();
+                controls.close_armada_pad();
             }
         }
     }
@@ -842,6 +921,9 @@ impl Companion {
         if self.wheel.is_some() {
             return self.wheel_pad(press);
         }
+        if let Some(tool) = self.pause_tool() {
+            return self.navigate_tool(tool, press);
+        }
         match press {
             Navigate(PadButton::Back) if self.relayed_pad => {
                 self.release_relayed_pad();
@@ -851,7 +933,15 @@ impl Companion {
             Navigate(PadButton::Accept) => self.accept(),
             Navigate(PadButton::Up | PadButton::Left) => self.move_focus(true),
             Navigate(PadButton::Down | PadButton::Right) => self.move_focus(false),
-            PadPress::PageLeft | PadPress::PageRight => Task::none(),
+            PadPress::PageLeft
+            | PadPress::PageRight
+            | PadPress::TriggerLeft
+            | PadPress::TriggerRight
+            | PadPress::Start
+            | PadPress::Select
+            | PadPress::FaceLeft
+            | PadPress::FaceTop
+            | PadPress::CancelAim => Task::none(),
         }
     }
 
@@ -872,7 +962,7 @@ impl Companion {
     }
 
     fn begin_close(&mut self) -> Task<Message> {
-        self.keyboard.close();
+        self.close_tools();
         if let Some(controls) = &mut self.controls {
             controls.cancel_settings();
             controls.release_armada_pad();
@@ -922,7 +1012,7 @@ impl Companion {
             }
             self.rooms.dismiss_detail(room.key);
         }
-        self.keyboard.close();
+        self.close_tools();
         self.wheel = None;
         self.power = Power::Idle;
         if self.page == Page::Settings {
@@ -938,11 +1028,25 @@ impl Companion {
                 controls.enter_spellbook();
             }
         }
+        if self.relayed_pad
+            && self.page == Page::HomeMenu
+            && matches!(page, Page::Room(_) | Page::Settings)
+            && let Some(controls) = &mut self.controls
+        {
+            controls.set_armada_pad_phase(PadPhase::Room);
+        } else if self.page != Page::HomeMenu && page == Page::Home {
+            self.release_relayed_pad();
+        }
         self.page = page;
         if page == Page::HomeMenu {
             self.pause.open();
             self.sync_wheel_screens();
             self.wheel = Some(self.new_wheel(WheelKind::Pause, false));
+            if !self.relayed_pad
+                && let Some(controls) = &mut self.controls
+            {
+                controls.set_armada_pad_phase(PadPhase::Wheel);
+            }
         }
         if page == Page::Settings {
             self.settings.enter(&self.log_path)
@@ -953,6 +1057,8 @@ impl Companion {
 
     fn focus_page(&self) -> Task<Message> {
         let id = match self.page {
+            Page::Home if self.trackpad.is_open() => "trackpad-close",
+            Page::Home if self.pause_tool() == Some(PauseTool::Keyboard) => return Task::none(),
             Page::Home if self.keyboard.is_open() => "keyboard-close",
             Page::Home if self.log.world.in_world => "dashboard-zone",
             Page::Home => "waiting-menu",
@@ -966,7 +1072,7 @@ impl Companion {
 
     fn back(&mut self) -> Task<Message> {
         if self.wheel.is_some() {
-            return self.close_wheel();
+            return self.back_wheel();
         }
         if self.page == Page::Settings
             && let Some(task) = self.settings.cancel_prompt()
@@ -976,7 +1082,8 @@ impl Companion {
         if let Page::EditHome(origin) = self.page {
             return self.show(origin.return_page());
         }
-        if self.keyboard.close() {
+        if self.close_tools() {
+            self.release_relayed_pad();
             return self.focus_page();
         }
         if let Page::Room(room) = self.page
@@ -1012,6 +1119,7 @@ impl Companion {
         }
         match control {
             WheelControl::Power => {
+                self.pause.cancel_stick();
                 self.power = Power::Confirm;
                 Task::none()
             }
@@ -1032,20 +1140,154 @@ impl Companion {
                     platform::place(self.window, self.display.name()).discard(),
                 ])
             }
-            WheelControl::Resume => self.close_wheel(),
-            WheelControl::Previous => {
-                self.pause.turn(-1);
+            WheelControl::Resume => self.back_wheel(),
+            WheelControl::Previous | WheelControl::Next => {
+                self.pause.turn(if control == WheelControl::Previous {
+                    -1
+                } else {
+                    1
+                });
                 Task::none()
             }
-            WheelControl::Next => {
-                self.pause.turn(1);
+            WheelControl::Emotes => {
+                self.pause.emotes();
                 Task::none()
             }
-            WheelControl::Slice(index) => match self.pause.destination(index) {
-                Some(page) => self.show(page),
-                None => Task::none(),
-            },
+            WheelControl::SitStand => self.post_pause_action(PauseAction::SitStand),
+            WheelControl::Trackpad => self.open_pause_tool(PauseTool::TrackPad),
+            WheelControl::Keyboard => self.open_pause_tool(PauseTool::Keyboard),
+            WheelControl::Slice(index) => {
+                if let Some(action) = self.pause.action(index) {
+                    self.post_pause_action(action)
+                } else {
+                    self.pause
+                        .destination(index)
+                        .map_or_else(Task::none, |page| self.show(page))
+                }
+            }
         }
+    }
+
+    fn wheel_shortcut(&mut self, shortcut: WheelShortcut) -> Task<Message> {
+        self.select_pause(match shortcut {
+            WheelShortcut::Emotes => WheelControl::Emotes,
+            WheelShortcut::SitStand => WheelControl::SitStand,
+            WheelShortcut::Trackpad => WheelControl::Trackpad,
+            WheelShortcut::Keyboard => WheelControl::Keyboard,
+        })
+    }
+
+    fn pause_tool(&self) -> Option<PauseTool> {
+        if self.log.world.in_world && self.page == Page::Home {
+            if self.trackpad.is_open() {
+                return Some(PauseTool::TrackPad);
+            }
+            if self.keyboard.is_open() {
+                return Some(PauseTool::Keyboard);
+            }
+        }
+        None
+    }
+
+    fn close_tools(&mut self) -> bool {
+        let closed_keyboard = self.keyboard.close();
+        self.trackpad.close() || closed_keyboard
+    }
+
+    fn open_pause_tool(&mut self, tool: PauseTool) -> Task<Message> {
+        if self.pause_tool() == Some(tool) {
+            return Task::none();
+        }
+        let _ = self.show(Page::Home);
+        self.close_tools();
+        match tool {
+            PauseTool::TrackPad => self.trackpad.open(),
+            PauseTool::Keyboard => self.keyboard.toggle(),
+        }
+        if self.relayed_pad
+            && let Some(controls) = &mut self.controls
+        {
+            controls.set_armada_pad_phase(PadPhase::Tool);
+        }
+        self.focus_page()
+    }
+
+    fn navigate_tool(&mut self, tool: PauseTool, press: PadPress) -> Task<Message> {
+        use PadPress::*;
+        use game_keyboard::Message as Key;
+        use trackpad::{Direction, Message as Pointer, PointerButton};
+
+        match press {
+            Navigate(PadButton::Back) => return self.back(),
+            PageLeft => return self.open_pause_tool(PauseTool::TrackPad),
+            PageRight => return self.open_pause_tool(PauseTool::Keyboard),
+            _ => {}
+        }
+        match tool {
+            PauseTool::Keyboard => match press {
+                Navigate(button) => self.keyboard.navigate(button),
+                TriggerLeft => self.keyboard.update(Key::Backspace),
+                TriggerRight => self.keyboard.update(Key::Shift),
+                FaceTop => self.keyboard.update(Key::Character(' ')),
+                Start => self.keyboard.update(Key::Enter),
+                _ => {}
+            },
+            PauseTool::TrackPad => {
+                let action = match press {
+                    Navigate(PadButton::Up) => Pointer::Nudge(Direction::Up),
+                    Navigate(PadButton::Down) => Pointer::Nudge(Direction::Down),
+                    Navigate(PadButton::Left) => Pointer::Nudge(Direction::Left),
+                    Navigate(PadButton::Right) => Pointer::Nudge(Direction::Right),
+                    TriggerLeft => Pointer::Click(PointerButton::Left),
+                    TriggerRight => Pointer::Click(PointerButton::Right),
+                    _ => return Task::none(),
+                };
+                self.trackpad.update(action);
+            }
+        }
+        Task::none()
+    }
+
+    fn pause_tool_view(&self, tool: PauseTool) -> Element<'_, Message> {
+        let tab = |target: PauseTool, bumper: &str| {
+            let style = if target == tool {
+                skin::Button::Selected
+            } else {
+                skin::Button::Bronze
+            };
+            iced::widget::button(text(format!("{bumper}  {}", tr(target.label()))).size(17))
+                .style(move |theme, status| skin::button_style(theme, style, status))
+                .on_press(Message::Tool(target))
+        };
+        let tabs = row![
+            tab(PauseTool::TrackPad, "LB"),
+            tab(PauseTool::Keyboard, "RB")
+        ]
+        .spacing(8);
+        let contents = match tool {
+            PauseTool::TrackPad => self.trackpad.view(Message::TrackPad),
+            PauseTool::Keyboard => self.keyboard.view(Message::Keyboard),
+        }
+        .expect("the selected pause tool is open");
+        container(column![tabs, contents].spacing(12).width(Fill))
+            .padding(12)
+            .center(Fill)
+            .style(|theme| container::Style::default().background(skin::colors(theme).ink))
+            .into()
+    }
+
+    fn post_pause_action(&mut self, action: PauseAction) -> Task<Message> {
+        if let Some(controls) = &mut self.controls {
+            match controls.queue_pause_action_and_release(action) {
+                Ok(()) => {
+                    self.relayed_pad = false;
+                    self.sync_local_pad();
+                    return self.show(Page::Home);
+                }
+                Err(error) => eprintln!("DS Forever pause action: {error}"),
+            }
+        }
+        self.close_wheel()
     }
 
     fn view(&self, _: window::Id) -> Element<'_, Message> {
@@ -1059,6 +1301,9 @@ impl Companion {
                 });
             }
             return canvas(&self.pause).width(Fill).height(Fill).into();
+        }
+        if let Some(tool) = self.pause_tool() {
+            return self.pause_tool_view(tool);
         }
         let scale = (self.viewport.width / 1240.0)
             .min(self.viewport.height / 960.0)

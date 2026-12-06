@@ -8,6 +8,7 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch}
 use super::{bundled_image, draw_glyph, icon_art, kit_art};
 use crate::companion::controller::{Badge, Face, Glyphs};
 use crate::companion::{CALENDAR, CHAT, LEFT_ROOMS, Message, Page, RIGHT_ROOMS, paint};
+use crate::input_controls::{PauseAction, Sector};
 use crate::localization::tr;
 use crate::skin::{self, SERIF};
 
@@ -17,6 +18,10 @@ pub(in crate::companion) enum WheelControl {
     Previous,
     Next,
     Slice(usize),
+    Emotes,
+    SitStand,
+    Trackpad,
+    Keyboard,
     Power,
     EditHome,
     Screens,
@@ -93,8 +98,43 @@ const WHEEL_PAGES: [[Option<WheelEntry>; 8]; 3] = [
     ],
 ];
 
+const EMOTES: [Option<WheelEntry>; 8] = [
+    WheelEntry::new("wave", "Wave"),
+    WheelEntry::new("point", "Point"),
+    WheelEntry::new("dance", "Dance"),
+    WheelEntry::new("cheer", "Cheer"),
+    WheelEntry::new("angry", "Angry"),
+    WheelEntry::new("chicken", "Chicken"),
+    WheelEntry::new("train", "Train"),
+    WheelEntry::new("kneel", "Kneel"),
+];
+
+const FOOTER: [(WheelControl, &str, f32, f32); 4] = [
+    (WheelControl::Emotes, "Emotes", 0.0, -41.0),
+    (WheelControl::Trackpad, "Track Pad", -105.0, 0.0),
+    (WheelControl::Keyboard, "Keyboard", 105.0, 0.0),
+    (WheelControl::SitStand, "Sit / Stand", 0.0, 41.0),
+];
+
+const DEFAULT_PAGE: usize = 1;
+
+#[derive(Clone, Copy)]
+enum WheelPage {
+    Main(usize),
+    Emotes,
+}
+
+#[derive(Default)]
+enum StickAim {
+    #[default]
+    Idle,
+    Aiming,
+    WaitForCenter,
+}
+
 pub(in crate::companion) struct PauseWheel {
-    page: usize,
+    page: WheelPage,
+    stick: StickAim,
     pub(in crate::companion) focus: WheelControl,
     screens: Screens,
     art: HashMap<&'static str, image::Handle>,
@@ -107,12 +147,14 @@ impl PauseWheel {
     pub(in crate::companion) fn new(assets: &Path, glyphs: Glyphs) -> Self {
         let badge = glyphs.badge(Face::B);
         Self {
-            page: 1,
+            page: WheelPage::Main(DEFAULT_PAGE),
+            stick: StickAim::Idle,
             focus: WheelControl::Resume,
             screens: Screens::Unavailable,
             art: WHEEL_PAGES
                 .iter()
                 .flatten()
+                .chain(EMOTES.iter())
                 .flatten()
                 .filter_map(|entry| {
                     let key = if entry.key == "settings" {
@@ -120,7 +162,8 @@ impl PauseWheel {
                     } else {
                         entry.key
                     };
-                    let disabled = entry.destination().is_none();
+                    let disabled = entry.destination().is_none()
+                        && !EMOTES.iter().flatten().any(|emote| emote.key == entry.key);
                     let handle = disabled
                         .then(|| kit_art(assets, &format!("ricon_{key}_off")))
                         .flatten()
@@ -144,8 +187,11 @@ impl PauseWheel {
     }
 
     pub(in crate::companion) fn aim(&mut self, angle: f32) -> bool {
-        let index = (angle / FRAC_PI_4).round() as usize % 8;
-        let selectable = self.destination(index).is_some();
+        self.focus_slice((angle / FRAC_PI_4).round() as usize % 8)
+    }
+
+    fn focus_slice(&mut self, index: usize) -> bool {
+        let selectable = self.selectable(index);
         self.focus = if selectable {
             WheelControl::Slice(index)
         } else {
@@ -154,27 +200,93 @@ impl PauseWheel {
         selectable
     }
 
+    pub(in crate::companion) fn aim_stick(&mut self, sector: Sector) {
+        if !matches!(self.stick, StickAim::WaitForCenter) {
+            self.stick = StickAim::Aiming;
+            self.focus_slice(sector.index());
+        }
+    }
+
+    pub(in crate::companion) fn center_stick(
+        &mut self,
+        sector: Sector,
+        picks: bool,
+    ) -> Option<WheelControl> {
+        let was_aiming = matches!(std::mem::take(&mut self.stick), StickAim::Aiming);
+        if !was_aiming {
+            return None;
+        }
+        let selected = self.focus_slice(sector.index());
+        if picks {
+            let control = self.focus;
+            self.focus = WheelControl::Resume;
+            selected.then_some(control)
+        } else {
+            None
+        }
+    }
+
     pub(in crate::companion) fn open(&mut self) {
-        self.page = 1;
+        self.page = WheelPage::Main(DEFAULT_PAGE);
+        self.stick = StickAim::Idle;
         self.focus = WheelControl::Resume;
     }
 
+    pub(in crate::companion) fn emotes(&mut self) {
+        self.page = WheelPage::Emotes;
+        self.cancel_stick();
+    }
+
+    pub(in crate::companion) fn back_from_emotes(&mut self) -> bool {
+        if !matches!(self.page, WheelPage::Emotes) {
+            return false;
+        }
+        self.page = WheelPage::Main(DEFAULT_PAGE);
+        self.cancel_stick();
+        true
+    }
+
+    pub(in crate::companion) fn action(&self, index: usize) -> Option<PauseAction> {
+        // The game numbers its emotes counter-clockwise from east, while the wheel starts at north.
+        if matches!(self.page, WheelPage::Emotes) && index < 8 {
+            Sector::from_index((10 - index) % 8).map(PauseAction::Emote)
+        } else {
+            None
+        }
+    }
+
     pub(in crate::companion) fn destination(&self, index: usize) -> Option<Page> {
-        self.entries()[index].and_then(WheelEntry::destination)
+        self.entries()
+            .get(index)
+            .copied()
+            .flatten()
+            .and_then(WheelEntry::destination)
+    }
+
+    fn selectable(&self, index: usize) -> bool {
+        self.action(index).is_some() || self.destination(index).is_some()
     }
 
     fn entries(&self) -> &[Option<WheelEntry>; 8] {
-        &WHEEL_PAGES[self.page]
+        match self.page {
+            WheelPage::Main(index) => &WHEEL_PAGES[index],
+            WheelPage::Emotes => &EMOTES,
+        }
+    }
+
+    pub(in crate::companion) fn cancel_stick(&mut self) {
+        self.focus = WheelControl::Resume;
+        if matches!(self.stick, StickAim::Aiming) {
+            self.stick = StickAim::WaitForCenter;
+        }
     }
 
     pub(in crate::companion) fn turn(&mut self, direction: i32) {
-        self.page = (self.page as i32 + direction).rem_euclid(WHEEL_PAGES.len() as i32) as usize;
-        if let WheelControl::Slice(index) = self.focus
-            && self.entries()[index]
-                .and_then(WheelEntry::destination)
-                .is_none()
-        {
-            self.focus = WheelControl::Resume;
+        if let WheelPage::Main(page) = self.page {
+            self.page = WheelPage::Main(
+                (page as i32 + direction).rem_euclid(WHEEL_PAGES.len() as i32) as usize,
+            );
+            self.cancel_stick();
         }
     }
 
@@ -194,21 +306,16 @@ impl PauseWheel {
     }
 
     pub(in crate::companion) fn move_focus(&mut self, backwards: bool) {
-        let mut controls = vec![
-            WheelControl::Resume,
-            WheelControl::Previous,
-            WheelControl::Next,
-        ];
+        let mut controls = vec![WheelControl::Resume];
+        if matches!(self.page, WheelPage::Main(_)) {
+            controls.extend([WheelControl::Previous, WheelControl::Next]);
+        }
         controls.extend(
-            self.entries()
-                .iter()
-                .enumerate()
-                .filter_map(|(index, entry)| {
-                    entry
-                        .and_then(WheelEntry::destination)
-                        .map(|_| WheelControl::Slice(index))
-                }),
+            (0..8)
+                .filter(|index| self.selectable(*index))
+                .map(WheelControl::Slice),
         );
+        controls.extend(FOOTER.map(|(control, _, _, _)| control));
         controls.extend(CORNERS.into_iter().filter(|control| self.enabled(*control)));
         let current = controls
             .iter()
@@ -220,8 +327,20 @@ impl PauseWheel {
 
     fn at(&self, size: Size, cursor: Point) -> Option<WheelControl> {
         let wheel = WheelLayout::new(size);
-        for control in [WheelControl::Previous, WheelControl::Next] {
-            if paint::at(wheel.page_control(control), 62.0 * wheel.scale).contains(cursor) {
+        if matches!(self.page, WheelPage::Main(_)) {
+            for control in [WheelControl::Previous, WheelControl::Next] {
+                if paint::at(wheel.page_control(control), 62.0 * wheel.scale).contains(cursor) {
+                    return Some(control);
+                }
+            }
+        }
+        for (control, _, x, y) in FOOTER {
+            let position = wheel.footer_control(size, x, y);
+            let region = Rectangle::new(
+                position - Vector::new(66.0, 18.0) * wheel.scale,
+                Size::new(132.0, 36.0) * wheel.scale,
+            );
+            if region.contains(cursor) {
                 return Some(control);
             }
         }
@@ -239,10 +358,7 @@ impl PauseWheel {
             let index = (offset.x.atan2(-offset.y) / FRAC_PI_4)
                 .round()
                 .rem_euclid(8.0) as usize;
-            if self.entries()[index]
-                .and_then(WheelEntry::destination)
-                .is_some()
-            {
+            if self.selectable(index) {
                 return Some(WheelControl::Slice(index));
             }
         }
@@ -269,6 +385,11 @@ impl WheelLayout {
             footer,
             width: size.width,
         }
+    }
+
+    fn footer_control(&self, size: Size, x: f32, y: f32) -> Point {
+        Point::new(self.center.x, (self.footer + size.height) / 2.0)
+            + Vector::new(x, y) * self.scale
     }
 
     fn page_control(&self, control: WheelControl) -> Point {
@@ -419,7 +540,7 @@ impl canvas::Program<Message> for PauseWheel {
         for (index, entry) in self.entries().iter().enumerate() {
             let angle = index as f32 * FRAC_PI_4 - FRAC_PI_2;
             let selected = focused(WheelControl::Slice(index));
-            let enabled = entry.and_then(WheelEntry::destination).is_some();
+            let enabled = self.selectable(index);
             let wedge = layout.wedge(angle);
             frame.fill(
                 &wedge,
@@ -557,66 +678,77 @@ impl canvas::Program<Message> for PauseWheel {
             Size::new(bounds.width, 2.0 * scale),
             Color::from_rgb8(200, 170, 110),
         );
-        let footer = Point::new(center.x, layout.footer + height / 2.0);
-        for (word, x, y) in [
-            ("Emotes", 0.0, -41.0),
-            ("Track Pad", -105.0, 0.0),
-            ("Keyboard", 105.0, 0.0),
-            ("Sit / Stand", 0.0, 41.0),
-        ] {
+        for (control, word, x, y) in FOOTER {
             label(
                 &mut frame,
                 tr(word),
-                footer + Vector::new(x, y) * scale,
+                layout.footer_control(bounds.size(), x, y),
                 26.0 * scale,
-                colors.muted,
+                if focused(control) {
+                    colors.accent
+                } else {
+                    colors.text
+                },
                 SERIF,
             );
         }
-        draw_glyph(&mut frame, "dpad", footer, 38.0 * scale, colors.muted);
+        draw_glyph(
+            &mut frame,
+            "dpad",
+            layout.footer_control(bounds.size(), 0.0, 0.0),
+            38.0 * scale,
+            colors.muted,
+        );
+        let title = match self.page {
+            WheelPage::Main(_) => "Main Menu",
+            WheelPage::Emotes => "Emotes",
+        };
         label(
             &mut frame,
-            tr("Main Menu"),
+            tr(title),
             Point::new(center.x, 30.0 * scale),
             29.0 * scale,
             colors.text,
             SERIF,
         );
-        for (control, arrow) in [(WheelControl::Previous, "‹"), (WheelControl::Next, "›")] {
-            let position = layout.page_control(control);
-            let circle = canvas::Path::circle(position, 13.0 * scale);
-            frame.fill(&circle, Color::from_rgb8(33, 26, 17));
-            outline(
-                &mut frame,
-                &circle,
-                if focused(control) {
-                    colors.accent
-                } else {
-                    colors.muted
-                },
-                1.5 * scale,
-            );
-            label(
-                &mut frame,
-                arrow,
-                position,
-                23.0 * scale,
-                colors.text,
-                SERIF,
-            );
-        }
-        for index in 0..WHEEL_PAGES.len() {
-            let position = Point::new(center.x + (index as f32 - 1.0) * 16.0 * scale, 54.0 * scale);
-            let dot = canvas::Path::circle(position, 4.0 * scale);
-            frame.fill(
-                &dot,
-                if index == self.page {
-                    colors.accent
-                } else {
-                    colors.ink
-                },
-            );
-            outline(&mut frame, &dot, colors.muted, scale);
+        if let WheelPage::Main(page) = self.page {
+            for (control, arrow) in [(WheelControl::Previous, "‹"), (WheelControl::Next, "›")] {
+                let position = layout.page_control(control);
+                let circle = canvas::Path::circle(position, 13.0 * scale);
+                frame.fill(&circle, Color::from_rgb8(33, 26, 17));
+                outline(
+                    &mut frame,
+                    &circle,
+                    if focused(control) {
+                        colors.accent
+                    } else {
+                        colors.muted
+                    },
+                    1.5 * scale,
+                );
+                label(
+                    &mut frame,
+                    arrow,
+                    position,
+                    23.0 * scale,
+                    colors.text,
+                    SERIF,
+                );
+            }
+            for index in 0..WHEEL_PAGES.len() {
+                let position =
+                    Point::new(center.x + (index as f32 - 1.0) * 16.0 * scale, 54.0 * scale);
+                let dot = canvas::Path::circle(position, 4.0 * scale);
+                frame.fill(
+                    &dot,
+                    if index == page {
+                        colors.accent
+                    } else {
+                        colors.ink
+                    },
+                );
+                outline(&mut frame, &dot, colors.muted, scale);
+            }
         }
         vec![frame.into_geometry(), front.into_geometry()]
     }
@@ -625,6 +757,52 @@ impl canvas::Program<Message> for PauseWheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emotes_are_clockwise_from_up_and_back_restores_the_center_page() {
+        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        wheel.turn(-1);
+        wheel.emotes();
+        wheel.turn(1);
+        assert_eq!(
+            wheel.entries().map(|entry| entry.unwrap().title),
+            [
+                "Wave", "Point", "Dance", "Cheer", "Angry", "Chicken", "Train", "Kneel",
+            ]
+        );
+        assert_eq!(
+            wheel.action(0),
+            Sector::from_index(2).map(PauseAction::Emote)
+        );
+        assert_eq!(
+            wheel.action(2),
+            Sector::from_index(0).map(PauseAction::Emote)
+        );
+        assert!(wheel.back_from_emotes());
+        assert!(!wheel.back_from_emotes());
+        assert!(matches!(wheel.destination(0), Some(Page::Room(room)) if room.key == "character"));
+    }
+
+    #[test]
+    fn page_changes_discard_a_held_aim_and_accept_preserves_the_latched_highlight() {
+        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        let up = Sector::from_index(0).unwrap();
+        let east = Sector::from_index(2).unwrap();
+        wheel.aim_stick(up);
+        assert_eq!(wheel.focus, WheelControl::Slice(0));
+        wheel.emotes();
+        wheel.aim_stick(east);
+        assert_eq!(wheel.center_stick(east, true), None);
+
+        wheel.aim_stick(east);
+        assert_eq!(wheel.center_stick(up, false), None);
+        assert_eq!(wheel.focus, WheelControl::Slice(0));
+
+        wheel.aim_stick(east);
+        assert_eq!(wheel.center_stick(up, true), Some(WheelControl::Slice(0)));
+        assert_eq!(wheel.focus, WheelControl::Resume);
+        assert_eq!(wheel.center_stick(up, true), None);
+    }
 
     #[test]
     fn pause_corners_dispatch_pointer_and_touch_only_on_matching_release() {

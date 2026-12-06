@@ -1689,81 +1689,208 @@ for name, k in pairs({ WowCompanionBarLeft = "left", WowCompanionBarRight = "rig
     b:SetScript("OnClick", function() barCmd(k) end)
 end
 do
-    local ID, VERSION, LEASE_S = "pad:armada", "ap1", 7
-    local KEYS = { PADDUP = true, PADDDOWN = true, PADDLEFT = true, PADDRIGHT = true,
-                   PAD1 = true, PAD2 = true, PADLSHOULDER = true, PADRSHOULDER = true }
-    local expires, active, startDown, loading, seq = 0, false, false, false, 0
+    local ID, VERSION, LEASE_S = "pad:armada", "ap2", 7
+    local DEAD_IN, DEAD_OUT, NEUTRAL, HYST, LATCH_S, HANDOFF_S = 0.6, 0.45, 0.3, 10, 0.09, 12
+    local DPAD = { PADDUP = true, PADDDOWN = true, PADDLEFT = true, PADDRIGHT = true }
+    local KEYS = { PAD1 = true, PAD2 = true, PADLSHOULDER = true, PADRSHOULDER = true }
+    local TRIGGERS = { PADLTRIGGER = true, PADRTRIGGER = true }
+    local expires, loading, seq = 0, false, 0
+    local phase, dpadDown, startDown
+    local left, right, handoffUntil = 0, 0, nil
+    local aiming, pointed, stable, since
     local function available()
-        return not loading and S(IsLoggedIn) == true and not inCombat() and not typing()
+        return not loading and S(IsLoggedIn) == true and not inCombat() and (phase == "tool" or not typing())
     end
     local function leased()
-        return GetTime() < expires and available()
+        return expires > 0 and GetTime() < expires and available()
     end
-    local function emit(event, key)
+    local function emit(event, key, sector)
         seq = seq + 1
-        WC.emit({ type = "armadapad", v = VERSION, boot = BOOT, n = seq, event = event, key = key })
+        WC.emit({ type = "armadapad", v = VERSION, boot = BOOT, n = seq, event = event, key = key, sector = sector })
+    end
+    local function syncSticks()
+        if WC.armadaStick then WC.armadaStick.sync() end
+    end
+    local function neutral()
+        return left < NEUTRAL and right < NEUTRAL
+    end
+    local function park()
+        if not neutral() then handoffUntil = GetTime() + HANDOFF_S end
     end
     local function lost()
-        if not active then return end
-        active, startDown = false, false
+        if not phase then return end
+        phase, dpadDown, startDown = nil, nil, nil
+        aiming, pointed, stable = nil, nil, nil
+        syncSticks()
         emit("released")
     end
-    local function release()
-        if active then
-            WC.capture.release(ID)
+    local function release(waitForNeutral)
+        if phase then
+            if waitForNeutral and phase == "wheel" then park() end
+            if not inCombat() then WC.capture.release(ID) end
             lost()
         end
     end
+    local function close()
+        if available() and WC.padMap.armadaWorld() then release(true)
+        else handoffUntil = nil; release(false) end
+        syncSticks()
+    end
     local function clear()
         expires = 0
-        release()
+        close()
+    end
+    local function abort()
+        expires, handoffUntil = 0, nil
+        release(false)
+        syncSticks()
+    end
+    local function startPress(down)
+        if down then
+            startDown = startDown or "dismiss"
+        else
+            local edge = startDown
+            startDown = nil
+            if edge == "open" then
+                emit("openerup")
+            elseif edge == "dismiss" then
+                if phase == "tool" then emit("press", "PADFORWARD")
+                else release(true) end
+            end
+        end
     end
     local function press(key, down)
-        if not active then return end
-        if not leased() then
-            release()
+        if not phase then return end
+        if not leased() then release(false)
         elseif key == "PADFORWARD" then
-            if down then startDown = true
-            elseif startDown then release() end
-        elseif KEYS[key] then
+            startPress(down)
+        elseif DPAD[key] then
+            if down then
+                dpadDown = key
+                if phase ~= "wheel" then emit("press", key) end
+            elseif dpadDown == key then
+                dpadDown = nil
+                if phase == "wheel" then emit("dpad", key) end
+            end
+        elseif KEYS[key] or (phase == "tool" and (TRIGGERS[key] or key == "PAD4"))
+            or (phase == "wheel" and (key == "PADBACK" or key == "PAD3" or key == "PAD4" or key == "PADRSTICK")) then
             emit("press", key)
         end
     end
-    local function start()
-        local cap, pm = WC.capture, WC.padMap
-        if active or not leased() or not pm.armadaWorld() or cap.state().holder then return end
+    local function take(target)
+        local cap = WC.capture
+        local extra = { "PADFORWARD", "PADLSHOULDER", "PADRSHOULDER" }
+        local pass = { "PAD3", "PAD4" }
+        if target == "tool" then
+            extra[#extra + 1] = "PADLTRIGGER"
+            extra[#extra + 1] = "PADRTRIGGER"
+            pass = { "PAD3" }
+        elseif target == "wheel" then
+            extra[#extra + 1] = "PADBACK"
+            extra[#extra + 1] = "PADRSTICK"
+            pass = {}
+        end
         local ok, why = cap.take(ID, {
-            noFight = true, pass = { "PAD3", "PAD4" },
-            extra = { "PADFORWARD", "PADLSHOULDER", "PADRSHOULDER" },
-            both = { "PADFORWARD" }, press = press, lost = lost,
+            noFight = true, pass = pass, extra = extra,
+            both = { "PADFORWARD", "PADDUP", "PADDDOWN", "PADDLEFT", "PADDRIGHT" },
+            press = press, lost = lost,
         })
-        if not ok or why or cap.state().holder ~= ID then
+        return ok and not why and cap.state().holder == ID
+    end
+    local function start(fromPad)
+        local cap, pm, catcher = WC.capture, WC.padMap, WC.armadaStick
+        if phase or not leased() or not pm.armadaWorld() or cap.state().holder or not catcher or not catcher.ready() then return end
+        if not take("wheel") then
             cap.release(ID)
             return
         end
-        active, startDown = true, false
-        emit("acquired")
+        phase, handoffUntil = "wheel", nil
+        startDown = fromPad and "open" or nil
+        left, right = catcher.sample()
+        syncSticks()
+        emit(fromPad and "acquired" or "touch")
+    end
+    local function enter(target)
+        if not phase or phase == target then return end
+        if not leased() or not WC.padMap.armadaWorld() then release(false); return end
+        if not take(target) then
+            release(false)
+            return
+        end
+        if phase == "wheel" then park() end
+        phase, dpadDown = target, nil
+        aiming, pointed, stable = nil, nil, nil
+        syncSticks()
     end
     function hub.armadaPadDoc()
         local row, cap, pm = WC.pauseRow, WC.capture, WC.padMap
-        if row and row.armada and cap and cap.version >= 22 and pm and pm.armadaWorld then
-            return { v = VERSION, row = row.armada.row, renew = row.armada.renew, release = row.armada.release }
+        if row and row.armada and cap and cap.version >= 22 and pm and pm.armadaWorld and WC.armadaStick then
+            return { v = VERSION, row = row.armada.row, renew = row.armada.renew, release = row.armada.release,
+                     room = row.armada.room, tool = row.armada.tool, wheel = row.armada.wheel, close = row.armada.close }
         end
     end
+    local function sticks()
+        if loading or inCombat() then return false end
+        return phase == "wheel" and leased() or handoffUntil ~= nil and GetTime() < handoffUntil
+    end
+    local function stick(side, x, y)
+        if not sticks() then return true end
+        if not side then return false end
+        local wasNeutral = neutral()
+        local m, now = math.sqrt(x * x + y * y), GetTime()
+        if side == "left" then left = m else right = m end
+        if phase == "wheel" then
+            if aiming ~= side and m >= DEAD_IN then aiming = side end
+            if aiming == side then
+                if m < DEAD_OUT then
+                    local sector = (now - since < LATCH_S and stable) or pointed
+                    aiming, pointed, stable = nil, nil, nil
+                    emit("center", nil, sector)
+                else
+                    local angle = math.deg((math.atan2 or math.atan)(x, y))
+                    local sector = math.floor((angle + 22.5) / 45) % 8
+                    if pointed then
+                        local delta = (angle - pointed * 45 + 180) % 360 - 180
+                        if math.abs(delta) <= 22.5 + HYST then sector = pointed end
+                    end
+                    if pointed ~= sector then
+                        if pointed and now - since >= LATCH_S then stable = pointed end
+                        pointed, since = sector, now
+                        emit("aim", nil, sector)
+                    end
+                end
+            end
+        end
+        if not wasNeutral and neutral() then
+            if phase then emit("neutral") end
+            if handoffUntil then handoffUntil = nil; syncSticks() end
+        end
+        return false
+    end
     WC.armadaPad = {
-        leased = leased,
+        leased = leased, clear = clear, close = close, abort = abort, room = function() enter("room") end,
+        tool = function() enter("tool") end, wheel = function() start(false) end, sticks = sticks, stick = stick,
+        startEdge = function(down)
+            if phase then
+                press("PADFORWARD", down)
+            elseif down then
+                start(true)
+            end
+        end,
         renew = function()
             if available() and hub.armadaPadDoc() then expires = GetTime() + LEASE_S end
         end,
-        clear = clear,
     }
-    local button = CreateFrame("Button", "WowCompanionPadPause", UIParent)
-    button:RegisterForClicks("AnyUp", "AnyDown")
-    button:SetScript("OnClick", start)
     C_Timer.NewTicker(0.1, function()
-        if active and not inCombat()
-            and (WC.capture.state().holder ~= ID or not leased() or not WC.padMap.armadaWorld()) then
-            release()
+        local holder = WC.capture and WC.capture.state().holder
+        if phase and (inCombat() or holder ~= ID or not leased() or not WC.padMap.armadaWorld()) then
+            release(false)
+        elseif not phase and holder == ID and not inCombat() then
+            WC.capture.release(ID)
+        end
+        if handoffUntil and (not available() or GetTime() >= handoffUntil or not WC.padMap.armadaWorld()) then
+            handoffUntil = nil
+            syncSticks()
         end
     end)
     if type(WC.onLoadingScreen) == "function" then

@@ -1,5 +1,6 @@
 use super::wait_with_timeout;
 use std::{
+    collections::VecDeque,
     env,
     ffi::{CString, OsStr, OsString},
     fs::{self, File, OpenOptions},
@@ -15,7 +16,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
@@ -27,6 +28,8 @@ const POST_TIME: Duration = Duration::from_secs(3);
 const PATH_CHARS: usize = 1024;
 const PATH_OFFSET: usize = 56;
 const PACKET_SIZE: usize = PATH_OFFSET + 2 * PATH_CHARS;
+const KEYBOARD_TAG: u32 = 0x4453_4b42;
+const POINTER_TAG: u32 = 0x4453_5054;
 
 #[derive(Clone, Copy)]
 pub(crate) struct TouchAim {
@@ -129,6 +132,145 @@ impl Drop for GameKeys {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PointerButton {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PointerPosition {
+    pub x: u16,
+    pub y: u16,
+}
+
+#[derive(Clone, Copy)]
+enum PointerAction {
+    Move,
+    Click(PointerButton),
+}
+
+struct PointerEvent {
+    position: PointerPosition,
+    action: PointerAction,
+    started: SystemTime,
+}
+
+const POINTER_BUSY: &str = "WoW’s Track Pad is busy. Try the click again.";
+const POINTER_CLOSED: &str = "WoW’s Track Pad is closed.";
+const POINTER_FAILED: &str =
+    "The Track Pad could not reach the running WoW window. Reopen it to try again.";
+
+struct PointerQueue {
+    events: Mutex<Option<VecDeque<PointerEvent>>>,
+    ready: Condvar,
+}
+
+impl PointerQueue {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(Some(VecDeque::new())),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn send(&self, position: PointerPosition, action: PointerAction) -> Result<(), &'static str> {
+        let mut pending = self.events.lock().unwrap();
+        let events = pending.as_mut().ok_or(POINTER_CLOSED)?;
+        let event = PointerEvent {
+            position,
+            action,
+            started: SystemTime::now(),
+        };
+        if matches!(action, PointerAction::Move)
+            && let Some(last) = events.back_mut()
+            && matches!(last.action, PointerAction::Move)
+        {
+            *last = event;
+        } else {
+            if events.len() >= 12 && matches!(action, PointerAction::Click(_)) {
+                return Err(POINTER_BUSY);
+            }
+            events.push_back(event);
+        }
+        self.ready.notify_one();
+        Ok(())
+    }
+
+    fn receive(&self) -> Option<PointerEvent> {
+        let mut pending = self.events.lock().unwrap();
+        loop {
+            if let Some(event) = pending.as_mut()?.pop_front() {
+                return Some(event);
+            }
+            pending = self.ready.wait(pending).unwrap();
+        }
+    }
+
+    fn close(&self) -> bool {
+        let was_open = self.events.lock().unwrap().take().is_some();
+        self.ready.notify_one();
+        was_open
+    }
+
+    fn is_open(&self) -> bool {
+        self.events.lock().unwrap().is_some()
+    }
+}
+
+pub(crate) struct GamePointer {
+    pending: Arc<PointerQueue>,
+    failures: Receiver<&'static str>,
+}
+
+impl GamePointer {
+    pub(crate) fn open(flavor: &Path, prefix: &Path, packaged_helper: &Path) -> io::Result<Self> {
+        if !packaged_helper.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "This build does not include the WoW Track Pad transport.",
+            ));
+        }
+        let pending = Arc::new(PointerQueue::new());
+        let queue = Arc::clone(&pending);
+        let (failed, failures) = mpsc::channel();
+        let flavor = flavor.to_owned();
+        let prefix = prefix.to_owned();
+        let helper = packaged_helper.to_owned();
+        thread::Builder::new()
+            .name("dsf-game-pointer".into())
+            .spawn(move || {
+                let bind = || bind_selected_game(&flavor, &prefix, &helper);
+                if run_pointer(&queue, bind).is_err() && queue.close() {
+                    let _ = failed.send(POINTER_FAILED);
+                }
+            })?;
+        Ok(Self { pending, failures })
+    }
+
+    pub(crate) fn move_to(&self, position: PointerPosition) -> Result<(), &'static str> {
+        self.pending.send(position, PointerAction::Move)
+    }
+
+    pub(crate) fn click(
+        &self,
+        position: PointerPosition,
+        button: PointerButton,
+    ) -> Result<(), &'static str> {
+        self.pending.send(position, PointerAction::Click(button))
+    }
+
+    pub(crate) fn take_error(&self) -> Option<&'static str> {
+        self.failures.try_recv().ok()
+    }
+}
+
+impl Drop for GamePointer {
+    fn drop(&mut self) {
+        self.pending.close();
+    }
+}
+
 pub(crate) fn bind_selected_game(
     flavor: &Path,
     prefix: &Path,
@@ -172,11 +314,31 @@ fn run_keyboard(
     if closed.load(Ordering::Acquire) {
         return Ok(());
     }
-    let mut keyboard = post.keyboard()?;
+    let mut channel = post.channel()?;
     while !closed.load(Ordering::Acquire) {
-        keyboard.send(event.key, event.started, event.started + POST_TIME)?;
+        channel.send_key(event.key, event.started, event.started + POST_TIME)?;
         let Some(key) = next_key() else { break };
         event = key;
+    }
+    Ok(())
+}
+
+fn run_pointer(
+    queue: &PointerQueue,
+    bind: impl FnOnce() -> io::Result<WinePost>,
+) -> io::Result<()> {
+    let Some(mut event) = queue.receive() else {
+        return Ok(());
+    };
+    let post = bind()?;
+    if !queue.is_open() {
+        return Ok(());
+    }
+    let mut channel = post.channel()?;
+    while queue.is_open() {
+        channel.send_pointer(event)?;
+        let Some(next) = queue.receive() else { break };
+        event = next;
     }
     Ok(())
 }
@@ -372,9 +534,16 @@ impl WinePost {
         }
     }
 
-    /// Open one private keyboard channel. Dropping it closes its FIFOs and reaps
-    /// the helper. Open and drop it on the input worker.
-    pub(crate) fn keyboard(&self) -> io::Result<TouchKeyboard<'_>> {
+    pub(crate) fn post_key(
+        &self,
+        key: TouchKey,
+        started: SystemTime,
+        expires: SystemTime,
+    ) -> io::Result<()> {
+        self.channel()?.send_key(key, started, expires)
+    }
+
+    fn channel(&self) -> io::Result<PostChannel<'_>> {
         self.check_server()?;
         let directory = tempfile::Builder::new()
             .prefix(".dsf-input-")
@@ -383,11 +552,11 @@ impl WinePost {
         let requests = open_fifo(&pipe)?;
         let replies = open_fifo(&pipe.with_extension("ack"))?;
         let helper = self.spawn_helper(&pipe)?;
-        Ok(TouchKeyboard {
+        Ok(PostChannel {
             owner: self,
             requests,
             replies,
-            _helper: KeyboardHelper(helper),
+            _helper: ChannelHelper(helper),
             _directory: directory,
         })
     }
@@ -463,24 +632,22 @@ fn verify_process(path: PathBuf, game: &Path, prefix: &Path, uid: u32) -> io::Re
     })
 }
 
-pub(crate) struct TouchKeyboard<'a> {
+struct PostChannel<'a> {
     owner: &'a WinePost,
     requests: File,
     replies: File,
     // Fields drop in order. Close both FIFOs before waiting for the helper.
-    _helper: KeyboardHelper,
+    _helper: ChannelHelper,
     _directory: tempfile::TempDir,
 }
 
-impl TouchKeyboard<'_> {
-    /// Send one key and wait for its acknowledgement up to the event's expiry.
-    pub(crate) fn send(
+impl PostChannel<'_> {
+    fn send_key(
         &mut self,
         key: TouchKey,
-        pressed: SystemTime,
+        started: SystemTime,
         expires: SystemTime,
     ) -> io::Result<()> {
-        self.owner.check_server()?;
         let (kind, value): (u32, u32) = match key {
             TouchKey::Character(character)
                 if !character.is_control() && (character == ' ' || !character.is_whitespace()) =>
@@ -493,10 +660,33 @@ impl TouchKeyboard<'_> {
             TouchKey::Enter => (1, 13),
             TouchKey::Escape => (1, 27),
         };
-        let mut packet = make_packet(pressed, expires, &self.owner.process.game_path)?;
-        packet[16..20].copy_from_slice(&0x4453_4b42_u32.to_le_bytes());
-        packet[20..24].copy_from_slice(&kind.to_le_bytes());
-        packet[24..28].copy_from_slice(&value.to_le_bytes());
+        self.send(started, expires, &[KEYBOARD_TAG, kind, value])
+    }
+
+    fn send_pointer(&mut self, event: PointerEvent) -> io::Result<()> {
+        let kind = match event.action {
+            PointerAction::Move => 0,
+            PointerAction::Click(PointerButton::Left) => 1,
+            PointerAction::Click(PointerButton::Right) => 2,
+        };
+        self.send(
+            event.started,
+            event.started + POST_TIME,
+            &[
+                POINTER_TAG,
+                kind,
+                event.position.x.into(),
+                event.position.y.into(),
+            ],
+        )
+    }
+
+    fn send(&mut self, started: SystemTime, expires: SystemTime, words: &[u32]) -> io::Result<()> {
+        self.owner.check_server()?;
+        let mut packet = make_packet(started, expires, &self.owner.process.game_path)?;
+        for (bytes, word) in packet[16..PATH_OFFSET].chunks_exact_mut(4).zip(words) {
+            bytes.copy_from_slice(&word.to_le_bytes());
+        }
         write_packet(&mut self.requests, &packet)?;
         wait_for_ack(&mut self.replies, expires)
     }
@@ -506,7 +696,7 @@ fn wait_for_ack(replies: &mut File, expires: SystemTime) -> io::Result<()> {
     let timed_out = || {
         io::Error::new(
             io::ErrorKind::TimedOut,
-            "WoW’s keyboard did not respond in time.",
+            "The WoW input helper did not respond in time.",
         )
     };
     let mut poll = libc::pollfd {
@@ -527,7 +717,7 @@ fn wait_for_ack(replies: &mut File, expires: SystemTime) -> io::Result<()> {
                 return if result[0] == 0 {
                     Ok(())
                 } else {
-                    Err(io::Error::other("WoW’s keyboard target was not available."))
+                    Err(io::Error::other("The WoW input target was not available."))
                 };
             }
             _ => {
@@ -604,9 +794,9 @@ impl Drop for Helper {
     }
 }
 
-struct KeyboardHelper(Helper);
+struct ChannelHelper(Helper);
 
-impl Drop for KeyboardHelper {
+impl Drop for ChannelHelper {
     fn drop(&mut self) {
         let _ = wait_with_timeout(&mut self.0.0, POST_TIME);
     }
@@ -620,7 +810,7 @@ mod tests {
         net::UnixListener,
     };
 
-    const KEYBOARD_HELPER: &str = r#"
+    const ACK_HELPER: &str = r#"
 set -eu
 pipe=$(printf '%s' "${1#Z:}" | tr '\134' '/')
 exec 3<"$pipe" 4>"$pipe.ack"
@@ -633,8 +823,15 @@ done
 printf 'closed\n' > "$CAPTURE.closed"
 "#;
 
-    #[test]
-    fn keyboard_worker_posts_ordered_keys_to_one_helper_and_reaps_it() {
+    struct Fixture {
+        scratch: tempfile::TempDir,
+        post: WinePost,
+        capture: PathBuf,
+        windows: String,
+        _listener: UnixListener,
+    }
+
+    fn fixture() -> Fixture {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
         let game = root.join("_forever_/Wow-ARM64.exe");
@@ -665,11 +862,39 @@ printf 'closed\n' > "$CAPTURE.closed"
             metadata.ino()
         ));
         fs::create_dir_all(socket.parent().unwrap()).unwrap();
-        let _listener = UnixListener::bind(&socket).unwrap();
-        let helper = root.join("keyboard-fixture.sh");
-        fs::write(&helper, KEYBOARD_HELPER).unwrap();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let helper = root.join("post-fixture.sh");
+        fs::write(&helper, ACK_HELPER).unwrap();
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
         let capture = root.join("packets");
+        let post = WinePost {
+            process,
+            prefix,
+            uid,
+            runner: "/bin/sh".into(),
+            args: vec![helper.into_os_string()],
+            env: vec![("CAPTURE".into(), Some(capture.clone().into_os_string()))],
+            runtime_dir: Some(root.to_owned()),
+        };
+        Fixture {
+            scratch,
+            post,
+            capture,
+            windows,
+            _listener: listener,
+        }
+    }
+
+    #[test]
+    fn keyboard_worker_posts_ordered_keys_to_one_helper_and_reaps_it() {
+        let Fixture {
+            scratch,
+            post,
+            capture,
+            windows,
+            _listener,
+        } = fixture();
+        let root = scratch.path();
         let (keys, pending) = mpsc::sync_channel(12);
         let now = SystemTime::now();
         keys.send(KeyPress {
@@ -683,20 +908,7 @@ printf 'closed\n' > "$CAPTURE.closed"
         })
         .unwrap();
         drop(keys);
-        let post = WinePost {
-            process,
-            prefix,
-            uid,
-            runner: "/bin/sh".into(),
-            args: vec![helper.into_os_string()],
-            env: vec![("CAPTURE".into(), Some(capture.clone().into_os_string()))],
-            runtime_dir: Some(root.to_owned()),
-        };
-        let mut post = Some(post);
-        run_keyboard(pending, &AtomicBool::new(false), || {
-            Ok(post.take().unwrap())
-        })
-        .unwrap();
+        run_keyboard(pending, &AtomicBool::new(false), || Ok(post)).unwrap();
         assert_eq!(
             fs::read_to_string(capture.with_extension("closed")).unwrap(),
             "closed\n"
@@ -725,9 +937,59 @@ printf 'closed\n' > "$CAPTURE.closed"
                 .starts_with(".dsf-input-")
         }));
 
+        let proc = root.join("42");
+        let game = root.join("_forever_/Wow-ARM64.exe");
         fs::write(proc.join("environ"), "WINEPREFIX=/tmp\0").unwrap();
-        assert!(
-            verify_process(proc.clone(), &game, Path::new("/tmp/no-such-prefix"), uid).is_err()
+        assert!(verify_process(proc, &game, &root.join("pfx"), unsafe { libc::getuid() }).is_err());
+    }
+
+    #[test]
+    fn trackpad_posts_clicks_and_latest_adjacent_movements_in_order() {
+        use PointerAction::{Click, Move};
+        use PointerButton::{Left, Right};
+
+        let fixture = fixture();
+        let queue = PointerQueue::new();
+        for (x, y, action) in [
+            (11, 16, Move),
+            (14, 19, Move),
+            (14, 19, Click(Left)),
+            (24, 29, Move),
+            (33, 34, Move),
+            (33, 34, Click(Right)),
+            (47, 49, Move),
+        ] {
+            queue.send(PointerPosition { x, y }, action).unwrap();
+        }
+        let mut channel = fixture.post.channel().unwrap();
+        let expected = [
+            [0, 14, 19],
+            [1, 14, 19],
+            [0, 33, 34],
+            [2, 33, 34],
+            [0, 47, 49],
+        ];
+        assert_eq!(
+            queue.events.lock().unwrap().as_ref().unwrap().len(),
+            expected.len()
+        );
+        for _ in expected {
+            channel.send_pointer(queue.receive().unwrap()).unwrap();
+        }
+        drop(channel);
+        let packets = fs::read(&fixture.capture).unwrap();
+        assert_eq!(packets.len(), expected.len() * PACKET_SIZE);
+        for (packet, [kind, x, y]) in packets.chunks_exact(PACKET_SIZE).zip(expected) {
+            for (word, field) in [POINTER_TAG, kind, x, y]
+                .into_iter()
+                .zip(packet[16..32].chunks_exact(4))
+            {
+                assert_eq!(field, word.to_le_bytes());
+            }
+        }
+        assert_eq!(
+            fs::read_to_string(fixture.capture.with_extension("closed")).unwrap(),
+            "closed\n"
         );
     }
 }

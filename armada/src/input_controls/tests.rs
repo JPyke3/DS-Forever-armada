@@ -33,14 +33,14 @@ fn hub() -> Value {
 
 fn armada_pad_hub() -> Value {
     let mut report = hub();
-    report["hub"]["armadapad"] = json!({"v": "ap1", "row": "pause", "renew": 18, "release": 19});
+    report["hub"]["armadapad"] = json!({"v": "ap2", "row": "pause", "renew": 18, "release": 19, "room": 36, "tool": 37, "wheel": 38, "close": 39});
     report["hub"]["pad"]["rows"]["pause"] = json!(10);
     report["hub"]["pad"]["sizes"]["pause"] = json!(40);
     report
 }
 
 fn armada_pad_event(boot: u32, n: u32, event: &str, key: Option<&str>) -> Value {
-    let mut report = json!({"type": "armadapad", "v": "ap1", "boot": boot, "n": n, "event": event});
+    let mut report = json!({"type": "armadapad", "v": "ap2", "boot": boot, "n": n, "event": event});
     if let Some(key) = key {
         report["key"] = json!(key);
     }
@@ -413,6 +413,99 @@ fn armada_pad_replays_only_current_boot_navigation_between_take_and_release() {
         Some(PadEvent::Released)
     );
     assert_eq!(send(&mut fixture, acquire(13, 4), live), None);
+}
+
+#[test]
+fn armada_radial_only_relays_typed_sectors_and_distinguishes_dpad_navigation() {
+    let mut fixture = Fixture::new();
+    fixture.observe(armada_pad_hub());
+    let sector = |n, event, value| {
+        let mut report = armada_pad_event(12, n, event, None);
+        report["sector"] = value;
+        report
+    };
+    fixture.observe(sector(1, "aim", json!(5)));
+    assert_eq!(fixture.controls.take_armada_pad(), None);
+
+    fixture.observe(armada_pad_event(12, 2, "acquired", None));
+    assert_eq!(fixture.controls.take_armada_pad(), Some(PadEvent::Acquired));
+
+    fixture.observe(sector(3, "aim", json!(8)));
+    fixture.observe(sector(3, "aim", json!(1.5)));
+    fixture.observe(armada_pad_event(12, 3, "aim", Some("PAD1")));
+    let mut mixed_payload = armada_pad_event(12, 3, "dpad", Some("PADDUP"));
+    mixed_payload["sector"] = json!(3);
+    fixture.observe(mixed_payload);
+    assert_eq!(fixture.controls.take_armada_pad(), None);
+
+    fixture.observe(sector(3, "aim", json!(5)));
+    fixture.observe(sector(4, "center", json!(4)));
+    fixture.observe(armada_pad_event(12, 5, "neutral", None));
+    fixture.observe(armada_pad_event(12, 6, "dpad", Some("PADDUP")));
+    fixture.observe(armada_pad_event(12, 7, "press", Some("PADDUP")));
+    fixture.observe(armada_pad_event(12, 8, "press", Some("PADRTRIGGER")));
+    let seen = std::iter::from_fn(|| fixture.controls.take_armada_pad()).collect::<Vec<_>>();
+    assert_eq!(
+        seen,
+        [
+            PadEvent::Aim(Sector::from_index(5).unwrap()),
+            PadEvent::Center(Sector::from_index(4).unwrap()),
+            PadEvent::StickNeutral,
+            PadEvent::Shortcut(WheelShortcut::Emotes),
+            PadEvent::Press(PadPress::Navigate(crate::platform::PadButton::Up)),
+            PadEvent::Press(PadPress::TriggerRight),
+        ]
+    );
+}
+
+#[test]
+fn armada_pause_actions_post_once_to_the_live_cell_before_releasing() {
+    for (action, x) in [
+        (PauseAction::SitStand, 360.),
+        (PauseAction::Emote(Sector::from_index(7).unwrap()), 414.),
+    ] {
+        let mut fixture = Fixture::new();
+        assert!(
+            fixture
+                .controls
+                .queue_pause_action_and_release_at(action, fixture.now)
+                .is_err()
+        );
+
+        fixture.observe(armada_pad_hub());
+        fixture
+            .controls
+            .queue_pause_action_and_release_at(action, fixture.now)
+            .unwrap();
+        fixture.controls.tick_at(true, fixture.now);
+        assert_eq!(coordinates(&fixture.receive()), (x, 32., x + 6., 34.));
+
+        fixture.advance(COOLDOWN - Duration::from_millis(1));
+        fixture.controls.tick_at(true, fixture.now);
+        assert!(fixture.taps.try_recv().is_err());
+        fixture.advance(Duration::from_millis(1));
+        fixture.controls.tick_at(true, fixture.now);
+        assert_eq!(coordinates(&fixture.receive()), (594., 32., 600., 34.));
+
+        let mut combat = armada_pad_hub();
+        combat["hub"]["combat"] = json!(true);
+        fixture.observe(combat);
+        assert!(
+            fixture
+                .controls
+                .queue_pause_action_and_release_at(action, fixture.now)
+                .is_err()
+        );
+
+        fixture.observe(armada_pad_hub());
+        fixture.advance(FRESH_TIME);
+        assert!(
+            fixture
+                .controls
+                .queue_pause_action_and_release_at(action, fixture.now)
+                .is_err()
+        );
+    }
 }
 
 #[test]
