@@ -11,7 +11,7 @@ use iced::{Border, Color, Element, Fill, Font, Size, Subscription, Task, event, 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::input_controls::{HUD_CLOSE_TIME, InputControls};
+use crate::input_controls::{HUD_CLOSE_TIME, HudPlacement, InputControls};
 use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
@@ -391,9 +391,17 @@ impl Companion {
                 Task::none()
             }
             Message::HudFullscreen(display, fullscreen) => {
-                let hide = display == self.display && fullscreen && self.can_replace_hud();
+                let placement = if display == self.display && fullscreen && self.secondary_display()
+                {
+                    HudPlacement::Companion {
+                        minimap: !self.settings.prefs.lighter,
+                        controller: self.dashboard.live_hud,
+                    }
+                } else {
+                    HudPlacement::Game
+                };
                 if let Some(controls) = &mut self.controls {
-                    controls.sync_hud(hide);
+                    controls.sync_hud(placement);
                 }
                 Task::none()
             }
@@ -557,7 +565,7 @@ impl Companion {
         if let Some(controls) = &mut self.controls {
             controls.tick(in_world);
         }
-        let hud = if self.controls.is_some() && self.can_replace_hud() {
+        let hud = if self.controls.is_some() && self.secondary_display() {
             let display = self.display;
             let fullscreen = if display == Display::GamingMode {
                 platform::fullscreen(self.window)
@@ -594,12 +602,10 @@ impl Companion {
         }
     }
 
-    fn can_replace_hud(&self) -> bool {
+    fn secondary_display(&self) -> bool {
         (self.display == Display::GamingMode
             || (self.display == Display::Lower && self.monitor_count > 1))
             && self.log.world.in_world
-            && matches!(self.page, Page::Home | Page::HomeMenu)
-            && self.dashboard.live_hud
     }
 
     fn begin_close(&mut self) -> Task<Message> {
@@ -620,7 +626,7 @@ impl Companion {
     fn hud_restored(&mut self) -> bool {
         self.controls
             .as_mut()
-            .is_none_or(|controls| controls.sync_hud(false))
+            .is_none_or(|controls| controls.sync_hud(HudPlacement::Game))
     }
 
     fn show(&mut self, requested: Page) -> Task<Message> {
