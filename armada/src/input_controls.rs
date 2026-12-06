@@ -13,6 +13,10 @@ use serde_json::{Map, Value};
 
 use crate::platform::touch::{TouchAim, bind_selected_game};
 
+mod settings;
+use settings::{Attempt, Cell, Feed, Lane, Progress, Selection};
+pub(crate) use settings::{Choice, Group, SETTINGS, Setting, SettingView};
+
 const FRESH_TIME: Duration = Duration::from_secs(20);
 const COOLDOWN: Duration = Duration::from_millis(300);
 const POST_TIME: Duration = Duration::from_secs(3);
@@ -29,32 +33,6 @@ static LOG_TIME: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-#[derive(Clone, Copy)]
-pub(crate) enum Action {
-    ShowPlayer = 0,
-    HidePlayer = 1,
-    ShowTarget = 2,
-    HideTarget = 3,
-}
-
-impl Action {
-    const ALL: [Self; 4] = [
-        Self::ShowPlayer,
-        Self::HidePlayer,
-        Self::ShowTarget,
-        Self::HideTarget,
-    ];
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::ShowPlayer => "PLAYER_SHOW",
-            Self::HidePlayer => "PLAYER_HIDE",
-            Self::ShowTarget => "TARGET_SHOW",
-            Self::HideTarget => "TARGET_HIDE",
-        }
-    }
-}
-
 struct Tap {
     aim: TouchAim,
     published: SystemTime,
@@ -63,7 +41,8 @@ struct Tap {
 
 #[derive(Clone, Copy)]
 enum PostOrigin {
-    Switch,
+    Setting,
+    Attack,
     Hud,
 }
 
@@ -72,7 +51,6 @@ pub(crate) struct InputControls {
     requests: SyncSender<Tap>,
     replies: Receiver<io::Result<()>>,
     pending: Option<PostOrigin>,
-    press_result: Option<io::Result<()>>,
 }
 
 impl InputControls {
@@ -123,7 +101,6 @@ impl InputControls {
             requests,
             replies,
             pending: None,
-            press_result: None,
         })
     }
 
@@ -138,29 +115,154 @@ impl InputControls {
 
     /// A read error or sequence gap makes the most recent geometry unusable.
     pub(crate) fn invalidate_log(&mut self) {
-        self.state.hub = None;
+        self.state.invalidate_log();
     }
 
-    /// Admit one switch tap. Poll its transport result separately.
-    pub(crate) fn press(&mut self, action: Action) -> io::Result<()> {
-        self.press_at(action, Clock::now())
+    pub(crate) fn setting(&self, setting: &Setting) -> Option<SettingView> {
+        self.setting_at(setting, Clock::now())
     }
 
-    fn press_at(&mut self, action: Action, now: Clock) -> io::Result<()> {
+    fn setting_at(&self, setting: &Setting, now: Clock) -> Option<SettingView> {
+        let hub = self.state.fresh_hub(now).ok()?;
+        let selection = self.state.feed.select(setting, hub, now)?;
+        let (block, pending) = (
+            self.state.settings_ready(hub, now).err(),
+            self.state.setting.as_ref(),
+        );
+        let enabled: Vec<_> = selection
+            .cells
+            .iter()
+            .map(|cell| cell.is_some_and(|cell| cell.aim(&hub.data).is_some()))
+            .collect();
+        let unavailable = !enabled.iter().any(|enabled| *enabled);
+        let status = if pending.is_some_and(|attempt| std::ptr::eq(attempt.choice.setting, setting))
+        {
+            "Waiting for WoW to confirm…".into()
+        } else if let Some((failed, reason)) = &self.state.setting_error
+            && std::ptr::eq(*failed, setting)
+        {
+            reason.clone()
+        } else if let Some(reason) = block {
+            reason.into()
+        } else if unavailable && selection.note.is_empty() {
+            "WoW did not publish a usable control.".into()
+        } else {
+            selection.note.into()
+        };
+        Some(SettingView {
+            value: selection.value,
+            enabled: if block.is_some() || pending.is_some() {
+                vec![false; enabled.len()]
+            } else {
+                enabled
+            },
+            detail: selection.detail,
+            note: status,
+        })
+    }
+
+    pub(crate) fn choose(&mut self, choice: Choice) -> io::Result<()> {
+        self.choose_at(choice, Clock::now())
+    }
+
+    fn choose_at(&mut self, choice: Choice, now: Clock) -> io::Result<()> {
         self.collect_reply();
-        if self.pending.is_some() {
-            return Err(io::Error::other("Touch transport is busy"));
-        }
-        let tap = self
-            .state
-            .switch_tap(action, now)
+        let hub = self.state.fresh_hub(now).map_err(io::Error::other)?;
+        self.state
+            .settings_ready(hub, now)
             .map_err(io::Error::other)?;
-        self.post(tap, PostOrigin::Switch, now.steady)
+        if self.pending.is_some()
+            || self.state.setting.is_some()
+            || self.state.next.is_some_and(|next| now.steady < next)
+        {
+            return Err(io::Error::other("Waiting for the previous game request."));
+        }
+        let selection = self
+            .state
+            .feed
+            .select(choice.setting, hub, now)
+            .ok_or_else(|| io::Error::other("WoW did not offer this setting."))?;
+        if selection.value == Some(choice.index) {
+            return Ok(());
+        }
+        let cell = selection
+            .cells
+            .get(choice.index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| io::Error::other("WoW did not advertise this choice."))?;
+        let tap = setting_tap(hub, &selection, cell, now).map_err(io::Error::other)?;
+        self.post(tap, PostOrigin::Setting, now.steady)?;
+        self.state.setting = Some(Attempt::new(choice, cell, selection.readback, now));
+        self.state.setting_error = None;
+        Ok(())
     }
 
-    pub(crate) fn take_press_result(&mut self) -> Option<io::Result<()>> {
+    pub(crate) fn cancel_settings(&mut self) {
+        self.state.clear_requests();
+    }
+
+    pub(crate) fn tick(&mut self, in_world: bool) {
+        self.tick_at(in_world, Clock::now());
+    }
+
+    fn tick_at(&mut self, in_world: bool, now: Clock) {
         self.collect_reply();
-        self.press_result.take()
+        if !in_world {
+            self.state.clear_requests();
+            return;
+        }
+        if let Some(mut attempt) = self.state.setting.take() {
+            let result = self.advance_setting(&mut attempt, now);
+            match result {
+                Ok(false) => self.state.setting = Some(attempt),
+                Ok(true) => {}
+                Err(error) => {
+                    self.state.setting_error = Some((attempt.choice.setting, error.to_string()));
+                }
+            }
+        }
+        if let Some(event) = self.state.attack.take()
+            && self.pending.is_none()
+            && self.state.setting.is_none()
+            && self.state.next.is_none_or(|next| now.steady >= next)
+            && let Some(tap) = self.state.attack_tap(event, now)
+            && let Err(error) = self.post(tap, PostOrigin::Attack, now.steady)
+        {
+            eprintln!("DS Forever start attack: {error}");
+        }
+    }
+
+    fn advance_setting(&mut self, attempt: &mut Attempt, now: Clock) -> io::Result<bool> {
+        if now.steady >= attempt.reply_by {
+            return Err(io::Error::other("WoW did not confirm the choice."));
+        }
+        if self.pending.is_some() {
+            return Ok(false);
+        }
+        let Ok(hub) = self.state.fresh_hub(now) else {
+            return Ok(false);
+        };
+        let Some(selection) = self.state.feed.select(attempt.choice.setting, hub, now) else {
+            return Ok(false);
+        };
+        match attempt.progress(&selection, now) {
+            Progress::Waiting => Ok(false),
+            Progress::Confirmed => Ok(true),
+            Progress::Refused(reason) => Err(io::Error::other(reason)),
+            Progress::FollowUp(cell) => {
+                if self.state.next.is_some_and(|next| now.steady < next) {
+                    return Ok(false);
+                }
+                self.state
+                    .settings_ready(hub, now)
+                    .map_err(io::Error::other)?;
+                let tap = setting_tap(hub, &selection, cell, now).map_err(io::Error::other)?;
+                self.post(tap, PostOrigin::Setting, now.steady)?;
+                attempt.advance(cell, selection.readback, now);
+                Ok(false)
+            }
+        }
     }
 
     /// Return true when the desired HUD state is observed or no restore is owed.
@@ -173,7 +275,10 @@ impl InputControls {
         if !hide && self.state.hud_attempt.is_none() {
             return true;
         }
-        if self.pending.is_some() || self.state.settled_at.is_some_and(|at| now.steady < at) {
+        if self.pending.is_some()
+            || self.state.setting.is_some()
+            || self.state.settled_at.is_some_and(|at| now.steady < at)
+        {
             return false;
         }
         match self.state.sync_hud(hide, now) {
@@ -210,12 +315,16 @@ impl InputControls {
             }
         };
         self.pending = None;
-        match origin {
-            PostOrigin::Switch => self.press_result = Some(result),
-            PostOrigin::Hud => {
-                if let Err(error) = result {
-                    eprintln!("DS Forever controller HUD: {error}");
+        if let Err(error) = result {
+            match origin {
+                PostOrigin::Setting => {
+                    if let Some(attempt) = self.state.setting.take() {
+                        self.state.setting_error =
+                            Some((attempt.choice.setting, error.to_string()));
+                    }
                 }
+                PostOrigin::Attack => eprintln!("DS Forever start attack: {error}"),
+                PostOrigin::Hud => eprintln!("DS Forever controller HUD: {error}"),
             }
         }
     }
@@ -261,6 +370,12 @@ struct ControlState {
     phase: WorldPhase,
     boot: Option<u32>,
     hub: Option<FreshHub>,
+    hub_first: Option<SystemTime>,
+    feed: Feed,
+    setting: Option<Attempt>,
+    setting_error: Option<(&'static Setting, String)>,
+    attack_seen: u32,
+    attack: Option<AttackEvent>,
     hud_attempt: Option<HudAttempt>,
     next: Option<Instant>,
     settled_at: Option<Instant>,
@@ -273,6 +388,12 @@ impl ControlState {
             phase: WorldPhase::Ready,
             boot: None,
             hub: None,
+            hub_first: None,
+            feed: Feed::default(),
+            setting: None,
+            setting_error: None,
+            attack_seen: 0,
+            attack: None,
             hud_attempt: None,
             next: None,
             settled_at: None,
@@ -281,8 +402,22 @@ impl ControlState {
 
     fn reset_log(&mut self) {
         self.phase = WorldPhase::Ready;
-        self.hub = None;
+        self.invalidate_log();
+        self.hub_first = None;
+        self.attack_seen = 0;
         self.settled_at = None;
+    }
+
+    fn invalidate_log(&mut self) {
+        self.hub = None;
+        self.feed = Feed::default();
+        self.clear_requests();
+    }
+
+    fn clear_requests(&mut self) {
+        self.setting = None;
+        self.setting_error = None;
+        self.attack = None;
     }
 
     fn observe(&mut self, doc: &Map<String, Value>, line: &[u8], now: Clock) {
@@ -297,15 +432,17 @@ impl ControlState {
                 }
             }
             Some("bye") => {
-                self.reset_log();
-                self.phase = WorldPhase::LoggedOut;
                 if doc.get("boot").and_then(boot_number) == self.boot {
                     self.hud_attempt = None;
                 }
+                self.reset_log();
+                self.phase = WorldPhase::LoggedOut;
             }
             Some("load") => {
                 if let Some(on) = doc.get("on").and_then(Value::as_bool) {
                     self.hub = None;
+                    self.feed.clear_loading();
+                    self.clear_requests();
                     if self.phase != WorldPhase::LoggedOut {
                         self.phase = if on {
                             WorldPhase::Loading
@@ -319,29 +456,67 @@ impl ControlState {
                 }
             }
             Some("hub") => {
-                self.hub = None;
                 let Some(stamp) = stamp().filter(|_| self.phase != WorldPhase::LoggedOut) else {
+                    self.invalidate_log();
                     return;
                 };
-                let Ok(age) = now.wall.duration_since(stamp) else {
-                    return;
-                };
-                if age >= FRESH_TIME {
-                    return;
-                }
-
+                let age = now.wall.duration_since(stamp).expect("validated stamp");
                 let hub = doc.get("hub").unwrap_or(&Value::Null);
                 let boot = boot_number(&hub["boot"]);
-                if boot.is_some() && boot != self.boot {
+                if age >= FRESH_TIME
+                    || boot.is_none()
+                    || self
+                        .hub
+                        .as_ref()
+                        .is_some_and(|current| stamp < current.published)
+                {
+                    self.invalidate_log();
+                    return;
+                }
+                if boot != self.boot {
+                    if self.boot.is_some() {
+                        self.feed = Feed::default();
+                        self.clear_requests();
+                    }
                     self.boot = boot;
+                    self.hub_first = Some(stamp);
                     self.hud_attempt = None;
+                    self.attack_seen = 0;
                 }
                 self.hub = Some(FreshHub {
                     published: stamp,
+                    first_published: *self.hub_first.get_or_insert(stamp),
                     expires: now.steady + FRESH_TIME - age,
-                    switches: Switches::parse(hub),
-                    layout: boot.and_then(|_| HudLayout::parse(hub)),
+                    data: hub.clone(),
+                    layout: HudLayout::parse(hub),
                 });
+            }
+            Some("atkgo") if self.phase == WorldPhase::Ready => {
+                self.attack = None;
+                if let Some(stamp) = stamp()
+                    && let Some(count) = doc.get("n").and_then(|n| integer(n, 1, (1 << 30) - 1))
+                    && count > self.attack_seen
+                {
+                    self.attack_seen = count;
+                    if doc.get("row").and_then(Value::as_str) == Some("party")
+                        && doc.get("col").and_then(Value::as_u64) == Some(36)
+                        && let Some(version) = doc.get("v").and_then(Value::as_str)
+                    {
+                        self.attack = Some(AttackEvent {
+                            stamp,
+                            version: version.into(),
+                        });
+                    }
+                }
+            }
+            _ if self.phase == WorldPhase::Ready => {
+                if let Some(stamp) = stamp().filter(|stamp| {
+                    now.wall
+                        .duration_since(*stamp)
+                        .is_ok_and(|age| age < FRESH_TIME)
+                }) {
+                    self.feed.observe(doc, stamp, now);
+                }
             }
             _ => {}
         }
@@ -361,17 +536,34 @@ impl ControlState {
             .ok_or("Waiting for fresh WoW TapPad data")
     }
 
-    fn switch_tap(&self, action: Action, now: Clock) -> Result<Tap, &'static str> {
-        let hub = self.fresh_hub(now)?;
-        let aim = hub
-            .switches
-            .as_ref()
-            .map_err(|reason| *reason)?
-            .aim(action)?;
-        if self.next.is_some_and(|next| now.steady < next) {
-            return Err("Touch transport is cooling down");
+    fn settings_ready(&self, hub: &FreshHub, now: Clock) -> Result<(), &'static str> {
+        if hub.data["typing"].as_bool() != Some(false)
+            || hub.data["combat"].as_bool() != Some(false)
+        {
+            return Err("WoW is typing or in combat.");
         }
-        Ok(hub.tap(aim, now))
+        if self.settled_at.is_some_and(|at| now.steady < at) {
+            return Err("Waiting for WoW to finish loading.");
+        }
+        Ok(())
+    }
+
+    fn attack_tap(&self, event: AttackEvent, now: Clock) -> Option<Tap> {
+        let hub = self.fresh_hub(now).ok()?;
+        let deadline = event.stamp + Duration::from_secs(1);
+        if deadline <= now.wall
+            || event.stamp < hub.first_published
+            || self.settled_at.is_some_and(|at| now.steady < at)
+            || hub.data["typing"].as_bool() != Some(false)
+            || !hub.data["combat"].is_boolean()
+            || hub.data["hv"].as_str() != Some(event.version.as_str())
+            || !self.feed.attack_enabled(&hub.data)
+        {
+            return None;
+        }
+        let mut tap = hub.tap(Cell(Lane::Party, 36).aim(&hub.data)?, now);
+        tap.expires = tap.expires.min(deadline);
+        Some(tap)
     }
 
     fn sync_hud(&mut self, hide: bool, now: Clock) -> HudSync {
@@ -419,7 +611,8 @@ impl ControlState {
 struct FreshHub {
     published: SystemTime,
     expires: Instant,
-    switches: Result<Switches, &'static str>,
+    first_published: SystemTime,
+    data: Value,
     layout: Option<HudLayout>,
 }
 
@@ -434,39 +627,22 @@ impl FreshHub {
     }
 }
 
-struct Switches {
-    advertised: u32,
-    row: Result<TapRow, &'static str>,
+struct AttackEvent {
+    stamp: SystemTime,
+    version: String,
 }
 
-impl Switches {
-    fn parse(hub: &Value) -> Result<Self, &'static str> {
-        if hub["typing"].as_bool() != Some(false) || hub["combat"].as_bool() != Some(false) {
-            return Err("WoW is typing or in combat");
-        }
-        let switch = &hub["sw"];
-        let mut advertised = 0;
-        if switch["row"].as_str() == Some("uisw") {
-            for action in Action::ALL {
-                let column = action as u32;
-                if switch["cols"][action.key()].as_u64() == Some(u64::from(column)) {
-                    advertised |= 1 << column;
-                }
-            }
-        }
-        Ok(Self {
-            advertised,
-            row: TapRow::parse(&hub["pad"], "uisw"),
-        })
+fn setting_tap(
+    hub: &FreshHub,
+    selection: &Selection,
+    cell: Cell,
+    now: Clock,
+) -> Result<Tap, &'static str> {
+    let mut tap = hub.tap(cell.aim(&hub.data).ok_or(BAD_CELL)?, now);
+    if cell.0 == Lane::Layout && matches!(cell.1, 36..=38) {
+        tap.expires = tap.expires.min(selection.stamp + POST_TIME);
     }
-
-    fn aim(&self, action: Action) -> Result<TouchAim, &'static str> {
-        let column = action as u32;
-        if self.advertised & (1 << column) == 0 {
-            return Err("WoW did not advertise this control");
-        }
-        self.row.as_ref().map_err(|reason| *reason)?.aim(column)
-    }
+    Ok(tap)
 }
 
 struct HudLayout {
@@ -482,7 +658,6 @@ impl HudLayout {
             || pad["rows"]["ui"].as_u64() != Some(1)
             || integer(&pad["sizes"]["ui"], 32, 40).is_none()
             || hs["v"].as_str() != Some("hs2")
-            || hs.get("c").is_some()
             || hub["pending"].as_bool() != Some(false)
         {
             return None;
@@ -506,7 +681,15 @@ impl HudLayout {
             }
             seen |= bit;
             if element["id"].as_str() == Some("hud") {
-                if bit != HUD_BIT || hidden != controller_hidden {
+                let consistent = match hs.get("c") {
+                    None => hidden == controller_hidden,
+                    Some(value) => match value.as_str()? {
+                        "on" => hs["bit"].as_bool() == Some(hidden) && !controller_hidden,
+                        "off" => hs["bit"].as_bool() == Some(hidden) && controller_hidden,
+                        _ => false,
+                    },
+                };
+                if bit != HUD_BIT || !consistent {
                     return None;
                 }
                 has_hud = true;
