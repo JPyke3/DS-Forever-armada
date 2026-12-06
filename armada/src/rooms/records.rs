@@ -1,9 +1,14 @@
 use crate::localization::{tr, tr_format};
 
 use super::{
-    Art, Entry, GOLD, INK, MUTED, PAPER_INK, Pane, SERIF, Surface, action, add_text, clean, color,
-    count, entry_detail, entry_face, flag, heading, hint, icon_id, image_at, joined, list, note,
-    number, or, pane_scroll, panel, press, rows, skin, stat, surface, surface_art, tabs, word,
+    Art, Entry, GOLD, INK, MUTED, PAPER_INK, Pane, SERIF, Surface, action, add_text,
+    assignment_name, clean, color, count, entry_detail, entry_face, flag, heading, hint, icon_id,
+    image_at, joined, list, note, number, or, pane_scroll, panel, press, rows, skin, stat, surface,
+    surface_art, tabs, word,
+};
+use crate::companion::{
+    controller::{self, Face},
+    focus,
 };
 use iced::widget::{Column, Space, column, container, row, scrollable, text};
 use iced::widget::{canvas, stack};
@@ -29,6 +34,7 @@ struct Section {
     icon: Option<u32>,
     talent_links: BTreeMap<u64, TalentNode>,
     macro_create: Option<(i32, i32)>,
+    controller: Option<controller::Display>,
 }
 
 struct TalentNode {
@@ -45,6 +51,7 @@ impl Section {
             icon: None,
             talent_links: BTreeMap::new(),
             macro_create: None,
+            controller: None,
         }
     }
 }
@@ -69,14 +76,14 @@ pub struct Selection {
 #[derive(Clone, Debug)]
 pub enum Message {
     Section(Scope, Selection),
-    Entry(Scope, Selection, Selection),
+    Entry(Scope, Selection, Selection, bool),
     Controller(usize),
 }
 
 #[derive(Default)]
 pub struct State {
     sections: HashMap<Scope, Selection>,
-    entries: HashMap<(Scope, usize), (String, Selection)>,
+    entries: HashMap<(Scope, usize), (String, Selection, bool)>,
     controller: usize,
 }
 
@@ -86,9 +93,9 @@ impl State {
             Message::Section(scope, section) => {
                 self.sections.insert(scope, section);
             }
-            Message::Entry(scope, section, entry) => {
+            Message::Entry(scope, section, entry, hold) => {
                 self.entries
-                    .insert((scope, section.index), (section.title, entry));
+                    .insert((scope, section.index), (section.title, entry, hold));
             }
             Message::Controller(mode) => self.controller = mode,
         }
@@ -236,8 +243,8 @@ fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) 
     let selected = state
         .entries
         .get(&(scope, index))
-        .filter(|(title, _)| *title == section.title)
-        .map(|(_, entry)| entry);
+        .filter(|(title, _, _)| *title == section.title)
+        .map(|(_, entry, hold)| (entry, *hold));
     let pane = if disabled_finder && section.entries.is_empty() && section.message.is_empty() {
         surface(
             container(lock_status(room.message, art))
@@ -311,7 +318,7 @@ fn section_view<'a>(
     section: &Section,
     scope: Scope,
     section_index: usize,
-    selection: Option<&Selection>,
+    selection: Option<(&Selection, bool)>,
     prompt: &str,
     art: &Art,
 ) -> Pane<'a> {
@@ -331,7 +338,7 @@ fn section_view<'a>(
         (Surface::List, Surface::Detail, "pane_left", "pane_right")
     };
     let selected = selection
-        .and_then(|selection| {
+        .and_then(|(selection, _)| {
             section
                 .entries
                 .get(selection.index)
@@ -361,17 +368,11 @@ fn section_view<'a>(
                 .align_x(iced::Alignment::Center);
             if let Some(icon) = art.icon(entry.icon) {
                 face = face.push(image_at(icon, 40));
-            } else if let Some((_, _, glyph)) = PAD_SLOTS
-                .iter()
-                .find(|(name, _, _)| *name == entry.subtitle)
+            }
+            if let Some(controller) = section.controller
+                && let Some(position) = position
             {
-                face = face.push(
-                    text(*glyph)
-                        .font(SERIF)
-                        .shaping(text::Shaping::Advanced)
-                        .size(25)
-                        .color(GOLD),
-                );
+                face = face.push(pad_badge(position, controller, art, 18));
             }
             let title = container(
                 text(entry.title.clone())
@@ -416,8 +417,7 @@ fn section_view<'a>(
         if position.is_some() {
             control = control.height(Fill).padding([3, 4]);
         }
-        let control = press(
-            control,
+        let select = |hold| {
             super::Message::Record(Message::Entry(
                 scope,
                 Selection {
@@ -428,8 +428,15 @@ fn section_view<'a>(
                     index,
                     title: entry.title.clone(),
                 },
-            )),
-        );
+                hold,
+            ))
+        };
+        let control = if let Some(controller) = section.controller.filter(|_| entry.hold.is_some())
+        {
+            focus::hold_button(control, select(false), select(true), controller.hold)
+        } else {
+            press(control, select(false))
+        };
         if let Some(position) = position {
             grid.insert(position, hint(control, entry.title.clone()));
         } else {
@@ -470,8 +477,14 @@ fn section_view<'a>(
                 .into(),
         );
     }
-    if !grid.is_empty() {
-        list = list.push(positioned(grid, &section.talent_links, scope));
+    if !grid.is_empty() || section.controller.is_some() {
+        list = list.push(positioned(
+            grid,
+            &section.talent_links,
+            scope,
+            section.controller,
+            art,
+        ));
     }
     if book {
         let mut spells = entries.into_iter();
@@ -495,7 +508,24 @@ fn section_view<'a>(
     };
     let mut detail = column![text(detail_prompt).size(15)].spacing(8);
     if let Some(entry) = selected.and_then(|index| section.entries.get(index)) {
-        detail = entry_detail(entry, art, code);
+        detail = match &entry.hold {
+            Some(hold) => match selection.filter(|(selection, _)| selection.title == entry.title) {
+                Some((_, true)) => {
+                    column![heading("Hold"), entry_detail(hold, art, false)].spacing(7)
+                }
+                Some((_, false)) => {
+                    column![heading("Press"), entry_detail(entry, art, false)].spacing(7)
+                }
+                None => column![
+                    heading("Press"),
+                    entry_detail(entry, art, false),
+                    heading("Hold"),
+                    entry_detail(hold, art, false)
+                ]
+                .spacing(7),
+            },
+            None => entry_detail(entry, art, code),
+        };
         if code && entry.details.is_empty() {
             detail = detail.push(note(tr("Select this macro in WoW to receive its text.")));
         }
@@ -534,6 +564,8 @@ fn positioned<'a>(
     mut cells: BTreeMap<(i32, i32), Pane<'a>>,
     nodes: &BTreeMap<u64, TalentNode>,
     scope: Scope,
+    controller: Option<controller::Display>,
+    art: &Art,
 ) -> Pane<'a> {
     let is_talent = scope == Scope::Talents;
     let is_controller = matches!(scope, Scope::Controller(0..=3));
@@ -568,21 +600,13 @@ fn positioned<'a>(
     let grid = column((0..rows).map(|y| {
         row((0..columns).map(|x| {
             container(cells.remove(&(x, y)).unwrap_or_else(|| {
-                if is_controller
-                    && let Some((_, _, glyph)) = PAD_SLOTS
-                        .iter()
-                        .find(|(_, position, _)| *position == (x, y))
+                if let Some(controller) = controller
+                    && PAD_POSITIONS.contains(&(x, y))
                 {
-                    panel(
-                        text(*glyph)
-                            .font(SERIF)
-                            .shaping(text::Shaping::Advanced)
-                            .size(22)
-                            .color(MUTED),
-                    )
-                    .center_x(Fill)
-                    .center_y(Fill)
-                    .into()
+                    panel(pad_badge((x, y), controller, art, 23))
+                        .center_x(Fill)
+                        .center_y(Fill)
+                        .into()
                 } else {
                     Space::new(0, 0).into()
                 }
@@ -881,6 +905,7 @@ fn talents(tree: &Value, selected_doc: &Value) -> Room {
             position: number(&node["c"], 0, 15)
                 .zip(number(&node["r"], 0, 15))
                 .map(|(x, y)| (x as i32, y as i32)),
+            hold: None,
         };
         let section = schools
             .entry(school)
@@ -1420,6 +1445,7 @@ fn macros(doc: &Value) -> Room {
                     Vec::new()
                 },
                 position: Some((index as i32 % 6, index as i32 / 6)),
+                hold: None,
             })
         })
         .collect();
@@ -1485,18 +1511,67 @@ fn macros(doc: &Value) -> Room {
     }
 }
 
-const PAD_SLOTS: [(&str, (i32, i32), &str); 8] = [
-    ("D-pad Left", (0, 1), "◀"),
-    ("D-pad Up", (1, 0), "▲"),
-    ("D-pad Right", (2, 1), "▶"),
-    ("D-pad Down", (1, 2), "▼"),
-    ("X", (4, 0), "X"),
-    ("Y", (3, 1), "Y"),
-    ("B", (4, 2), "B"),
-    ("A", (5, 1), "A"),
+const PAD_POSITIONS: [(i32, i32); 8] = [
+    (0, 1),
+    (1, 0),
+    (2, 1),
+    (1, 2),
+    (3, 1),
+    (4, 0),
+    (5, 1),
+    (4, 2),
+];
+const DIRECTIONS: [(&str, &str); 4] = [
+    ("D-pad Left", "◀"),
+    ("D-pad Up", "▲"),
+    ("D-pad Right", "▶"),
+    ("D-pad Down", "▼"),
 ];
 
-pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'a> {
+fn button_name(slot: usize, controller: controller::Display) -> &'static str {
+    Face::for_slot(slot).map_or_else(
+        || DIRECTIONS[slot].0,
+        |face| controller.glyphs.badge(face).name,
+    )
+}
+
+fn pad_badge<'a>(
+    position: (i32, i32),
+    controller: controller::Display,
+    art: &Art,
+    size: u16,
+) -> Pane<'a> {
+    let Some(index) = PAD_POSITIONS
+        .iter()
+        .position(|&coordinates| coordinates == position)
+    else {
+        return Space::new(0, 0).into();
+    };
+    let slot = controller.at_position(index);
+    if let Some(face) = Face::for_slot(slot) {
+        let badge = controller.glyphs.badge(face);
+        if let Some(icon) = art.kit(badge.art) {
+            return image_at(icon, size).into();
+        }
+        return text(badge.symbol)
+            .shaping(text::Shaping::Advanced)
+            .size(size)
+            .color(badge.ink)
+            .into();
+    }
+    text(DIRECTIONS[slot].1)
+        .shaping(text::Shaping::Advanced)
+        .size(size)
+        .color(GOLD)
+        .into()
+}
+
+pub(super) fn controller<'a>(
+    fields: &Value,
+    art: &Art,
+    state: &State,
+    controller: controller::Display,
+) -> Pane<'a> {
     const LAYERS: [(&str, &str); 4] =
         [("n", "Base"), ("lt", "ZL"), ("rt", "ZR"), ("lr", "ZL + ZR")];
     let actionbar = &fields["actionbar"];
@@ -1523,9 +1598,14 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
         )
     }))
     .spacing(4);
-    let mut page = column![heading(tr("Controller")), mode_tabs]
-        .spacing(4)
-        .height(Fill);
+    let mut title = row![heading(tr("Controller")).width(Fill)];
+    if mode == 4 {
+        title = title.push(press(
+            action(text(tr("Open spell wheel")), false),
+            super::Message::OpenSpellWheel,
+        ));
+    }
+    let mut page = column![title, mode_tabs].spacing(4).height(Fill);
     let scope = Scope::Controller(mode);
     let mut sections = Vec::new();
     let initial;
@@ -1571,11 +1651,11 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
                     } else {
                         ""
                     };
-                    let (position, coordinates, _) = PAD_SLOTS[slot as usize - 1];
+                    let slot = slot as usize - 1;
                     entries.push(Entry {
                         title: or(word(&action["n"]), || fixed.into()),
-                        subtitle: position.into(),
-                        position: Some(coordinates),
+                        subtitle: button_name(slot, controller).into(),
+                        position: Some(PAD_POSITIONS[controller.position_of(slot)]),
                         icon: icon_id(&look["i"]).or_else(|| icon_id(&action["i"])),
                         details: vec![state.into()],
                         ..Entry::default()
@@ -1588,13 +1668,14 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
                     "rt" => "zr",
                     _ => continue,
                 };
-                for position in ["X", "Y", "A"] {
+                for (slot, position) in [(4, "X"), (5, "Y"), (7, "A")] {
                     let assignment = if key == "n" && position == "Y" {
                         &party["yc"]
                     } else {
                         &party["slots"][format!("{prefix}{}", position.to_ascii_lowercase())]
                     };
-                    if let Some(entry) = controller_assignment(position, assignment, &Value::Null) {
+                    if let Some(entry) = pad_assignment(slot, assignment, &Value::Null, controller)
+                    {
                         entries.push(entry);
                     }
                 }
@@ -1603,11 +1684,10 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
                 let Some(set) = rows(&padmap["sets"], 4)
                     .find(|set| count(&set["set"]) == Some(index as u64 + 1))
                 else {
-                    sections.push(Section::new(
-                        tr(layer),
-                        Vec::new(),
-                        tr("Waiting for controller data"),
-                    ));
+                    let mut section =
+                        Section::new(tr(layer), Vec::new(), tr("Waiting for controller data"));
+                    section.controller = Some(controller);
+                    sections.push(section);
                     continue;
                 };
                 for slot in rows(&set["slots"], 8) {
@@ -1621,17 +1701,20 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
                         (false, Some("combat")) => &slot["o"],
                         (false, _) => slot,
                     };
-                    if let Some(entry) = controller_assignment(
-                        PAD_SLOTS[position as usize - 1].0,
+                    if let Some(entry) = pad_assignment(
+                        position as usize - 1,
                         press,
                         &slot[if combat { "hc" } else { "h" }],
+                        controller,
                     ) {
                         entries.push(entry);
                     }
                 }
             }
             let message = visible(entries.is_empty(), "No assignments for this layer.");
-            sections.push(Section::new(tr(layer), entries, message));
+            let mut section = Section::new(tr(layer), entries, message);
+            section.controller = Some(controller);
+            sections.push(section);
         }
     } else {
         initial = 0;
@@ -1651,7 +1734,7 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
                 (1, 1),
             ];
             let entries: Vec<_> = rows(&radial["items"], 12)
-                .filter_map(|item| controller_assignment("", item, &Value::Null))
+                .filter_map(controller_assignment)
                 .enumerate()
                 .map(|(index, mut entry)| {
                     entry.position = WHEEL.get(index).copied();
@@ -1721,35 +1804,38 @@ fn cast_belt<'a>(entries: &Value, art: &Art) -> Column<'a, super::Message> {
     })))
 }
 
-fn assignment_name(doc: &Value) -> String {
-    or(word(&doc["n"]), || {
-        or(word(&doc["key"]), || {
-            icon_id(&doc["id"])
-                .map(|id| tr_format("Game ID {id}", &[("id", &id)]))
-                .unwrap_or_default()
-        })
-    })
-}
-
-fn controller_assignment(position: &str, press: &Value, hold: &Value) -> Option<Entry> {
-    let name = assignment_name(press);
-    let hold_name = assignment_name(hold);
-    let icon = icon_id(&press["i"]);
-    if name.is_empty() && hold_name.is_empty() && icon.is_none() {
+fn controller_assignment(doc: &Value) -> Option<Entry> {
+    let name = assignment_name(doc);
+    let icon = icon_id(&doc["i"]);
+    if name.is_empty() && icon.is_none() {
         return None;
     }
     Some(Entry {
         title: or(name, || tr("Unknown assignment").into()),
-        subtitle: position.into(),
         icon,
-        position: PAD_SLOTS
-            .iter()
-            .find(|(name, _, _)| *name == position)
-            .map(|(_, coordinates, _)| *coordinates),
-        details: vec![
-            visible(press["k"].as_bool() == Some(false), "Not learned"),
-            prefixed("Hold: ", hold_name),
-        ],
+        details: vec![visible(doc["k"].as_bool() == Some(false), "Not learned")],
         ..Entry::default()
     })
+}
+
+fn pad_assignment(
+    slot: usize,
+    press: &Value,
+    hold: &Value,
+    controller: controller::Display,
+) -> Option<Entry> {
+    let press = controller_assignment(press);
+    let mut hold = controller_assignment(hold);
+    if press.is_none() && hold.is_none() {
+        return None;
+    }
+    let name = button_name(slot, controller);
+    if let Some(hold) = &mut hold {
+        hold.subtitle = name.into();
+    }
+    let mut entry = press.unwrap_or_else(|| Entry::named("Unassigned".into()));
+    entry.subtitle = name.into();
+    entry.position = Some(PAD_POSITIONS[controller.position_of(slot)]);
+    entry.hold = hold.map(Box::new);
+    Some(entry)
 }
