@@ -141,6 +141,7 @@ enum Message {
     WindowResized(window::Id, Size),
     WindowFocused(window::Id, bool),
     CloseRequested,
+    Animate,
     Tick,
 }
 
@@ -339,6 +340,7 @@ impl Launcher {
     }
 
     fn open_windows(&mut self) -> Task<Message> {
+        self.scene.advance();
         let settings = window::Settings {
             size: WINDOW_SIZE,
             decorations: !self.split && !launch::launched_by_steam(),
@@ -406,6 +408,7 @@ impl Launcher {
         if self.main_window.is_some() {
             Subscription::batch([
                 input,
+                self.scene.frames().map(|_| Message::Animate),
                 time::every(Duration::from_millis(90)).map(|_| Message::Tick),
             ])
         } else if self.active.is_some() {
@@ -481,6 +484,10 @@ impl Launcher {
                         }
                     }
                 }
+                Task::none()
+            }
+            Message::Animate => {
+                self.scene.advance();
                 Task::none()
             }
             Message::Tick => {
