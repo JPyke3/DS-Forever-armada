@@ -1804,16 +1804,6 @@ fn cast_belt<'a>(entries: &Value, art: &Art) -> Column<'a, super::Message> {
     })))
 }
 
-fn assignment_name(doc: &Value) -> String {
-    or(word(&doc["n"]), || {
-        or(word(&doc["key"]), || {
-            icon_id(&doc["id"])
-                .map(|id| tr_format("Game ID {id}", &[("id", &id)]))
-                .unwrap_or_default()
-        })
-    })
-}
-
 fn controller_assignment(doc: &Value) -> Option<Entry> {
     let name = assignment_name(doc);
     let icon = icon_id(&doc["i"]);

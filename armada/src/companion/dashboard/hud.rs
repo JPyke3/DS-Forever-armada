@@ -173,7 +173,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                     outline(
                         &mut frame,
                         &canvas::Path::circle(center, size / 2.0),
-                        GOLD,
+                        colors.accent,
                         3.0,
                     );
                 }

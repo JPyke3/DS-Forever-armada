@@ -243,8 +243,14 @@ mod tests {
                 })
                 .unwrap()
                 .unwrap();
-            assert_eq!(frame.image.width(), 300);
-            assert_eq!(frame.image.height(), 200);
+            assert!(matches!(
+                frame.image.handle(),
+                iced::widget::image::Handle::Rgba {
+                    width: 300,
+                    height: 200,
+                    ..
+                }
+            ));
             assert_eq!(frame.projection.width / 300.0, f64::from(yards) / 300.0);
             let (x, y) = frame.projection.marker(0.51, 0.5).unwrap();
             assert!((x * 300.0 - (150.0 + 600.0 / f64::from(yards))).abs() < 0.001);

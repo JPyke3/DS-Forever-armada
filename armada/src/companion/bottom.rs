@@ -566,6 +566,7 @@ impl Companion {
         let preview = column![self.dashboard.view(
             &self.dashboard_map,
             preview_scale,
+            self.controller.display(),
             draft,
             prefs,
             Some(editor.scene)

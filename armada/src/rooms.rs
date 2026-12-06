@@ -205,7 +205,7 @@ pub(crate) fn assignment_name(doc: &Value) -> String {
     or(word(&doc["n"]), || {
         or(word(&doc["key"]), || {
             icon_id(&doc["id"])
-                .map(|id| format!("Game ID {id}"))
+                .map(|id| tr_format("Game ID {id}", &[("id", &id)]))
                 .unwrap_or_default()
         })
     })
