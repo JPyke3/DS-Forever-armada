@@ -3,10 +3,11 @@ use std::time::{Duration, Instant};
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    Button, Row, Space, button, center, checkbox, column, container, focus_next, focus_previous,
-    image, opaque, pick_list, row, scrollable, stack, text, tooltip,
+    Button, Row, Space, button, center, column, container, focus_next, focus_previous, image,
+    opaque, row, stack, text, tooltip,
 };
 use iced::{Color, Element, Fill, Size, Subscription, Task, event, window};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::input_controls::{Action, HUD_CLOSE_TIME, InputControls};
@@ -20,6 +21,7 @@ use crate::world::{LogObservation, WorldLog};
 
 mod dashboard;
 pub(crate) mod focus;
+mod settings;
 
 use dashboard::Dashboard;
 
@@ -112,17 +114,17 @@ const RIGHT_ROOMS: &[Room] = &[
     },
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 enum Display {
     Upper,
     Lower,
     Windowed,
+    #[serde(skip)]
     GamingMode,
 }
 
 impl Display {
-    const SELECTABLE: [Self; 3] = [Self::Upper, Self::Lower, Self::Windowed];
-
     fn name(self) -> &'static str {
         match self {
             Self::Upper => "upper",
@@ -160,9 +162,7 @@ enum Message {
     BackwardFocus,
     KeyboardToggle,
     Keyboard(game_keyboard::Message),
-    Display(Display),
-    Compact(bool),
-    QuestDock(bool),
+    Settings(settings::Event),
     QuestExpand,
     Frame(FrameRequest),
     Room(rooms::Message),
@@ -184,11 +184,17 @@ pub fn run(
     assets: PathBuf,
     game_controls: bool,
 ) -> Result<(), String> {
-    let display = match display.as_deref() {
+    let settings = settings::State::new();
+    let initial_display = match display.as_deref() {
         Some("upper") => Display::Upper,
         Some("windowed") => Display::Windowed,
         Some("gaming-mode") => Display::GamingMode,
         _ => Display::Lower,
+    };
+    let display = if display.is_none() {
+        settings.prefs.display.unwrap_or(initial_display)
+    } else {
+        initial_display
     };
     if display == Display::GamingMode {
         platform::require_bottom_display().map_err(|error| error.to_string())?;
@@ -202,19 +208,30 @@ pub fn run(
     )
     .theme(move |_: &Companion, _: window::Id| theme.clone())
     .subscription(Companion::subscription)
-    .run_with(move || Companion::new(flavor, display, assets, game_controls))
+    .run_with(move || {
+        Companion::new(
+            flavor,
+            display,
+            initial_display,
+            assets,
+            game_controls,
+            settings,
+        )
+    })
     .map_err(|error| error.to_string())
 }
 
 struct Companion {
     window: window::Id,
     display: Display,
+    initial_display: Display,
     monitor_count: u32,
     assets: PathBuf,
     log_path: PathBuf,
     log: WorldLog,
     loading: LoadingScene,
     page: Page,
+    settings: settings::State,
     dashboard: Dashboard,
     keyboard: Keyboard,
     rooms: rooms::RoomState,
@@ -223,7 +240,6 @@ struct Companion {
     room_map: TerrainView,
     controls: Option<InputControls>,
     controls_status: String,
-    game_controls: bool,
     closing_at: Option<Instant>,
     pad: Option<PadInput>,
     navigation_icons: Vec<NavigationIcon>,
@@ -233,8 +249,10 @@ impl Companion {
     fn new(
         flavor: PathBuf,
         display: Display,
+        initial_display: Display,
         assets: PathBuf,
         game_controls: bool,
+        settings: settings::State,
     ) -> (Self, Task<Message>) {
         let (window, opened) = window::open(window::Settings {
             size: Size::new(760.0, 662.0),
@@ -280,18 +298,22 @@ impl Companion {
                 art: icon_art(&assets, key),
             })
             .collect();
-        let dashboard = Dashboard::new(icon_art(&assets, "calendar"));
+        let mut dashboard = Dashboard::new(icon_art(&assets, "calendar"));
+        dashboard.compact = settings.prefs.thin_controller;
+        dashboard.quest_docked = settings.prefs.dock_quest;
         let keyboard = Keyboard::new(flavor, &assets, game_controls);
         (
             Self {
                 window,
                 display,
+                initial_display,
                 monitor_count: platform::monitor_count(),
                 assets,
                 log: WorldLog::new(log_path.clone()),
                 log_path,
                 loading,
                 page: Page::Home,
+                settings,
                 dashboard,
                 keyboard,
                 rooms: rooms::RoomState::default(),
@@ -300,7 +322,6 @@ impl Companion {
                 room_map: TerrainView::default(),
                 controls,
                 controls_status,
-                game_controls,
                 closing_at: None,
                 pad: (display != Display::GamingMode).then(PadInput::new),
                 navigation_icons,
@@ -325,6 +346,12 @@ impl Companion {
                         Key::Named(Named::Escape | Named::Backspace) => Some(Message::Back),
                         Key::Named(Named::Tab) if modifiers.shift() => Some(Message::BackwardFocus),
                         Key::Named(Named::Tab) => Some(Message::ForwardFocus),
+                        Key::Named(Named::PageDown) => {
+                            Some(Message::Settings(settings::Event::Scroll(true)))
+                        }
+                        Key::Named(Named::PageUp) => {
+                            Some(Message::Settings(settings::Event::Scroll(false)))
+                        }
                         Key::Named(Named::ArrowLeft) if modifiers.alt() => {
                             Some(Message::Pick(Page::Room(CHAT)))
                         }
@@ -408,18 +435,7 @@ impl Companion {
                 }
                 Task::none()
             }
-            Message::Display(mode) => {
-                self.display = mode;
-                platform::place(self.window, self.display.name()).discard()
-            }
-            Message::Compact(compact) => {
-                self.dashboard.compact = compact;
-                Task::none()
-            }
-            Message::QuestDock(docked) => {
-                self.dashboard.quest_docked = docked;
-                Task::none()
-            }
+            Message::Settings(event) => self.update_settings(event),
             Message::QuestExpand => {
                 self.dashboard.quest_expanded = !self.dashboard.quest_expanded;
                 Task::none()
@@ -476,7 +492,11 @@ impl Companion {
         let in_world = self.log.world.in_world;
         let page_focus = if was_in_world != in_world {
             self.keyboard.close();
-            self.show(Page::Home)
+            if self.page == Page::Settings {
+                Task::none()
+            } else {
+                self.show(Page::Home)
+            }
         } else {
             Task::none()
         };
@@ -485,7 +505,7 @@ impl Companion {
         self.dashboard_map.refresh(
             self.terrain.as_ref(),
             MapView::Dashboard,
-            if in_world && !matches!(self.page, Page::Room(_)) {
+            if in_world && !matches!(self.page, Page::Room(_)) && !self.settings.prefs.lighter {
                 map
             } else {
                 &Value::Null
@@ -542,7 +562,7 @@ impl Companion {
         (self.display == Display::GamingMode
             || (self.display == Display::Lower && self.monitor_count > 1))
             && self.log.world.in_world
-            && !matches!(self.page, Page::Room(_))
+            && matches!(self.page, Page::Home | Page::HomeMenu)
             && self.dashboard.live_hud
     }
 
@@ -578,7 +598,11 @@ impl Companion {
         }
         self.keyboard.close();
         self.page = page;
-        self.focus_page()
+        if page == Page::Settings {
+            self.settings.enter(&self.log_path)
+        } else {
+            self.focus_page()
+        }
     }
 
     fn focus_page(&self) -> Task<Message> {
@@ -586,7 +610,7 @@ impl Companion {
             Page::Home if self.keyboard.is_open() => "keyboard-close",
             Page::Home if self.log.world.in_world => "dashboard-zone",
             Page::Home => "waiting-menu",
-            Page::Settings => "settings-compact",
+            Page::Settings => return self.settings.focus(),
             Page::HomeMenu => "home-map",
             Page::Room(_) => "room-back",
         };
@@ -594,6 +618,9 @@ impl Companion {
     }
 
     fn back(&mut self) -> Task<Message> {
+        if self.page == Page::Settings && self.settings.cancel_reset() {
+            return focus::set("settings-restore");
+        }
         if self.keyboard.close() {
             return self.focus_page();
         }
@@ -607,6 +634,7 @@ impl Companion {
 
     fn view(&self, _: window::Id) -> Element<'_, Message> {
         let main = match self.page {
+            Page::Settings => self.settings_view(),
             Page::Room(room) => column![
                 rooms::view(
                     room.key,
@@ -633,7 +661,6 @@ impl Companion {
         };
         let mut surface = stack![main].width(Fill).height(Fill);
         let menu = match self.page {
-            Page::Settings => Some(self.settings()),
             Page::HomeMenu => Some(self.home_menu()),
             _ => None,
         };
@@ -653,15 +680,7 @@ impl Companion {
             tooltip::Position::Top,
         );
         let strip = row![
-            named_action(
-                if self.page == Page::Settings {
-                    "Close Menu"
-                } else {
-                    "Menu"
-                },
-                Message::Pick(Page::Settings),
-                "waiting-menu",
-            ),
+            named_action("Menu", Message::Pick(Page::Settings), "waiting-menu"),
             status,
             action("Keyboard", Message::KeyboardToggle),
         ]
@@ -678,77 +697,6 @@ impl Companion {
         .width(Fill)
         .height(Fill)
         .into()
-    }
-
-    fn settings(&self) -> Element<'_, Message> {
-        let status = tooltip(
-            text(&self.log.status).size(15).color(MUTED),
-            text(self.log_path.to_string_lossy().into_owned()).size(13),
-            tooltip::Position::Bottom,
-        );
-        let mut settings =
-            column![text("Settings").size(27), text("Game connection"), status].spacing(10);
-        if self.display != Display::GamingMode && self.monitor_count > 1 {
-            settings = settings.push(
-                column![
-                    text("Companion display"),
-                    pick_list(Display::SELECTABLE, Some(self.display), Message::Display),
-                ]
-                .spacing(5),
-            );
-        }
-        settings = settings
-            .push(focus::control(
-                checkbox("Thin controller row", self.dashboard.compact).on_toggle(Message::Compact),
-                Message::Compact(!self.dashboard.compact),
-                Some("settings-compact"),
-            ))
-            .push(focus::control(
-                checkbox("Focused quest above chat", self.dashboard.quest_docked)
-                    .on_toggle(Message::QuestDock),
-                Message::QuestDock(!self.dashboard.quest_docked),
-                None,
-            ));
-        if self.game_controls {
-            settings = settings.push(text("Game frames"));
-            if self.controls.is_some() {
-                for actions in [
-                    [
-                        ("Show player frame", Action::ShowPlayer),
-                        ("Hide player frame", Action::HidePlayer),
-                    ],
-                    [
-                        ("Show target frame", Action::ShowTarget),
-                        ("Hide target frame", Action::HideTarget),
-                    ],
-                ] {
-                    settings = settings.push(
-                        Row::with_children(actions.map(|(label, frame)| {
-                            focus::button(
-                                styled_button(text(label)).width(Fill),
-                                Message::Frame(FrameRequest(label, frame)),
-                            )
-                        }))
-                        .spacing(8),
-                    );
-                }
-            }
-            if !self.controls_status.is_empty() {
-                settings = settings.push(text(&self.controls_status).size(14).color(MUTED));
-            }
-        }
-        settings = settings.push(
-            row![
-                action("Back to Home", Message::Show(Page::Home)),
-                Space::with_width(Fill),
-                action("Close companion", Message::Close),
-            ]
-            .spacing(8),
-        );
-        panel(scrollable(settings))
-            .padding(18)
-            .max_width(480)
-            .into()
     }
 
     fn home_menu(&self) -> Element<'_, Message> {
