@@ -429,6 +429,19 @@ impl Companion {
     ) -> Task<Message> {
         use crate::companion::{CHAT, MAP};
 
+        if self.power != super::super::Power::Idle {
+            use super::super::PowerAction;
+            return match key {
+                Named::Escape | Named::Backspace if pressed => {
+                    self.update_power(PowerAction::Cancel)
+                }
+                Named::Enter | Named::Space if pressed && modifiers.is_empty() => {
+                    self.update_power(PowerAction::Close)
+                }
+                _ => Task::none(),
+            };
+        }
+
         if let Some(kind) = Kind::from_key(key) {
             if pressed {
                 if !modifiers.is_empty() || !self.wheel_keys.insert(kind) {
@@ -591,7 +604,9 @@ impl Companion {
         &mut self,
         press: crate::input_controls::PadPress,
     ) -> Task<Message> {
-        use crate::input_controls::PadPress::{CancelAim, Navigate, PageLeft, PageRight};
+        use crate::input_controls::PadPress::{
+            CancelAim, FaceLeft, FaceTop, Navigate, PageLeft, PageRight, Select,
+        };
         use crate::input_controls::WheelShortcut;
         use crate::platform::PadButton;
 
@@ -619,6 +634,11 @@ impl Companion {
             }
             PageLeft => self.update_wheel(Action::Turn(-1)),
             PageRight => self.update_wheel(Action::Turn(1)),
+            Select if active.input.kind == Kind::Pause => self.select_pause(WheelControl::Power),
+            FaceLeft if active.input.kind == Kind::Pause => {
+                self.select_pause(WheelControl::EditHome)
+            }
+            FaceTop if active.input.kind == Kind::Pause => self.select_pause(WheelControl::Screens),
             CancelAim if active.input.kind == Kind::Pause => {
                 self.pause.cancel_stick();
                 Task::none()

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -31,12 +32,14 @@ pub(crate) mod focus;
 pub(crate) mod icons;
 mod navigation;
 mod paint;
+mod power;
 mod settings;
 mod trackpad;
 
 use controller::{Kind as WheelKind, wheel};
 use dashboard::{Dashboard, Mode as DashboardMode};
-use navigation::{Navigation, PauseWheel, WheelControl};
+use navigation::{Navigation, PauseWheel, Screens, WheelControl};
+use power::{Power, PowerAction};
 
 const REFERENCE_LAYOUT_SIZE: Size = Size::new(760.0, 662.0);
 const TITLE: &str = "DS Forever Companion";
@@ -46,9 +49,24 @@ const WAITING_MESSAGE: &str = "Waiting for the world.";
 enum Page {
     Home,
     HomeMenu,
-    EditHome,
+    EditHome(EditorOrigin),
     Settings,
     Room(Room),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditorOrigin {
+    Dashboard,
+    Settings,
+}
+
+impl EditorOrigin {
+    fn return_page(self) -> Page {
+        match self {
+            Self::Dashboard => Page::Home,
+            Self::Settings => Page::Settings,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +156,8 @@ enum Display {
     Windowed,
     #[serde(skip)]
     GamingMode,
+    #[serde(skip)]
+    GameOverlay,
 }
 
 impl Display {
@@ -146,6 +166,7 @@ impl Display {
             Self::Upper => "upper",
             Self::Lower => "lower",
             Self::Windowed => "windowed",
+            Self::GameOverlay => "game-overlay",
             Self::GamingMode => "gaming-mode",
         }
     }
@@ -156,7 +177,7 @@ impl std::fmt::Display for Display {
         formatter.write_str(match self {
             Self::Upper => "Upper display",
             Self::Lower => "Lower display",
-            Self::Windowed => "Windowed",
+            Self::Windowed | Self::GameOverlay => "Windowed",
             Self::GamingMode => "Gaming Mode",
         })
     }
@@ -172,6 +193,8 @@ enum Message {
     Resized(Size),
     ScaleFactor(f32),
     Pause(WheelControl),
+    Power(PowerAction),
+    GameExited,
     Wheel(wheel::Action),
     Key(Named, keyboard::Modifiers, bool),
     Close,
@@ -197,7 +220,7 @@ pub fn run(
     display: Option<String>,
     assets: PathBuf,
     game_controls: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let settings = settings::State::new();
     let initial_display = match display.as_deref() {
         Some("upper") => Display::Upper,
@@ -214,6 +237,8 @@ pub fn run(
         platform::require_bottom_display().map_err(|error| error.to_string())?;
         platform::pause_bottom_shell().map_err(|error| error.to_string())?;
     }
+    let quit_launcher = Rc::new(Cell::new(false));
+    let exit = Rc::clone(&quit_launcher);
     iced::daemon(
         |_: &Companion, _| TITLE.to_owned(),
         Companion::update,
@@ -225,16 +250,19 @@ pub fn run(
     .scale_factor(|companion, _| f64::from(companion.ui_scale))
     .subscription(Companion::subscription)
     .run_with(move || {
-        Companion::new(
+        let (mut companion, startup) = Companion::new(
             flavor,
             display,
             initial_display,
             assets,
             game_controls,
             settings,
-        )
+        );
+        companion.quit_launcher = exit;
+        (companion, startup)
     })
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    Ok(quit_launcher.get())
 }
 
 struct Companion {
@@ -263,6 +291,9 @@ struct Companion {
     controls: Option<InputControls>,
     controls_status: String,
     closing_at: Option<Instant>,
+    managed: bool,
+    quit_launcher: Rc<Cell<bool>>,
+    power: Power,
     pad: Option<PadInput>,
     focused: bool,
     relayed_pad: bool,
@@ -361,6 +392,9 @@ impl Companion {
                 controls,
                 controls_status,
                 closing_at: None,
+                managed: game_controls,
+                quit_launcher: Rc::default(),
+                power: Power::Idle,
                 pad: (display != Display::GamingMode).then(PadInput::new),
                 focused: false,
                 relayed_pad: false,
@@ -394,6 +428,18 @@ impl Companion {
                     modifiers,
                     ..
                 }) if status == event::Status::Ignored => Some(Message::Key(key, modifiers, true)),
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Character(key),
+                    modifiers,
+                    ..
+                }) if status == event::Status::Ignored && modifiers.is_empty() => {
+                    match key.as_str() {
+                        "-" => Some(Message::Pause(WheelControl::Power)),
+                        "x" => Some(Message::Pause(WheelControl::EditHome)),
+                        "y" => Some(Message::Pause(WheelControl::Screens)),
+                        _ => None,
+                    }
+                }
                 iced::Event::Keyboard(keyboard::Event::KeyReleased {
                     key: Key::Named(key),
                     modifiers,
@@ -402,6 +448,9 @@ impl Companion {
                 _ => None,
             }),
         ];
+        if self.managed {
+            subscriptions.push(platform::game_exit_signal().map(|()| Message::GameExited));
+        }
         if self.closing_at.is_none() && self.display != Display::GamingMode {
             subscriptions.push(
                 iced::time::every(Duration::from_secs(2))
@@ -437,16 +486,18 @@ impl Companion {
             Message::Focused(focused) => {
                 let changed = self.focused != focused;
                 self.focused = focused;
-                if changed && self.relayed_pad {
+                if changed && self.relayed_pad && (focused || self.power == Power::Idle) {
                     self.release_relayed_pad();
-                    if self.page == Page::HomeMenu {
+                    if self.page == Page::HomeMenu && self.power == Power::Idle {
                         return self.show(Page::Home);
                     }
                 }
                 self.sync_local_pad();
                 if !focused {
                     self.wheel_keys.clear();
-                    return self.close_wheel();
+                    if self.power == Power::Idle {
+                        return self.close_wheel();
+                    }
                 }
                 Task::none()
             }
@@ -470,6 +521,10 @@ impl Companion {
                     return Task::none();
                 }
                 self.monitor_count = count;
+                if self.display == Display::GameOverlay && count < 2 {
+                    self.display = Display::Windowed;
+                }
+                self.sync_wheel_screens();
                 platform::place(self.window, self.display.name()).discard()
             }
             Message::Resized(size) => {
@@ -482,6 +537,8 @@ impl Companion {
             }
             Message::Pause(control) if self.page == Page::HomeMenu => self.select_pause(control),
             Message::Pause(_) => Task::none(),
+            Message::Power(action) => self.update_power(action),
+            Message::GameExited => self.game_reaped(),
             Message::Wheel(action) => self.update_wheel(action),
             Message::Key(key, modifiers, pressed) => self.key(key, modifiers, pressed),
             Message::Close => self.begin_close(),
@@ -490,7 +547,7 @@ impl Companion {
                 Task::none()
             }
             Message::Tick => self.refresh(),
-            Message::Pick(Page::Room(_)) if self.page == Page::EditHome => Task::none(),
+            Message::Pick(Page::Room(_)) if matches!(self.page, Page::EditHome(_)) => Task::none(),
             Message::Pick(requested) => {
                 let page = match (self.page, requested) {
                     (Page::Home, Page::Home) if self.log.world.in_world => Page::HomeMenu,
@@ -499,7 +556,7 @@ impl Companion {
                 };
                 self.show(page)
             }
-            Message::Show(Page::Room(_)) if self.page == Page::EditHome => Task::none(),
+            Message::Show(Page::Room(_)) if matches!(self.page, Page::EditHome(_)) => Task::none(),
             Message::Show(page) => self.show(page),
             Message::KeyboardToggle => {
                 if !self.log.world.in_world {
@@ -610,9 +667,8 @@ impl Companion {
         }
     }
 
-    fn refresh(&mut self) -> Task<Message> {
-        let was_in_world = self.log.world.in_world;
-        let changed = if let Some(controls) = &mut self.controls {
+    fn poll_log(&mut self) -> bool {
+        if let Some(controls) = &mut self.controls {
             let portrait = &mut self.rooms.portrait;
             self.log.poll_with(|event| match event {
                 LogObservation::Restart => {
@@ -630,7 +686,12 @@ impl Companion {
             })
         } else {
             self.log.poll()
-        };
+        }
+    }
+
+    fn refresh(&mut self) -> Task<Message> {
+        let was_in_world = self.log.world.in_world;
+        let changed = self.poll_log();
 
         if let Some(deadline) = self.closing_at {
             if self.ready_to_exit() || Instant::now() >= deadline {
@@ -647,9 +708,11 @@ impl Companion {
                 .settings
                 .bottom
                 .character_changed(&self.log.world.fields);
-        let page_focus = if editor_closed || (self.page == Page::EditHome && !in_world) {
-            self.show(Page::Settings)
-        } else if was_in_world != in_world {
+        let page_focus = if let Page::EditHome(origin) = self.page
+            && (editor_closed || !in_world)
+        {
+            self.show(origin.return_page())
+        } else if was_in_world != in_world && self.power != Power::Waiting {
             self.keyboard.close();
             self.trackpad.close();
             self.wheel = None;
@@ -697,6 +760,11 @@ impl Companion {
 
         if let Some(controls) = &mut self.controls {
             controls.tick(in_world);
+            if self.power == Power::Waiting
+                && let Some(error) = controls.quit_error()
+            {
+                self.power = Power::Failed(error.into());
+            }
             self.rooms.spell_status = controls.spell_status().into();
             if let Some((requested, error)) = controls.take_portrait_error() {
                 self.rooms.portrait.transport_failed(requested, error);
@@ -765,10 +833,11 @@ impl Companion {
         match event {
             PadEvent::Acquired | PadEvent::Touch => {
                 if !self.log.world.in_world
-                    || self.page == Page::EditHome
+                    || matches!(self.page, Page::EditHome(_))
                     || self.keyboard.is_open()
                     || self.trackpad.is_open()
                     || (event == PadEvent::Touch && self.page != Page::HomeMenu)
+                    || self.power != Power::Idle
                 {
                     if let Some(controls) = &mut self.controls {
                         controls.release_armada_pad();
@@ -785,17 +854,7 @@ impl Companion {
                 if self.close_tools() {
                     return self.focus_page();
                 }
-                if self.game_has_spellbook_pad()
-                    || matches!(self.page, Page::Room(room) if room.key == "spellbook")
-                        && self
-                            .controls
-                            .as_ref()
-                            .is_some_and(InputControls::spell_request_pending)
-                {
-                    Task::none()
-                } else {
-                    self.show(Page::Home)
-                }
+                self.return_from_relayed_pad()
             }
             PadEvent::Press(press) if self.relayed_pad => self.navigate_pad(press),
             PadEvent::OpenerUp if self.relayed_pad && self.page == Page::HomeMenu => {
@@ -805,13 +864,15 @@ impl Companion {
                     Task::none()
                 }
             }
-            PadEvent::Aim(sector) if self.relayed_pad && self.page == Page::HomeMenu => {
+            PadEvent::Aim(sector)
+                if self.relayed_pad && self.page == Page::HomeMenu && self.power == Power::Idle =>
+            {
                 self.pause.aim_stick(sector);
                 Task::none()
             }
             PadEvent::Center(sector) if self.relayed_pad && self.page == Page::HomeMenu => {
-                let picks =
-                    self.controller.rules(WheelKind::Pause).pick == controller::Pick::Release;
+                let picks = self.power == Power::Idle
+                    && self.controller.rules(WheelKind::Pause).pick == controller::Pick::Release;
                 self.pause
                     .center_stick(sector, picks)
                     .map_or_else(Task::none, |control| self.select_pause(control))
@@ -820,6 +881,20 @@ impl Companion {
                 self.wheel_shortcut(shortcut)
             }
             _ => Task::none(),
+        }
+    }
+
+    fn return_from_relayed_pad(&mut self) -> Task<Message> {
+        if self.game_has_spellbook_pad()
+            || matches!(self.page, Page::Room(room) if room.key == "spellbook")
+                && self
+                    .controls
+                    .as_ref()
+                    .is_some_and(InputControls::spell_request_pending)
+        {
+            Task::none()
+        } else {
+            self.show(Page::Home)
         }
     }
 
@@ -836,6 +911,13 @@ impl Companion {
     fn navigate_pad(&mut self, press: PadPress) -> Task<Message> {
         use PadPress::Navigate;
 
+        if self.power != Power::Idle {
+            return match press {
+                Navigate(PadButton::Back) => self.update_power(PowerAction::Cancel),
+                Navigate(PadButton::Accept) => self.update_power(PowerAction::Close),
+                _ => Task::none(),
+            };
+        }
         if self.wheel.is_some() {
             return self.wheel_pad(press);
         }
@@ -843,6 +925,10 @@ impl Companion {
             return self.navigate_tool(tool, press);
         }
         match press {
+            Navigate(PadButton::Back) if self.relayed_pad => {
+                self.release_relayed_pad();
+                self.return_from_relayed_pad()
+            }
             Navigate(PadButton::Back) => self.back(),
             Navigate(PadButton::Accept) => self.accept(),
             Navigate(PadButton::Up | PadButton::Left) => self.move_focus(true),
@@ -852,6 +938,8 @@ impl Companion {
             | PadPress::TriggerLeft
             | PadPress::TriggerRight
             | PadPress::Start
+            | PadPress::Select
+            | PadPress::FaceLeft
             | PadPress::FaceTop
             | PadPress::CancelAim => Task::none(),
         }
@@ -926,11 +1014,12 @@ impl Companion {
         }
         self.close_tools();
         self.wheel = None;
+        self.power = Power::Idle;
         if self.page == Page::Settings {
             self.settings.bottom.dismiss_confirmation();
             self.settings.game_exit_confirmation = false;
         }
-        if self.page == Page::EditHome {
+        if matches!(self.page, Page::EditHome(_)) {
             self.settings.bottom.close_editor();
         }
         if matches!(page, Page::Room(room) if room.key == "spellbook") {
@@ -951,6 +1040,7 @@ impl Companion {
         self.page = page;
         if page == Page::HomeMenu {
             self.pause.open();
+            self.sync_wheel_screens();
             self.wheel = Some(self.new_wheel(WheelKind::Pause, false));
             if !self.relayed_pad
                 && let Some(controls) = &mut self.controls
@@ -973,7 +1063,7 @@ impl Companion {
             Page::Home if self.log.world.in_world => "dashboard-zone",
             Page::Home => "waiting-menu",
             Page::Settings => return self.settings.focus(),
-            Page::EditHome => "edit-home-cancel",
+            Page::EditHome(_) => "edit-home-cancel",
             Page::HomeMenu => return Task::none(),
             Page::Room(_) => "room-back",
         };
@@ -989,8 +1079,8 @@ impl Companion {
         {
             return task;
         }
-        if self.page == Page::EditHome {
-            return self.show(Page::Settings);
+        if let Page::EditHome(origin) = self.page {
+            return self.show(origin.return_page());
         }
         if self.close_tools() {
             self.release_relayed_pad();
@@ -1012,8 +1102,44 @@ impl Companion {
         }
     }
 
+    fn sync_wheel_screens(&mut self) {
+        let screens = if self.display == Display::GamingMode || !platform::can_split_setup() {
+            Screens::Unavailable
+        } else if self.display == Display::GameOverlay {
+            Screens::ToLower
+        } else {
+            Screens::ToUpper
+        };
+        self.pause.set_screens(screens);
+    }
+
     fn select_pause(&mut self, control: WheelControl) -> Task<Message> {
+        if self.power != Power::Idle {
+            return Task::none();
+        }
         match control {
+            WheelControl::Power => {
+                self.pause.cancel_stick();
+                self.power = Power::Confirm;
+                Task::none()
+            }
+            WheelControl::EditHome => {
+                self.release_relayed_pad();
+                self.update_bottom(bottom::Event::EditHome)
+            }
+            WheelControl::Screens => {
+                self.sync_wheel_screens();
+                self.display = match self.pause.screens() {
+                    Screens::ToUpper => Display::GameOverlay,
+                    Screens::ToLower => Display::Lower,
+                    Screens::Unavailable => return Task::none(),
+                };
+                self.hud_restored();
+                Task::batch([
+                    self.close_wheel(),
+                    platform::place(self.window, self.display.name()).discard(),
+                ])
+            }
             WheelControl::Resume => self.back_wheel(),
             WheelControl::Previous | WheelControl::Next => {
                 self.pause.turn(if control == WheelControl::Previous {
@@ -1165,6 +1291,9 @@ impl Companion {
     }
 
     fn view(&self, _: window::Id) -> Element<'_, Message> {
+        if self.power != Power::Idle {
+            return self.power_view();
+        }
         if let Some(wheel) = &self.wheel {
             if let Some(preview) = &wheel.preview {
                 return preview.view(wheel.input.kind, self.viewport.width, |id| {
@@ -1179,7 +1308,7 @@ impl Companion {
         let scale = (self.viewport.width / 1240.0)
             .min(self.viewport.height / 960.0)
             .clamp(0.01, 1.0);
-        if self.page == Page::EditHome {
+        if matches!(self.page, Page::EditHome(_)) {
             return self.edit_home_view(scale);
         }
         let layout = self.settings.bottom.layout();

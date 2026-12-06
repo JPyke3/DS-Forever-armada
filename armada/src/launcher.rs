@@ -964,6 +964,7 @@ impl Launcher {
                 self.checks.step = Step::Addons;
                 self.show(Page::Ready);
             }
+            Ok(Outcome::PowerOff) => return iced::exit(),
             Ok(Outcome::Played(game)) => {
                 self.ready_game = Some(game);
                 self.checks.state = CheckState::Idle;

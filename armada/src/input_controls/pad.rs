@@ -101,6 +101,8 @@ impl PadEvent {
                 "PADLTRIGGER" => PadPress::TriggerLeft,
                 "PADRTRIGGER" => PadPress::TriggerRight,
                 "PADFORWARD" => PadPress::Start,
+                "PADBACK" => PadPress::Select,
+                "PAD3" => PadPress::FaceLeft,
                 "PAD4" => PadPress::FaceTop,
                 "PADRSTICK" => PadPress::CancelAim,
                 _ => return None,
@@ -119,6 +121,8 @@ pub(crate) enum PadPress {
     TriggerLeft,
     TriggerRight,
     Start,
+    Select,
+    FaceLeft,
     FaceTop,
     CancelAim,
 }

@@ -1773,7 +1773,7 @@ do
                 if phase == "wheel" then emit("dpad", key) end
             end
         elseif KEYS[key] or (phase == "tool" and (TRIGGERS[key] or key == "PAD4"))
-            or (phase == "wheel" and key == "PADRSTICK") then
+            or (phase == "wheel" and (key == "PADBACK" or key == "PAD3" or key == "PAD4" or key == "PADRSTICK")) then
             emit("press", key)
         end
     end
@@ -1786,7 +1786,9 @@ do
             extra[#extra + 1] = "PADRTRIGGER"
             pass = { "PAD3" }
         elseif target == "wheel" then
+            extra[#extra + 1] = "PADBACK"
             extra[#extra + 1] = "PADRSTICK"
+            pass = {}
         end
         local ok, why = cap.take(ID, {
             noFight = true, pass = pass, extra = extra,

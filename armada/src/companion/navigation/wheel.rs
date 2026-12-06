@@ -22,6 +22,23 @@ pub(in crate::companion) enum WheelControl {
     SitStand,
     Trackpad,
     Keyboard,
+    Power,
+    EditHome,
+    Screens,
+}
+
+const CORNERS: [WheelControl; 3] = [
+    WheelControl::Power,
+    WheelControl::EditHome,
+    WheelControl::Screens,
+];
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(in crate::companion) enum Screens {
+    #[default]
+    Unavailable,
+    ToUpper,
+    ToLower,
 }
 
 #[derive(Clone, Copy)]
@@ -119,6 +136,7 @@ pub(in crate::companion) struct PauseWheel {
     page: WheelPage,
     stick: StickAim,
     pub(in crate::companion) focus: WheelControl,
+    screens: Screens,
     art: HashMap<&'static str, image::Handle>,
     stone: image::Handle,
     back: Option<image::Handle>,
@@ -132,6 +150,7 @@ impl PauseWheel {
             page: WheelPage::Main(DEFAULT_PAGE),
             stick: StickAim::Idle,
             focus: WheelControl::Resume,
+            screens: Screens::Unavailable,
             art: WHEEL_PAGES
                 .iter()
                 .flatten()
@@ -271,6 +290,21 @@ impl PauseWheel {
         }
     }
 
+    pub(in crate::companion) fn set_screens(&mut self, screens: Screens) {
+        self.screens = screens;
+        if !self.enabled(self.focus) {
+            self.focus = WheelControl::Resume;
+        }
+    }
+
+    pub(in crate::companion) fn screens(&self) -> Screens {
+        self.screens
+    }
+
+    fn enabled(&self, control: WheelControl) -> bool {
+        control != WheelControl::Screens || self.screens != Screens::Unavailable
+    }
+
     pub(in crate::companion) fn move_focus(&mut self, backwards: bool) {
         let mut controls = vec![WheelControl::Resume];
         if matches!(self.page, WheelPage::Main(_)) {
@@ -282,6 +316,7 @@ impl PauseWheel {
                 .map(WheelControl::Slice),
         );
         controls.extend(FOOTER.map(|(control, _, _, _)| control));
+        controls.extend(CORNERS.into_iter().filter(|control| self.enabled(*control)));
         let current = controls
             .iter()
             .position(|control| *control == self.focus)
@@ -309,6 +344,11 @@ impl PauseWheel {
                 return Some(control);
             }
         }
+        for control in CORNERS {
+            if wheel.corner(control).contains(cursor) {
+                return self.enabled(control).then_some(control);
+            }
+        }
         let offset = cursor - wheel.center;
         let distance = offset.x.hypot(offset.y);
         if distance <= 120.0 * wheel.scale {
@@ -331,6 +371,7 @@ struct WheelLayout {
     scale: f32,
     radius: f32,
     footer: f32,
+    width: f32,
 }
 
 impl WheelLayout {
@@ -342,6 +383,7 @@ impl WheelLayout {
             scale,
             radius: 352.0 * scale,
             footer,
+            width: size.width,
         }
     }
 
@@ -357,6 +399,21 @@ impl WheelLayout {
             134.0
         };
         Point::new(self.center.x + offset * self.scale, 35.0 * self.scale)
+    }
+
+    fn corner(&self, control: WheelControl) -> Rectangle {
+        let inset = 66.0 * self.scale;
+        let x = match control {
+            WheelControl::Power => inset,
+            WheelControl::EditHome | WheelControl::Screens => self.width - inset,
+            _ => unreachable!("corner control"),
+        };
+        let y = if control == WheelControl::Screens {
+            184.0 * self.scale
+        } else {
+            inset
+        };
+        paint::at(Point::new(x, y), 88.0 * self.scale)
     }
 
     fn wedge(&self, angle: f32) -> canvas::Path {
@@ -561,21 +618,48 @@ impl canvas::Program<Message> for PauseWheel {
             outline(&mut front, &rim, colors.accent, 2.0 * scale);
         }
 
-        for (x, y, icon) in [
-            (66.0 * scale, 66.0 * scale, "power"),
-            (bounds.width - 66.0 * scale, 66.0 * scale, "edit"),
-            (bounds.width - 66.0 * scale, 184.0 * scale, "screens"),
-        ] {
-            let position = Point::new(x, y);
-            let plate = bevel(at(position, 88.0 * scale), 11.0 * scale);
+        for control in CORNERS {
+            let button = layout.corner(control);
+            let position = button.center();
+            let plate = bevel(button, 11.0 * scale);
+            let active = focused(control) && self.enabled(control);
             frame.fill(&plate, chrome(Color::from_rgb8(34, 21, 17), colors.raised));
             outline(
                 &mut frame,
                 &plate,
-                chrome(Color::from_rgb8(74, 64, 52), colors.edge),
+                if active {
+                    colors.accent
+                } else {
+                    chrome(Color::from_rgb8(74, 64, 52), colors.edge)
+                },
                 4.0 * scale,
             );
-            draw_glyph(&mut frame, icon, position, 32.0 * scale, colors.muted);
+            let icon = match control {
+                WheelControl::Power => "power",
+                WheelControl::EditHome => "edit",
+                WheelControl::Screens => "screens",
+                _ => unreachable!("corner control"),
+            };
+            let color = if active { colors.accent } else { colors.muted };
+            if control == WheelControl::Screens && self.screens == Screens::ToLower {
+                frame.with_save(|frame| {
+                    frame.translate(Vector::new(position.x, position.y));
+                    frame.rotate(std::f32::consts::PI);
+                    draw_glyph(frame, icon, Point::ORIGIN, 32.0 * scale, color);
+                });
+            } else {
+                draw_glyph(&mut frame, icon, position, 32.0 * scale, color);
+            }
+            if control == WheelControl::Screens && !self.enabled(control) {
+                label(
+                    &mut frame,
+                    tr("Display switch\nunavailable"),
+                    position + Vector::new(-15.0, 70.0) * scale,
+                    19.0 * scale,
+                    colors.muted,
+                    SERIF,
+                );
+            }
         }
 
         let start = Point::new(0.0, layout.footer);
@@ -718,5 +802,98 @@ mod tests {
         assert_eq!(wheel.center_stick(up, true), Some(WheelControl::Slice(0)));
         assert_eq!(wheel.focus, WheelControl::Resume);
         assert_eq!(wheel.center_stick(up, true), None);
+    }
+
+    #[test]
+    fn pause_corners_dispatch_pointer_and_touch_only_on_matching_release() {
+        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::default());
+        wheel.set_screens(Screens::ToUpper);
+        let bounds = Rectangle::new(Point::new(10.0, 20.0), Size::new(640.0, 480.0));
+        let power = Point::new(43.0, 53.0);
+        let pencil = Point::new(617.0, 53.0);
+        let arrow = Point::new(617.0, 112.0);
+        let mouse = |down| {
+            canvas::Event::Mouse(if down {
+                mouse::Event::ButtonPressed(mouse::Button::Left)
+            } else {
+                mouse::Event::ButtonReleased(mouse::Button::Left)
+            })
+        };
+        let mut pressed = None;
+        let mut click = |start, end| {
+            canvas::Program::update(
+                &wheel,
+                &mut pressed,
+                mouse(true),
+                bounds,
+                mouse::Cursor::Available(start),
+            );
+            canvas::Program::update(
+                &wheel,
+                &mut pressed,
+                mouse(false),
+                bounds,
+                mouse::Cursor::Available(end),
+            )
+            .1
+        };
+        assert!(matches!(
+            click(power, power),
+            Some(Message::Pause(WheelControl::Power))
+        ));
+        assert!(matches!(
+            click(arrow, arrow),
+            Some(Message::Pause(WheelControl::Screens))
+        ));
+        assert!(click(pencil, arrow).is_none());
+
+        let finger = touch::Finger(1);
+        for id in [finger, touch::Finger(2), finger] {
+            let event = if pressed.is_none() {
+                touch::Event::FingerPressed {
+                    id,
+                    position: pencil,
+                }
+            } else {
+                touch::Event::FingerLifted {
+                    id,
+                    position: pencil,
+                }
+            };
+            let result = canvas::Program::update(
+                &wheel,
+                &mut pressed,
+                canvas::Event::Touch(event),
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+            .1;
+            if id == finger && pressed.is_none() {
+                assert!(matches!(
+                    result,
+                    Some(Message::Pause(WheelControl::EditHome))
+                ));
+            } else {
+                assert!(result.is_none());
+            }
+        }
+
+        wheel.set_screens(Screens::Unavailable);
+        let (_, result) = canvas::Program::update(
+            &wheel,
+            &mut pressed,
+            mouse(true),
+            bounds,
+            mouse::Cursor::Available(arrow),
+        );
+        assert!(result.is_none() && pressed.is_none());
+        wheel.move_focus(true);
+        assert_eq!(wheel.focus, WheelControl::EditHome);
+        wheel.move_focus(true);
+        assert_eq!(wheel.focus, WheelControl::Power);
+        wheel.open();
+        wheel.set_screens(Screens::ToLower);
+        wheel.move_focus(true);
+        assert_eq!(wheel.focus, WheelControl::Screens);
     }
 }

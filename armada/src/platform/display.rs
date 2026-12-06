@@ -35,8 +35,9 @@ pub(crate) fn place(id: window::Id, display: &str) -> Task<()> {
         return window::change_mode(id, window::Mode::Fullscreen);
     }
 
+    let overlay = display == "game-overlay";
     let target = match display {
-        "upper" => Some(OutputEdge::Upper),
+        "upper" | "game-overlay" => Some(OutputEdge::Upper),
         "lower" => Some(OutputEdge::Lower),
         _ => None,
     };
@@ -46,6 +47,7 @@ pub(crate) fn place(id: window::Id, display: &str) -> Task<()> {
             // Iced can fullscreen only to the window's current output on Wayland.
             let fullscreen = matches!(raw, RawWindowHandle::Wayland(_))
                 && target.is_some()
+                && !overlay
                 && wayland_monitor_count().unwrap_or(1) > 1;
             return Some(if fullscreen {
                 window::Mode::Fullscreen
@@ -53,7 +55,7 @@ pub(crate) fn place(id: window::Id, display: &str) -> Task<()> {
                 window::Mode::Windowed
             });
         };
-        if let Err(error) = request_x11_placement(window, target) {
+        if let Err(error) = request_x11_placement(window, target, overlay) {
             eprintln!("Could not place the Armada X11 window: {error}");
         }
         None
@@ -162,6 +164,7 @@ fn x11_positions(connection: &RustConnection, root: Window) -> Result<Vec<(i16, 
 fn request_x11_placement(
     window: Window,
     target: Option<OutputEdge>,
+    overlay: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let (connection, _) = x11rb::connect(None)?;
     let root = connection.get_geometry(window)?.reply()?.root;
@@ -178,9 +181,12 @@ fn request_x11_placement(
         .intern_atom(false, b"_NET_WM_STATE_FULLSCREEN")?
         .reply()?
         .atom;
-    let set_fullscreen = |enabled: bool| -> Result<(), ReplyError> {
-        let event =
-            ClientMessageEvent::new(32, window, state, [u32::from(enabled), fullscreen, 0, 1, 0]);
+    let above = connection
+        .intern_atom(false, b"_NET_WM_STATE_ABOVE")?
+        .reply()?
+        .atom;
+    let set_state = |atom, enabled| -> Result<(), ReplyError> {
+        let event = ClientMessageEvent::new(32, window, state, [u32::from(enabled), atom, 0, 1, 0]);
         let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
         connection.send_event(false, root, mask, event)?.check()
     };
@@ -188,7 +194,8 @@ fn request_x11_placement(
     // Send the move and fullscreen requests in order on one connection. Iced
     // otherwise reads winit's previous monitor before the WM handles the move.
     // Request state through the WM without winit's fullscreen focus change.
-    set_fullscreen(false)?;
+    set_state(fullscreen, false)?;
+    set_state(above, overlay)?;
     if let Some((x, y)) = position {
         connection
             .configure_window(
@@ -196,7 +203,9 @@ fn request_x11_placement(
                 &ConfigureWindowAux::new().x(i32::from(x)).y(i32::from(y)),
             )?
             .check()?;
-        set_fullscreen(true)?;
+        if !overlay {
+            set_state(fullscreen, true)?;
+        }
     }
     Ok(())
 }

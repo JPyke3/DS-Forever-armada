@@ -1535,7 +1535,7 @@ local function gameMenuRow()
     -- reports what the GAME did with it: its own refusal line (UI_ERROR_MESSAGE within EXIT_ERR_S: in combat, falling, ...) as a
     -- "gamemenu" doc why "refused" with err = the game's words, and its quitting / camping event as why "event" with ev = the event
     local EXIT_ERR_S = 5
-    local exitAt = -100
+    local exitAt, exitKind = -100, nil
     local CELLS = { [0] = { "gm_logout", "/logout" }, [1] = { "gm_quit", "/quit" }, [2] = { "gm_macro", "/macro" },
                     [3] = { "gm_editmode", "/editmode" }, [4] = { "gm_info" }, [5] = { "gm_cancel" } }
     local COL = {}
@@ -1663,9 +1663,9 @@ local function gameMenuRow()
             local left = type(d) == "table" and SN(function() return d.timeleft end) or nil
             doc("count", { count = c, left = left and math.ceil(left) or nil })
         else
-            if counting then
-                local was = counting
-                counting = nil
+            local was = counting or (endedHow == "cancelled" and GetTime() - exitAt <= EXIT_ERR_S and exitKind)
+            if was then
+                counting, exitKind = nil, nil
                 doc("count", { ended = endedHow or "gone", was = was })
             end
             endedHow = nil
@@ -1696,7 +1696,10 @@ local function gameMenuRow()
         elseif CELLS[col] then
             -- a secure cell: the game ran its own slash command on this tap (Logout / Quit: its countdown popup follows)
             ack(col, { ok = true })
-            if col == COL.gm_logout or col == COL.gm_quit then exitAt = GetTime(); C_Timer.After(0.3, watch) end
+            if col == COL.gm_logout or col == COL.gm_quit then
+                exitAt, exitKind = GetTime(), col == COL.gm_quit and "quit" or "logout"
+                C_Timer.After(0.3, watch)
+            end
         end
     end
     local function cellInit(btn, col)

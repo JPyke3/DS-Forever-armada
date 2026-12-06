@@ -1188,6 +1188,54 @@ fn spellbook_ignores_old_receipts_and_requires_current_unique_rows() {
 }
 
 #[test]
+fn pause_quit_posts_only_the_verified_exit_cell_and_requires_its_receipt() {
+    let mut fixture = Fixture::new();
+    let mut report = hub();
+    report["hub"]["pad"]["rows"]["gamemenu"] = json!(11);
+    report["hub"]["pad"]["sizes"]["gamemenu"] = json!(40);
+    fixture.observe(report.clone());
+    assert!(fixture.controls.request_quit_at(fixture.now).is_err());
+
+    report["hub"]["gm"] = json!({"quit": 1});
+    report["hub"]["combat"] = json!(true);
+    fixture.observe(report.clone());
+    assert!(fixture.controls.request_quit_at(fixture.now).is_err());
+    assert!(fixture.taps.try_recv().is_err());
+
+    report["hub"]["combat"] = json!(false);
+    fixture.observe(report);
+    fixture.controls.request_quit_at(fixture.now).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (366., 34., 372., 36.));
+    assert!(!fixture.controls.quit_acknowledged());
+
+    let ack = json!({"type": "gmack", "v": "gm3", "col": 1, "cmd": "gm_quit", "ok": true});
+    fixture.observe(ack.clone());
+    assert!(
+        !fixture.controls.quit_acknowledged(),
+        "an old receipt cannot confirm the close"
+    );
+    fixture.observe_at(
+        json!({"type": "gmack", "v": "gm3", "col": 0, "cmd": "gm_logout", "ok": true}),
+        fixture.now.wall,
+    );
+    assert!(
+        !fixture.controls.quit_acknowledged(),
+        "Logout cannot confirm Exit Game"
+    );
+    fixture.observe_at(ack, fixture.now.wall);
+    assert!(fixture.controls.quit_acknowledged());
+
+    fixture.advance(seconds(2));
+    fixture.observe_at(json!({"type": "gamemenu", "v": "gm3", "why": "count", "was": "quit", "ended": "cancelled"}), fixture.now.wall);
+    assert!(fixture.controls.quit_error().is_some());
+    assert!(!fixture.controls.quit_acknowledged());
+    assert!(
+        fixture.taps.try_recv().is_err(),
+        "cancel should not retry /quit"
+    );
+}
+
+#[test]
 fn character_preview_only_posts_to_the_current_advertised_cell() {
     let mut fixture = Fixture::new();
     let mut report = hub();

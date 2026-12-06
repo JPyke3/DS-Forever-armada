@@ -14,6 +14,8 @@ use serde_json::{Map, Value};
 use crate::platform::touch::{TouchAim, TouchKey, bind_selected_game};
 
 mod pad;
+mod quit;
+use quit::Quit;
 mod settings;
 pub(crate) mod spellbook;
 pub(crate) use pad::{PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut};
@@ -188,11 +190,13 @@ impl InputControls {
     }
 
     pub(crate) fn reset_log(&mut self) {
+        self.state.interrupt_quit();
         self.state.reset_log();
     }
 
     /// A read error or sequence gap makes the most recent geometry unusable.
     pub(crate) fn invalidate_log(&mut self) {
+        self.state.interrupt_quit();
         self.state.invalidate_log();
     }
 
@@ -318,20 +322,7 @@ impl InputControls {
                     expires: (now.wall + POST_TIME).min(hub.published + FRESH_TIME),
                 }
             }
-            GameMenuAction::Quit => {
-                self.state
-                    .settings_ready(hub, now)
-                    .map_err(io::Error::other)?;
-                let pad = &hub.data["pad"];
-                if hub.data["gm"]["quit"].as_u64() != Some(1)
-                    || pad["rows"]["gamemenu"].as_u64() != Some(11)
-                {
-                    return Err(io::Error::other("WoW isn’t offering Exit Game right now."));
-                }
-                let row = TapRow::parse(pad, "gamemenu").map_err(io::Error::other)?;
-                let aim = row.aim(1).map_err(io::Error::other)?;
-                Request::Tap(hub.tap(aim, now))
-            }
+            GameMenuAction::Quit => Request::Tap(self.state.quit_tap(now)?),
         };
         self.send(
             Dispatch::One(request),
@@ -459,10 +450,15 @@ impl InputControls {
 
     fn tick_at(&mut self, in_world: bool, now: Clock) {
         self.collect_reply();
+        self.service_quit(in_world, now);
         if !in_world {
             self.cancel_spell_request();
             self.state.clear_requests();
             self.state.armada_pad.invalidate(false);
+            return;
+        }
+        if matches!(self.state.quit, Quit::Queued(_) | Quit::Sent { .. }) {
+            self.service_armada_pad(false, now);
             return;
         }
         self.advance_spell(now);
@@ -572,6 +568,7 @@ impl InputControls {
             return true;
         }
         if self.pending.is_some()
+            || matches!(self.state.quit, Quit::Queued(_))
             || self.state.setting.is_some()
             || self.state.settled_at.is_some_and(|at| now.steady < at)
         {
@@ -620,6 +617,12 @@ impl InputControls {
         };
         self.pending = None;
         if let PostOrigin::GameMenu(action) = origin {
+            if matches!(action, GameMenuAction::Quit)
+                && matches!(self.state.quit, Quit::Sent { .. })
+                && let Err(error) = &result
+            {
+                self.state.quit = Quit::Failed(error.to_string());
+            }
             self.state.menu_feedback =
                 Some(result.map(|()| action).map_err(|error| error.to_string()));
             return;
@@ -713,6 +716,7 @@ struct ControlState {
     next: Option<Instant>,
     settled_at: Option<Instant>,
     armada_pad: PadRelay,
+    quit: Quit,
 }
 
 impl ControlState {
@@ -736,6 +740,7 @@ impl ControlState {
             next: None,
             settled_at: None,
             armada_pad: PadRelay::default(),
+            quit: Quit::Idle,
         }
     }
 
@@ -770,6 +775,7 @@ impl ControlState {
             || publication_time(line, now.wall).filter(|at| started <= *at && *at <= now.wall);
         match doc.get("type").and_then(Value::as_str) {
             Some("hello") => {
+                self.interrupt_quit();
                 self.reset_log();
                 if stamp().is_some() {
                     self.settled_at = Some(now.steady + HUD_SETTLE_TIME);
@@ -823,6 +829,7 @@ impl ControlState {
                 }
                 if boot != self.boot {
                     if self.boot.is_some() {
+                        self.interrupt_quit();
                         self.spells = Default::default();
                         self.portrait_cell = None;
                         self.feed = Feed::default();
@@ -854,6 +861,9 @@ impl ControlState {
                     layout: HudLayout::parse(hub),
                     pad_layout,
                 });
+            }
+            Some("gamemenu" | "gmack") if let Some(stamp) = stamp() => {
+                self.observe_game_menu(doc, stamp, now);
             }
             Some("armadapad") => {
                 if let Ok(hub) = self.fresh_hub(now)
