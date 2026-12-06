@@ -339,12 +339,20 @@ impl Companion {
                     draft: initial,
                     scene: Scene::Rest,
                 });
-                return self.show(Page::EditHome);
+                let origin = if self.page == Page::HomeMenu {
+                    super::EditorOrigin::Dashboard
+                } else {
+                    super::EditorOrigin::Settings
+                };
+                return self.show(Page::EditHome(origin));
             }
             Event::Preview(scene) if let Some(editor) = &mut bottom.editor => {
                 editor.scene = scene;
             }
-            Event::Save if let Some(editor) = &bottom.editor => {
+            Event::Save
+                if let Page::EditHome(origin) = self.page
+                    && let Some(editor) = &bottom.editor =>
+            {
                 let character = bottom.character.clone();
                 if editor.initial == editor.draft
                     || bottom.apply(Edit::Draft(
@@ -353,10 +361,12 @@ impl Companion {
                         editor.draft,
                     ))
                 {
-                    return self.show(Page::Settings);
+                    return self.show(origin.return_page());
                 }
             }
-            Event::Cancel => return self.show(Page::Settings),
+            Event::Cancel if let Page::EditHome(origin) = self.page => {
+                return self.show(origin.return_page());
+            }
             Event::Confirm(action) => {
                 bottom.confirmation = Some(action);
                 return focus::set("home-reset-cancel");

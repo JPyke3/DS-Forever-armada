@@ -191,19 +191,22 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> io::Result<ExitSta
     }
 }
 
-/// Deliver SIGTERM to the companion's normal close workflow.
 pub(crate) fn termination() -> Subscription<()> {
-    use tokio::signal::unix::{SignalKind, signal};
+    Subscription::run(|| signal_stream(tokio::signal::unix::SignalKind::terminate()))
+}
 
-    Subscription::run(|| {
-        let signals = signal(SignalKind::terminate())
-            .map_err(|error| eprintln!("Could not handle SIGTERM: {error}"))
-            .ok();
-        stream::unfold(signals, |signals| async move {
-            let mut signals = signals?;
-            signals.recv().await?;
-            Some(((), Some(signals)))
-        })
+pub(crate) fn game_exit_signal() -> Subscription<()> {
+    Subscription::run(|| signal_stream(tokio::signal::unix::SignalKind::user_defined1()))
+}
+
+fn signal_stream(kind: tokio::signal::unix::SignalKind) -> impl iced::futures::Stream<Item = ()> {
+    let signals = tokio::signal::unix::signal(kind)
+        .map_err(|error| eprintln!("Could not listen for the shutdown signal: {error}"))
+        .ok();
+    stream::unfold(signals, |signals| async move {
+        let mut signals = signals?;
+        signals.recv().await?;
+        Some(((), Some(signals)))
     })
 }
 

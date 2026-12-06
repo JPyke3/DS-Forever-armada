@@ -506,6 +506,8 @@ fn spawn_proton(
         .map_err(|error| format!("Could not start World of Warcraft with ARM64 Proton. {error}"))
 }
 
+pub(crate) const COMPANION_POWER_EXIT: i32 = 42;
+
 fn companion_command(game: &Game, art: Option<&Path>) -> io::Result<Command> {
     let mut command = Command::new(env::current_exe()?);
     command

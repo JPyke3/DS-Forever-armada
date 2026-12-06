@@ -1691,7 +1691,7 @@ end
 do
     local ID, VERSION, LEASE_S = "pad:armada", "ap1", 7
     local KEYS = { PADDUP = true, PADDDOWN = true, PADDLEFT = true, PADDRIGHT = true,
-                   PAD1 = true, PADLSHOULDER = true, PADRSHOULDER = true }
+                   PAD1 = true, PAD2 = true, PADLSHOULDER = true, PADRSHOULDER = true }
     local expires, active, startDown, loading, seq = 0, false, false, false, 0
     local function available()
         return not loading and S(IsLoggedIn) == true and not inCombat() and not typing()
@@ -1720,7 +1720,7 @@ do
     end
     local function press(key, down)
         if not active then return end
-        if not leased() or key == "PAD2" then
+        if not leased() then
             release()
         elseif key == "PADFORWARD" then
             if down then startDown = true
