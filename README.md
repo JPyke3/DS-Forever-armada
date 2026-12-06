@@ -40,7 +40,9 @@ To reopen setup from Steam, use `%command% --choose`. Put any ARM64 Proton or gr
 
 ## Build the AppImage
 
-Iced draws the launcher and companion with the tiny-skia software renderer. On a Wayland desktop, the compositor chooses the companion's fullscreen output. In Gaming Mode on Thor, the companion uses the dedicated Gamescope bottom-screen socket.
+Iced uses wgpu for the launcher and companion, preferring a hardware Vulkan adapter on Thor. If wgpu cannot initialize, Iced falls back to tiny-skia. On a Wayland desktop, the compositor chooses the companion's fullscreen output. In Gaming Mode on Thor, the companion uses the dedicated Gamescope bottom-screen socket.
+
+To see which GPU and backend Iced selects, launch with `RUST_LOG=iced_wgpu::window::compositor=info`. Use `ICED_BACKEND=tiny-skia` to run the UI with software rendering.
 
 Build on AArch64 Linux with Rust 1.89 or later, Bash, curl, Git, Python 3, a C++ compiler, GNU coreutils, and squashfs-tools 4.6 or later. Install the GLib, GdkPixbuf, fontconfig, xkbcommon, and zlib development files, plus LLVM's `clang`, `llvm-dlltool`, and `lld-link`.
 

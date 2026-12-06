@@ -100,6 +100,7 @@ fn main() {
     }
 
     let options = Options::parse();
+    env_logger::init();
     match run(options) {
         Ok(()) => {}
         Err(message) => {
