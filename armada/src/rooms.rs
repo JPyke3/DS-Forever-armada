@@ -38,6 +38,7 @@ pub enum Message {
     Calendar(calendar::Message),
     Record(records::Message),
     OpenSpellWheel,
+    Spell(crate::input_controls::spellbook::SpellAction),
     Map(crate::terrain_view::Message),
 }
 
@@ -50,6 +51,7 @@ pub struct RoomState {
     equipment: Option<u64>,
     calendar: calendar::State,
     records: records::State,
+    pub(crate) spell_status: String,
     art: RefCell<Option<Art>>,
     live_icons: Rc<LiveIcons>,
 }
@@ -65,6 +67,7 @@ impl RoomState {
             equipment: None,
             calendar: Default::default(),
             records: Default::default(),
+            spell_status: String::new(),
             art: RefCell::default(),
             live_icons,
         }
@@ -95,7 +98,7 @@ impl RoomState {
             Message::Equipment(slot) => self.equipment = slot,
             Message::Calendar(message) => self.calendar.update(message),
             Message::Record(message) => self.records.update(message),
-            Message::Map(_) | Message::OpenSpellWheel => {}
+            Message::Spell(_) | Message::Map(_) | Message::OpenSpellWheel => {}
         }
         Task::none()
     }
@@ -142,7 +145,7 @@ pub fn view<'a>(
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar),
         "chat" => state.chat.view(&fields["chat"]),
         "controller" => records::controller(fields, &art, &state.records, controller),
-        name => records::view(name, fields, &art, &state.records),
+        name => records::view(name, fields, &art, &state.records, &state.spell_status),
     };
     container(contents)
         .padding([0, 4])
@@ -552,6 +555,7 @@ struct Entry {
     highlighted: bool,
     position: Option<(i32, i32)>,
     hold: Option<Box<Entry>>,
+    spell: Option<crate::input_controls::spellbook::Spell>,
 }
 
 impl Entry {

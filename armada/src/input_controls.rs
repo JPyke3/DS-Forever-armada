@@ -15,6 +15,7 @@ use crate::platform::touch::{TouchAim, bind_selected_game};
 
 mod pad;
 mod settings;
+pub(crate) mod spellbook;
 pub(crate) use pad::{PadEvent, PadPress};
 use pad::{PadLayout, PadRelay, PadTap};
 use settings::{Attempt, Cell, Feed, Lane, Progress};
@@ -86,11 +87,12 @@ enum PostOrigin {
     Hud,
     Cast,
     Pad(PadTap, u32),
+    Spell,
 }
 
 pub(crate) struct InputControls {
     state: ControlState,
-    requests: SyncSender<Tap>,
+    requests: SyncSender<Vec<Tap>>,
     replies: Receiver<io::Result<()>>,
     pending: Option<PostOrigin>,
 }
@@ -127,13 +129,16 @@ impl InputControls {
         started: SystemTime,
         mut post: impl FnMut(Tap) -> io::Result<()> + Send + 'static,
     ) -> io::Result<Self> {
-        let (requests, taps) = mpsc::sync_channel(1);
+        let (requests, taps) = mpsc::sync_channel::<Vec<Tap>>(1);
         let (reply, replies) = mpsc::channel();
         thread::Builder::new()
             .name("dsf-touch-controls".into())
             .spawn(move || {
-                for tap in taps {
-                    if reply.send(post(tap)).is_err() {
+                for batch in taps {
+                    if reply
+                        .send(batch.into_iter().try_for_each(&mut post))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -288,10 +293,12 @@ impl InputControls {
     fn tick_at(&mut self, in_world: bool, now: Clock) {
         self.collect_reply();
         if !in_world {
+            self.cancel_spell_request();
             self.state.clear_requests();
             self.state.armada_pad.invalidate(false);
             return;
         }
+        self.advance_spell(now);
         if let Some(mut attempt) = self.state.setting.take() {
             let result = self.advance_setting(&mut attempt, now);
             match result {
@@ -404,8 +411,12 @@ impl InputControls {
     }
 
     fn post(&mut self, tap: Tap, origin: PostOrigin, now: Instant) -> io::Result<()> {
+        self.post_batch(vec![tap], origin, now)
+    }
+
+    fn post_batch(&mut self, taps: Vec<Tap>, origin: PostOrigin, now: Instant) -> io::Result<()> {
         self.requests
-            .try_send(tap)
+            .try_send(taps)
             .map_err(|_| io::Error::other("WoW touch transport is unavailable"))?;
         self.pending = Some(origin);
         self.state.next = Some(now + COOLDOWN);
@@ -440,6 +451,10 @@ impl InputControls {
                 }
                 PostOrigin::Attack => eprintln!("DS Forever start attack: {error}"),
                 PostOrigin::Hud => eprintln!("DS Forever controller HUD: {error}"),
+                PostOrigin::Spell => {
+                    self.cancel_spell_request();
+                    self.state.spells.status = error.to_string();
+                }
                 PostOrigin::Cast => eprintln!("DS Forever touch cast: {error}"),
                 PostOrigin::Pad(..) => {}
             }
@@ -492,6 +507,7 @@ struct ControlState {
     live_cast_hud: bool,
     hub_first: Option<SystemTime>,
     feed: Feed,
+    spells: spellbook::SpellFeed,
     setting: Option<Attempt>,
     setting_error: Option<(&'static Setting, String)>,
     attack_seen: u32,
@@ -512,6 +528,7 @@ impl ControlState {
             live_cast_hud: false,
             hub_first: None,
             feed: Feed::default(),
+            spells: Default::default(),
             setting: None,
             setting_error: None,
             attack_seen: 0,
@@ -533,6 +550,7 @@ impl ControlState {
 
     fn invalidate_log(&mut self) {
         self.hub = None;
+        self.spells = Default::default();
         self.live_cast_hud = false;
         self.feed = Feed::default();
         self.armada_pad.invalidate(false);
@@ -567,6 +585,7 @@ impl ControlState {
                 if let Some(on) = doc.get("on").and_then(Value::as_bool) {
                     self.hub = None;
                     self.live_cast_hud = false;
+                    self.spells = Default::default();
                     self.feed.clear_loading();
                     self.armada_pad.invalidate(false);
                     self.clear_requests();
@@ -602,6 +621,7 @@ impl ControlState {
                 }
                 if boot != self.boot {
                     if self.boot.is_some() {
+                        self.spells = Default::default();
                         self.feed = Feed::default();
                         self.live_cast_hud = false;
                         self.clear_requests();
@@ -675,6 +695,7 @@ impl ControlState {
                         .duration_since(*stamp)
                         .is_ok_and(|age| age < FRESH_TIME)
                 }) {
+                    self.spells.observe(doc, stamp);
                     self.feed.observe(doc, stamp, now);
                 }
             }
