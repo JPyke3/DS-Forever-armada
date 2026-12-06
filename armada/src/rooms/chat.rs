@@ -17,6 +17,9 @@ use super::{
 const THOR_ANDROID_SP_TO_PX: f32 = 369.0 / 160.0;
 const CHAT_LINE_SIZE: f32 = 15.0 * THOR_ANDROID_SP_TO_PX;
 const CHAT_DRAFT_SIZE: f32 = 16.0 * THOR_ANDROID_SP_TO_PX;
+const DRAFT_LINE_HEIGHT: f32 = 1.3;
+const DRAFT_PADDING: f32 = 5.0;
+const DRAFT_HEIGHT: f32 = 2.0 * (CHAT_DRAFT_SIZE * DRAFT_LINE_HEIGHT + DRAFT_PADDING);
 
 const CHANNELS: &[(&str, &[&str])] = &[
     ("All", &[]),
@@ -300,7 +303,9 @@ impl State {
                         .placeholder("Write a chat draft")
                         .font(skin::body_font())
                         .size(CHAT_DRAFT_SIZE)
-                        .height(62)
+                        .line_height(DRAFT_LINE_HEIGHT)
+                        .padding(DRAFT_PADDING)
+                        .height(DRAFT_HEIGHT)
                         .on_action(|edit| RoomMessage::Chat(Message::Edit(edit))),
                     tools,
                     text(error.unwrap_or(status)).size(15).color(MUTED),
@@ -368,5 +373,31 @@ mod tests {
         )))));
         assert_eq!(chat.draft(), "first\n/dance");
         assert!(validate_draft(&chat.draft()).is_err());
+    }
+
+    #[test]
+    fn caret_stays_visible_after_a_draft_wraps_past_two_rows() {
+        use iced::advanced::graphics::text::Editor as GraphicsEditor;
+        use iced::advanced::text::{Editor, Wrapping, editor::Cursor, highlighter::PlainText};
+        use iced::{Font, Pixels, Size};
+
+        let mut editor = GraphicsEditor::with_text(
+            "Meet at the inn and then run past the crossroads to the river.",
+        );
+        let viewport = Size::new(240.0, DRAFT_HEIGHT - 2.0 * DRAFT_PADDING);
+        editor.update(
+            viewport,
+            Font::DEFAULT,
+            Pixels(CHAT_DRAFT_SIZE),
+            DRAFT_LINE_HEIGHT.into(),
+            Wrapping::Word,
+            &mut PlainText,
+        );
+
+        editor.perform(Action::Move(Motion::DocumentEnd));
+        let Cursor::Caret(caret) = editor.cursor() else {
+            panic!("moving to the end should show a caret");
+        };
+        assert!(caret.y >= 0.0 && caret.y + CHAT_DRAFT_SIZE * DRAFT_LINE_HEIGHT <= viewport.height);
     }
 }

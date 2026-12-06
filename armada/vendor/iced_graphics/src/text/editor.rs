@@ -251,6 +251,10 @@ impl editor::Editor for Editor {
             .expect("Editor cannot have multiple strong references");
 
         let editor = &mut internal.editor;
+        let follow_cursor = matches!(
+            action,
+            Action::Edit(_) | Action::Move(_) | Action::Select(_) | Action::SelectAll
+        );
 
         match action {
             // Motion events
@@ -416,6 +420,11 @@ impl editor::Editor for Editor {
                     cosmic_text::Action::Scroll { lines },
                 );
             }
+        }
+
+        if follow_cursor {
+            editor.shape_as_needed(font_system.raw(), false);
+            scroll_to_wrapped_cursor(editor, font_system.raw());
         }
 
         self.0 = Some(Arc::new(internal));
@@ -665,6 +674,38 @@ impl PartialEq for Weak {
         match (self.raw.upgrade(), other.raw.upgrade()) {
             (Some(p1), Some(p2)) => p1 == p2,
             _ => false,
+        }
+    }
+}
+
+fn scroll_to_wrapped_cursor(
+    editor: &mut cosmic_text::Editor<'_>,
+    font_system: &mut cosmic_text::FontSystem,
+) {
+    let mut cursor = editor.cursor();
+    let buffer = buffer_mut_from_editor(editor);
+    let mut scroll = buffer.scroll();
+
+    // cosmic-text 0.12 can skip forward scrolling within one logical line.
+    if cursor.line != scroll.line {
+        return;
+    }
+
+    let Some(height) = buffer.size().1 else {
+        return;
+    };
+    if cursor.index == buffer.lines[cursor.line].text().len() {
+        cursor.affinity = cosmic_text::Affinity::Before;
+    }
+
+    let line_height = buffer.metrics().line_height;
+    if let Some(caret) = buffer.layout_cursor(font_system, cursor) {
+        let bottom = (caret.layout + 1) as f32 * line_height;
+        let offset = bottom - height;
+        if offset > scroll.vertical {
+            scroll.vertical = offset;
+            buffer.set_scroll(scroll);
+            buffer.shape_until_scroll(font_system, false);
         }
     }
 }
