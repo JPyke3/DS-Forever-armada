@@ -48,6 +48,7 @@ pub fn theme() -> Theme {
 pub fn heading<'a>(value: impl text::IntoFragment<'a>, size: u16) -> text::Text<'a> {
     text(value)
         .font(game_font(TITLE_FONT, "Morpheus", SERIF))
+        .shaping(text::Shaping::Advanced)
         .size(size)
         .color(GOLD)
 }
