@@ -290,7 +290,7 @@ impl Companion {
             .then(|| TerrainWorker::start(game_root, &assets).ok())
             .flatten();
         let icons = Rc::new(icons::LiveIcons::new(terrain.is_some()));
-        let dashboard = Dashboard::new(&assets, Rc::clone(&icons));
+        let dashboard = Dashboard::new(&assets, pack.as_deref(), Rc::clone(&icons));
         let navigation = Navigation::new(&assets);
         let controller = controller::State::new();
         let pause = PauseWheel::new(&assets, controller.display().glyphs);

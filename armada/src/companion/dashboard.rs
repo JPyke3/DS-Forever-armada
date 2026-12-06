@@ -22,10 +22,12 @@ use crate::terrain_view::TerrainView;
 
 mod clock;
 mod hud;
+mod tracking;
 
 use clock::ClockBand;
 
 use hud::{CastBelt, ControllerBand, DockTrack, active_cast};
+use tracking::TrackingBars;
 
 const FRAME_EDGE: Color = Color::from_rgb(0.46, 0.39, 0.29);
 const QUEST_BLUE: Color = Color::from_rgb(0.52, 0.81, 1.0);
@@ -88,12 +90,6 @@ impl BeltSlots {
     }
 }
 
-struct Experience {
-    fill: f32,
-    rested: f32,
-    detail: String,
-}
-
 struct Quest {
     title: String,
     detail: String,
@@ -126,7 +122,7 @@ pub(super) struct Dashboard {
     cast: Option<Cast>,
     swings: [Option<Swing>; 2],
     clock: ClockBand,
-    xp: Option<Experience>,
+    tracking: TrackingBars,
     zone: String,
     zone_color: Color,
     location: String,
@@ -136,7 +132,7 @@ pub(super) struct Dashboard {
 }
 
 impl Dashboard {
-    pub fn new(assets: &Path, icons: Rc<LiveIcons>) -> Self {
+    pub fn new(assets: &Path, pack: Option<&Path>, icons: Rc<LiveIcons>) -> Self {
         let mut art = HashMap::new();
         for key in [
             "fixed_interact",
@@ -156,7 +152,6 @@ impl Dashboard {
             "classicon_warlock",
             "classicon_warrior",
             "ring_square",
-            "track_pip",
         ] {
             if let Some(image) = kit_art(assets, key) {
                 art.insert(key.to_owned(), image);
@@ -200,7 +195,7 @@ impl Dashboard {
             cast: None,
             swings: [None, None],
             clock: ClockBand::default(),
-            xp: None,
+            tracking: TrackingBars::new(pack),
             zone: tr("Waiting for map data").into(),
             zone_color: GOLD,
             location: String::new(),
@@ -250,6 +245,7 @@ impl Dashboard {
             self.previous[index].clone_from(current);
         }
         self.update_hud(fields);
+        self.tracking.update(&fields["character"]);
     }
 
     fn update_map(&mut self, place: &Value) {
@@ -360,18 +356,6 @@ impl Dashboard {
         });
 
         self.clock.update_bags(&fields["bags"], &fields["equipped"]);
-
-        let xp = &fields["character"]["xp"];
-        self.xp = xp["cur"]
-            .as_f64()
-            .zip(xp["max"].as_f64().filter(|max| *max > 0.0))
-            .filter(|_| xp["show"].as_bool() == Some(true))
-            .map(|(cur, max)| Experience {
-                fill: (cur / max).clamp(0.0, 1.0) as f32,
-                rested: ((cur + xp["rest"].as_f64().unwrap_or_default().max(0.0)) / max)
-                    .clamp(0.0, 1.0) as f32,
-                detail: clean_text(&xp["text"]),
-            });
     }
 
     pub fn tick(&mut self) {
@@ -598,7 +582,7 @@ impl Dashboard {
         } else {
             None
         }
-        .or_else(|| self.xp.as_ref().map(|xp| xp.detail.as_str()));
+        .or_else(|| self.tracking.detail());
         match detail.filter(|detail| !detail.is_empty()) {
             Some(detail) => tooltip(track, text(detail).size(13), tooltip::Position::Top).into(),
             None => track.into(),
