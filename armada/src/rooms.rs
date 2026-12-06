@@ -965,7 +965,11 @@ fn map_room<'a>(place: &Value, map: &'a TerrainView) -> Pane<'a> {
     if !title.is_empty() {
         page = page.push(heading(title));
     }
-    page = page.push(panel(map.view().map(Message::Map)).padding(0).height(Fill));
+    page = page.push(
+        panel(map.view(1.0).map(Message::Map))
+            .padding(0)
+            .height(Fill),
+    );
     let current = location(place);
     if !current.is_empty() {
         page = page.push(note(current));

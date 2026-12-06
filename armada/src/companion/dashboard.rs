@@ -457,7 +457,7 @@ impl Dashboard {
         ]
         .spacing(8.0 * scale);
 
-        let mut map = stack![map.view().map(Message::DashboardMap)].height(Fill);
+        let mut map = stack![map.view(scale).map(Message::DashboardMap)].height(Fill);
         if let Some(quest) = map_quest {
             map = map.push(container(opaque(quest)).width(Fill));
         }
