@@ -148,6 +148,10 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
     let prepared = fs::read(&config).unwrap();
     assert!(prepared.starts_with(b"\xef\xbb\xbfSET developerLog \"1\"\r\nSET gxApi \"D3D12\"\r\n"));
     assert!(String::from_utf8_lossy(&prepared).contains("SET portal \"kr\"\r\n"));
+    assert!(
+        String::from_utf8_lossy(&prepared)
+            .contains("SET useUiScale \"1\"\r\nSET uiScale \"1\"\r\n")
+    );
     assert_eq!(
         fs::read(&list).unwrap(),
         b"\xef\xbb\xbfWowCompanion: enabled\r\nUserAddon: disabled\r\n"
@@ -158,6 +162,30 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
     );
     install_bundled_addons_for_region(&assets, &game, "tw").unwrap();
     assert_eq!(fs::read(config).unwrap(), prepared);
+}
+
+#[test]
+fn bundled_assets_keep_existing_ui_scale_settings() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let config = game.flavor().join("WTF/Config.wtf");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+
+    for existing in [
+        "\u{feff}SeT\tUSEUISCALE \"0\"",
+        "SET UISCALE \"0.85\"",
+        "SET useUiScale \"1\"\nSET uiScale \"0.85\"",
+    ] {
+        fs::write(&config, existing).unwrap();
+        install_bundled_addons_for_region(&assets, &game, "us").unwrap();
+        let prepared = fs::read_to_string(&config).unwrap();
+        let scale_lines: Vec<_> = prepared
+            .lines()
+            .filter(|line| line.to_ascii_lowercase().contains("uiscale"))
+            .collect();
+        assert_eq!(scale_lines, existing.lines().collect::<Vec<_>>());
+    }
 }
 
 #[test]

@@ -141,6 +141,9 @@ def prepare(flavor: Path, assets: Path, *, product: str | None = None, region: s
                     "gxWindowedResolution": "1920x1080", "GamepadDisableTooltips": "1",
                     "GamePadTurnWithCamera": "1"}
         keys = {match.lower() for match in re.findall(rb"^(?:\xef\xbb\xbf)?[ \t]*SET[ \t]+([a-zA-Z0-9_]+)[ \t]+", enabled, re.I | re.M)}
+        # WoW's automatic scale at Android's default 720p is 1.0. Keep either saved scale key.
+        if keys.isdisjoint((b"useuiscale", b"uiscale")):
+            defaults.update(useUiScale="1", uiScale="1")
         newline = b"\r\n" if b"\r\n" in enabled else b"\n"
         for key, value in defaults.items():
             if key.lower().encode() not in keys:
