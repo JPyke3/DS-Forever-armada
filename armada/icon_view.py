@@ -21,19 +21,17 @@ class IconView:
         self.closed = Event()
         Thread(target=self.run, daemon=True).start()
 
-    def request(self, layers):
-        for _, actions in layers:
-            for action in actions:
-                fid = action.icon
-                if type(fid) is not int or not 0 < fid < (1 << 31) or fid in self.seen:
-                    continue
-                if len(self.seen) >= 512:
-                    return
-                try:
-                    self.queue.put_nowait(fid)
-                except Full:
-                    return
-                self.seen.add(fid)
+    def request(self, file_ids):
+        for fid in file_ids:
+            if type(fid) is not int or not 0 < fid < (1 << 31) or fid in self.seen:
+                continue
+            if len(self.seen) >= 512:
+                return
+            try:
+                self.queue.put_nowait(fid)
+            except Full:
+                return
+            self.seen.add(fid)
 
     def close(self):
         self.closed.set()

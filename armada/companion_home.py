@@ -16,7 +16,9 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gsk, Gtk, Pango
 if __package__:
     from .bags_view import BagsView
     from .calendar_view import CalendarView
+    from .character_view import CharacterView
     from .chat_view import CHAT_COLORS, ChatView
+    from .controller_view import ControllerView
     from .home_pause import HomePause
     from .hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
     from .hud_strip import HudStrip
@@ -32,7 +34,9 @@ if __package__:
 else:
     from bags_view import BagsView
     from calendar_view import CalendarView
+    from character_view import CharacterView
     from chat_view import CHAT_COLORS, ChatView
+    from controller_view import ControllerView
     from home_pause import HomePause
     from hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
     from hud_strip import HudStrip
@@ -550,7 +554,6 @@ class HomeView:
         self.keyboard_route = None
         self.active = "home"
         self.menu_open = False
-        self.layer = "n"
         self.clock = ""
         self.charge = ""
         self.chat_follow = True
@@ -660,12 +663,19 @@ class HomeView:
         self.map_panel.append(self.radar)
         self.location = label("", "ds-muted", "home-location", ellipsize=Pango.EllipsizeMode.END)
         self.map_panel.append(self.location)
-        self.map_note = label("Map pictures build while the game is closed", "ds-muted", "home-location",
+        self.map_note = label("Terrain unavailable", "ds-muted", "home-location",
                               ellipsize=Pango.EllipsizeMode.END)
         self.map_panel.append(self.map_note)
 
-        self.lists = {}
         self.aux_rooms = {}
+        def open_home():
+            self.navigate("home")
+
+        self.character_view = CharacterView(texture, self.icon_for, open_home)
+        self.controller_view = ControllerView(texture, self.icon_for, open_home,
+                                              face_buttons=self.controller_buttons[4:])
+        self.body.add_named(self.character_view, "character")
+        self.body.add_named(self.controller_view, "controller")
         self.map_view = MapView(map_draw, lambda: self.navigate("home"))
         self.body.add_named(self.map_view, "map")
         self.chat_view = ChatView(lambda: self.navigate("home"))
@@ -685,22 +695,6 @@ class HomeView:
                 continue
             self.body.add_named(room, key)
             self.aux_rooms[key] = room
-        for name in ("Character", "Controller"):
-            key = name.lower()
-            room = panel("home-room")
-            room.append(label(name, "ds-title", "home-room-title"))
-            room.append(button("Back to Home", "home-rail", lambda _: self.navigate("home")))
-            if key == "controller":
-                layer_bar = Gtk.Box(halign=Gtk.Align.CENTER, spacing=6)
-                for title, layer in (("Base", "n"), ("ZL", "lt"), ("ZR", "rt"), ("ZL + ZR", "lr")):
-                    layer_bar.append(button(title, "home-rail", lambda _, k=layer: self.preview(k)))
-                room.append(layer_bar)
-                room.append(label("Read-only layer preview. Buttons do not cast in WoW.", "ds-muted"))
-            content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7, margin_top=9, margin_bottom=9,
-                              margin_start=12, margin_end=12)
-            room.append(scroller(content))
-            self.lists[key] = content
-            self.body.add_named(room, key)
         settings = self.settings_page = SettingsView(lambda: self.navigate("home"))
         self.body.add_named(settings, "settings")
         settings.add("general", selector, title="Companion display", icon_name="video-display-symbolic")
@@ -749,6 +743,10 @@ class HomeView:
         if previous == "bags" and target != "bags":
             self.bags_view.dismiss_inspection()
         self.active = target
+        if target == "character":
+            self.character_view.refresh_icons()
+        elif target == "controller":
+            self.controller_view.refresh_icons()
         world = target == "home"
         self.strip.set_visible(self.frame.in_world)
         page = "world" if world else target
@@ -990,18 +988,6 @@ class HomeView:
                                  wrap_mode=Pango.WrapMode.WORD_CHAR))
             box.append(row)
 
-    def preview(self, layer):
-        self.layer = layer
-        self.update_preview()
-
-    def update_preview(self):
-        actions = dict(self.frame.layers).get(self.layer, ())
-        values = {action.slot: action for action in actions if action.appearance != "empty"}
-        records = tuple((key, action.name or FIXED.get(action.kind, action.kind.title())) if (action := values.get(i))
-                        else (key, "Unassigned" if self.frame.hud_live else "Waiting for controller data")
-                        for i, key in self.controller_buttons)
-        self.set_rows("controller", self.lists["controller"], records)
-
     def resize_waiting(self, area, _clock):
         size = area.get_width(), area.get_height()
         if size != self.waiting_size and min(size) > 0:
@@ -1108,7 +1094,14 @@ class HomeView:
         self.live_icons[fid] = pixels(rgba, 48, 48)
         self.band_controls.queue_draw()
         self.belt.queue_draw()
+        if self.active == "controller":
+            self.controller_view.refresh_icons()
+        if self.active == "character":
+            self.character_view.refresh_icons()
         return GLib.SOURCE_REMOVE
+
+    def icon_for(self, fid):
+        return self.live_icons.get(fid) or action_icon(fid)
 
     def set_terrain(self, map_id, frame):
         place = self.frame.place
@@ -1253,5 +1246,6 @@ class HomeView:
                 self.chat.append(label("Waiting for chat", "ds-muted", xalign=0))
         self.bags_view.update(frame)
         self.quests_view.update(frame)
-        self.set_rows("character", self.lists["character"], frame.character)
-        self.update_preview()
+        if frame != previous:
+            self.character_view.update(frame)
+            self.controller_view.update(frame)
