@@ -1,10 +1,71 @@
-use iced::widget::{Column, Row, button, column, text};
+use iced::widget::{Column, Row, button, column, row, text};
 use iced::{Element, Fill};
 
-use super::{Card, Choice, Companion, Event, Group, Message, Picture, focus, note, skin};
-use crate::input_controls::{SETTINGS, Setting, SettingView};
+use super::{
+    Card, Choice, Companion, Event, Group, Message, Picture, cards, control, focus, named_control,
+    note, skin,
+};
+use crate::input_controls::{GameMenuAction, SETTINGS, Setting, SettingView};
+use crate::localization::tr;
 
 impl Companion {
+    pub(super) fn game_menu_controls(&self) -> Option<Element<'_, Message>> {
+        if !self.log.world.in_world {
+            return None;
+        }
+        let art = &self.button_art;
+        let Some(controls) = &self.controls else {
+            return Some(cards::line(
+                "World of Warcraft",
+                column![note(tr("Use Esc in WoW to open its menu."))],
+            ));
+        };
+        let content = if self.settings.game_exit_confirmation {
+            column![
+                note(tr("Exit World of Warcraft?")),
+                row![
+                    named_control(
+                        art,
+                        "Cancel",
+                        Message::Settings(Event::ConfirmGameExit(false)),
+                        Some("settings-cancel-game-exit"),
+                    ),
+                    control(art, "Exit Game", Message::Settings(Event::ExitGame)),
+                ]
+                .spacing(8)
+            ]
+        } else {
+            column![
+                row![
+                    control(art, "Open WoW Menu", Message::Settings(Event::OpenGameMenu),),
+                    named_control(
+                        art,
+                        "Exit Game…",
+                        Message::Settings(Event::ConfirmGameExit(true)),
+                        Some("settings-game-exit"),
+                    ),
+                ]
+                .spacing(8),
+                note(tr("Choose Options in WoW’s menu for all game settings.")),
+            ]
+        };
+        let feedback = controls
+            .game_menu_feedback()
+            .map(|feedback| match feedback {
+                Ok(GameMenuAction::Open) => {
+                    tr("If WoW closed another panel, select Open WoW Menu again.")
+                }
+                Ok(GameMenuAction::Quit) => {
+                    tr("Exit requested. You can cancel any countdown in WoW.")
+                }
+                Err(error) => tr(error),
+            });
+        Some(cards::line(
+            "World of Warcraft",
+            content.push_maybe(feedback.map(note)),
+        ))
+    }
+
     pub(super) fn choose_game_setting(&mut self, choice: Choice) {
         if self.log.world.in_world
             && let Some(controls) = &mut self.controls

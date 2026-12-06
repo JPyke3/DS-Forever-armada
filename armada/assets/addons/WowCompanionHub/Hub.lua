@@ -1456,6 +1456,7 @@ local function document()
         mt = type(WC.meters) == "table" and type(WC.meters.doc) == "function" and WC.meters.doc() or nil,   -- hub61: the meters
         hs = type(HS.doc) == "function" and HS.doc() or nil,       -- hub63: the controller UI, the buffs, the XP bar
         gw = hub.windowDoc and hub.windowDoc() or nil,
+        gm = WC.gameMenu and WC.gameMenu.controls and WC.gameMenu.controls() or nil,
         armadapad = hub.armadaPadDoc and hub.armadaPadDoc() or nil,
         shotlog = hub.shotlogDoc(),  -- hub43: Combat Auto Shot's last moments (rides along, never a send of its own)
         rx = WC.pad and type(WC.pad.rxDoc) == "function" and WC.pad.rxDoc() or nil,   -- hub69: where the pad's presses landed (rides along)

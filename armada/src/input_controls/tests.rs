@@ -104,7 +104,7 @@ fn coordinates(tap: &Tap) -> (f64, f64, f64, f64) {
 
 struct Fixture {
     controls: InputControls,
-    taps: Receiver<Tap>,
+    taps: Receiver<Request>,
     now: Clock,
 }
 
@@ -199,15 +199,102 @@ impl Fixture {
     }
 
     fn receive(&mut self) -> Tap {
-        let tap = self.taps.recv_timeout(TIMEOUT).unwrap();
+        match self.receive_request() {
+            Request::Tap(tap) => tap,
+            Request::GameMenuKey { .. } => panic!("expected a tap"),
+        }
+    }
+
+    fn receive_request(&mut self) -> Request {
+        let request = self.taps.recv_timeout(TIMEOUT).unwrap();
         let deadline = Instant::now() + TIMEOUT;
         while self.controls.pending.is_some() {
             assert!(Instant::now() < deadline, "worker did not reply");
             self.controls.collect_reply();
             thread::yield_now();
         }
-        tap
+        request
     }
+}
+
+#[test]
+fn game_menu_opens_with_escape_and_leaves_an_open_menu_alone() {
+    let mut fixture = Fixture::new();
+    let mut report = hub();
+    report["hub"]["gm"] = json!({"open": false, "quit": 1});
+    fixture.observe(report.clone());
+    fixture
+        .controls
+        .game_menu_at(GameMenuAction::Open, fixture.now)
+        .unwrap();
+    assert!(matches!(
+        fixture.receive_request(),
+        Request::GameMenuKey { pressed, expires }
+            if pressed == fixture.now.wall && expires == pressed + POST_TIME
+    ));
+    assert!(matches!(
+        fixture.controls.game_menu_feedback(),
+        Some(Ok(GameMenuAction::Open))
+    ));
+
+    report["hub"]["gm"]["open"] = json!(true);
+    fixture.observe(report);
+    fixture
+        .controls
+        .game_menu_at(GameMenuAction::Open, fixture.now)
+        .unwrap();
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn exit_game_only_taps_the_live_quit_cell_once() {
+    let mut fixture = Fixture::new();
+    let mut report = hub();
+    report["hub"]["gm"] = json!({"open": false});
+    report["hub"]["pad"]["rows"]["gamemenu"] = json!(11);
+    report["hub"]["pad"]["sizes"]["gamemenu"] = json!(40);
+    fixture.observe(report.clone());
+    assert!(
+        fixture
+            .controls
+            .game_menu_at(GameMenuAction::Quit, fixture.now)
+            .is_err()
+    );
+
+    report["hub"]["gm"]["quit"] = json!(1);
+    for field in ["combat", "typing"] {
+        report["hub"][field] = json!(true);
+        fixture.observe(report.clone());
+        assert!(
+            fixture
+                .controls
+                .game_menu_at(GameMenuAction::Quit, fixture.now)
+                .is_err()
+        );
+        report["hub"][field] = json!(false);
+    }
+    fixture.observe_at(report.clone(), fixture.now.wall - FRESH_TIME);
+    assert!(
+        fixture
+            .controls
+            .game_menu_at(GameMenuAction::Quit, fixture.now)
+            .is_err()
+    );
+    assert!(fixture.taps.try_recv().is_err());
+
+    fixture.observe(report);
+    fixture
+        .controls
+        .game_menu_at(GameMenuAction::Quit, fixture.now)
+        .unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (366., 34., 372., 36.));
+    assert!(matches!(
+        fixture.controls.game_menu_feedback(),
+        Some(Ok(GameMenuAction::Quit))
+    ));
+    fixture.advance(seconds(1));
+    fixture.controls.tick_at(true, fixture.now);
+    assert!(fixture.taps.try_recv().is_err());
 }
 
 #[test]

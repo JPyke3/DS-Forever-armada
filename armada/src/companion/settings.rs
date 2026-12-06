@@ -13,7 +13,7 @@ use iced::{Alignment, Element, Fill, Length, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{Companion, Display, Message, Page, bottom, controller, focus};
-use crate::input_controls::{Choice, Group};
+use crate::input_controls::{Choice, GameMenuAction, Group};
 use crate::launch::{LaunchChoice, LaunchPreferences, Settings};
 use crate::localization::{Choice as LanguageChoice, tr, tr_format};
 use crate::skin::{self, ButtonArt};
@@ -85,6 +85,9 @@ pub(super) enum Event {
     Controller(controller::Change),
     Launch(LaunchChoice),
     Game(Choice),
+    OpenGameMenu,
+    ConfirmGameExit(bool),
+    ExitGame,
     ConfirmReset(bool),
     SaveReport,
     Support,
@@ -152,6 +155,7 @@ pub(super) struct State {
     addons: addons::State,
     launch_preferences: Option<LaunchPreferences>,
     reset_confirmation: bool,
+    pub(super) game_exit_confirmation: bool,
     pub(super) feedback: String,
 }
 
@@ -181,6 +185,7 @@ impl State {
             addons: addons::State::default(),
             launch_preferences: None,
             reset_confirmation: false,
+            game_exit_confirmation: false,
             feedback,
         }
     }
@@ -219,6 +224,7 @@ impl State {
         self.tab = tab;
         self.open_card = None;
         self.reset_confirmation = false;
+        self.game_exit_confirmation = false;
         self.bottom.dismiss_confirmation();
         if tab == Tab::Addons {
             self.addons.refresh(log_path);
@@ -256,6 +262,8 @@ impl State {
     pub(super) fn cancel_prompt(&mut self) -> Option<Task<Message>> {
         if self.tab == Tab::Addons && self.addons.cancel_prompt() {
             Some(self.focus())
+        } else if std::mem::take(&mut self.game_exit_confirmation) {
+            Some(focus::set("settings-game-exit"))
         } else if std::mem::take(&mut self.reset_confirmation) {
             Some(focus::set("settings-restore"))
         } else if self.bottom.dismiss_confirmation() {
@@ -348,6 +356,30 @@ impl Companion {
                 }
             }
             Event::Game(choice) => self.choose_game_setting(choice),
+            Event::OpenGameMenu => {
+                if self.log.world.in_world
+                    && let Some(controls) = &mut self.controls
+                {
+                    controls.game_menu(GameMenuAction::Open);
+                }
+            }
+            Event::ConfirmGameExit(confirm) => {
+                self.settings.game_exit_confirmation = confirm && self.log.world.in_world;
+                return focus::set(if self.settings.game_exit_confirmation {
+                    "settings-cancel-game-exit"
+                } else {
+                    "settings-game-exit"
+                });
+            }
+            Event::ExitGame => {
+                if std::mem::take(&mut self.settings.game_exit_confirmation)
+                    && self.log.world.in_world
+                    && let Some(controls) = &mut self.controls
+                {
+                    controls.game_menu(GameMenuAction::Quit);
+                }
+                return focus::set("settings-game-exit");
+            }
             Event::ConfirmReset(confirm) => {
                 self.settings.reset_confirmation = confirm;
                 return focus::set(if confirm {
@@ -428,7 +460,9 @@ impl Companion {
 
         let open = self.settings.open_card;
         let content = match self.settings.tab {
-            Tab::General => self.general_settings(),
+            Tab::General => Column::new()
+                .push_maybe(self.game_menu_controls())
+                .push(self.general_settings().spacing(14)),
             Tab::Bottom => self.bottom_settings(),
             Tab::Top => self.top_settings(),
             Tab::Controller => self
