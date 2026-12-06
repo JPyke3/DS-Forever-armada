@@ -8,9 +8,9 @@ DS Forever Armada is a launcher and second-screen companion for World of Warcraf
 2. Switch to Desktop Mode. Download the AArch64 AppImage from [Releases](https://github.com/JPyke3/DS-Forever-armada/releases).
 3. Make the AppImage executable in your file manager or run `chmod +x DS-Forever-Armada-*.AppImage`. Open it.
 4. Select **Local** under **How do you want to play?**. **Remote** is disabled. Select your region and choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
-5. Sign in with your own entitled Battle.net account. Prefer WoW’s sign-in screen. **Configure Login** and **Use once** write credentials to a temporary `login.txt` beside the selected client. Use this option only with a client you trust. The file expires. This preview does not reuse saved credentials.
+5. At **Your Battle.net login**, select **Enter login**, enter your Battle.net email and password, and select **Save login**. Armada uses your system wallet to remember the login for this game installation. Unlock the wallet if prompted. You can also select **Use once** or **Use game sign-in**.
 
-Select **Play** when the checks finish. The launcher installs the bundled add-ons, enables their game log, and starts WoW. The companion takes over the lower display. The shared startup animation reveals art from your game files as it becomes available. Open **Menu** to change folders, configure sign-in, or update an installation created by DS Forever. The launcher downloads QuestieDB from its publisher. Polestar is optional.
+Select **Play** when the checks finish. The launcher installs the bundled add-ons, enables their game log, and starts WoW. A saved or one-use login uses a private, temporary `login.txt` beside the selected client. Save credentials only for a client you trust. The companion takes over the lower display. The shared startup animation reveals art from your game files as it becomes available. Open **Menu** to change folders, replace or forget your login, or update an installation created by DS Forever. The launcher downloads QuestieDB from its publisher. Polestar is optional.
 
 If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./DS-Forever-Armada-aarch64.AppImage`. The default download and Wine prefix are under `~/.local/share/ds-forever-armada/`. Proton output goes to `~/.local/state/ds-forever-armada/session.log`. Run with `DSF_PROTON=/path/to/arm64-proton` to choose another installed tool directory containing `proton`.
 
@@ -24,7 +24,7 @@ To add in-game graphics tuning, open **Menu** and select **Install Forever Smart
 2. In Steam, choose **Games → Add a Non-Steam Game to My Library → Browse** and select the AppImage. Name the shortcut **DS Forever Armada**. Under **Compatibility**, leave **Force the use of a specific Steam Play compatibility tool** unchecked. The AppImage starts ARM64 Proton for WoW.
 3. Switch to Gaming Mode and launch **DS Forever Armada** from your library. Under the shortcut’s **Controller** settings, enable Steam Input and start with the **Gamepad** layout. Add a **Show Virtual Keyboard** binding to type through the Steam overlay. [Steam Input bindings](https://partner.steamgames.com/doc/features/steam_controller/legacy_mode)
 
-In Thor Gaming Mode, select **Local** on the lower display to start a configured game. Gamescope runs WoW on the upper display and the companion on the lower display. The lower-screen shell returns when the companion exits. With one display, the chooser and WoW use the same display.
+In Thor Gaming Mode, select **Local** on the lower display, then select **Play** in the launcher. Gamescope runs WoW on the upper display and the companion on the lower display. The lower-screen shell returns when the companion exits. With one display, the chooser and WoW use the same display.
 
 Use Steam’s **Performance Overlay Level** to show MangoHud. For Armada’s per-game tweaks, including Auto HDR, set the shortcut’s **Launch Options** to `/usr/libexec/armada/armada-game-launch %command%` and choose the HDR mode in Armada Control.
 
@@ -36,7 +36,7 @@ If Steam can’t mount the AppImage, use this setting for the shortcut’s **Lau
 APPIMAGE_EXTRACT_AND_RUN=1 %command%
 ```
 
-To reopen setup from Steam, use `%command% --choose`. Put any ARM64 Proton or graphics environment variables before `%command%`. This AppImage requires AArch64 Armada Linux. [Tested compatibility stack](docs/ui-parity.md#current-thor-checkpoint)
+To open setup directly from Steam, use `%command% --choose`. Put any ARM64 Proton or graphics environment variables before `%command%`. This AppImage requires AArch64 Armada Linux. [Tested compatibility stack](docs/ui-parity.md#current-thor-checkpoint)
 
 ## Build the AppImage
 
@@ -57,7 +57,7 @@ APPIMAGE_CASC_HELPER=dist/dsf-casc-read APPIMAGE_TOUCH_HELPER=dist/post.exe \
 
 `armada/build.sh` packages the release binary from `armada/target/release/`. Set `APPIMAGE_RUST_BINARY` if you built it elsewhere. The script fetches the pinned AppImage runtime and checks its digest. Run `armada/build-appimage.sh --help` for offline inputs.
 
-The AppImage needs Wayland or X11, GLib, GdkPixbuf, and curl at runtime. For game launch it also needs ARM64 Proton. Use a disposable profile for [fixture verification](.agents/skills/verify-armada/SKILL.md).
+The AppImage needs Wayland or X11, GLib, GdkPixbuf, and curl at runtime. For game launch it also needs ARM64 Proton. Saving a login requires libsecret and a Secret Service wallet such as KDE Wallet. Use a disposable profile for [fixture verification](.agents/skills/verify-armada/SKILL.md).
 
 ## Licenses
 

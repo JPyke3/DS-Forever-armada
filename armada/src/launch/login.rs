@@ -31,9 +31,11 @@ const START: &str = "Could not start temporary login cleanup. Use manual sign-in
 const WRITE: &str = "Could not write the temporary login file. Use manual sign-in.";
 const EXPIRED: &str = "The temporary login expired before launch. Use manual sign-in.";
 
+#[derive(serde::Deserialize, serde::Serialize)]
 pub struct LoginCredentials {
     pub email: String,
     pub password: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
 }
 
@@ -61,6 +63,22 @@ fn field<'a>(value: &'a str, name: &str) -> Result<&'a str, String> {
     Ok(value)
 }
 
+impl LoginCredentials {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        let email = field(&self.email, "Email")?.trim();
+        if email.is_empty() {
+            return Err("Email must not be blank.".into());
+        }
+        field(&self.password, "Password")?;
+        if self.account.is_some() {
+            return Err(
+                "Leave the game account field empty and choose the account in the game.".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 fn descriptor_path(fd: RawFd) -> PathBuf {
     Path::new("/proc/self/fd").join(fd.to_string())
 }
@@ -70,17 +88,22 @@ fn login_path(directory: &File) -> PathBuf {
 }
 
 fn open_directory(game: &Game) -> Result<File, String> {
-    let path = game.flavor().canonicalize().map_err(|_| CHECK)?;
     let directory = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(path)
+        .open(game.flavor())
         .map_err(|_| CHECK)?;
     check_executable(game, &directory)?;
     Ok(directory)
 }
 
 fn check_executable(game: &Game, directory: &File) -> Result<(), String> {
+    let opened_flavor = descriptor_path(directory.as_raw_fd())
+        .read_link()
+        .map_err(|_| CHECK)?;
+    if opened_flavor != game.flavor() {
+        return Err("The selected game folder changed. Choose the folder again.".into());
+    }
     let executable =
         descriptor_path(directory.as_raw_fd()).join(game.executable.file_name().ok_or(CHECK)?);
     if !executable.symlink_metadata().map_err(|_| CHECK)?.is_file() {
@@ -145,17 +168,9 @@ fn clean_up(directory: &File, file: &File) -> io::Result<()> {
 }
 
 pub fn stage_login(game: &Game, credentials: &LoginCredentials) -> Result<LoginFile, String> {
-    let email = field(&credentials.email, "Email")?.trim();
-    if email.is_empty() {
-        return Err("Email must not be blank.".into());
-    }
-    let password = field(&credentials.password, "Password")?;
-    if credentials.account.is_some() {
-        return Err(
-            "Leave the game account field empty and choose the account in the game.".into(),
-        );
-    }
-
+    credentials.validate()?;
+    let email = credentials.email.trim();
+    let password = &credentials.password;
     let directory = open_directory(game)?;
     check_conflict(&directory, false)?;
     if !private_directory(&directory).map_err(|_| CHECK)? {

@@ -137,15 +137,16 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
                 actions.push(Action::Back);
                 actions
             }
-            Overlay::Login(form) if form.forgetting => Vec::new(),
+            Overlay::Login(form) if form.busy => Vec::new(),
             Overlay::Login(_) => {
                 let mut actions = vec![
                     Action::Edit(Field::Email),
                     Action::Edit(Field::Password),
+                    Action::SaveLogin,
                     Action::UseOnce,
                     Action::ManualLogin,
                 ];
-                if legacy_login(launcher) {
+                if can_forget_login(launcher) {
                     actions.push(Action::ForgetLogin);
                 }
                 actions
@@ -190,9 +191,9 @@ fn page_actions(launcher: &Launcher) -> Vec<Action> {
         Page::Menu => {
             let mut actions = vec![Action::Choose, Action::ConfigureLogin];
             if launcher
-                .ready_root
+                .ready_game
                 .as_ref()
-                .is_some_and(|root| root.join(".ds-streamed").is_file())
+                .is_some_and(|game| game.root.join(".ds-streamed").is_file())
             {
                 actions.push(Action::Update);
             }
@@ -205,8 +206,8 @@ fn page_actions(launcher: &Launcher) -> Vec<Action> {
     }
 }
 
-fn legacy_login(launcher: &Launcher) -> bool {
-    launcher.paths.config.join("use-saved-login").is_file()
+fn can_forget_login(launcher: &Launcher) -> bool {
+    launcher.saved_for.is_some() || launcher.paths.config.join("use-saved-login").is_file()
 }
 
 fn page(launcher: &Launcher, compact: bool, width: f32) -> Element<'_, Message> {
@@ -231,7 +232,7 @@ fn page(launcher: &Launcher, compact: bool, width: f32) -> Element<'_, Message> 
         Page::ChooseMode { .. } | Page::Opening => return Space::new(Fill, 0).into(),
         Page::Ready if matches!(launcher.login, Login::Ask) => (
             "Your Battle.net login",
-            "Use your login once, or sign in directly in the game.",
+            "Save your login for this client, use it once, or sign in directly in the game.",
         ),
         Page::Ready => {
             let card_width = if launcher.split {
@@ -379,7 +380,7 @@ fn page_buttons(launcher: &Launcher, compact: bool) -> Element<'static, Message>
         let label = match action {
             Action::Install => "Install directly",
             Action::Choose => "Choose folder",
-            Action::ConfigureLogin if matches!(launcher.page, Page::Menu) => "Change login",
+            Action::ConfigureLogin if matches!(launcher.page, Page::Menu) => "Battle.net login",
             Action::ConfigureLogin => "Enter login",
             Action::ManualLogin => "Use game sign-in",
             Action::Update => "Update",
@@ -459,8 +460,16 @@ fn login_form<'a>(
     form: &'a super::LoginForm,
     compact: bool,
 ) -> Element<'a, Message> {
-    let enabled = !form.forgetting;
+    let enabled = !form.busy;
     let mut buttons = row![
+        control(
+            launcher,
+            Action::SaveLogin,
+            "Save login",
+            Shrink,
+            enabled,
+            compact
+        ),
         control(
             launcher,
             Action::UseOnce,
@@ -478,7 +487,7 @@ fn login_form<'a>(
             compact
         ),
     ];
-    if legacy_login(launcher) {
+    if can_forget_login(launcher) {
         buttons = buttons.push(control(
             launcher,
             Action::ForgetLogin,
@@ -489,7 +498,7 @@ fn login_form<'a>(
         ));
     }
     let notice = form.notice.as_deref().unwrap_or(
-        "Use this login once. Armada writes a temporary login.txt beside the chosen client.",
+        "Save your login in system password storage for this client, or use it once. Armada writes a temporary login.txt beside the client when you play.",
     );
     let content = column![
         body_text(notice, compact).style(move |theme| {
@@ -835,7 +844,8 @@ fn checks(launcher: &Launcher, large: bool) -> Element<'_, Message> {
                 let (mark, color, title) = match launcher.login {
                     Login::Ask => ("◆", colors.muted, "Battle.net login"),
                     Login::Manual => ("✓", colors.accent, "Battle.net login (in game)"),
-                    Login::Once(_) => ("✓", colors.accent, "Battle.net login (use once)"),
+                    Login::Saved(_) => ("✓", colors.accent, "Battle.net login (saved)"),
+                    Login::Once(..) => ("✓", colors.accent, "Battle.net login (use once)"),
                 };
                 rows = rows.push(check_row(mark, color, title, size, colors.text));
             }

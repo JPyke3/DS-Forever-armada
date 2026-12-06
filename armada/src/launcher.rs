@@ -15,7 +15,7 @@ use iced::{Settings as IcedSettings, Size, Subscription, Task, event, time, wind
 use regex::Regex;
 
 use crate::appearance::{Appearance, Presentation};
-use crate::launch::{self, LaunchChoice, LaunchPreferences, LoginCredentials, Settings};
+use crate::launch::{self, Game, LaunchChoice, LaunchPreferences, LoginCredentials, Settings};
 use crate::loading::LoadingScene;
 use crate::localization::{tr, tr_format};
 use crate::platform::{self, PadButton, PadInput};
@@ -132,6 +132,7 @@ enum Action {
     Browse,
     UseFolder,
     UseOnce,
+    SaveLogin,
     ForgetLogin,
 }
 
@@ -140,7 +141,7 @@ enum Message {
     Action(Action),
     Edit(Edit),
     FolderSelected(u64, Option<PathBuf>),
-    LoginForgotten(Result<(), String>),
+    LoginStored(Result<Option<PathBuf>, String>),
     Key(window::Id, PadButton),
     WindowOpened(window::Id),
     WindowResized(window::Id, Size),
@@ -179,13 +180,15 @@ struct LoginForm {
     password: String,
     notice: Option<String>,
     confirm_forget: bool,
-    forgetting: bool,
+    busy: bool,
 }
 
+#[derive(Clone)]
 enum Login {
     Ask,
     Manual,
-    Once(Arc<LoginCredentials>),
+    Once(PathBuf, Arc<LoginCredentials>),
+    Saved(PathBuf),
 }
 
 struct Active {
@@ -233,7 +236,8 @@ struct Launcher {
     smart_graphics: bool,
     launch_preferences: Option<LaunchPreferences>,
     graphics_error: Option<String>,
-    ready_root: Option<PathBuf>,
+    ready_game: Option<Game>,
+    saved_for: Option<PathBuf>,
     last_request: Option<Request>,
     active: Option<Active>,
     login: Login,
@@ -293,7 +297,8 @@ impl Launcher {
                 .is_some_and(|settings| settings.smart_graphics),
             launch_preferences: None,
             graphics_error: None,
-            ready_root: None,
+            ready_game: None,
+            saved_for: None,
             last_request: None,
             active: None,
             login: Login::Ask,
@@ -315,11 +320,8 @@ impl Launcher {
                 .ask_folder("Choose an existing managed WoW Forever installation before updating.");
             return (launcher, windows);
         }
-        let play = !options.choose
-            && (options.game_root.is_some()
-                || options.download
-                || options.update
-                || (steam && stored.is_some()));
+        let play =
+            !options.choose && (options.game_root.is_some() || options.download || options.update);
         let operation = if options.download {
             Operation::Install
         } else if options.update {
@@ -497,13 +499,17 @@ impl Launcher {
                 }
                 Task::none()
             }
-            Message::LoginForgotten(result) => {
+            Message::LoginStored(result) => {
                 if let Some(Overlay::Login(form)) = &mut self.overlay {
                     match result {
-                        Ok(()) => self.show(Page::Ready),
+                        Ok(saved_for) => {
+                            self.login = saved_for.clone().map_or(Login::Ask, Login::Saved);
+                            self.saved_for = saved_for;
+                            self.show(Page::Ready);
+                        }
                         Err(error) => {
                             form.notice = Some(error);
-                            form.forgetting = false;
+                            form.busy = false;
                             form.confirm_forget = false;
                         }
                     }
@@ -577,9 +583,9 @@ impl Launcher {
             Action::Choose => {
                 self.overlay = Some(Overlay::Folder {
                     path: self
-                        .ready_root
+                        .ready_game
                         .as_ref()
-                        .map_or_else(String::new, |path| path.display().to_string()),
+                        .map_or_else(String::new, |game| game.root.display().to_string()),
                     error: None,
                 });
                 self.focus = Some(Action::Edit(Field::Folder));
@@ -610,9 +616,9 @@ impl Launcher {
             Action::Graphics => {
                 self.graphics_error = None;
                 self.launch_preferences = self
-                    .ready_root
-                    .as_deref()
-                    .and_then(|root| LaunchPreferences::read(&self.paths.settings(), root));
+                    .ready_game
+                    .as_ref()
+                    .and_then(|game| LaunchPreferences::read(&self.paths.settings(), &game.root));
                 self.show(Page::Graphics);
                 Task::none()
             }
@@ -633,8 +639,8 @@ impl Launcher {
                 Task::none()
             }
             Action::LaunchChoice(choice) => {
-                if let Some(root) = &self.ready_root {
-                    match LaunchPreferences::update(&self.paths.settings(), root, choice) {
+                if let Some(game) = &self.ready_game {
+                    match LaunchPreferences::update(&self.paths.settings(), &game.root, choice) {
                         Ok(preferences) => {
                             self.launch_preferences = Some(preferences);
                             self.graphics_error = None;
@@ -661,10 +667,7 @@ impl Launcher {
                 let root = PathBuf::from(path.as_str());
                 self.begin(Request::new(root, Operation::Check))
             }
-            Action::UseOnce => {
-                self.use_once();
-                Task::none()
-            }
+            Action::UseOnce | Action::SaveLogin => self.submit_login(action == Action::SaveLogin),
             Action::ForgetLogin => self.forget_login(),
         }
     }
@@ -692,31 +695,32 @@ impl Launcher {
         )
     }
 
-    fn use_once(&mut self) {
-        let Some(Overlay::Login(form)) = &mut self.overlay else {
-            return;
+    fn submit_login(&mut self, save: bool) -> Task<Message> {
+        let (Some(Overlay::Login(form)), Some(game)) = (&mut self.overlay, &self.ready_game) else {
+            return Task::none();
         };
-        for (label, value) in [("Email", &form.email), ("Password", &form.password)] {
-            if value.is_empty() || value.contains(['\r', '\n', '\0']) {
-                let caption = if label == "Email" {
-                    "Email must be nonempty text without line breaks or NUL characters."
-                } else {
-                    "Password must be nonempty text without line breaks or NUL characters."
-                };
-                form.notice = Some(tr(caption).into());
-                return;
-            }
-        }
-        if form.email.trim().is_empty() {
-            form.notice = Some("Email must not be blank.".into());
-            return;
-        }
-        self.login = Login::Once(Arc::new(LoginCredentials {
-            email: form.email.trim().into(),
-            password: std::mem::take(&mut form.password),
+        let credentials = LoginCredentials {
+            email: form.email.clone(),
+            password: form.password.clone(),
             account: None,
-        }));
-        self.show(Page::Ready);
+        };
+        if let Err(error) = credentials.validate() {
+            form.notice = Some(error);
+            return Task::none();
+        }
+        let executable = game.executable.clone();
+        if save {
+            form.busy = true;
+            form.notice = Some("Opening Armada’s password storage…".into());
+            Self::store_login(move || {
+                crate::keyring::save(executable.clone(), credentials)?;
+                Ok(Some(executable))
+            })
+        } else {
+            self.login = Login::Once(executable, Arc::new(credentials));
+            self.show(Page::Ready);
+            Task::none()
+        }
     }
 
     fn forget_login(&mut self) -> Task<Message> {
@@ -731,28 +735,28 @@ impl Launcher {
             );
             return Task::none();
         }
-        self.login = Login::Ask;
         form.email.clear();
         form.password.clear();
-        form.forgetting = true;
+        form.busy = true;
         form.notice = Some("Opening Armada’s password storage…".into());
         let marker = self.paths.config.join("use-saved-login");
+        Self::store_login(move || crate::keyring::forget(&marker).map(|()| None))
+    }
+
+    fn store_login(
+        operation: impl FnOnce() -> Result<Option<PathBuf>, String> + Send + 'static,
+    ) -> Task<Message> {
         Task::perform(
             async move {
-                let (sender, receiver) = iced::futures::channel::oneshot::channel();
-                thread::spawn(move || {
-                    let _ = sender.send(crate::keyring::forget(&marker));
-                });
-                receiver
-                    .await
-                    .unwrap_or_else(|_| Err("Could not clear the saved sign-in setting.".into()))
+                tokio::task::spawn_blocking(operation).await
+                    .unwrap_or_else(|_| Err("Could not access system password storage. Sign in in the game instead.".into()))
             },
-            Message::LoginForgotten,
+            Message::LoginStored,
         )
     }
 
     fn back(&mut self) -> Task<Message> {
-        if matches!(&self.overlay, Some(Overlay::Login(form)) if form.forgetting) {
+        if matches!(&self.overlay, Some(Overlay::Login(form)) if form.busy) {
             return Task::none();
         }
         if self.overlay.take().is_some() {
@@ -773,7 +777,7 @@ impl Launcher {
     }
 
     fn close(&mut self) -> Task<Message> {
-        if matches!(&self.overlay, Some(Overlay::Login(form)) if form.forgetting) {
+        if matches!(&self.overlay, Some(Overlay::Login(form)) if form.busy) {
             return Task::none();
         }
         if let Some(active) = &self.active {
@@ -807,9 +811,10 @@ impl Launcher {
     }
 
     fn begin_ready(&mut self, operation: Operation) -> Task<Message> {
-        self.ready_root
-            .clone()
-            .map_or_else(Task::none, |root| self.begin(Request::new(root, operation)))
+        self.ready_game
+            .as_ref()
+            .map(|game| Request::new(game.root.clone(), operation))
+            .map_or_else(Task::none, |request| self.begin(request))
     }
 
     fn begin(&mut self, mut request: Request) -> Task<Message> {
@@ -817,10 +822,7 @@ impl Launcher {
             return Task::none();
         }
         request.root = self.paths.expand_root(&request.root);
-        let credentials = match &self.login {
-            Login::Once(credentials) if request.play => Some(credentials.clone()),
-            _ => None,
-        };
+        let login = self.login.clone();
         let settings = Settings {
             root: request.root.clone(),
             region: self.region.code().into(),
@@ -855,7 +857,7 @@ impl Launcher {
                     &paths,
                     &request,
                     settings,
-                    credentials.as_deref(),
+                    &login,
                     monitor_count,
                     &cancel,
                     &send,
@@ -915,8 +917,8 @@ impl Launcher {
             Event::Opening(ready) => {
                 let open = !self.cancelled();
                 if open {
-                    if matches!(self.login, Login::Once(_)) {
-                        self.login = Login::Ask;
+                    if matches!(self.login, Login::Once(..)) {
+                        self.login = Login::Manual;
                     }
                     self.checks.status = "Opening the game…".into();
                     self.show(Page::Opening);
@@ -950,13 +952,22 @@ impl Launcher {
         self.checks.progress = None;
         match result {
             Ok(Outcome::Missing) => self.ask_folder(""),
-            Ok(Outcome::Ready(root)) | Ok(Outcome::Played(root)) => {
-                self.ready_root = Some(root);
+            Ok(Outcome::Ready(game, saved_for)) => {
+                self.login = if saved_for.as_ref() == Some(&game.executable) {
+                    Login::Saved(game.executable.clone())
+                } else {
+                    Login::Ask
+                };
+                self.ready_game = Some(game);
+                self.saved_for = saved_for;
                 self.checks.state = CheckState::Idle;
-                self.checks.step = if opened { Step::Finished } else { Step::Addons };
-                if opened {
-                    self.login = Login::Manual;
-                }
+                self.checks.step = Step::Addons;
+                self.show(Page::Ready);
+            }
+            Ok(Outcome::Played(game)) => {
+                self.ready_game = Some(game);
+                self.checks.state = CheckState::Idle;
+                self.checks.step = Step::Finished;
                 self.show(Page::Ready);
             }
             Err(error) => {
@@ -967,8 +978,8 @@ impl Launcher {
                         eprintln!("{message}");
                         self.show(Page::Failed(message));
                     }
-                    SetupError::UpdateRequired(root, message) => {
-                        self.ready_root = Some(root);
+                    SetupError::UpdateRequired(game, message) => {
+                        self.ready_game = Some(game);
                         self.show(Page::UpdateRequired(message));
                     }
                 }

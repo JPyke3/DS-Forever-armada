@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use super::Login;
 use crate::launch::{self, Game, LaunchPreferences, LoginCredentials, Settings};
 use crate::localization::tr_format;
 use crate::platform;
@@ -122,13 +123,13 @@ pub(super) enum Event {
 
 pub(super) enum Outcome {
     Missing,
-    Ready(PathBuf),
-    Played(PathBuf),
+    Ready(Game, Option<PathBuf>),
+    Played(Game),
 }
 
 pub(super) enum SetupError {
     Failure(String),
-    UpdateRequired(PathBuf, String),
+    UpdateRequired(Game, String),
 }
 
 impl From<String> for SetupError {
@@ -147,7 +148,7 @@ pub(super) fn setup(
     paths: &Paths,
     request: &Request,
     mut settings: Settings,
-    credentials: Option<&LoginCredentials>,
+    login: &Login,
     monitor_count: u32,
     cancel: &AtomicBool,
     send: &impl Fn(Event),
@@ -189,7 +190,7 @@ pub(super) fn setup(
         send(Event::Stage(Step::Build));
         crate::installer::install(&request.root, &settings.region, false, cancel, &progress)?;
     }
-    let Some(game) = launch::game_at(&request.root)? else {
+    let Some(mut game) = launch::game_at(&request.root)? else {
         if request.missing_ok && request.operation == Operation::Check {
             return Ok(Outcome::Missing);
         }
@@ -198,10 +199,11 @@ pub(super) fn setup(
     send(Event::Stage(Step::Build));
     if request.operation == Operation::Update {
         crate::installer::install(&game.root, &settings.region, true, cancel, &progress)?;
+        game = launch::game_at(&request.root)?.ok_or("Could not find the updated game client.")?;
     } else if request.operation != Operation::Install && game.root.join(".ds-streamed").is_file() {
         if game.root.join(".dsf-update").exists() {
             return Err(SetupError::UpdateRequired(
-                game.root,
+                game,
                 "An interrupted update needs to finish before you can play.".into(),
             ));
         }
@@ -210,7 +212,7 @@ pub(super) fn setup(
             crate::installer::update_available(&game.root, &settings.region, cancel)
         {
             return Err(SetupError::UpdateRequired(
-                game.root,
+                game,
                 tr_format(
                     "WoW Forever {version} is available.",
                     &[("version", &version)],
@@ -262,9 +264,33 @@ pub(super) fn setup(
     check_cancelled()?;
     settings.root = game.root.clone();
     settings.write(&paths.settings())?;
-    if !request.play {
-        return Ok(Outcome::Ready(game.root));
+    let changed_client = match login {
+        Login::Saved(path) | Login::Once(path, _) => path != &game.executable,
+        _ => false,
+    };
+    let saved = if !request.play || changed_client || matches!(login, Login::Ask | Login::Saved(_))
+    {
+        crate::keyring::lookup().unwrap_or_else(|error| {
+            eprintln!("{error}");
+            None
+        })
+    } else {
+        None
+    };
+    let saved_credentials = saved
+        .as_ref()
+        .and_then(|item| item.for_executable(&game.executable));
+    if !request.play
+        || changed_client
+        || (matches!(login, Login::Saved(_)) && saved_credentials.is_none())
+    {
+        return Ok(Outcome::Ready(game, saved.map(|item| item.executable)));
     }
+    let credentials = match login {
+        Login::Manual => None,
+        Login::Once(_, credentials) => Some(credentials.as_ref()),
+        Login::Ask | Login::Saved(_) => saved_credentials,
+    };
 
     send(Event::Stage(Step::Game));
     progress("Starting World of Warcraft with Armada’s Proton…");
@@ -284,7 +310,7 @@ pub(super) fn setup(
         preferences,
         || send(Event::Hide),
     )?;
-    Ok(Outcome::Played(game.root))
+    Ok(Outcome::Played(game))
 }
 
 fn play_game(
