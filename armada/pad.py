@@ -1,5 +1,7 @@
+from configparser import ConfigParser, Error as ConfigError
 from contextlib import contextmanager
 import os
+from pathlib import Path
 import re
 
 
@@ -11,6 +13,37 @@ BUTTONS = {"ui_accept": "accept", "ui_back": "back", "ui_up": "up", "ui_down": "
 COMPOSITE = "org.shadowblip.Input.CompositeDevice"
 OUTPUT = "org.shadowblip.Input.Target"
 MANAGER = "/org/shadowblip/InputPlumber"
+STEAM_ACCOUNT = re.compile(r'^[ \t]*"([0-9]{17})"\s*\{\s*"AccountName"[ \t]+"([^"\r\n]+)"', re.M)
+STEAM_FACE_SWAP = re.compile(r'^[ \t]*"reverse_button_diamond_layout_v2"[ \t]+"([01])"[ \t]*$', re.M)
+
+
+def steam_face_swap() -> bool | None:
+    """Read the Steam launch account's layout override for its primary virtual gamepad."""
+    if os.environ.get("SteamClientLaunch") != "1":
+        return None
+    gamepad_info = Path(os.environ.get("SteamVirtualGamepadInfo", ""))
+    user = os.environ.get("SteamAppUser", "").casefold()
+    if not gamepad_info.is_absolute() or not user:
+        return None
+    config = gamepad_info.parent
+    gamepads = ConfigParser(interpolation=None)
+    try:
+        with gamepad_info.open(encoding="utf-8-sig") as stream:
+            gamepads.read_file(stream)
+        vid, pid = (int(gamepads["slot 0"][key], 16) for key in ("vid", "pid"))
+        if not (0 < vid <= 0xffff and 0 < pid <= 0xffff):
+            return None
+        users = (config / "loginusers.vdf").read_text(encoding="utf-8-sig")
+        steam_id = next((id_ for id_, name in STEAM_ACCOUNT.findall(users) if name.casefold() == user), None)
+        if steam_id is None:
+            return None
+        account = int(steam_id) & 0xffffffff
+        preferences = config.parent / "steamapps/common/Steam Controller Configs" / str(account) / "config"
+        vdf = (preferences / f"preferences_{vid:x}-{pid:x}-{account:x}.vdf").read_text(encoding="utf-8-sig")
+    except (ConfigError, KeyError, OSError, ValueError):
+        return None
+    match = STEAM_FACE_SWAP.search(vdf)
+    return match[1] == "1" if match else None
 
 
 def thor_targets(objects):

@@ -19,6 +19,7 @@ if __package__:
     from .hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
     from .hud_strip import HudStrip
     from .loading_scene import LoadingScene
+    from .pad import steam_face_swap
     from .quests_view import QuestsView
     from .rendering import SnapshotArea, circle, color, fill, gradient, pixels, point, polygon, rect
     from .rooms import ROOM_KEYS, open_room
@@ -30,6 +31,7 @@ else:
     from hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
     from hud_strip import HudStrip
     from loading_scene import LoadingScene
+    from pad import steam_face_swap
     from quests_view import QuestsView
     from rendering import SnapshotArea, circle, color, fill, gradient, pixels, point, polygon, rect
     from rooms import ROOM_KEYS, open_room
@@ -55,8 +57,8 @@ SLOTS = ((84, 106, 162), (252, 18, 162), (420, 106, 162), (252, 194, 162),
 ROW = ((160, 14, 100), (266, 14, 100), (478, 14, 100), (372, 14, 100),
        (662, 14, 100), (768, 14, 100), (980, 14, 100), (874, 14, 100))
 DIRECTIONS = ("left", "up", "right", "down")
-KEYS = ("◀", "▲", "▶", "▼", "Y", "X", "A", "B")
-CONTROLLER_POSITIONS = (1, 2, 3, 4, 6, 5, 8, 7)
+XBOX_BUTTONS = tuple(enumerate(("◀", "▲", "▶", "▼", "X", "Y", "B", "A"), 1))
+NINTENDO_BUTTONS = tuple(XBOX_BUTTONS[i] for i in (0, 1, 2, 3, 5, 4, 7, 6))
 TOOLS = {"chat": "chat", "radial": "controller", "map": "map", "home": "home"}
 FIXED = {"interact": "Interact", "inspect": "Inspect", "back": "Back", "jump": "Jump"}
 CHAT_COLORS = {"general": "#ffc0a3", "guild": "#40ff40", "officer": "#40c040", "say": "#fff5e1",
@@ -253,7 +255,7 @@ def cast_draw(area, snapshot, height, band):
         glyph(area, snapshot, cast.name, 620, groove_y - 4 if not band.fight else groove_y + 39, 21, max_width=268)
 
 
-def band_controls(area, snapshot, height, band, thin, clock, charge, live_icons):
+def band_controls(area, snapshot, height, band, thin, clock, charge, live_icons, buttons):
     actions = {action.slot: action for action in band.actions}
     scale = 380 / 354 if band.fight else 1. if thin else 200 / 354
     down = 26 if band.fight else 0
@@ -262,8 +264,8 @@ def band_controls(area, snapshot, height, band, thin, clock, charge, live_icons)
         x = center + (x - center) * scale
         y = 8 + down + (y - 10) * scale
         size *= scale
-        key = KEYS[i]
-        action = actions.get(CONTROLLER_POSITIONS[i])
+        slot, key = buttons[i]
+        action = actions.get(slot)
         live = band.live
         sprite = (f"slot_dpad_{DIRECTIONS[i]}" if i < 4 else
                   f"slot_face_xbox_{('x', 'y', 'b', 'a')[i - 4]}")
@@ -377,6 +379,7 @@ class HomeView:
     def __init__(self, frame, selector, path, controls=None):
         self.frame = frame
         self.band_frame = frame.controller_band(monotonic())
+        self.controller_buttons = XBOX_BUTTONS if steam_face_swap() is False else NINTENDO_BUTTONS
         self.terrain = None
         self.terrain_textures = OrderedDict()
         self.live_icons = {}
@@ -705,7 +708,8 @@ class HomeView:
     def draw_controls(self, area, snapshot, width, height):
         reference = band_height(self.band_frame, self.thin)
         snapshot.scale(width / 1240, height / reference)
-        band_controls(area, snapshot, reference, self.band_frame, self.thin, self.clock, self.charge, self.live_icons)
+        band_controls(area, snapshot, reference, self.band_frame, self.thin, self.clock, self.charge, self.live_icons,
+                      self.controller_buttons)
 
     def tick_cast(self, area, clock):
         area.queue_draw()
@@ -743,7 +747,7 @@ class HomeView:
         values = {action.slot: action for action in actions if action.appearance != "empty"}
         records = tuple((key, action.name or FIXED.get(action.kind, action.kind.title())) if (action := values.get(i))
                         else (key, "Unassigned" if self.frame.hud_live else "Waiting for controller data")
-                        for i, key in zip(CONTROLLER_POSITIONS, KEYS))
+                        for i, key in self.controller_buttons)
         self.set_rows("controller", self.lists["controller"], records)
 
     def resize_waiting(self, area, _clock):
