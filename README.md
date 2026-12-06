@@ -1,6 +1,6 @@
 # DS Forever Armada
 
-DS Forever Armada is a launcher and second-screen companion for World of Warcraft: Forever on AArch64 Armada Linux. It uses an external ARM64 Proton runtime. The AppImage contains neither Proton nor Blizzard files. `v0.1.0-preview.2` is a development checkpoint. Sign-in was reached on a Thor with the [tested compatibility stack](docs/ui-parity.md#current-thor-checkpoint). In-world parity is not verified.
+DS Forever Armada is a launcher and second-screen companion for World of Warcraft: Forever on AArch64 Armada Linux. It uses an external ARM64 Proton runtime. The AppImage contains neither Proton nor Blizzard files. The latest published preview is [v0.1.0-preview.4](https://github.com/JPyke3/DS-Forever-armada/releases/tag/v0.1.0-preview.4). `main` is ahead of that tag. Sign-in was reached on a Thor with the [tested compatibility stack](docs/ui-parity.md#current-thor-checkpoint). In-world parity is not verified.
 
 ## Play on an AYN Thor
 
@@ -14,7 +14,7 @@ Select **Play** when the checks finish. The launcher installs the bundled add-on
 
 If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./DS-Forever-Armada-aarch64.AppImage`. The default download and Wine prefix are under `~/.local/share/ds-forever-armada/`. Proton output goes to `~/.local/state/ds-forever-armada/session.log`. Run with `DSF_PROTON=/path/to/arm64-proton` to choose another installed tool directory containing `proton`.
 
-The [preview checkpoint](docs/preview-2.md) records what changed and where to resume. The [UI parity gate](docs/ui-parity.md) records the verification required for a stable release. This Linux fork does not build Android or Windows apps. To update it, replace the AppImage. Game data and `WTF/` settings stay outside it.
+The [preview 2 checkpoint](docs/preview-2.md) records that preview only. The [UI parity gate](docs/ui-parity.md) records the verification required for a stable release. This Linux fork does not build Android or Windows apps. To update it, replace the AppImage. Game data and `WTF/` settings stay outside it.
 
 To add in-game graphics tuning, open **Menu** and select **Install Forever Smart Graphics**. Open `/fsg` in WoW to choose a target FPS and enable Smart mode. The launcher keeps any existing copy of the add-on. The [fork catalogue](docs/forever-forks.md) and [optimization review](docs/fork-optimizations.md) record the upstream performance work.
 
