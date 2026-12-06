@@ -14,7 +14,7 @@ The companion shows a waiting screen before game data arrives. The dashboard and
 - Open the companion with the launcher during play or use the AppImage's `--companion-only GAME_FLAVOR` mode.
 - Select **Menu** before entering the world. In-world, use **Settings** in the bottom strip.
 - Open **Map** from its strip icon or the zone button. Open **Calendar** beside the zone button and **Chat** from its dashboard button. Use `Alt+Right` for Map, `Alt+Left` for Chat, and `Alt+Down` for Home.
-- Use **Back to Home**, **Home**, or `Esc` to return. Selecting the active room icon also returns home. In a bag inspection or a Calendar event, the first `Esc` closes the detail view.
+- Use **Back to Home**, **Home**, or `Esc` to return. Selecting the active room icon also returns home. In a bag inspection or a Calendar event, the first `Esc` closes the detail view. On the dashboard, **Home** opens a radial room menu in GTK or a room grid in Iced.
 
 ## Driving it with AT-SPI
 
@@ -40,6 +40,7 @@ armada-ui expect button 'Raven Hill'
 armada-ui expect label 'Duskwood · Raven Hill · 25.0%, 60.0%'
 armada-ui expect label Trailkeeper
 armada-ui expect label 'Meet at the inn'
+armada-ui expect label '!   Deliver the Letter'
 armada-ui snapshot 03-world
 
 armada-ui click button Character
@@ -76,7 +77,11 @@ RUN
 - **Map and Chat.** Before logout, return to Home and activate `armada-ui click button Map` or `armada-ui click button 'Open full map'`. The location stays visible and the chat pane closes. On Home, click `armada-ui click button Chat`. The chat message stays visible and the map pane closes. For shortcut coverage, use `xdotool search --onlyvisible --name '^DS Forever Companion$' windowfocus key alt+Right` and repeat with `alt+Left`, `alt+Down`, or `Escape`. Capture the resulting panes.
 - **Other rooms.** Use `armada-ui click button` with `Spellbook`, `Talents`, `Professions`, `Group Finder`, `Social`, or `Macros`. Replay the corresponding WoW Companion messages and assert actual rows before reporting the room verified. Use **Back to Home** after each room.
 
+## Driving it with Iced
+
+Use the [Iced driver](../SKILL.md#iced-with-xdotool) in `session companion`. Open **Menu** from the waiting screen and check the log status. Return Home and copy the log as shown above. Capture Raven Hill, Trailkeeper, and the fixture chat and quest on the dashboard. Open **Bags**, select **Linen Cloth**, and capture the stack count. Open **Calendar** using **Cal.** beside the zone button and choose **Patrol briefing** to see the event details. Press `Escape` to return to the event list. Append the same logout record. Check that the companion returns to the waiting screen and that the in-world room icons are gone.
+
 ## Gotchas
 
 - The fixture has no Blizzard terrain art or spell, talent, profession, group finder, social, or macro records. A populated room journey needs those input records. A room title or empty state alone does not prove it renders data.
-- The Xvfb run exercises the real log parser and GTK views with synthetic records. Real add-on output, timing, and art from the installed client need a live run.
+- The Xvfb sessions exercise the real log parser and companion views with synthetic records. Real add-on output, timing, and art from the installed client need a live run.
