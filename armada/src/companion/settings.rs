@@ -415,23 +415,26 @@ impl Companion {
                 note("Uses the Gaming Mode bottom display.")
             ]
         } else if self.monitor_count > 1 {
-            column![choices([
-                (
-                    "Upper",
-                    self.display == Display::Upper,
-                    Preference::Display(Display::Upper)
-                ),
-                (
-                    "Lower",
-                    self.display == Display::Lower,
-                    Preference::Display(Display::Lower)
-                ),
-                (
-                    "Windowed",
-                    self.display == Display::Windowed,
-                    Preference::Display(Display::Windowed)
-                ),
-            ])]
+            column![choices_with_widths(
+                [
+                    (
+                        "Upper",
+                        self.display == Display::Upper,
+                        Preference::Display(Display::Upper)
+                    ),
+                    (
+                        "Lower",
+                        self.display == Display::Lower,
+                        Preference::Display(Display::Lower)
+                    ),
+                    (
+                        "Windowed",
+                        self.display == Display::Windowed,
+                        Preference::Display(Display::Windowed)
+                    ),
+                ],
+                [4, 4, 5]
+            )]
         } else {
             column![note("Connect a second display to change placement.")]
         };
@@ -876,20 +879,32 @@ impl From<LaunchChoice> for Message {
 fn choices<const N: usize>(
     options: [(&'static str, bool, impl Into<Message>); N],
 ) -> Row<'static, Message> {
-    Row::with_children(options.map(|(label, selected, change)| {
-        let style = if selected {
-            skin::Button::Selected
-        } else {
-            skin::Button::Bronze
-        };
-        focus::button(
-            button(text(label).size(13).center().width(Fill))
-                .style(move |_, status| skin::button_style(style, status))
-                .width(Fill)
-                .padding([6, 4]),
-            change.into(),
-        )
-    }))
+    choices_with_widths(options, [1; N])
+}
+
+fn choices_with_widths<const N: usize>(
+    options: [(&'static str, bool, impl Into<Message>); N],
+    widths: [u16; N],
+) -> Row<'static, Message> {
+    Row::with_children(
+        options
+            .into_iter()
+            .zip(widths)
+            .map(|((label, selected, change), width)| {
+                let style = if selected {
+                    skin::Button::Selected
+                } else {
+                    skin::Button::Bronze
+                };
+                focus::button(
+                    button(text(label).size(13).center().width(Fill))
+                        .style(move |_, status| skin::button_style(style, status))
+                        .width(Length::FillPortion(width))
+                        .padding([6, 4]),
+                    change.into(),
+                )
+            }),
+    )
     .spacing(4)
 }
 
