@@ -692,7 +692,8 @@ impl Dashboard {
         }
         lines = lines.extend(self.chat.iter().map(|line| {
             text(&line.message)
-                .size(18.0 * scale)
+                .font(skin::body_font())
+                .size(27.0 * scale)
                 .color(line.color)
                 .into()
         }));
