@@ -452,6 +452,20 @@ fn section_view<'a>(
                 .into(),
         );
     }
+    if scope == Scope::Controller(4)
+        && !grid.is_empty()
+        && let Some(icon) = art
+            .icon(section.icon)
+            .or_else(|| art.texture("home_logo_base.png"))
+    {
+        grid.insert(
+            (2, 2),
+            container(image_at(icon, 62))
+                .center_x(Fill)
+                .center_y(Fill)
+                .into(),
+        );
+    }
     if !grid.is_empty() {
         list = list.push(positioned(grid, &section.talent_links, scope));
     }
@@ -486,7 +500,7 @@ fn section_view<'a>(
         detail = detail.push(note(section.message.clone()));
     }
     let list = pane_scroll(list);
-    let list: Pane<'a> = if matches!(scope, Scope::Controller(0..=3)) {
+    let list: Pane<'a> = if matches!(scope, Scope::Controller(_)) {
         container(list.height(Length::Shrink))
             .center_y(Fill)
             .width(Fill)
@@ -519,14 +533,27 @@ fn positioned<'a>(
 ) -> Pane<'a> {
     let is_talent = scope == Scope::Talents;
     let is_controller = matches!(scope, Scope::Controller(0..=3));
+    let radial = scope == Scope::Controller(4);
     let columns = cells
         .keys()
         .map(|(x, _)| x + 1)
         .max()
         .unwrap_or(1)
-        .max(if is_talent { 4 } else { 6 });
+        .max(if is_talent {
+            4
+        } else if radial {
+            5
+        } else {
+            6
+        });
     let rows = cells.keys().map(|(_, y)| y + 1).max().unwrap_or(1);
-    let rows = if is_controller { rows.max(3) } else { rows };
+    let rows = if is_controller {
+        rows.max(3)
+    } else if radial {
+        rows.max(5)
+    } else {
+        rows
+    };
     let (width, height) = match scope {
         Scope::Talents => (106., 84.),
         Scope::Controller(_) => (82., 86.),
@@ -1571,14 +1598,28 @@ pub(super) fn controller<'a>(fields: &Value, art: &Art, state: &State) -> Pane<'
             let Some(index) = number(&radial["u"], 1, 12) else {
                 continue;
             };
-            let entries = rows(&radial["items"], 12)
+            const WHEEL: [(i32, i32); 8] = [
+                (2, 0),
+                (3, 1),
+                (4, 2),
+                (3, 3),
+                (2, 4),
+                (1, 3),
+                (0, 2),
+                (1, 1),
+            ];
+            let entries: Vec<_> = rows(&radial["items"], 12)
                 .filter_map(|item| controller_assignment("", item, &Value::Null))
+                .enumerate()
+                .map(|(index, mut entry)| {
+                    entry.position = WHEEL.get(index).copied();
+                    entry
+                })
                 .collect();
-            sections.push(Section::new(
-                format!("Radial {index}"),
-                entries,
-                "No spells in this radial.",
-            ));
+            let message = visible(entries.is_empty(), "No spells in this radial.");
+            let mut section = Section::new(format!("Radial {index}"), entries, message);
+            section.icon = icon_id(&radial["ic"]);
+            sections.push(section);
         }
     }
     let message = visible(
