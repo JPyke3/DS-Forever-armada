@@ -52,6 +52,21 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual(env["SteamGameId"], "0")
         self.assertTrue(prefix.is_dir())
 
+    def test_only_app_injected_turnip_flags_stay_out_of_game_environment(self):
+        game = Game(self.root, "wowf", self.root / "_forever_/Wow-ARM64.exe")
+        runtime = Runtime(self.root / "Steam", self.root / "proton")
+        for inherited, expected in (
+            ({"TU_DEBUG": "flushall", "DSF_GTK_TU_DEBUG": "flushall"}, None),
+            ({"TU_DEBUG": "flushall"}, "flushall"),
+            ({"TU_DEBUG": ""}, ""),
+            ({"TU_DEBUG": "syncdraw", "DSF_GTK_TU_DEBUG": "flushall"}, "syncdraw"),
+        ):
+            with self.subTest(inherited=inherited), patch.dict(os.environ, inherited, clear=True):
+                _, env = launch_spec(runtime, game, self.root / "prefix")
+                self.assertEqual(env.get("TU_DEBUG"), expected)
+                self.assertNotIn("DSF_GTK_TU_DEBUG", env)
+                self.assertEqual(os.environ["TU_DEBUG"], inherited["TU_DEBUG"])
+
     def test_steam_shortcut_keeps_its_identity_and_private_prefix(self):
         root = self.root / "WoW Forever"
         game = Game(root, "wowf", root / "_forever_/Wow-ARM64.exe")
