@@ -316,7 +316,7 @@ fn run_keyboard(
     }
     let mut channel = post.channel()?;
     while !closed.load(Ordering::Acquire) {
-        channel.send_key(event.key, event.started)?;
+        channel.send_key(event.key, event.started, event.started + POST_TIME)?;
         let Some(key) = next_key() else { break };
         event = key;
     }
@@ -534,7 +534,15 @@ impl WinePost {
         }
     }
 
-    /// Open and drop the channel on the input worker. Drop closes its FIFOs and reaps the helper.
+    pub(crate) fn post_key(
+        &self,
+        key: TouchKey,
+        started: SystemTime,
+        expires: SystemTime,
+    ) -> io::Result<()> {
+        self.channel()?.send_key(key, started, expires)
+    }
+
     fn channel(&self) -> io::Result<PostChannel<'_>> {
         self.check_server()?;
         let directory = tempfile::Builder::new()
@@ -634,7 +642,12 @@ struct PostChannel<'a> {
 }
 
 impl PostChannel<'_> {
-    fn send_key(&mut self, key: TouchKey, started: SystemTime) -> io::Result<()> {
+    fn send_key(
+        &mut self,
+        key: TouchKey,
+        started: SystemTime,
+        expires: SystemTime,
+    ) -> io::Result<()> {
         let (kind, value): (u32, u32) = match key {
             TouchKey::Character(character)
                 if !character.is_control() && (character == ' ' || !character.is_whitespace()) =>
@@ -647,7 +660,7 @@ impl PostChannel<'_> {
             TouchKey::Enter => (1, 13),
             TouchKey::Escape => (1, 27),
         };
-        self.send(started, &[KEYBOARD_TAG, kind, value])
+        self.send(started, expires, &[KEYBOARD_TAG, kind, value])
     }
 
     fn send_pointer(&mut self, event: PointerEvent) -> io::Result<()> {
@@ -658,6 +671,7 @@ impl PostChannel<'_> {
         };
         self.send(
             event.started,
+            event.started + POST_TIME,
             &[
                 POINTER_TAG,
                 kind,
@@ -667,9 +681,8 @@ impl PostChannel<'_> {
         )
     }
 
-    fn send(&mut self, started: SystemTime, words: &[u32]) -> io::Result<()> {
+    fn send(&mut self, started: SystemTime, expires: SystemTime, words: &[u32]) -> io::Result<()> {
         self.owner.check_server()?;
-        let expires = started + POST_TIME;
         let mut packet = make_packet(started, expires, &self.owner.process.game_path)?;
         for (bytes, word) in packet[16..PATH_OFFSET].chunks_exact_mut(4).zip(words) {
             bytes.copy_from_slice(&word.to_le_bytes());

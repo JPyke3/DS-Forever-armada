@@ -144,7 +144,7 @@ impl InputControls {
             match request {
                 Request::Tap(tap) => bound.post(tap.aim, tap.published, tap.expires),
                 Request::GameMenuKey { pressed, expires } => {
-                    bound.keyboard()?.send(TouchKey::Escape, pressed, expires)
+                    bound.post_key(TouchKey::Escape, pressed, expires)
                 }
             }
         })
@@ -374,11 +374,15 @@ impl InputControls {
             .request(PadTap::Phase(phase), Instant::now());
     }
 
-    pub(crate) fn pause_action(&mut self, action: PauseAction) -> io::Result<()> {
-        self.pause_action_at(action, Clock::now())
+    pub(crate) fn queue_pause_action_and_release(&mut self, action: PauseAction) -> io::Result<()> {
+        self.queue_pause_action_and_release_at(action, Clock::now())
     }
 
-    fn pause_action_at(&mut self, action: PauseAction, now: Clock) -> io::Result<()> {
+    fn queue_pause_action_and_release_at(
+        &mut self,
+        action: PauseAction,
+        now: Clock,
+    ) -> io::Result<()> {
         let hub = self.state.fresh_hub(now).map_err(io::Error::other)?;
         self.state
             .settings_ready(hub, now)

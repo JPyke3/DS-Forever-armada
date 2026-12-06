@@ -1369,7 +1369,8 @@ spellRadial()
 -- ==================================================================== THE PAUSE ROW (r11) =====
 -- Home's RADIAL PAUSE MENU (the user's sign-off 2026-10-08; wow-companion-pulse/RADIAL_PAUSE_MENU.md): Start on plain Home opens OUR rebuild of
 -- the game's GamepadRadial (PadMap m37 routes the key). Its one-shot actions ride ONE plain pad row "pause" (the pad owner's count: 46 of 54),
--- fixed columns, fired on the press, each answered at once with { type = "pauseack", col, cmd, ok, why | restricted }:
+-- fixed columns, fired on the press. Sit and emotes emit pauseack immediately. PvP waits for the blocked-action event.
+-- Armada lease and phase changes do not emit pauseack.
 --    0 sit    the game's Sit / Stand emotes, with a sitting flag reset as soon as the player moves
 --    1 pvp    C_PvP.TogglePVP (the radial's PvP slice); the app confirms first
 --    2-9      the radial's Emotes page, C_ChatInfo.PerformEmote with the game's own tokens (Dance, Point, Wave, Kneel, Train, Chicken,

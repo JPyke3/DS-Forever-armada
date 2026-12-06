@@ -1106,9 +1106,8 @@ impl Companion {
 
     fn post_pause_action(&mut self, action: PauseAction) -> Task<Message> {
         if let Some(controls) = &mut self.controls {
-            match controls.pause_action(action) {
+            match controls.queue_pause_action_and_release(action) {
                 Ok(()) => {
-                    // The release is queued after the action and shares the TapPad cooldown.
                     self.relayed_pad = false;
                     self.sync_local_pad();
                     return self.show(Page::Home);

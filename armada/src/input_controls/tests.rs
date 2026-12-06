@@ -468,14 +468,14 @@ fn armada_pause_actions_post_once_to_the_live_cell_before_releasing() {
         assert!(
             fixture
                 .controls
-                .pause_action_at(action, fixture.now)
+                .queue_pause_action_and_release_at(action, fixture.now)
                 .is_err()
         );
 
         fixture.observe(armada_pad_hub());
         fixture
             .controls
-            .pause_action_at(action, fixture.now)
+            .queue_pause_action_and_release_at(action, fixture.now)
             .unwrap();
         fixture.controls.tick_at(true, fixture.now);
         assert_eq!(coordinates(&fixture.receive()), (x, 32., x + 6., 34.));
@@ -493,7 +493,7 @@ fn armada_pause_actions_post_once_to_the_live_cell_before_releasing() {
         assert!(
             fixture
                 .controls
-                .pause_action_at(action, fixture.now)
+                .queue_pause_action_and_release_at(action, fixture.now)
                 .is_err()
         );
 
@@ -502,7 +502,7 @@ fn armada_pause_actions_post_once_to_the_live_cell_before_releasing() {
         assert!(
             fixture
                 .controls
-                .pause_action_at(action, fixture.now)
+                .queue_pause_action_and_release_at(action, fixture.now)
                 .is_err()
         );
     }
