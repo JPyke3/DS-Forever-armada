@@ -9,7 +9,7 @@ Read the [feature map](features/README.md) and the entry for your change. Run co
 
 ## Launch
 
-Use a Linux host with Bash, Git, Xvfb, xauth, mcookie, dbus-run-session, xdotool, and ImageMagick. On Fedora the display package is `xorg-x11-server-Xvfb`.
+Use Linux with Bash, Git, Xvfb, xauth, mcookie, dbus-run-session, Python 3, xdotool, and ImageMagick's `import`. On Fedora the display package is `xorg-x11-server-Xvfb`.
 
 ```bash
 cargo build --locked --release --manifest-path armada/Cargo.toml
@@ -18,26 +18,55 @@ cargo build --locked --release --manifest-path armada/Cargo.toml
 .agents/skills/verify-armada/scripts/session companion
 ```
 
-Run one session at a time. Use `launcher` for empty-profile setup, `launcher-ready` for sign-in and Play, or `companion` for a windowed companion with an empty `Logs/` directory. Set `ARMADA_BINARY` to test an executable built at a different path. For a packaged check, extract the AppImage and set `ARMADA_BINARY` to the extracted `AppRun`.
+Run one session at a time. Each opens a shell with `armada-ui` on `PATH`. Use `launcher` for empty-profile setup, `launcher-ready` for the sign-in and Play prompts, or `companion` for a windowed companion with an empty `Logs/` directory.
 
-Each session owns its X display, session bus, home directory, and profile. The ready profile uses an empty game executable and a Proton stub that exits with status 125 when you select **Play**. **Install directly** still contacts the Blizzard downloader. Use the [physical Thor procedure](features/local-play.md) for live installation or play.
+Each session owns its X display, session bus, home directory, and XDG directories. The ready profile uses an empty game executable and a Proton stub that exits with status 125 when you select **Play**. **Install directly** still contacts the Blizzard downloader. Use the [physical Thor procedure](features/local-play.md) for live installation or play.
 
-## Drive and capture
+Set `ARMADA_BINARY` to an executable built at a different path. To check a package, extract the AppImage and set `ARMADA_BINARY` to the extracted `AppRun`. Both entry points use the same fixtures.
 
-Inside the session, find the window by its title and process ID. Use `^DS Forever Companion$` for the companion.
+Xvfb runs without a window manager. If fullscreen setup stays clipped, size the launcher window before capturing it.
 
-```bash
-window=$(timeout 10s xdotool search --sync --onlyvisible --all --limit 1 --pid "$ARMADA_APP_PID" --name '^DS Forever Armada$')
-xdotool getwindowgeometry "$window"
-import -window "$window" "$ARMADA_EVIDENCE/01-initial.png"
+```sh
+window=$(armada-ui window)
+xdotool windowsize "$window" 1240 1080
 ```
 
-Inspect the screenshot to locate the control. Use `xdotool mousemove --window "$window" X Y click 1` for a click and `xdotool windowfocus "$window" key Escape` for a key. Record the action in `actions.log`. Capture the result and check the relevant profile or game file when verifying a save or launch.
+For a scripted run, pass a command after the session name. For the [companion log replay](features/companion-dashboard.md#replay-the-game-log), you can pass `session companion bash -e` and pipe in the replay commands.
 
-Xvfb runs without a window manager. If fullscreen setup stays clipped, run `xdotool windowsize "$window" 1240 1080` before capturing it.
+## Doctor
 
-To run a scripted journey, pass a command after the session name. For example, use `session companion bash -e` with a here-document. The session prints `ARMADA_EVIDENCE`, a unique directory under the caller's `${XDG_STATE_HOME:-$HOME/.local/state}/verify-armada/`. Read `run.txt` for the revision and process ID and `app.log` and `xvfb.log` for startup errors. Keep credentials, account identifiers, and private chat out of evidence.
+Run `armada-ui doctor` inside each session before driving it. It checks for the expected window owned by the session process and records the entry point, checkout revision, display, and process ID. On failure, read `app.log` and `xvfb.log` in the printed evidence directory.
+
+After Doctor, check the first prompt. Use `armada-ui snapshot` to capture it.
+
+- `launcher` shows **Where is WoW Forever?**
+- `launcher-ready` shows **Your Battle.net login**.
+- `companion` shows **Waiting for the world.**
+
+## Drive
+
+```bash
+window=$(armada-ui window)
+armada-ui snapshot 01-initial
+```
+
+Inspect the window screenshot before selecting a control. For a click, replace `X Y` with the control's window coordinates.
+
+```bash
+xdotool windowfocus "$window" mousemove --window "$window" X Y sleep 0.15 mousedown 1 sleep 0.12 mouseup 1
+xdotool windowfocus "$window" key Escape
+```
+
+Record the action in `actions.log` and check the next screenshot or the matching profile or session file.
+
+Write fixture records only to `"$ARMADA_GAME_FLAVOR/Logs/General.log"`.
+
+## Evidence
+
+Run `armada-ui snapshot 01-setup` to capture the state before and after an action. The driver captures the app window. Record any filesystem checks, fixture inputs, and CLI arguments used by the journey. For a launch or save, confirm the expected files or game state alongside the visible UI.
+
+The session prints the path in `ARMADA_EVIDENCE`, a unique directory under `${XDG_STATE_HOME:-$HOME/.local/state}/verify-armada/` using the caller's XDG state directory. `run.txt` records the entry path, checkout revision, and session identity. For a build or AppImage from outside the checkout, record its build revision or SHA-256 digest alongside the run. `actions.log` records driver actions and assertions. Keep credentials, account identifiers, and private chat out of evidence.
 
 ## Cleanup
 
-Exit the session shell or let the scripted command finish. The session stops its app, D-Bus session, and X server. Check that the scratch path in `run.txt` is gone and the evidence still opens.
+Exit the session shell or let the scripted command finish. The session stops its app, D-Bus session, and X server. It removes its XDG state and game fixture directory. Evidence remains in the path printed at launch. Confirm the scratch path recorded in `run.txt` is gone and the snapshots and logs still open. Run the same cleanup after a failed drive.

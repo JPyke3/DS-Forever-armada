@@ -1,11 +1,13 @@
+use crate::localization::{tr, tr_format};
+
 use super::{
-    Art, Entry, GOLD, INK, MUTED, Pane, action, add_text, clean, entry_detail, flag, heading, hint,
-    icon_id, image_at, joined, list, note, number, or, pane_scroll, panel, press, rows, tab, tabs,
-    word,
+    Art, Entry, GOLD, INK, MUTED, Pane, SERIF, Surface, action, add_text, clean, color,
+    entry_detail, flag, heading, hint, icon_id, image_at, joined, list, note, number, or,
+    pane_scroll, panel, press, rows, surface, surface_art, tab, word,
 };
 use chrono::{Datelike, Days, NaiveDate, NaiveDateTime, Timelike};
-use iced::widget::{Column, Space, column, container, row, text};
-use iced::{Fill, Length};
+use iced::widget::{Column, Space, button, column, container, image, row, stack, text};
+use iced::{ContentFit, Fill, Length};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -81,6 +83,7 @@ impl DayEvent {
 pub enum Message {
     Day(NaiveDate),
     Event(NaiveDate, Option<EventKey>),
+    Filters,
     Scheduled(bool),
     Ongoing(bool),
 }
@@ -88,6 +91,7 @@ pub enum Message {
 pub struct State {
     date: Option<NaiveDate>,
     event: Option<EventKey>,
+    filters_open: bool,
     scheduled: bool,
     ongoing: bool,
 }
@@ -97,6 +101,7 @@ impl Default for State {
         Self {
             date: None,
             event: None,
+            filters_open: false,
             scheduled: true,
             ongoing: true,
         }
@@ -114,6 +119,7 @@ impl State {
                 self.date = Some(day);
                 self.event = event;
             }
+            Message::Filters => self.filters_open = !self.filters_open,
             Message::Scheduled(shown) => {
                 self.scheduled = shown;
                 self.event = None;
@@ -137,7 +143,9 @@ struct Words<'a> {
 
 impl Words<'_> {
     fn get(&self, key: &str, fallback: &str) -> String {
-        or(clean(&self.strings[key], 512, false), || fallback.into())
+        or(clean(&self.strings[key], 512, false), || {
+            tr(fallback).into()
+        })
     }
 
     fn clock(&self, time: Option<&NaiveDateTime>) -> String {
@@ -222,11 +230,11 @@ fn months(doc: &Value, words: &Words<'_>) -> Vec<Month> {
             let byline = if !player_event || by.is_empty() {
                 String::new()
             } else if by == word(&doc["me"]) {
-                "This is your event".into()
+                tr("This is your event").into()
             } else if kind == "GUILD_ANNOUNCEMENT" {
-                format!("Created by {by}")
+                tr_format("Created by {by}", &[("by", &by)])
             } else {
-                format!("Invited by {by}")
+                tr_format("Invited by {by}", &[("by", &by)])
             };
             let event = Rc::new(event(
                 doc,
@@ -268,10 +276,10 @@ fn months(doc: &Value, words: &Words<'_>) -> Vec<Month> {
                     joined([words.clock(current_time), byline.clone()])
                 };
                 let title = match (kind, sequence) {
-                    ("HOLIDAY", "START") => format!("{title} Begins"),
-                    ("HOLIDAY", "END") => format!("{title} Ends"),
-                    ("RAID_LOCKOUT", _) => format!("{} Unlocks", event.title),
-                    ("RAID_RESET", _) => format!("{} Resets", event.title),
+                    ("HOLIDAY", "START") => tr_format("{title} Begins", &[("title", &title)]),
+                    ("HOLIDAY", "END") => tr_format("{title} Ends", &[("title", &title)]),
+                    ("RAID_LOCKOUT", _) => tr_format("{title} Unlocks", &[("title", &event.title)]),
+                    ("RAID_RESET", _) => tr_format("{title} Resets", &[("title", &event.title)]),
                     _ => title.clone(),
                 };
                 let icon =
@@ -338,7 +346,7 @@ fn event(
         result.title = or(word(&holiday["name"]), || result.title.clone());
         result.icon = icon_id(&holiday["tex"]).or(result.icon);
         result.details.push(event_text(&holiday["desc"], 2000));
-        for (name, time) in [("Begins:", start), ("Ends:", end)] {
+        for (name, time) in [(tr("Begins:"), start), (tr("Ends:"), end)] {
             if let Some(time) = time {
                 result.details.push(format!(
                     "{name} {}  {}",
@@ -358,9 +366,15 @@ fn event(
             let clock = words.clock(start);
             let name = &result.title;
             result.details.push(if kind == "RAID_RESET" {
-                format!("{name} resets at {clock}.")
+                tr_format(
+                    "{name} resets at {clock}.",
+                    &[("name", &name), ("clock", &clock)],
+                )
             } else {
-                format!("Your {name} instance unlocks at {clock}.")
+                tr_format(
+                    "Your {name} instance unlocks at {clock}.",
+                    &[("name", &name), ("clock", &clock)],
+                )
             });
         }
     } else {
@@ -405,8 +419,8 @@ fn event(
             for invite in rows(&detail["inv"], 100) {
                 let name = or(word(&invite["n"]), || "?".into());
                 let name = match invite["mod"].as_str() {
-                    Some("CREATOR") => format!("{name} (Creator)"),
-                    Some("MODERATOR") => format!("{name} (Moderator)"),
+                    Some("CREATOR") => tr_format("{name} (Creator)", &[("name", &name)]),
+                    Some("MODERATOR") => tr_format("{name} (Moderator)", &[("name", &name)]),
                     _ => name,
                 };
                 result
@@ -415,25 +429,27 @@ fn event(
             }
         }
         if flag(&raw["lock"]) {
-            result.title.push_str(" (Locked)");
+            result.title.push_str(tr(" (Locked)"));
         }
         if ["acc", "ten", "dec", "sig", "rem"]
             .iter()
             .any(|key| number(&raw["ans"][*key], 1, 38).is_some())
         {
-            result.details.push("Respond to invitations in WoW.".into());
+            result
+                .details
+                .push(tr("Respond to invitations in WoW.").into());
         }
     }
     result
 }
 
 fn month_name(strings: &Value, month: usize) -> String {
-    or(word(&strings["months"][month]), || MONTHS[month].into())
+    or(word(&strings["months"][month]), || tr(MONTHS[month]).into())
 }
 
 fn weekday_name(strings: &Value, weekday: usize) -> String {
     or(word(&strings["weekdays"][weekday]), || {
-        WEEKDAYS[weekday].into()
+        tr(WEEKDAYS[weekday]).into()
     })
 }
 
@@ -448,31 +464,37 @@ fn long_date(date: &NaiveDateTime, strings: &Value) -> String {
 }
 
 pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
-    let mut page = column![].spacing(8).height(Fill);
+    let mut page = column![heading(tr("Calendar"))].spacing(4).height(Fill);
     let words = Words {
         strings: &doc["str"],
         military: flag(&doc["mil"]),
     };
     if flag(&doc["off"]) {
-        return panel(note("The calendar is switched off on this realm."))
-            .height(Fill)
+        return page
+            .push(surface(
+                note(tr("The calendar is switched off on this realm.")),
+                Surface::Detail,
+            ))
             .into();
     }
     if doc["api"].as_bool() == Some(false) {
-        return panel(note("The calendar is unavailable in this WoW client."))
-            .height(Fill)
+        return page
+            .push(surface(
+                note(tr("The calendar is unavailable in this WoW client.")),
+                Surface::Detail,
+            ))
             .into();
     }
 
     let months = months(doc, &words);
     if flag(&doc["secret"]) {
         page = page.push(note(if months.is_empty() {
-            "WoW has temporarily hidden the calendar."
+            tr("WoW has temporarily hidden the calendar.")
         } else {
-            "WoW has temporarily hidden the calendar. Showing the last available data."
+            tr("WoW has temporarily hidden the calendar. Showing the last available data.")
         }));
     } else if months.is_empty() {
-        page = page.push(note("Waiting for the calendar from WoW."));
+        page = page.push(note(tr("Waiting for the calendar from WoW.")));
     }
     if months.is_empty() {
         return page.into();
@@ -496,19 +518,29 @@ pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
     let same_day = |month: &Month| {
         month.start + Days::new(u64::from(selected.day()).min(month.days.len() as u64) - 1)
     };
-    let go = |caption, target: Option<&Month>| {
-        let control = action(text(caption).size(14), false);
-        match target {
-            Some(month) => press(
-                control,
-                super::Message::Calendar(Message::Day(same_day(month))),
-            ),
-            None => control.into(),
-        }
+    let go = |caption, description, target: Option<&Month>| {
+        let control = action(
+            text(caption).font(SERIF).size(23).center().width(Fill),
+            false,
+        )
+        .width(42)
+        .height(37)
+        .padding(0);
+        hint(
+            match target {
+                Some(month) => press(
+                    control,
+                    super::Message::Calendar(Message::Day(same_day(month))),
+                ),
+                None => control.into(),
+            },
+            description,
+        )
     };
     let bar = row![
         go(
-            "‹ Previous",
+            "‹",
+            tr("Previous month"),
             index.checked_sub(1).and_then(|i| months.get(i))
         ),
         heading(format!(
@@ -518,19 +550,22 @@ pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
         ))
         .width(Fill)
         .align_x(iced::alignment::Horizontal::Center),
-        go("Next ›", months.get(index + 1)),
+        go("›", tr("Next month"), months.get(index + 1)),
     ]
     .spacing(4)
     .align_y(iced::Alignment::Center);
     let first_weekday = number(&doc["first"], 1, 7).unwrap_or(1) as i32 - 1;
     let weekday_labels = row((0..7).map(|i| {
         let name = weekday_name(words.strings, ((first_weekday + i) % 7) as usize);
-        let short: String = name.chars().take(3).collect();
-        hint(container(note(short)).center_x(Fill), name)
+        container(text(name).font(SERIF).size(15).color(INK))
+            .center_x(Fill)
+            .padding([4, 0])
+            .style(|_| container::Style::default().background(color("#754017")))
+            .into()
     }))
-    .spacing(3);
+    .spacing(1);
     let lead = (month.first_weekday - first_weekday).rem_euclid(7);
-    let mut grid = column![bar, weekday_labels].spacing(4);
+    let mut grid = column![bar, weekday_labels].spacing(2).height(Fill);
     for week in 0..6 {
         let days = row((0..7).map(|weekday| {
             let offset = week * 7 + weekday - lead;
@@ -561,21 +596,23 @@ pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
                 (first_weekday + weekday) as usize % 7,
             )
         }))
-        .spacing(3);
+        .spacing(1)
+        .height(Fill);
         grid = grid.push(days);
     }
-    let filters = tabs([
+    let filters = column![
         tab(
-            "Scheduled events",
+            tr("Scheduled events"),
             state.scheduled,
             super::Message::Calendar(Message::Scheduled(!state.scheduled)),
         ),
         tab(
-            "Ongoing events",
+            tr("Ongoing events"),
             state.ongoing,
             super::Message::Calendar(Message::Ongoing(!state.ongoing)),
         ),
-    ]);
+    ]
+    .spacing(4);
     let day = selected.day0() as usize;
     let date = format!(
         "{}, {} {} {}",
@@ -589,15 +626,37 @@ pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
         .as_ref()
         .filter(|_| state.date == Some(selected));
     let detail = day_details(&month.days[day], selected, event, state, &words, art);
-    let sidebar = column![heading(date).size(16), filters, pane_scroll(detail),]
-        .spacing(8)
-        .height(Fill);
+    let filter_label = if state.filters_open {
+        format!("{}  ▴", tr("Filters"))
+    } else {
+        format!("{}  ▾", tr("Filters"))
+    };
+    let sidebar = column![press(
+        action(
+            text(filter_label)
+                .font(SERIF)
+                .shaping(text::Shaping::Advanced)
+                .size(16),
+            state.filters_open
+        )
+        .width(Fill),
+        super::Message::Calendar(Message::Filters),
+    )]
+    .push_maybe(state.filters_open.then_some(filters))
+    .push(heading(date).size(20).color(INK))
+    .push(pane_scroll(detail))
+    .spacing(8)
+    .height(Fill);
     page.push(
         row![
-            panel(pane_scroll(grid)).width(Length::FillPortion(8)),
-            panel(sidebar).width(Length::FillPortion(5)),
+            panel(grid)
+                .padding(3)
+                .height(Fill)
+                .width(Length::FillPortion(8)),
+            surface_art(sidebar, Surface::Detail, art.kit("pane_right"))
+                .width(Length::FillPortion(5)),
         ]
-        .spacing(8)
+        .spacing(3)
         .height(Fill),
     )
     .into()
@@ -613,16 +672,15 @@ fn calendar_day<'a>(
     words: &Words<'_>,
     weekday: usize,
 ) -> Pane<'a> {
-    let numeric = text(day.day().to_string())
-        .size(15)
-        .color(if today == Some(day) {
-            GOLD
-        } else if target.is_some() {
-            INK
-        } else {
-            MUTED
-        });
-    let mut face = column![numeric].spacing(3);
+    let numeric = container(
+        text(day.day().to_string())
+            .font(SERIF)
+            .size(18)
+            .color(if today == Some(day) { GOLD } else { INK }),
+    )
+    .padding([1, 5])
+    .style(|_| container::Style::default().background(color("#38281a")));
+    let mut face = column![numeric].height(Fill).spacing(3);
     let mut description = format!(
         "{}, {} {} {}",
         weekday_name(words.strings, weekday),
@@ -638,29 +696,70 @@ fn calendar_day<'a>(
             if events.len() == 1 { "event" } else { "events" }
         ));
         if invitation {
-            description.push_str(" · Pending invitation");
+            description.push_str(tr(" · Pending invitation"));
         }
-        let mut marks = row![].spacing(2);
+        let mut marks = row![].spacing(3);
         for event in events.iter().take(3) {
-            let marker = art.icon(event.banner.or(event.icon));
+            let marker = art.icon(event.icon);
             marks = if let Some(marker) = marker {
-                marks.push(image_at(marker, 11))
+                marks.push(image_at(marker, 22))
             } else {
-                marks.push(text("•").size(11).color(GOLD))
+                marks.push(text("●").size(13).color(GOLD))
             };
         }
         if invitation {
             marks = marks.push(text("!").size(11).color(GOLD));
         }
-        face = face.push(marks);
+        face = face.push(
+            container(marks)
+                .align_right(Fill)
+                .align_bottom(Fill)
+                .padding(4),
+        );
     }
     if today == Some(day) {
-        description.push_str(" · Today");
+        description.push_str(tr(" · Today"));
     }
+    let banner = events.iter().find_map(|event| art.icon(event.banner));
+    let face: Pane<'a> = if let Some(banner) = banner {
+        stack![
+            image(banner)
+                .width(Fill)
+                .height(Fill)
+                .content_fit(ContentFit::Cover),
+            face,
+        ]
+        .width(Fill)
+        .height(Fill)
+        .into()
+    } else {
+        face.into()
+    };
     let control = action(face, day == selected)
         .width(Fill)
-        .height(52)
-        .padding([4, 5]);
+        .height(Fill)
+        .padding(1)
+        .style(move |theme, status| {
+            let material = if target.is_some() {
+                Surface::Paper
+            } else {
+                Surface::Detail
+            };
+            let surface = material.style(theme);
+            let active = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: surface.background,
+                border: iced::border::rounded(2)
+                    .width(1)
+                    .color(if day == selected || active {
+                        GOLD
+                    } else {
+                        color("#785b36")
+                    }),
+                text_color: INK,
+                ..button::Style::default()
+            }
+        });
     let control = if target.is_some() {
         press(control, super::Message::Calendar(Message::Day(day)))
     } else {
@@ -680,7 +779,7 @@ fn day_details<'a>(
     if let Some(event) = event.and_then(|key| events.iter().find(|event| event.key() == *key)) {
         return column![
             tab(
-                "Back to day",
+                tr("Back to day"),
                 false,
                 super::Message::Calendar(Message::Event(day, None))
             ),
@@ -706,7 +805,7 @@ fn day_details<'a>(
         if let Some(icon) = art.icon(event.icon) {
             face = face.push(image_at(icon, 26));
         }
-        let mut words = column![text(event.title.clone())].spacing(3);
+        let mut words = column![heading(event.title.clone()).size(18)].spacing(3);
         add_text(&mut words, event.subtitle.clone(), MUTED);
         face = face.push(words);
         detail = detail.push(press(
@@ -716,9 +815,9 @@ fn day_details<'a>(
     }
     if !shown {
         detail = detail.push(note(if events.is_empty() {
-            "Nothing on this day."
+            tr("Nothing on this day.")
         } else {
-            "No events match these filters."
+            tr("No events match these filters.")
         }));
     }
     detail

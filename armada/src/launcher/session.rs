@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::launch::{self, Game, LoginCredentials, Settings};
+use crate::launch::{self, Game, LaunchPreferences, LoginCredentials, Settings};
+use crate::localization::tr_format;
 use crate::platform;
 
 pub(super) struct Paths {
@@ -29,7 +30,7 @@ impl Paths {
         Self {
             assets,
             data: storage("XDG_DATA_HOME", ".local/share"),
-            config: storage("XDG_CONFIG_HOME", ".config"),
+            config: Settings::config_dir(),
             state: storage("XDG_STATE_HOME", ".local/state"),
             home,
         }
@@ -166,12 +167,21 @@ pub(super) fn setup(
         .append(true)
         .mode(0o600)
         .open(paths.state.join("session.lock"))
-        .map_err(|error| format!("Could not open Armada’s session lock: {error}"))?;
+        .map_err(|error| {
+            tr_format(
+                "Could not open Armada’s session lock: {error}",
+                &[("error", &error)],
+            )
+        })?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Err("DS Forever is already running.".into()),
         Err(TryLockError::Error(error)) => {
-            return Err(format!("Could not lock Armada’s session: {error}").into());
+            return Err(tr_format(
+                "Could not lock Armada’s session: {error}",
+                &[("error", &error)],
+            )
+            .into());
         }
     }
     check_cancelled()?;
@@ -201,7 +211,10 @@ pub(super) fn setup(
         {
             return Err(SetupError::UpdateRequired(
                 game.root,
-                format!("WoW Forever {version} is available."),
+                tr_format(
+                    "WoW Forever {version} is available.",
+                    &[("version", &version)],
+                ),
             ));
         }
     }
@@ -222,6 +235,7 @@ pub(super) fn setup(
     send(Event::Stage(Step::Runtime));
     progress("Checking Armada’s ARM64 Proton…");
     let runtime = launch::runtime_at(&paths.home)?;
+    let preferences = LaunchPreferences::read(&paths.settings(), &game.root).unwrap_or_default();
     if request.play {
         send(Event::Stage(Step::Addons));
         progress("Installing the DS Forever add-ons…");
@@ -229,6 +243,8 @@ pub(super) fn setup(
             &paths.assets.join("assets"),
             &game,
             &settings.region,
+            settings.region_selected,
+            preferences,
         )?;
         if game.product == "wowf" {
             if let Err(error) = crate::dependencies::install_dependencies(
@@ -265,6 +281,7 @@ pub(super) fn setup(
         credentials,
         monitor_count,
         pack.as_deref(),
+        preferences,
         || send(Event::Hide),
     )?;
     Ok(Outcome::Played(game.root))
@@ -277,6 +294,7 @@ fn play_game(
     credentials: Option<&LoginCredentials>,
     monitor_count: u32,
     pack: Option<&Path>,
+    preferences: LaunchPreferences,
     hide: impl FnOnce(),
 ) -> Result<(), String> {
     let steam = launch::launched_by_steam();
@@ -287,9 +305,9 @@ fn play_game(
         .map(|credentials| launch::stage_login(game, credentials))
         .transpose()?;
     let mut game_process = if let Some(login) = &mut login {
-        login.spawn_game(runtime, game, &prefix, &log)?
+        login.spawn_game(runtime, game, &prefix, &log, preferences)?
     } else {
-        launch::spawn_game(runtime, game, &prefix, &log)?
+        launch::spawn_game(runtime, game, &prefix, &log, preferences)?
     };
     let bottom = steam && platform::bottom_display().is_some();
     let show_companion = bottom || !steam || monitor_count > 1;
@@ -314,14 +332,15 @@ fn play_game(
     if let Some(companion) = &mut companion {
         stop_companion(companion);
     }
-    let status = result.map_err(|error| format!("Could not wait for Proton: {error}"))?;
+    let status = result
+        .map_err(|error| tr_format("Could not wait for Proton: {error}", &[("error", &error)]))?;
     if !status.success() {
         let code = status
             .code()
             .map_or_else(|| status.to_string(), |code| code.to_string());
-        return Err(format!(
-            "Proton exited with status {code}. See {}.",
-            log.display()
+        return Err(tr_format(
+            "Proton exited with status {code}. See {path}.",
+            &[("code", &code), ("path", &log.display())],
         ));
     }
     Ok(())

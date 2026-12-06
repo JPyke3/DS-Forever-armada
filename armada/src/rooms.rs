@@ -1,9 +1,9 @@
 use iced::widget::image::Handle;
 use iced::widget::{
     Button, Column, Row, Scrollable, Text, button, column, container, image, progress_bar, row,
-    scrollable, text, tooltip,
+    scrollable, stack, text, tooltip,
 };
-use iced::{Color, Element, Fill, Length};
+use iced::{Color, ContentFit, Element, Fill, Length, Task, Theme};
 use serde_json::Value;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -13,10 +13,13 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-use crate::companion::focus::button as press;
+use crate::companion::{controller, focus::button as press, icons::LiveIcons};
+use crate::localization::{tr, tr_format};
+use crate::skin::{self, EDGE, GOLD, MUTED, SERIF, TEXT as INK};
 use crate::terrain_view::TerrainView;
 
 mod calendar;
+pub(crate) mod chat;
 mod inventory;
 mod records;
 
@@ -24,7 +27,7 @@ type Pane<'a> = Element<'a, Message>;
 
 #[derive(Clone, Debug)]
 pub enum Message {
-    Chat(usize),
+    Chat(chat::Message),
     Quest(QuestKey),
     BagQuery(String),
     BagToggle(u64),
@@ -34,12 +37,12 @@ pub enum Message {
     Equipment(Option<u64>),
     Calendar(calendar::Message),
     Record(records::Message),
+    OpenSpellWheel,
     Map(crate::terrain_view::Message),
 }
 
-#[derive(Default)]
 pub struct RoomState {
-    chat: usize,
+    pub(crate) chat: chat::State,
     quest: Option<QuestKey>,
     bags: inventory::BagState,
     character_page: usize,
@@ -48,12 +51,28 @@ pub struct RoomState {
     calendar: calendar::State,
     records: records::State,
     art: RefCell<Option<Art>>,
+    live_icons: Rc<LiveIcons>,
 }
 
 impl RoomState {
-    pub fn update(&mut self, message: Message) {
+    pub(crate) fn new(live_icons: Rc<LiveIcons>) -> Self {
+        Self {
+            chat: chat::State::default(),
+            quest: None,
+            bags: Default::default(),
+            character_page: 0,
+            character_section: 0,
+            equipment: None,
+            calendar: Default::default(),
+            records: Default::default(),
+            art: RefCell::default(),
+            live_icons,
+        }
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Chat(channel) => self.chat = channel,
+            Message::Chat(message) => return self.chat.update(message),
             Message::Quest(quest) => self.quest = Some(quest),
             Message::BagQuery(query) => {
                 self.bags.query = query;
@@ -76,8 +95,9 @@ impl RoomState {
             Message::Equipment(slot) => self.equipment = slot,
             Message::Calendar(message) => self.calendar.update(message),
             Message::Record(message) => self.records.update(message),
-            Message::Map(_) => {}
+            Message::Map(_) | Message::OpenSpellWheel => {}
         }
+        Task::none()
     }
 
     pub fn dismiss_detail(&mut self, room: &str) -> bool {
@@ -85,8 +105,13 @@ impl RoomState {
             "bags" => self.bags.item.take().is_some(),
             "character" => self.equipment.take().is_some(),
             "calendar" => self.calendar.dismiss_detail(),
+            "chat" => self.chat.dismiss_board(),
             _ => false,
         }
+    }
+
+    pub(crate) fn icon(&self, root: &Path, id: u32) -> Option<Handle> {
+        self.art(root).icon(Some(id))
     }
 
     fn art(&self, root: &Path) -> Art {
@@ -94,7 +119,7 @@ impl RoomState {
         if let Some(current) = art.as_ref().filter(|art| art.0.root == root) {
             return current.clone();
         }
-        let current = Art::new(root);
+        let current = Art::new(root, Rc::clone(&self.live_icons));
         *art = Some(current.clone());
         current
     }
@@ -106,6 +131,7 @@ pub fn view<'a>(
     assets: &'a Path,
     state: &'a RoomState,
     map: &'a TerrainView,
+    controller: controller::Display,
 ) -> Pane<'a> {
     let art = state.art(assets);
     let contents = match room.to_ascii_lowercase().as_str() {
@@ -114,12 +140,12 @@ pub fn view<'a>(
         "bags" => inventory::bags(&fields["bags"], &art, &state.bags),
         "quests" => quests(&fields["quests"], &art, state.quest.as_ref()),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar),
-        "chat" => chat(&fields["chat"], state.chat),
-        "controller" => records::controller(fields, &art, &state.records),
+        "chat" => state.chat.view(&fields["chat"]),
+        "controller" => records::controller(fields, &art, &state.records, controller),
         name => records::view(name, fields, &art, &state.records),
     };
     container(contents)
-        .padding(10)
+        .padding([0, 4])
         .width(Fill)
         .height(Fill)
         .into()
@@ -147,19 +173,19 @@ fn clean(value: &Value, limit: usize, code: bool) -> String {
     }
 }
 
-fn word(value: &Value) -> String {
+pub(crate) fn word(value: &Value) -> String {
     clean(value, 256, false)
 }
 
-fn number(value: &Value, min: u64, max: u64) -> Option<u64> {
+pub(crate) fn number(value: &Value, min: u64, max: u64) -> Option<u64> {
     value.as_u64().filter(|n| (min..=max).contains(n))
 }
 
-fn count(value: &Value) -> Option<u64> {
+pub(crate) fn count(value: &Value) -> Option<u64> {
     number(value, 0, 9_999_999_999_999_999)
 }
 
-fn icon_id(value: &Value) -> Option<u32> {
+pub(crate) fn icon_id(value: &Value) -> Option<u32> {
     number(value, 1, u32::MAX as u64).map(|id| id as u32)
 }
 
@@ -171,11 +197,21 @@ fn list(value: &Value, limit: usize) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten().take(limit)
 }
 
-fn rows(value: &Value, limit: usize) -> impl Iterator<Item = &Value> {
+pub(crate) fn rows(value: &Value, limit: usize) -> impl Iterator<Item = &Value> {
     list(value, limit).filter(|row| row.is_object())
 }
 
-fn or(value: String, fallback: impl FnOnce() -> String) -> String {
+pub(crate) fn assignment_name(doc: &Value) -> String {
+    or(word(&doc["n"]), || {
+        or(word(&doc["key"]), || {
+            icon_id(&doc["id"])
+                .map(|id| tr_format("Game ID {id}", &[("id", &id)]))
+                .unwrap_or_default()
+        })
+    })
+}
+
+pub(crate) fn or(value: String, fallback: impl FnOnce() -> String) -> String {
     if value.is_empty() { fallback() } else { value }
 }
 
@@ -187,9 +223,9 @@ fn joined<const N: usize>(values: [String; N]) -> String {
         .join(" · ")
 }
 
-fn stat(label: &str, value: &Value) -> String {
+fn stat(caption: &'static str, value: &Value) -> String {
     count(value)
-        .map(|n| format!("{label} {n}"))
+        .map(|n| format!("{} {n}", tr(caption)))
         .unwrap_or_default()
 }
 
@@ -211,11 +247,7 @@ fn ratio(current: &Value, max: &Value) -> Option<f64> {
     Some((current.as_f64()? / max).clamp(0., 1.))
 }
 
-const INK: Color = Color::from_rgb(0.94, 0.90, 0.81);
-const MUTED: Color = Color::from_rgb(0.77, 0.72, 0.63);
-const GOLD: Color = Color::from_rgb(0.97, 0.82, 0.52);
-const PANEL: Color = Color::from_rgb(0.13, 0.11, 0.09);
-const EDGE: Color = Color::from_rgb(0.35, 0.28, 0.20);
+const PAPER_INK: Color = Color::from_rgb(0.20, 0.11, 0.05);
 
 fn color(hex: &str) -> Color {
     let rgb = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0xeee5cf);
@@ -223,11 +255,11 @@ fn color(hex: &str) -> Color {
 }
 
 fn heading<'a>(title: impl Into<String>) -> Text<'a> {
-    text(title.into()).size(20).color(GOLD)
+    skin::heading(title.into(), 26).shaping(text::Shaping::Advanced)
 }
 
 fn note<'a>(value: impl Into<String>) -> Text<'a> {
-    text(value.into()).size(14).color(MUTED)
+    text(value.into()).size(15).style(skin::muted_text)
 }
 
 fn add_text<'a>(pane: &mut Column<'a, Message>, value: impl Into<String>, tint: Color) {
@@ -237,17 +269,121 @@ fn add_text<'a>(pane: &mut Column<'a, Message>, value: impl Into<String>, tint: 
     }
 }
 
-fn panel_style(_: &iced::Theme) -> container::Style {
-    container::Style::default()
-        .background(PANEL)
-        .border(iced::border::rounded(6).width(1).color(EDGE))
-}
-
 fn panel<'a>(content: impl Into<Pane<'a>>) -> container::Container<'a, Message> {
     container(content)
         .padding(10)
         .width(Fill)
-        .style(panel_style)
+        .style(skin::panel)
+}
+
+#[derive(Clone, Copy)]
+enum Surface {
+    Stone,
+    List,
+    Detail,
+    Paper,
+    BookLeft,
+    BookRight,
+}
+
+impl Surface {
+    fn style(self, theme: &Theme) -> container::Style {
+        if matches!(self, Self::Stone | Self::List | Self::Detail) && !skin::is_classic(theme) {
+            return skin::panel(theme);
+        }
+        let stops: &[(f32, &str)] = match self {
+            Self::Stone => &[(0.0, "#302b25"), (1.0, "#211e1b")],
+            Self::List => &[(0.0, "#302418"), (1.0, "#100c08")],
+            Self::Detail => &[(0.0, "#412b1d"), (1.0, "#100c08")],
+            Self::Paper => &[(0.0, "#efce97"), (1.0, "#cb9f66")],
+            Self::BookLeft => &[
+                (0.0, "#b58654"),
+                (0.13, "#efce97"),
+                (0.88, "#efcb92"),
+                (1.0, "#a57243"),
+            ],
+            Self::BookRight => &[
+                (0.0, "#8a5a32"),
+                (0.17, "#efcb92"),
+                (0.88, "#efce97"),
+                (1.0, "#bc8a55"),
+            ],
+        };
+        let angle = if matches!(self, Self::BookLeft | Self::BookRight) {
+            std::f32::consts::FRAC_PI_2
+        } else {
+            std::f32::consts::PI
+        };
+        let mut style = skin::panel(theme);
+        style.background = Some(
+            iced::gradient::Linear::new(iced::Radians(angle))
+                .add_stops(
+                    stops
+                        .iter()
+                        .map(|&(offset, tint)| iced::gradient::ColorStop {
+                            offset,
+                            color: color(tint),
+                        }),
+                )
+                .into(),
+        );
+        style.text_color = Some(self.text_color(theme));
+        style
+    }
+
+    fn text_color(self, theme: &Theme) -> Color {
+        match self {
+            Self::Paper | Self::BookLeft | Self::BookRight => PAPER_INK,
+            _ => skin::colors(theme).text,
+        }
+    }
+}
+
+fn surface<'a>(
+    content: impl Into<Pane<'a>>,
+    material: Surface,
+) -> container::Container<'a, Message> {
+    surface_art(content, material, None)
+}
+
+fn surface_art<'a>(
+    content: impl Into<Pane<'a>>,
+    material: Surface,
+    artwork: Option<Handle>,
+) -> container::Container<'a, Message> {
+    static GRAIN: LazyLock<Handle> =
+        LazyLock::new(|| Handle::from_bytes(include_bytes!("../art/room_grain.png").as_slice()));
+
+    let (handle, opacity): (_, f32) = match artwork {
+        Some(handle) => (handle, 1.0),
+        None => (
+            GRAIN.clone(),
+            if matches!(material, Surface::Stone) {
+                0.14
+            } else {
+                0.06
+            },
+        ),
+    };
+    let background = image(handle)
+        .content_fit(ContentFit::Fill)
+        .width(Fill)
+        .height(Fill)
+        .opacity(opacity);
+    container(stack![
+        container(background)
+            .width(Fill)
+            .height(Fill)
+            .style(move |theme| material.style(theme)),
+        container(content)
+            .width(Fill)
+            .height(Fill)
+            .padding(10)
+            .style(move |theme| container::Style::default().color(material.text_color(theme))),
+    ])
+    .width(Fill)
+    .height(Fill)
+    .clip(true)
 }
 
 fn pane_scroll<'a>(content: impl Into<Pane<'a>>) -> Scrollable<'a, Message> {
@@ -260,32 +396,20 @@ fn pane_scroll<'a>(content: impl Into<Pane<'a>>) -> Scrollable<'a, Message> {
 }
 
 fn action<'a>(content: impl Into<Pane<'a>>, selected: bool) -> Button<'a, Message> {
-    button(content).padding([5, 8]).style(move |_, status| {
-        let background = match status {
-            button::Status::Disabled => PANEL,
-            button::Status::Hovered | button::Status::Pressed => color("#4a3923"),
-            _ if selected => color("#47341c"),
-            _ => color("#262017"),
-        };
-        button::Style {
-            background: Some(background.into()),
-            border: iced::border::rounded(4)
-                .width(1)
-                .color(if selected { GOLD } else { EDGE }),
-            text_color: if status == button::Status::Disabled {
-                MUTED
-            } else {
-                INK
-            },
-            ..button::Style::default()
-        }
-    })
+    let kind = if selected {
+        skin::Button::Selected
+    } else {
+        skin::Button::Bronze
+    };
+    button(content)
+        .padding([6, 10])
+        .style(move |theme, status| skin::button_style(theme, kind, status))
 }
 
 fn hint<'a>(content: impl Into<Pane<'a>>, description: impl Into<String>) -> Pane<'a> {
     tooltip(
         content,
-        container(note(description)).padding(6).style(panel_style),
+        container(note(description)).padding(6).style(skin::panel),
         tooltip::Position::Top,
     )
     .gap(3)
@@ -297,7 +421,10 @@ fn tabs<'a>(controls: impl IntoIterator<Item = Pane<'a>>) -> Pane<'a> {
 }
 
 fn tab<'a>(caption: impl Into<String>, selected: bool, message: Message) -> Pane<'a> {
-    press(action(text(caption.into()).size(14), selected), message)
+    press(
+        action(text(caption.into()).font(SERIF).size(16), selected),
+        message,
+    )
 }
 
 fn image_at<'a>(handle: Handle, size: u16) -> image::Image<Handle> {
@@ -312,15 +439,17 @@ struct ArtSource {
     pack: Option<PathBuf>,
     icon_pack: OnceCell<Option<RefCell<IconPack>>>,
     icons: RefCell<HashMap<u32, Option<Handle>>>,
+    live_icons: Rc<LiveIcons>,
 }
 
 impl Art {
-    fn new(root: &Path) -> Self {
+    fn new(root: &Path, live_icons: Rc<LiveIcons>) -> Self {
         Self(Rc::new(ArtSource {
             root: root.to_owned(),
             pack: std::env::var_os("DSF_ART_DIR").map(PathBuf::from),
             icon_pack: OnceCell::new(),
             icons: RefCell::new(HashMap::new()),
+            live_icons,
         }))
     }
 
@@ -344,7 +473,7 @@ impl Art {
     fn icon(&self, id: Option<u32>) -> Option<Handle> {
         let id = id?;
         if let Some(icon) = self.0.icons.borrow().get(&id) {
-            return icon.clone();
+            return icon.clone().or_else(|| self.0.live_icons.get(id));
         }
         let icon = self.kit(&format!("fid_{id}")).or_else(|| {
             self.0
@@ -359,7 +488,7 @@ impl Art {
             icons.clear();
         }
         icons.insert(id, icon.clone());
-        icon
+        icon.or_else(|| self.0.live_icons.get(id))
     }
 }
 
@@ -422,6 +551,7 @@ struct Entry {
     icon: Option<u32>,
     highlighted: bool,
     position: Option<(i32, i32)>,
+    hold: Option<Box<Entry>>,
 }
 
 impl Entry {
@@ -438,15 +568,17 @@ fn entry_face<'a>(entry: &Entry, art: &Art, size: u16) -> Row<'a, Message> {
     if let Some(icon) = art.icon(entry.icon) {
         content = content.push(image_at(icon, size));
     }
-    let mut words = column![text(entry.title.clone()).color(INK)].spacing(3);
-    add_text(&mut words, entry.subtitle.clone(), MUTED);
+    let mut words = column![text(entry.title.clone()).font(SERIF).size(18)].spacing(3);
+    if !entry.subtitle.is_empty() {
+        words = words.push(text(entry.subtitle.clone()).size(14));
+    }
     content.push(words)
 }
 
 fn entry_detail<'a>(entry: &Entry, art: &Art, code: bool) -> Column<'a, Message> {
     let mut detail = column![entry_face(entry, art, 42)].spacing(7);
     for line in entry.details.iter().filter(|text| !text.is_empty()) {
-        let text = text(line.clone()).color(INK);
+        let text = text(line.clone());
         detail = detail.push(if code {
             text.font(iced::Font::MONOSPACE)
         } else {
@@ -470,22 +602,6 @@ fn quest_color(quest: &Value, doc: &Value) -> &'static str {
         -2..=2 => "#ffdc6a",
         diff if diff >= -(count(&doc["trivRange"]).unwrap_or(5) as i64) => "#8bd278",
         _ => "#a5a29b",
-    }
-}
-
-fn chat_color(channel: &str) -> &'static str {
-    match channel {
-        "say" => "#fff5e1",
-        "yell" => "#ff5555",
-        "party" => "#aaaaff",
-        "raid" => "#ff803f",
-        "guild" => "#40ff40",
-        "officer" => "#40c040",
-        "whisper" => "#ff80ff",
-        "channel" | "general" | "trade" => "#ffc0a3",
-        "loot" => "#5cff69",
-        "system" => "#ffff38",
-        _ => "#e8dcc0",
     }
 }
 
@@ -524,6 +640,16 @@ struct Quest<'a> {
     objectives: Vec<Objective>,
 }
 
+impl Quest<'_> {
+    fn title(&self) -> &str {
+        if self.key.title.is_empty() {
+            tr("Untitled quest")
+        } else {
+            &self.key.title
+        }
+    }
+}
+
 struct Objective {
     line: String,
     have: u64,
@@ -554,9 +680,9 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
                 ""
             };
             let tag = if focused == Some(index) {
-                "Focused"
+                tr("Focused")
             } else if count(&quest["watch"]).is_some() {
-                "Tracked"
+                tr("Tracked")
             } else {
                 ""
             };
@@ -571,7 +697,7 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
                         _ => title,
                     };
                     Objective {
-                        line: or(line, || "Objective".into()),
+                        line: or(line, || tr("Objective").into()),
                         have: have.unwrap_or(0),
                         need,
                         done: flag(&obj["f"]),
@@ -581,7 +707,7 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
             Quest {
                 key: QuestKey {
                     id,
-                    title: or(word(&quest["title"]), || "Untitled quest".into()),
+                    title: word(&quest["title"]),
                 },
                 source: quest,
                 zone: word(&quest["zone"]),
@@ -591,10 +717,17 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
             }
         })
         .collect();
-    let mut page = column![].spacing(7);
-    if let Some(total) = count(&doc["maxQ"]).filter(|n| *n > 0) {
-        page = page.push(note(format!("{} / {total}", quests.len())));
-    }
+    let total = count(&doc["maxQ"])
+        .filter(|n| *n > 0)
+        .map(|total| format!("{} / {total}", quests.len()));
+    let page = column![
+        row![heading(tr("Quests")).size(22)]
+            .push_maybe(total.map(note))
+            .spacing(9)
+            .align_y(iced::Alignment::Center),
+    ]
+    .spacing(5)
+    .height(Fill);
     let selected_index = selected
         .and_then(|key| {
             quests.iter().position(|quest| match key.id {
@@ -606,11 +739,14 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
         .unwrap_or(0);
     let Some(selected) = quests.get(selected_index) else {
         return page
-            .push(note(if doc["list"].is_array() {
-                "Your quest log is empty."
-            } else {
-                "Waiting for quests"
-            }))
+            .push(surface(
+                note(if doc["list"].is_array() {
+                    tr("Your quest log is empty.")
+                } else {
+                    tr("Waiting for quests")
+                }),
+                Surface::List,
+            ))
             .into();
     };
 
@@ -621,17 +757,24 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
             list = list.push(note(quest.zone.clone()));
         }
         previous_zone = &quest.zone;
-        let mut face =
-            column![text(quest.key.title.clone()).color(color(quest_color(quest.source, doc)))]
-                .spacing(4);
+        let mut face = column![
+            heading(quest.title())
+                .size(21)
+                .color(color(quest_color(quest.source, doc)))
+        ]
+        .spacing(4)
+        .width(Fill);
         let pending: Vec<_> = quest.objectives.iter().filter(|obj| !obj.done).collect();
         let summary = if !quest.status.is_empty() {
-            quest.status.into()
+            tr(quest.status).into()
         } else {
             match pending.as_slice() {
                 [] => word(&quest.source["wp"]),
                 [one] => one.line.clone(),
-                [one, rest @ ..] => format!("{}  +{} more", one.line, rest.len()),
+                [one, rest @ ..] => tr_format(
+                    "{objective}  +{count} more",
+                    &[("objective", &one.line), ("count", &rest.len())],
+                ),
             }
         };
         add_text(&mut face, joined([summary, quest.tag.into()]), MUTED);
@@ -648,18 +791,34 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
                 })
                 .sum();
             let need: u64 = quest.objectives.iter().map(|obj| obj.need.max(1)).sum();
-            face = face.push(progress_bar(0.0..=1.0, (have as f64 / need as f64) as f32).height(4));
+            face = face.push(
+                progress_bar(0.0..=1.0, (have as f64 / need as f64) as f32)
+                    .height(4)
+                    .style(|_| progress_bar::Style {
+                        background: skin::INK.into(),
+                        bar: GOLD.into(),
+                        border: iced::Border::default(),
+                    }),
+            );
         }
         list = list.push(press(
-            action(face, index == selected_index).width(Fill),
+            action(
+                row![heading("!").size(24), face]
+                    .spacing(10)
+                    .align_y(iced::Alignment::Center),
+                index == selected_index,
+            )
+            .width(Fill),
             Message::Quest(quest.key.clone()),
         ));
     }
     let detail = quest_detail(selected, doc, art);
     page.push(
         row![
-            panel(pane_scroll(list)).width(Length::FillPortion(4)),
-            panel(pane_scroll(detail)).width(Length::FillPortion(5))
+            surface_art(pane_scroll(list), Surface::List, art.kit("pane_left"))
+                .width(Length::FillPortion(7)),
+            surface_art(pane_scroll(detail), Surface::Detail, art.kit("pane_right"))
+                .width(Length::FillPortion(5))
         ]
         .spacing(8)
         .height(Fill),
@@ -669,14 +828,13 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
 
 fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Message> {
     let mut detail =
-        column![heading(quest.key.title.clone()).color(color(quest_color(quest.source, doc)))]
-            .spacing(9);
+        column![heading(quest.title()).color(color(quest_color(quest.source, doc)))].spacing(9);
     add_text(
         &mut detail,
         joined([
             count(&quest.source["lv"])
                 .filter(|n| *n > 0)
-                .map(|n| format!("Level {n}"))
+                .map(|n| tr_format("Level {level}", &[("level", &n)]))
                 .unwrap_or_default(),
             quest.zone.clone(),
             quest.tag.into(),
@@ -685,8 +843,8 @@ fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Mes
     );
     add_text(
         &mut detail,
-        quest.status,
-        if quest.status == "Failed" {
+        tr(quest.status),
+        if flag(&quest.source["failed"]) {
             color("#ff8273")
         } else {
             color("#8bd278")
@@ -694,10 +852,11 @@ fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Mes
     );
     let waypoint = word(&quest.source["wp"]);
     if !waypoint.is_empty() {
-        detail = detail.push(text(format!("Next: {waypoint}")).color(INK));
+        detail =
+            detail.push(text(tr_format("Next: {waypoint}", &[("waypoint", &waypoint)])).color(INK));
     }
     if !quest.objectives.is_empty() {
-        detail = detail.push(heading("Objectives").size(16));
+        detail = detail.push(heading(tr("Objectives")).size(16));
         for objective in &quest.objectives {
             let (mark, tint) = if objective.done {
                 ("✓", color("#8bd278"))
@@ -708,13 +867,13 @@ fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Mes
         }
     }
     if let Some(rewards) = quest_rewards(&quest.source["rw"], art) {
-        detail = detail.push(panel(rewards));
+        detail = detail.push(panel(rewards).style(|theme| Surface::Paper.style(theme)));
     }
     let description = clean(&quest.source["desc"], 4000, false);
     if !description.is_empty() {
         detail = detail.push(panel(
             column![
-                heading("Description").size(16),
+                heading(tr("Description")).size(16),
                 text(description).color(INK)
             ]
             .spacing(6),
@@ -724,23 +883,23 @@ fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Mes
 }
 
 fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> {
-    let mut paper = column![heading("Rewards").size(16)].spacing(6);
+    let mut paper = column![heading(tr("Rewards")).size(21).color(PAPER_INK)].spacing(6);
     let mut has_rewards = false;
     for (key, name, limit) in [
-        ("ch", "Choose one", 10),
+        ("ch", tr("Choose one"), 10),
         (
             "it",
             if rewards["ch"]
                 .as_array()
                 .is_some_and(|choices| !choices.is_empty())
             {
-                "You will also receive"
+                tr("You will also receive")
             } else {
-                "You will receive"
+                tr("You will receive")
             },
             10,
         ),
-        ("sp", "You will learn", 4),
+        ("sp", tr("You will learn"), 4),
     ] {
         let mut header = false;
         for reward in rows(&rewards[key], limit) {
@@ -752,12 +911,12 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
                 title = "…".into();
             }
             if !header {
-                paper = paper.push(note(name));
+                paper = paper.push(note(name).color(PAPER_INK));
                 header = true;
                 has_rewards = true;
             }
             let tint = if reward["u"].as_bool() == Some(false) {
-                title.push_str(" · Unusable");
+                title.push_str(tr(" · Unusable"));
                 color("#ff8273")
             } else {
                 let colors = [
@@ -774,7 +933,7 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
             if let Some(quantity) = count(&reward["c"]).filter(|n| *n > 1) {
                 reward_row = reward_row.push(note(format!("×{quantity}")));
             }
-            paper = paper.push(reward_row);
+            paper = paper.push(panel(reward_row).padding([5, 8]));
         }
     }
     let amount = |key, name| {
@@ -784,75 +943,25 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
             .unwrap_or_default()
     };
     let summary = joined([
-        amount("xp", "Experience"),
+        amount("xp", tr("Experience")),
         coin_text(count(&rewards["m"]).unwrap_or(0)),
-        amount("hon", "Honor"),
+        amount("hon", tr("Honor")),
     ]);
     has_rewards |= !summary.is_empty();
-    add_text(&mut paper, summary, MUTED);
+    add_text(&mut paper, summary, PAPER_INK);
     has_rewards.then_some(paper)
-}
-
-const CHANNELS: &[(&str, &[&str])] = &[
-    ("All", &[]),
-    ("Say", &["say"]),
-    ("Yell", &["yell"]),
-    ("Party", &["party"]),
-    ("Raid", &["raid"]),
-    ("Guild", &["guild", "officer"]),
-    ("Whisper", &["whisper"]),
-    ("Channels", &["channel", "general", "trade"]),
-];
-
-fn chat<'a>(doc: &Value, selected: usize) -> Pane<'a> {
-    let selected = selected.min(CHANNELS.len() - 1);
-    let filter = CHANNELS[selected].1;
-    let mut messages = rows(&doc["lines"], 200)
-        .map(|entry| (word(&entry["ch"]), clean(&entry["text"], 800, false)))
-        .filter(|(channel, text)| {
-            !text.is_empty() && (filter.is_empty() || filter.contains(&channel.as_str()))
-        })
-        .peekable();
-    let lines = if messages.peek().is_none() {
-        column![note(if filter.is_empty() {
-            "Waiting for chat"
-        } else {
-            "No messages in this channel."
-        })]
-    } else {
-        column(messages.map(|(channel, message)| {
-            let mut chars = channel.chars();
-            let line = if let Some(first) = chars.next() {
-                format!("[{}{}] {message}", first.to_uppercase(), chars.as_str())
-            } else {
-                message
-            };
-            text(line).color(color(chat_color(&channel))).into()
-        }))
-        .spacing(6)
-    };
-    column![
-        tabs(CHANNELS.iter().enumerate().map(|(index, (name, _))| tab(
-            *name,
-            index == selected,
-            Message::Chat(index)
-        ))),
-        panel(pane_scroll(lines).anchor_bottom()),
-    ]
-    .spacing(8)
-    .into()
 }
 
 fn map_room<'a>(place: &Value, map: &'a TerrainView) -> Pane<'a> {
     if place.is_null() || place["ok"].as_bool() == Some(false) {
-        return panel(note("Waiting for map data")).height(Fill).into();
+        return panel(note(tr("Waiting for map data"))).height(Fill).into();
     }
     let title = or(word(&place["subzone"]), || word(&place["zone"]));
-    let mut page = column![].spacing(8);
+    let mut page = column![].spacing(4);
     if !title.is_empty() {
         page = page.push(heading(title));
     }
-    page = page.push(map.view().map(Message::Map));
+    page = page.push(panel(map.view().map(Message::Map)).padding(0).height(Fill));
     let current = location(place);
     if !current.is_empty() {
         page = page.push(note(current));

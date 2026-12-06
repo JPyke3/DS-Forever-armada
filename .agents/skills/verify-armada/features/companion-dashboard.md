@@ -14,11 +14,11 @@ The companion shows a waiting screen before game data arrives. The dashboard and
 - Open the companion with the launcher during play or use the AppImage's `--companion-only GAME_FLAVOR` mode.
 - Select **Menu** before entering the world. In-world, use **Settings** in the bottom strip.
 - Open **Map** from its strip icon or the zone button. Open **Calendar** beside the zone button and **Chat** from its dashboard button. Use `Alt+Right` for Map, `Alt+Left` for Chat, and `Alt+Down` for Home.
-- Use **Back to Home**, **Home**, or `Esc` to return. Selecting the active room icon also returns home. In a bag inspection or a Calendar event, the first `Esc` closes the detail view.
+- Use **Back to Home**, **Home**, or `Esc` to return. Selecting the active room icon also returns home. In a bag inspection or a Calendar event, the first `Esc` closes the detail view. On the dashboard, **Home** opens the radial room menu.
 
 ## Replay the game log
 
-1. Start a `session companion` from the fork root. Capture **Waiting for the world.** Open **Menu**, check **Game connection**, then select **Back to Home**.
+1. Start a `session companion` from the fork root. Run `armada-ui doctor` and capture **Waiting for the world.** Open **Menu**, check **Game connection**, then select **Back to Home**.
 2. Copy the world fixture into the companion's log directory.
 
    ```bash
@@ -27,7 +27,7 @@ The companion shows a waiting screen before game data arrives. The dashboard and
    ```
 
 3. Capture the dashboard with Raven Hill, Trailkeeper, the chat message, and **Deliver the Letter**. Open **Map** and **Chat** and check the fixture location and chat message in their rooms.
-4. Open **Character** and check for Proofrunner. Open **Bags** and inspect Linen Cloth. Open **Quests** and check **Deliver the Letter**. Open **Calendar** and select **Patrol briefing**. Capture the room and detail states before returning home.
+4. Open **Character** and check for Proofrunner. Open **Bags** and inspect Linen Cloth. Open **Quests** and check **Deliver the Letter**. Open **Calendar** using **Cal.** beside the zone button and select **Patrol briefing**. Capture the room and detail states before returning home.
 5. Append the logout record.
 
    ```bash

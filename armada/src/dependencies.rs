@@ -1,47 +1,389 @@
-use std::collections::HashSet;
+mod archive;
+mod catalog;
+mod storage;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
 use regex::Regex;
 use sha2::{Digest, Sha256};
-use unicode_casefold::UnicodeCaseFold;
-use zip::ZipArchive;
 
-struct Addon {
-    folders: &'static [&'static str],
-    url: &'static str,
-    size: u64,
-    sha256: &'static str,
+use crate::launch::{Game, Settings, game_at};
+
+pub(crate) use archive::Manifest;
+use archive::{Archive, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES, MAX_UNPACKED_BYTES};
+pub(crate) use catalog::{PACKAGES, Package, SPOKEN, SPOKEN_MODULES};
+use catalog::{POLESTAR, QUESTIEDB, SMART_GRAPHICS};
+use storage::{Directory, Stage, fold, owns};
+
+const IMPORT_OWNER: &str = "imported";
+
+pub(crate) fn game_for_log(log: &Path) -> Result<Game, String> {
+    let missing = "Select a valid WoW installation in the Armada launcher before changing add-ons.";
+    let flavor = log.ancestors().nth(2).ok_or(missing)?;
+    let root = flavor.parent().ok_or(missing)?;
+    let game = game_at(root)?.ok_or(missing)?;
+    if flavor.file_name() != game.flavor().file_name() || flavor.is_symlink() {
+        return Err(missing.into());
+    }
+    Ok(game)
 }
 
-const QUESTIEDB: Addon = Addon {
-    folders: &["QuestieDB"],
-    url: "https://github.com/Questie/QuestieDB/releases/download/v1.1.10/QuestieDB-1.1.10-Forever.zip",
-    size: 8_328_821,
-    sha256: "b10b30cc5f93c74abaffc14cb1c2cd16f1201fc9232b02cb2d8421b9507e1ff4",
-};
+#[derive(Debug)]
+pub(crate) struct Imported {
+    pub name: String,
+    pub manifest: Manifest,
+}
 
-const POLESTAR: Addon = Addon {
-    folders: &["Polestar", "Polestar_Nav"],
-    url: "https://github.com/fitzforge/polestar/releases/download/v0.4.4.2/Polestar-0.4.4.2.zip",
-    size: 96_185_201,
-    sha256: "def673c031fddb5f36ef5943f252b413b8376e4a2375759114ad10c421aab9ec",
-};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PackageState {
+    Missing,
+    Owned,
+    Partial { repairable: bool, removable: bool },
+    External { complete: bool, removable: bool },
+}
 
-const SMART_GRAPHICS: Addon = Addon {
-    folders: &["ForeverSmartGraphics"],
-    url: "https://github.com/racha/forever-smart-graphics/releases/download/v1.1.0/ForeverSmartGraphics-v1.1.0.zip",
-    size: 220_654,
-    sha256: "c92a8a374c94d78d7aec61e018351fe27a5bfc626b2bb37bbd55984c1a8d7d7e",
-};
+#[derive(Debug, Default)]
+pub(crate) struct Inventory {
+    pub imports: Vec<Imported>,
+    pub quest_trail: bool,
+    packages: BTreeMap<&'static str, PackageState>,
+}
 
-const MAX_ARCHIVE_ENTRIES: usize = 16_000;
-const MAX_UNPACKED_BYTES: u64 = 512 << 20;
+impl Inventory {
+    pub(crate) fn read(game: &Game) -> io::Result<Self> {
+        let Some(directory) = open_existing(game.flavor())? else {
+            return Ok(Self::default());
+        };
+        let index = directory.index()?;
+        let mut inventory = Self::default();
+        for (key, names) in &index {
+            if names.len() != 1 {
+                continue;
+            }
+            let name = &names[0];
+            let path = directory.path().join(name);
+            if key == "questtrail" {
+                inventory.quest_trail = !path.is_symlink() && path.is_dir();
+            }
+            if !protected(key) && owns(&path, IMPORT_OWNER) {
+                let manifest =
+                    archive::installed_manifest(&path, name).unwrap_or_else(|_| Manifest {
+                        title: name.clone(),
+                        version: String::new(),
+                        compatible: false,
+                    });
+                inventory.imports.push(Imported {
+                    name: name.clone(),
+                    manifest,
+                });
+            }
+        }
+        for package in PACKAGES.into_iter().chain(SPOKEN_MODULES) {
+            let installed = Installed::read(package, &directory, &index);
+            inventory
+                .packages
+                .insert(package.folders[0], installed.state(package));
+        }
+        Ok(inventory)
+    }
+
+    pub(crate) fn package(&self, package: &Package) -> PackageState {
+        self.packages
+            .get(package.folders[0])
+            .copied()
+            .unwrap_or(PackageState::Missing)
+    }
+}
+
+fn open_existing(flavor: &Path) -> io::Result<Option<Directory>> {
+    match Directory::open(flavor, false) {
+        Ok(directory) => Ok(Some(directory)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn protected(key: &str) -> bool {
+    if ["wowcompanion", "blizzard_", ".dsf-", "spoken"]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+    {
+        return true;
+    }
+    [
+        "questtrail",
+        "questiedb",
+        "polestar",
+        "foreversmartgraphics",
+        "foreverlootsparkles",
+        "manners",
+    ]
+    .iter()
+    .any(|root| {
+        key.strip_prefix(root)
+            .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(['_', '-']))
+    })
+}
+
+#[derive(Debug)]
+pub(crate) struct Candidate {
+    pub name: String,
+    pub manifest: Manifest,
+    pub size: u64,
+    pub blocked: Option<&'static str>,
+    source: PathBuf,
+}
+
+#[derive(Debug)]
+pub(crate) struct Review {
+    stage: Stage,
+    pub candidates: Vec<Candidate>,
+    pub errors: Vec<String>,
+}
+
+impl Review {
+    pub(crate) fn read(game: &Game, paths: Vec<PathBuf>) -> io::Result<Self> {
+        let directory = Directory::open(game.flavor(), true)?;
+        let mut existing: BTreeSet<_> = directory.index()?.into_keys().collect();
+        let mut review = Self {
+            stage: directory.stage()?,
+            candidates: Vec::new(),
+            errors: Vec::new(),
+        };
+        let mut bytes = MAX_UNPACKED_BYTES;
+        let mut entries = MAX_IMPORT_ENTRIES;
+        let cancel = AtomicBool::new(false);
+        for (number, path) in paths.into_iter().enumerate() {
+            let stage = review.stage.path().join(number.to_string());
+            let result = Archive::open(&path, MAX_IMPORT_BYTES, bytes, entries, &cancel).and_then(
+                |mut archive| {
+                    let candidates = inspect(&mut archive, &stage, &existing)?;
+                    bytes -= archive.bytes;
+                    entries -= archive.entries;
+                    Ok(candidates)
+                },
+            );
+            match result {
+                Ok(candidates) => {
+                    existing.extend(
+                        candidates
+                            .iter()
+                            .filter(|folder| folder.blocked.is_none())
+                            .map(|folder| fold(&folder.name)),
+                    );
+                    review.candidates.extend(candidates);
+                }
+                Err(error) => {
+                    match fs::remove_dir_all(&stage) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error),
+                    }
+                    review.errors.push(format!(
+                        "{} · {error}",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                }
+            }
+        }
+        Ok(review)
+    }
+
+    pub(crate) fn install(&self, game: &Game) -> io::Result<()> {
+        let folders: Vec<_> = self
+            .candidates
+            .iter()
+            .filter(|folder| folder.blocked.is_none())
+            .map(|folder| (folder.name.clone(), folder.source.clone()))
+            .collect();
+        let directory = self.stage.current(game.flavor())?;
+        directory.lock()?;
+        self.stage.publish(&directory, &folders, IMPORT_OWNER)
+    }
+}
+
+fn inspect(
+    archive: &mut Archive,
+    stage: &Path,
+    existing: &BTreeSet<String>,
+) -> io::Result<Vec<Candidate>> {
+    let layout: BTreeMap<_, _> = archive
+        .layout()?
+        .into_iter()
+        .map(|(root, (name, toc))| (root.to_owned(), (name, archive.files[toc], Vec::new())))
+        .collect();
+    let mut layout = layout;
+    for (path, &entry) in &archive.files {
+        for root in path.ancestors().skip(1) {
+            if let Some((_, _, files)) = layout.get_mut(root) {
+                files.push((path.strip_prefix(root).unwrap().to_owned(), entry));
+                break;
+            }
+        }
+    }
+    let mut candidates = Vec::with_capacity(layout.len());
+    let mut names = BTreeSet::new();
+    for (name, toc, files) in layout.into_values() {
+        let key = fold(&name);
+        if !names.insert(key.clone()) {
+            return Err(invalid("Duplicate add-on folder name."));
+        }
+        let blocked = if protected(&key) {
+            Some("Reserved add-on name")
+        } else if existing.contains(&key) {
+            Some("Existing folder will be kept")
+        } else {
+            None
+        };
+        let manifest = archive.manifest(toc, &name)?;
+        let source = stage.join(&name);
+        let size = files.iter().map(|(_, entry)| entry.size).sum();
+        if blocked.is_none() {
+            for (path, entry) in files {
+                archive.extract(entry, &source.join(path))?;
+            }
+        }
+        candidates.push(Candidate {
+            name,
+            manifest,
+            size,
+            blocked,
+            source,
+        });
+    }
+    Ok(candidates)
+}
+
+struct Installed {
+    missing: Vec<&'static str>,
+    owned: BTreeMap<String, String>,
+    repairable: bool,
+}
+
+impl Installed {
+    fn read(
+        package: &Package,
+        directory: &Directory,
+        index: &BTreeMap<String, Vec<String>>,
+    ) -> Self {
+        let mut installed = Self {
+            missing: Vec::new(),
+            owned: BTreeMap::new(),
+            repairable: package.repair,
+        };
+        let owner = package.owner();
+        for &name in package.folders {
+            match index.get(&fold(name)).map(Vec::as_slice) {
+                None => installed.missing.push(name),
+                Some([actual]) => {
+                    let path = directory.path().join(actual);
+                    if owns(&path, &owner) {
+                        installed.owned.insert(actual.clone(), owner.clone());
+                    }
+                    if installed.repairable {
+                        let toc = path.join(format!("{name}.toc"));
+                        installed.repairable = !path.is_symlink()
+                            && !toc.is_symlink()
+                            && Manifest::from_file(&toc, name)
+                                .is_ok_and(|manifest| manifest.version == package.version);
+                    }
+                }
+                Some(_) => installed.repairable = false,
+            }
+        }
+        installed
+    }
+
+    fn state(&self, package: &Package) -> PackageState {
+        let present = package.folders.len() - self.missing.len();
+        match (
+            present,
+            self.missing.is_empty(),
+            self.owned.len() == present,
+        ) {
+            (0, _, _) => PackageState::Missing,
+            (_, true, true) => PackageState::Owned,
+            (_, true, false) => PackageState::External {
+                complete: true,
+                removable: !self.owned.is_empty(),
+            },
+            (_, false, false) if !self.repairable && self.owned.is_empty() => {
+                PackageState::External {
+                    complete: false,
+                    removable: false,
+                }
+            }
+            _ => PackageState::Partial {
+                repairable: self.repairable,
+                removable: !self.owned.is_empty(),
+            },
+        }
+    }
+
+    fn installable(&self, package: &Package) -> bool {
+        !self.missing.is_empty() && (self.repairable || self.missing.len() == package.folders.len())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Removal {
+    Imported(String),
+    Managed(&'static Package),
+}
+
+impl Removal {
+    pub(crate) fn remove(&self, game: &Game) -> Result<String, String> {
+        let directory = Directory::open(game.flavor(), false).map_err(|error| error.to_string())?;
+        directory.lock().map_err(|error| error.to_string())?;
+        let index = directory.index().map_err(|error| error.to_string())?;
+        let removals = match self {
+            Self::Imported(name) => {
+                if protected(&fold(name))
+                    || index.get(&fold(name)).map(Vec::as_slice) != Some(std::slice::from_ref(name))
+                {
+                    return Err(
+                        "The add-on folder changed. Refresh the Add-ons tab and try again.".into(),
+                    );
+                }
+                BTreeMap::from([(name.clone(), IMPORT_OWNER.to_owned())])
+            }
+            Self::Managed(package) => {
+                let mut owned = Installed::read(package, &directory, &index).owned;
+                if !owned.is_empty() && std::ptr::eq(*package, &SPOKEN) {
+                    for module in SPOKEN_MODULES {
+                        owned.extend(Installed::read(module, &directory, &index).owned);
+                    }
+                }
+                owned
+            }
+        };
+        if removals.is_empty() {
+            return Err("No Armada-owned add-on folders were found.".into());
+        }
+        let backup = directory
+            .backup(&removals)
+            .map_err(|error| error.to_string())?;
+        let mut message =
+            format!("Moved to Interface/AddOns/{backup}. Restart WoW to unload the add-on.");
+        if let Self::Managed(package) = self
+            && let Some(preference) = package.preference
+            && let Err(error) = Settings::remember_addon(game, preference, false)
+        {
+            message.push_str(&format!(" {error}"));
+        }
+        Ok(message)
+    }
+}
 
 pub fn install_dependencies(
     flavor: &Path,
@@ -50,9 +392,7 @@ pub fn install_dependencies(
     cancel: &AtomicBool,
     progress: impl Fn(&str),
 ) -> Result<(), String> {
-    let interface = flavor.join("Interface");
-    let addons_dir = interface.join("AddOns");
-    if interface.is_symlink() || addons_dir.is_symlink() || !addons_dir.is_dir() {
+    if !open_existing(flavor).is_ok_and(|directory| directory.is_some()) {
         return Ok(());
     }
 
@@ -62,27 +402,134 @@ pub fn install_dependencies(
         smart_graphics.then_some(&SMART_GRAPHICS),
     ];
     let mut first_error = None;
-    for addon in requested.into_iter().flatten() {
+    for package in requested.into_iter().flatten() {
         check_cancel(cancel).map_err(|error| error.to_string())?;
-        if addon_present(addon, &addons_dir) {
-            continue;
-        }
-        progress(&format!("Downloading {}…", addon.folders[0]));
-        if let Err(error) = install(addon, &addons_dir, cancel) {
+        if let Err(error) = install_package(flavor, package, cancel, &progress) {
             if error.kind() == io::ErrorKind::Interrupted {
                 return Err(error.to_string());
             }
-            first_error.get_or_insert_with(|| format!("{}: {error}", addon.folders[0]));
+            first_error.get_or_insert_with(|| format!("{}: {error}", package.title));
         }
     }
     first_error.map_or(Ok(()), Err)
 }
 
-fn addon_present(addon: &Addon, directory: &Path) -> bool {
-    addon.folders.iter().any(|folder| {
-        let path = directory.join(folder);
-        path.exists() || path.is_symlink()
-    })
+pub(crate) fn install_managed(
+    game: &Game,
+    package: &Package,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    if game.product != "wowf" {
+        return Err("These packages are pinned for WoW Forever.".into());
+    }
+    match install_package(game.flavor(), package, cancel, &|_| {}) {
+        Ok(true) => {
+            let mut message = format!("{} installed. Restart WoW to load it.", package.title);
+            if let Some(preference) = package.preference
+                && let Err(error) = Settings::remember_addon(game, preference, true)
+            {
+                message.push_str(&format!(" {error}"));
+            }
+            Ok(message)
+        }
+        Ok(false) => Ok(format!("Existing {} folders were kept.", package.title)),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+            Ok("Add-on installation cancelled.".into())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn install_package(
+    flavor: &Path,
+    package: &Package,
+    cancel: &AtomicBool,
+    progress: &impl Fn(&str),
+) -> io::Result<bool> {
+    let directory = Directory::open(flavor, true)?;
+    if !Installed::read(package, &directory, &directory.index()?).installable(package) {
+        return Ok(false);
+    }
+    let stage = directory.stage()?;
+    let archive = stage.path().join("download.zip");
+    progress(&format!("Downloading {}…", package.title));
+    download(package, &archive, cancel)?;
+    progress(&format!("Preparing {}…", package.title));
+    unpack(package, &archive, stage.path(), cancel)?;
+    let directory = stage.current(flavor)?;
+    directory.lock()?;
+    check_cancel(cancel)?;
+    let installed = Installed::read(package, &directory, &directory.index()?);
+    if !installed.installable(package) {
+        return Ok(false);
+    }
+    let folders: Vec<_> = installed
+        .missing
+        .iter()
+        .map(|&name| (name.to_owned(), stage.path().join(name)))
+        .collect();
+    stage.publish(&directory, &folders, &package.owner())?;
+    Ok(true)
+}
+
+fn unpack(package: &Package, path: &Path, stage: &Path, cancel: &AtomicBool) -> io::Result<()> {
+    static NOTICE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(licen[cs]e|copying|third[_-]?party|notices?|credits)([._-].*)?$")
+            .unwrap()
+    });
+    let limit = (package.size * 8).clamp(MAX_UNPACKED_BYTES, 4_000_000_000);
+    let mut archive = Archive::open(path, package.size, limit, 40_000, cancel)?;
+    let mut notices = Vec::new();
+    let mut manifests = BTreeSet::new();
+    for (path, entry) in std::mem::take(&mut archive.files) {
+        check_cancel(cancel)?;
+        let root = path.iter().next().unwrap().to_str().unwrap();
+        let depth = path.iter().count();
+        if depth == 1 && NOTICE.is_match(root) {
+            archive.extract(entry, &stage.join(&path))?;
+            notices.push(path);
+        } else if depth > 1 && package.folders.contains(&root) {
+            if depth == 2 && archive::is_manifest(&path) {
+                manifests.insert(root.to_owned());
+            }
+            archive.extract(entry, &stage.join(path))?;
+        }
+    }
+    for &folder in package.folders {
+        if !manifests.contains(folder) {
+            return Err(invalid(format!("Missing {folder} add-on manifest.")));
+        }
+        let directory = stage.join(folder);
+        let names: BTreeSet<_> = directory
+            .read_dir()?
+            .filter_map(Result::ok)
+            .map(|entry| fold(&entry.file_name().to_string_lossy()))
+            .collect();
+        for notice in &notices {
+            if !names.contains(&fold(&notice.to_string_lossy())) {
+                fs::copy(stage.join(notice), directory.join(notice))?;
+            }
+        }
+    }
+    if std::ptr::eq(package, &QUESTIEDB) {
+        let config = fs::read_to_string(stage.join("QuestieDB/src/config.lua"))?;
+        let contract = |pattern: &str| -> Option<u32> {
+            Regex::new(pattern)
+                .ok()?
+                .captures(&config)?
+                .get(1)?
+                .as_str()
+                .parse()
+                .ok()
+        };
+        if !matches!(
+            (contract(r"\bminSupportedContract\s*=\s*(\d+)"), contract(r"\bcontractVersion\s*=\s*(\d+)")),
+            (Some(lower), Some(upper)) if lower <= 1 && 1 <= upper
+        ) {
+            return Err(invalid("QuestieDB does not advertise contract 1."));
+        }
+    }
+    Ok(())
 }
 
 fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
@@ -96,58 +543,10 @@ fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
     }
 }
 
-fn install(addon: &Addon, directory: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    let stage = tempfile::Builder::new()
-        .prefix(".dsf-dependency-")
-        .tempdir_in(directory)?;
-    let archive = stage.path().join("download.zip");
-    download(addon, &archive, cancel)?;
-    unpack(addon, &archive, stage.path(), cancel)?;
-    check_cancel(cancel)?;
-    if addon_present(addon, directory) {
-        return Ok(());
-    }
-
-    for (index, folder) in addon.folders.iter().enumerate() {
-        if let Err(error) =
-            rename_without_replacing(&stage.path().join(folder), &directory.join(folder))
-        {
-            for installed in &addon.folders[..index] {
-                rename_without_replacing(
-                    &directory.join(installed),
-                    &stage.path().join(installed),
-                )?;
-            }
-            return Err(error);
-        }
-    }
-    Ok(())
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
-
-fn rename_without_replacing(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
-    let source = CString::new(source.as_os_str().as_bytes())?;
-    let destination = CString::new(destination.as_os_str().as_bytes())?;
-    // Both C strings live through the syscall. RENAME_NOREPLACE also protects symlinks.
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            source.as_ptr(),
-            libc::AT_FDCWD,
-            destination.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-fn download(addon: &Addon, destination: &Path, cancel: &AtomicBool) -> io::Result<()> {
+fn download(addon: &Package, destination: &Path, cancel: &AtomicBool) -> io::Result<()> {
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -213,83 +612,4 @@ fn download(addon: &Addon, destination: &Path, cancel: &AtomicBool) -> io::Resul
         return Err(invalid("Add-on download checksum mismatch"));
     }
     Ok(())
-}
-
-fn unpack(addon: &Addon, archive: &Path, stage: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    let mut archive = ZipArchive::new(File::open(archive)?)?;
-    if archive.len() > MAX_ARCHIVE_ENTRIES {
-        return Err(invalid("Add-on archive has too many entries"));
-    }
-
-    let mut seen = HashSet::new();
-    let mut remaining = MAX_UNPACKED_BYTES;
-    for index in 0..archive.len() {
-        check_cancel(cancel)?;
-        let mut entry = archive.by_index(index)?;
-        remaining = remaining
-            .checked_sub(entry.size())
-            .ok_or_else(|| invalid("Add-on archive is too large"))?;
-        let name = entry.name().trim_end_matches('/');
-        let parts: Vec<_> = name.split('/').collect();
-        let kind = entry.unix_mode().unwrap_or(0) & libc::S_IFMT;
-        if parts.iter().any(|part| matches!(*part, "" | "." | ".."))
-            || name
-                .bytes()
-                .any(|byte| matches!(byte, b'\\' | b':' | 0..=31))
-            || !matches!(kind, 0 | libc::S_IFDIR | libc::S_IFREG)
-        {
-            return Err(invalid("Invalid path or file type in add-on archive"));
-        }
-        if entry.is_dir() || !addon.folders.contains(&parts[0]) {
-            continue;
-        }
-        if parts.len() < 2 || !seen.insert(name.case_fold().collect::<String>()) {
-            return Err(invalid("Invalid or duplicate add-on path"));
-        }
-        let path = stage.join(name);
-        fs::create_dir_all(path.parent().expect("validated archive path"))?;
-        let mut out = OpenOptions::new().write(true).create_new(true).open(path)?;
-        let size = entry.size();
-        if io::copy(&mut entry.by_ref().take(size + 1), &mut out)? != size {
-            return Err(invalid("Add-on archive entry size mismatch"));
-        }
-    }
-    for folder in addon.folders {
-        let mut has_manifest = false;
-        for entry in fs::read_dir(stage.join(folder))? {
-            if entry?.path().extension().is_some_and(|ext| ext == "toc") {
-                has_manifest = true;
-                break;
-            }
-        }
-        if !has_manifest {
-            return Err(invalid(format!("Missing {folder} add-on manifest")));
-        }
-    }
-    if addon.folders == QUESTIEDB.folders {
-        let config = fs::read_to_string(stage.join("QuestieDB/src/config.lua"))?;
-        let contract = |pattern: &str| -> Option<u32> {
-            Regex::new(pattern)
-                .ok()?
-                .captures(&config)?
-                .get(1)?
-                .as_str()
-                .parse()
-                .ok()
-        };
-        if !matches!(
-            (
-                contract(r"\bminSupportedContract\s*=\s*(\d+)"),
-                contract(r"\bcontractVersion\s*=\s*(\d+)")
-            ),
-            (Some(lower), Some(upper)) if lower <= 1 && 1 <= upper
-        ) {
-            return Err(invalid("QuestieDB does not advertise contract 1"));
-        }
-    }
-    Ok(())
-}
-
-fn invalid(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message.into())
 }

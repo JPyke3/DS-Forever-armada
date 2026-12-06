@@ -1,10 +1,15 @@
+use crate::localization::{tr, tr_format};
+
 use super::{
-    Art, EDGE, Entry, GOLD, INK, MUTED, Message, Pane, RoomState, action, add_text, clean, color,
-    count, entry_detail, flag, heading, hint, icon_id, image_at, joined, list, location, note,
-    number, or, pane_scroll, panel, panel_style, press, ratio, rows, stat, tab, tabs, word,
+    Art, EDGE, Entry, GOLD, INK, MUTED, Message, Pane, RoomState, SERIF, Surface, action, add_text,
+    clean, color, count, entry_detail, flag, heading, hint, icon_id, image_at, joined, list,
+    location, note, number, or, pane_scroll, panel, press, ratio, rows, skin, stat, surface,
+    surface_art, tab, tabs, word,
 };
-use iced::widget::{Column, Space, column, container, image, progress_bar, row, text};
-use iced::{Fill, Length};
+use iced::widget::{
+    Column, Space, column, container, image, progress_bar, row, stack, text, text_input,
+};
+use iced::{Color, Fill, Length};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -96,18 +101,27 @@ pub(super) struct BagState {
 }
 
 pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
-    let mut header = row![].spacing(10).align_y(iced::Alignment::Center);
+    let mut header = row![heading(tr("Bags"))]
+        .spacing(12)
+        .align_y(iced::Alignment::Center);
     if let (Some(free), Some(total)) = (count(&doc["free"]), count(&doc["total"]))
         && free <= total
     {
-        header = header.push(note(format!("{} / {total}", total - free)));
+        header = header.push(note(tr_format(
+            "{free} free of {total}",
+            &[("free", &free), ("total", &total)],
+        )));
     }
+    header = header.push(Space::with_width(Fill));
     if let Some(copper) = count(&doc["money"]) {
         for (name, amount, suffix) in [
             ("gold", copper / 10_000, "g"),
             ("silver", copper / 100 % 100, "s"),
             ("copper", copper % 100, "c"),
         ] {
+            if amount == 0 && !(copper == 0 && suffix == "c") {
+                continue;
+            }
             header = if let Some(icon) = art
                 .texture(&format!("ui/ui-{name}icon.png"))
                 .or_else(|| art.kit(&format!("coin_{name}")))
@@ -118,13 +132,25 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
             };
         }
     }
-    header = header.push(Space::with_width(Fill)).push(
-        iced::widget::text_input("Search bags", &state.query)
-            .on_input(Message::BagQuery)
-            .width(210)
-            .padding(6),
-    );
+    let search = text_input(tr("Search"), &state.query)
+        .on_input(Message::BagQuery)
+        .width(Fill)
+        .padding([8, 11])
+        .style(|theme, status| {
+            let mut style = text_input::default(theme, status);
+            let colors = skin::colors(theme);
+            style.background = colors.panel.into();
+            style.value = colors.text;
+            style.placeholder = colors.muted;
+            style.border.color = if matches!(status, text_input::Status::Focused) {
+                colors.accent
+            } else {
+                colors.edge
+            };
+            style
+        });
     let inventory = inventory(doc);
+    let show_bag_names = inventory.len() > 1;
     let query = state.query.trim().to_lowercase();
     let mut buttons = Vec::with_capacity(inventory.len());
     let empty_slot = art
@@ -138,17 +164,16 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
         let info = bag.info.unwrap_or(&Value::Null);
         let name = or(word(&info["name"]), || {
             if id == 0 {
-                "Backpack".into()
+                tr("Backpack").into()
             } else {
-                format!("Bag {id}")
+                tr_format("Bag {id}", &[("id", &id)])
             }
         });
         let caption = number(&info["free"], 0, bag.slots as u64)
-            .map(|n| format!("{name}, {n} free"))
+            .map(|n| tr_format("{name}, {n} free", &[("name", &name), ("n", &n)]))
             .unwrap_or_else(|| name.clone());
         let shown = !state.closed.contains(&id);
-        let mut face = row![].spacing(5).align_y(iced::Alignment::Center);
-        if let Some(icon) = art.icon(icon_id(&info["icon"])).or_else(|| {
+        let face: Pane<'a> = if let Some(icon) = art.icon(icon_id(&info["icon"])).or_else(|| {
             if id == 0 {
                 art.texture("ui/button-backpack-up.png")
                     .or_else(|| art.kit("icon_bags"))
@@ -156,15 +181,21 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
                 art.texture("ui/ui-paperdoll-slot-bag.png")
             }
         }) {
-            face = face.push(image_at(icon, 24));
-        }
-        face = face.push(text(caption).size(14));
-        buttons.push(press(action(face, shown), Message::BagToggle(id)));
+            image_at(icon, 34).into()
+        } else {
+            text(name.clone()).font(SERIF).size(15).into()
+        };
+        buttons.push(hint(
+            press(action(face, shown).height(48), Message::BagToggle(id)),
+            caption,
+        ));
         if !shown {
             continue;
         }
         visible_bags = true;
-        body = body.push(heading(name).size(16));
+        if show_bag_names {
+            body = body.push(heading(name).size(16));
+        }
         for start in (1..=bag.slots).step_by(10) {
             let mut line = row![].spacing(4).width(Fill);
             for slot in start..start + 10 {
@@ -176,46 +207,50 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
                     .filter(|item| word(&item["name"]).to_lowercase().contains(&query))
                 {
                     matching = true;
-                    let name = or(word(&item["name"]), || "Unknown item".into());
+                    let name = or(word(&item["name"]), || tr("Unknown item").into());
                     let quantity = count(&item["count"]).filter(|n| *n > 1);
                     let quality = number(&item["quality"], 0, 8);
-                    let tint = quality.map_or(INK, |quality| color(QUALITY[quality as usize]));
+                    let quality_edge = quality
+                        .filter(|quality| *quality > 1)
+                        .map(|quality| color(QUALITY[quality as usize]));
                     let is_quest = item["cls"].as_u64() == Some(12) || item["itype"] == "Quest";
-                    let mut face = column![].spacing(2).align_x(iced::Alignment::Center);
-                    if let Some(icon) = art.icon(icon_id(&item["icon"])) {
-                        face = face.push(image_at(icon, 28));
+                    let face: Pane<'a> = if let Some(icon) = art.icon(icon_id(&item["icon"])) {
+                        container(image(icon).width(Fill).height(Fill))
+                            .center_x(Fill)
+                            .center_y(Fill)
+                            .into()
                     } else {
+                        container(text(name.clone()).size(14).center())
+                            .center_x(Fill)
+                            .center_y(Fill)
+                            .into()
+                    };
+                    let mut face = stack![face];
+                    if let Some(quantity) = quantity {
                         face = face.push(
-                            container(
-                                text(name.clone())
-                                    .size(12)
-                                    .color(tint)
-                                    .align_x(iced::alignment::Horizontal::Center),
-                            )
-                            .clip(true)
-                            .max_height(34),
+                            container(text(quantity.to_string()).size(14).color(Color::WHITE))
+                                .align_right(Fill)
+                                .align_bottom(Fill)
+                                .padding(4),
                         );
                     }
-                    if let Some(quantity) = quantity {
-                        face = face.push(text(quantity.to_string()).size(11).color(tint));
-                    }
                     if is_quest {
-                        face = face.push(text("Quest").size(11).color(GOLD));
+                        face = face.push(container(heading("!").size(18)).padding(4));
                     }
                     let selected = state.item == Some((id, slot));
                     if selected {
                         let details = [
                             joined([word(&item["itype"]), word(&item["isub"])]),
                             if is_quest {
-                                "Quest item".into()
+                                tr("Quest item").into()
                             } else {
                                 String::new()
                             },
                             number(&item["ilvl"], 1, 10_000)
-                                .map(|n| format!("Item level {n}"))
+                                .map(|n| tr_format("Item level {n}", &[("n", &n)]))
                                 .unwrap_or_default(),
                             quantity
-                                .map(|n| format!("Stack of {n}"))
+                                .map(|n| tr_format("Stack of {n}", &[("n", &n)]))
                                 .unwrap_or_default(),
                         ];
                         inspection = Some(inspect(
@@ -227,18 +262,47 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
                     }
                     hint(
                         press(
-                            action(face, selected).width(Fill).height(64),
+                            action(face, selected)
+                                .width(Fill)
+                                .height(88)
+                                .padding(3)
+                                .style(move |theme, status| {
+                                    let kind = if selected {
+                                        skin::Button::Selected
+                                    } else {
+                                        skin::Button::Bronze
+                                    };
+                                    let mut style = skin::button_style(theme, kind, status);
+                                    if !selected
+                                        && matches!(status, iced::widget::button::Status::Active)
+                                    {
+                                        style.border.color = quality_edge.unwrap_or(if is_quest {
+                                            GOLD
+                                        } else {
+                                            EDGE
+                                        });
+                                    }
+                                    style
+                                }),
                             Message::BagItem(Some((id, slot))),
                         ),
                         name,
                     )
                 } else {
                     let tile = if let Some(icon) = &empty_slot {
-                        container(image_at(icon.clone(), 28))
+                        container(image(icon.clone()).width(Fill).height(Fill))
                     } else {
-                        container(text("◇").size(14).color(EDGE))
+                        container(Space::new(0, 0))
                     };
-                    tile.style(panel_style).center_x(Fill).center_y(64).into()
+                    tile.style(|theme| {
+                        let mut style = skin::panel(theme);
+                        style.border.color = color("#655b4a");
+                        style
+                    })
+                    .padding(3)
+                    .center_x(Fill)
+                    .center_y(88)
+                    .into()
                 };
                 line = line.push(tile);
             }
@@ -248,28 +312,38 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
     let page = column![header].spacing(8).height(Fill);
     let body = if !visible_bags {
         column![note(if !doc["items"].is_array() {
-            "Waiting for your bags"
+            tr("Waiting for your bags")
         } else if buttons.is_empty() {
-            "No bag items"
+            tr("No bag items")
         } else {
-            "All bags closed"
+            tr("All bags closed")
         })]
     } else if !query.is_empty() && !matching {
-        column![note("No items match your search.")]
+        column![note(tr("No items match your search."))]
     } else {
         body
     };
-    let list = panel(pane_scroll(body)).width(Length::FillPortion(3));
+    let list = surface_art(pane_scroll(body), Surface::Stone, art.kit("ground_rock"))
+        .width(Length::FillPortion(3));
     let content = if let Some(inspection) = inspection {
         row![
             list,
-            panel(pane_scroll(inspection)).width(Length::FillPortion(2))
+            surface(pane_scroll(inspection), Surface::Detail).width(Length::FillPortion(2))
         ]
         .spacing(8)
     } else {
         row![list]
     };
-    page.push(tabs(buttons)).push(content.height(Fill)).into()
+    page.push(
+        panel(
+            row![row(buttons).spacing(4).wrap(), search]
+                .spacing(10)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([5, 8]),
+    )
+    .push(content.height(Fill))
+    .into()
 }
 
 fn inspect<'a>(
@@ -282,7 +356,7 @@ fn inspect<'a>(
     let mut card = column![
         row![
             heading(title).color(tint).width(Fill),
-            press(action(text("Close").size(13), false), close),
+            press(action(text(tr("Close")).size(13), false), close),
         ]
         .spacing(7)
     ]
@@ -299,7 +373,7 @@ pub(super) fn character<'a>(fields: &Value, art: &Art, state: &RoomState) -> Pan
     let who = &doc["who"];
     let name = or(word(&who["name"]), || word(&player["name"]));
     if name.is_empty() {
-        return panel(note("Waiting for game data")).height(Fill).into();
+        return panel(note(tr("Waiting for game data"))).height(Fill).into();
     }
     let class = or(word(&who["cls"]), || word(&player["class"]));
     let identity = or(word(&who["line"]), || {
@@ -311,83 +385,106 @@ pub(super) fn character<'a>(fields: &Value, art: &Art, state: &RoomState) -> Pan
             class.clone(),
         ])
     });
-    let mut overview = column![heading(name)].spacing(4);
-    add_text(&mut overview, identity, MUTED);
+    let overview = row![heading(name), note(identity)]
+        .spacing(10)
+        .align_y(iced::Alignment::Center);
     let xp = &doc["xp"];
-    if flag(&xp["show"]) {
-        let title = or(word(&xp["text"]), || fraction(&xp["cur"], &xp["max"]));
-        add_text(&mut overview, title, MUTED);
-        if let Some(fill) = ratio(&xp["cur"], &xp["max"]) {
-            overview = overview.push(progress_bar(0.0..=1.0, fill as f32).height(5));
-        }
-    }
     let pages = [
-        ("", "Character"),
-        ("rep", "Reputation"),
-        ("sk", "Skills"),
-        ("pvp", "PvP"),
-        ("cur", "Currency"),
-        ("sx", "Statistics"),
+        ("", tr("Character")),
+        ("rep", tr("Reputation")),
+        ("sk", tr("Skills")),
+        ("pvp", tr("PvP")),
+        ("cur", tr("Currency")),
+        ("sx", tr("Statistics")),
     ];
     let current = state.character_page.min(pages.len() - 1);
-    let navigation = tabs(
-        pages
+    let navigation = container(
+        row(pages
             .iter()
             .enumerate()
-            .map(|(i, (_, name))| tab(*name, i == current, Message::CharacterPage(i))),
-    );
-    let body: Pane<'a> =
-        if current == 0 {
-            let equipped = fields
-                .get("equipped")
-                .filter(|v| v.is_object())
-                .unwrap_or(&fields["bags"]["equipped"]);
-            let (doll, detail) = equipment(
-                equipped,
-                &or(word(&who["clsFile"]), || class),
-                art,
-                state.equipment,
-            );
-            let sections = [("st", "Stats"), ("sets", "Gear sets"), ("pet", "Pet")];
-            let section = state.character_section.min(sections.len() - 1);
-            let mut sidebar = column![].spacing(6).height(Fill);
-            if let Some(detail) = detail {
-                sidebar = sidebar.push(pane_scroll(detail));
-            } else {
-                let (key, _) = sections[section];
-                let bar =
-                    tabs(sections.iter().enumerate().map(|(i, (_, name))| {
-                        tab(*name, i == section, Message::CharacterSection(i))
-                    }));
-                let mut entries = character_records(doc, &Value::Null, key, art);
-                if key == "st" {
-                    let place = location(&fields["map"]);
-                    let item_level = scalar(&equipped["ilvl"]);
-                    if !place.is_empty() || !item_level.is_empty() {
-                        entries = entries.push(heading("Overview").size(16));
-                        if !item_level.is_empty() {
-                            entries = entries.push(note(format!("Item level {item_level}")));
+            .map(|(i, (_, name))| tab(*name, i == current, Message::CharacterPage(i))))
+        .spacing(5)
+        .wrap(),
+    )
+    .center_x(Fill);
+    let body: Pane<'a> = if current == 0 {
+        let equipped = fields
+            .get("equipped")
+            .filter(|v| v.is_object())
+            .unwrap_or(&fields["bags"]["equipped"]);
+        let (doll, detail) = equipment(
+            equipped,
+            &or(word(&who["clsFile"]), || class),
+            art,
+            state.equipment,
+        );
+        let sections = [("st", "Stats"), ("sets", "Gear sets"), ("pet", "Pet")];
+        let section = state.character_section.min(sections.len() - 1);
+        let mut sidebar = column![].spacing(6).height(Fill);
+        if let Some(detail) = detail {
+            sidebar = sidebar.push(pane_scroll(detail));
+        } else {
+            let (key, _) = sections[section];
+            let bar =
+                tabs(sections.iter().enumerate().map(|(i, (_, name))| {
+                    tab(tr(name), i == section, Message::CharacterSection(i))
+                }));
+            let mut entries = character_records(doc, &Value::Null, key, art);
+            if key == "st" {
+                let place = location(&fields["map"]);
+                let item_level = scalar(&equipped["ilvl"]);
+                let experience = flag(&xp["show"])
+                    .then(|| or(word(&xp["text"]), || fraction(&xp["cur"], &xp["max"])))
+                    .unwrap_or_default();
+                if !place.is_empty() || !item_level.is_empty() || !experience.is_empty() {
+                    entries = entries.push(panel(heading(tr("Overview")).size(17)).padding([3, 6]));
+                    for (label, value) in [
+                        ("Experience", experience),
+                        ("Item level", item_level),
+                        ("Location", place),
+                    ] {
+                        if !value.is_empty() {
+                            entries = entries.push(stat_line(tr(label), value));
                         }
-                        add_text(&mut entries, place, MUTED);
+                    }
+                    if flag(&xp["show"])
+                        && let Some(fill) = ratio(&xp["cur"], &xp["max"])
+                    {
+                        entries = entries.push(progress_bar(0.0..=1.0, fill as f32).height(4));
                     }
                 }
-                sidebar = sidebar.push(bar).push(pane_scroll(entries));
             }
-            row![
-                panel(pane_scroll(doll)).width(Length::FillPortion(4)),
-                panel(sidebar).width(Length::FillPortion(5))
-            ]
-            .spacing(8)
-            .height(Fill)
-            .into()
-        } else {
-            let entries = character_records(doc, &fields["pvp"], pages[current].0, art);
-            panel(pane_scroll(entries)).height(Fill).into()
-        };
-    column![panel(overview), navigation, body]
+            sidebar = sidebar.push(bar).push(pane_scroll(entries));
+        }
+        row![
+            surface_art(pane_scroll(doll), Surface::List, art.kit("pane_left"))
+                .width(Length::FillPortion(6)),
+            surface_art(sidebar, Surface::Detail, art.kit("pane_right"))
+                .width(Length::FillPortion(5))
+        ]
+        .spacing(8)
+        .height(Fill)
+        .into()
+    } else {
+        let entries = character_records(doc, &fields["pvp"], pages[current].0, art);
+        surface(pane_scroll(entries), Surface::Detail).into()
+    };
+    column![overview, navigation, body]
         .spacing(7)
         .height(Fill)
         .into()
+}
+
+fn stat_line<'a>(label: impl Into<String>, value: String) -> Pane<'a> {
+    row![
+        note(label).color(GOLD).width(Length::FillPortion(2)),
+        text(value)
+            .size(15)
+            .width(Length::FillPortion(3))
+            .align_x(iced::alignment::Horizontal::Right),
+    ]
+    .spacing(8)
+    .into()
 }
 
 fn scalar(value: &Value) -> String {
@@ -418,7 +515,7 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
                 .map(|key| word(&pet[key]))
                 .to_vec();
             let entry = Entry {
-                title: or(word(&pet["name"]), || "Pet".into()),
+                title: or(word(&pet["name"]), || tr("Pet").into()),
                 subtitle: word(&pet["line"]),
                 icon: icon_id(&pet["icon"]),
                 details,
@@ -430,22 +527,20 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
         for section in rows(&doc[key], 36) {
             let title = word(&section["h"]);
             shown |= !title.is_empty();
-            add_text(&mut entries, title, GOLD);
+            if !title.is_empty() {
+                entries = entries.push(panel(heading(title).size(17)).padding([3, 6]));
+            }
             for stat in rows(&section["r"], 120) {
                 let name = or(word(&stat["l"]), || word(&stat["k"]));
                 if !name.is_empty() {
                     let value = or(scalar(&stat["v"]), || "?".into());
                     let details = list(&stat["t"], 8)
                         .map(|tip| clean(tip, 1000, false))
-                        .collect();
-                    let entry = Entry {
-                        title: name,
-                        subtitle: value,
-                        details,
-                        ..Entry::default()
-                    };
+                        .collect::<Vec<_>>()
+                        .join("\n");
                     shown = true;
-                    character_record(&mut entries, &entry, art, None);
+                    entries = entries.push(stat_line(name, value));
+                    add_text(&mut entries, details, MUTED);
                 }
             }
         }
@@ -455,7 +550,7 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
         if flag(&rank["ok"]) {
             let entry = Entry {
                 title: or(word(&lines["rank"]), || {
-                    or(word(&rank["title"]), || "Rank".into())
+                    or(word(&rank["title"]), || tr("Rank").into())
                 }),
                 subtitle: or(word(&lines["progress"]), || scalar(&rank["level"])),
                 details: ["season", "seasonProgress", "desc"]
@@ -478,7 +573,7 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
         let honor = &pvp["honor"];
         let currency = &honor["currency"];
         let entry = Entry {
-            title: or(word(&currency["name"]), || "Honor".into()),
+            title: or(word(&currency["name"]), || tr("Honor").into()),
             subtitle: or(scalar(&currency["have"]), || scalar(&honor["unitHonor"])),
             icon: icon_id(&currency["icon"]),
             ..Entry::default()
@@ -488,8 +583,8 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
             character_record(&mut entries, &entry, art, None);
         }
         for (key, name) in [
-            ("hkToday", "Honorable kills today"),
-            ("hkLife", "Lifetime honorable kills"),
+            ("hkToday", tr("Honorable kills today")),
+            ("hkLife", tr("Lifetime honorable kills")),
         ] {
             let kills = stat(name, &honor[key]);
             shown |= !kills.is_empty();
@@ -517,13 +612,13 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
                 "sets" => (
                     joined([
                         if flag(&item["eq"]) {
-                            "Equipped".into()
+                            tr("Equipped").into()
                         } else {
                             String::new()
                         },
                         count(&item["lost"])
                             .filter(|n| *n > 0)
-                            .map(|n| format!("{n} missing"))
+                            .map(|n| tr_format("{n} missing", &[("n", &n)]))
                             .unwrap_or_default(),
                     ]),
                     None,
@@ -536,7 +631,7 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
                     .map(|line| joined([word(&line["l"]), scalar(&line["v"])])),
             );
             if flag(&item["fold"]) {
-                details.push("Collapsed in WoW".into());
+                details.push(tr("Collapsed in WoW").into());
             }
             shown = true;
             character_record(
@@ -557,9 +652,9 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'
         add_text(
             &mut entries,
             if doc[key].is_array() || (key == "pvp" && pvp.is_object()) {
-                "No entries."
+                tr("No entries.")
             } else {
-                "WoW hasn’t published this data."
+                tr("WoW hasn’t published this data.")
             },
             MUTED,
         );
@@ -632,32 +727,45 @@ fn equipment<'a>(
         let item = slots.get(&slot).copied().unwrap_or(&Value::Null);
         let slot_name = or(word(&item["name"]), || {
             if slot == 18 && flag(&doc["relic"]) {
-                "Relic".into()
+                tr("Relic").into()
             } else {
-                name.into()
+                tr(name).into()
             }
         });
         let title = or(word(&item["item"]), || {
             if icon_id(&item["id"]).is_some() {
-                "Unknown item".into()
+                tr("Unknown item").into()
             } else {
                 String::new()
             }
         });
         let info = joined([slot_name.clone(), title.clone()]);
-        let mut face = column![].align_x(iced::Alignment::Center).spacing(2);
+        let mut face = column![].width(Fill).align_x(iced::Alignment::Center);
         if let Some(icon) = art
             .icon(icon_id(&item["icon"]))
             .or_else(|| art.texture(&format!("ui/ui-paperdoll-slot-{art_name}.png")))
         {
-            face = face.push(image_at(icon, 24));
+            face = face.push(image_at(icon, 42));
         } else {
-            face = face.push(text(if title.is_empty() { "◇" } else { "◆" }).color(GOLD));
+            face = face.push(
+                text(
+                    if title.is_empty() {
+                        slot_name.as_str()
+                    } else {
+                        title.as_str()
+                    }
+                    .to_owned(),
+                )
+                .size(12)
+                .center(),
+            );
         }
-        face = face.push(text(slot_name.clone()).size(11));
         let control = hint(
             press(
-                action(face, selected == Some(slot)).width(Fill),
+                action(face, selected == Some(slot))
+                    .width(62)
+                    .height(52)
+                    .padding(3),
                 Message::Equipment(Some(slot)),
             ),
             info,
@@ -667,7 +775,7 @@ fn equipment<'a>(
                 slot_name,
                 stat("Item level", &item["ilvl"]),
                 count(&item["dur"])
-                    .map(|n| format!("Durability {n}%"))
+                    .map(|n| tr_format("Durability {n}%", &[("n", &n)]))
                     .unwrap_or_default(),
                 stat("Quantity", &item["count"]),
             ];
@@ -675,7 +783,7 @@ fn equipment<'a>(
                 rows(&item["tip"], 30).map(|line| joined([word(&line["t"]), word(&line["r"])])),
             );
             detail = Some(inspect(
-                or(title, || "Empty slot".into()),
+                or(title, || tr("Empty slot").into()),
                 details,
                 number(&item["quality"], 0, 8),
                 Message::Equipment(None),
@@ -690,7 +798,7 @@ fn equipment<'a>(
     }
     let mut emblem = column![].align_x(iced::Alignment::Center);
     if let Some(crest) = crest {
-        emblem = emblem.push(image(crest).width(Fill).height(140));
+        emblem = emblem.push(image(crest).width(Fill).height(205));
     } else {
         let mark = match class.as_str() {
             "warrior" => "⚔",
@@ -704,18 +812,19 @@ fn equipment<'a>(
             "druid" => "♣",
             _ => "♙",
         };
-        emblem = emblem.push(text(mark).size(58).color(GOLD));
+        emblem = emblem.push(
+            text(mark)
+                .shaping(text::Shaping::Advanced)
+                .size(84)
+                .color(MUTED),
+        );
     }
     let [left, right] = columns;
     let doll = column![
-        row![
-            left.width(Length::FillPortion(2)),
-            emblem.width(Length::FillPortion(3)),
-            right.width(Length::FillPortion(2))
-        ]
-        .spacing(4)
-        .align_y(iced::Alignment::Center),
-        weapons
+        row![left, emblem.width(Fill), right]
+            .spacing(4)
+            .align_y(iced::Alignment::Center),
+        container(weapons).center_x(Fill)
     ]
     .spacing(6);
     (doll, detail)

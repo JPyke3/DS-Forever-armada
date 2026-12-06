@@ -11,15 +11,15 @@ Use the game's own sign-in or prepare a one-use login for the next launch.
 
 ## How to get to it (user POV)
 
-- After startup checks, select **Play without** to sign in in WoW. To use the launcher dialog, select **Enter login** at that prompt or in **Menu**. Then select **Use game sign-in** or **Use once**.
+- After startup checks, select **Play without** to sign in in WoW. To open **Configure Login**, select **Enter login** at that prompt or **Menu → Change login**. Then select **Use game sign-in** or **Use once**.
 - If a legacy saved-login marker exists, choose **Forget saved login** twice.
 - Start WoW with the AppImage to reach the native Battle.net sign-in screen.
 
-## Verify sign-in
+## Desktop fixture and Thor
 
-- **Validate and dismiss.** Inside `session launcher-ready`, wait for **Your Battle.net login** and select **Enter login**. Select **Use once** with both fields empty. Capture the email validation message. Select **Use game sign-in** and check that **Play** appears. Confirm that the fixture has no `login.txt` or `session.log`.
+- **Validate and dismiss.** Use the [window driver](../SKILL.md#drive) in `session launcher-ready`. **Enter login** opens **Configure Login** inside the launcher window. Select **Use once** with empty fields and capture the email validation message. Select **Use game sign-in** and confirm **Play** appears and the fixture has no `login.txt` or `session.log`.
 - **One-use handoff.** On a Thor with a trusted, disposable client, choose **Enter login**, fill the fields, and select **Use once**. The dialog closes and **Play** appears. During launch, observe the presence and permission bits of the temporary `_forever_/login.txt`. Check its removal after it expires or the launch ends. Use filesystem metadata and keep the file contents out of evidence.
-- **Forget.** Start with a disposable Secret Service session containing a synthetic legacy entry and its `use-saved-login` marker under `"$XDG_CONFIG_HOME/ds-forever-armada/"`. Confirm the first action requests a second click. After the second click, check that the entry and marker are gone. Select **Enter login** again and confirm **Forget saved login** is absent.
+- **Forget.** Start a disposable Secret Service on the private session bus. Seed an entry with schema `io.github.JPyke3.DSForeverArmada.Login` and attribute `account=battlenet`, and create its `use-saved-login` marker under `"$XDG_CONFIG_HOME/ds-forever-armada/"`. Confirm the first action requests a second click. After the second click, check that the entry and marker are gone. Reopen **Configure Login** and confirm **Forget saved login** is absent.
 - **Game sign-in.** On Thor, choose **Use game sign-in** and reach the game's own form. Confirm the game directory stays free of launcher-written `login.txt`. Let the account owner perform login and any authenticator step without recording input.
 
 ## Gotchas

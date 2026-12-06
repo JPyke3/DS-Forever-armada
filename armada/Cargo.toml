@@ -12,6 +12,7 @@ flate2 = "1"
 gdk-pixbuf = "0.21"
 gio = "0.21"
 glib = "0.21"
+hex = "0.4"
 iced = { version = "0.13.1", default-features = false, features = ["advanced", "canvas", "image-without-codecs", "multi-window", "tiny-skia", "tokio"] }
 # Enable PNG on the decoder Iced uses.
 image = { version = "0.24", default-features = false, features = ["png"] }
@@ -33,6 +34,7 @@ zip = { version = "2.4", default-features = false, features = ["deflate"] }
 
 [patch.crates-io]
 iced_graphics = { path = "vendor/iced_graphics" }
+softbuffer = { path = "vendor/softbuffer" }
 
 [profile.dev]
 debug = 0

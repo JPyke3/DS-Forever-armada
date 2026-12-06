@@ -13,7 +13,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools zlib1g-dev python3-pil clang llvm lld \
+          sudo apt-get install -y squashfs-tools zlib1g-dev python3-pil clang llvm lld luajit \
             libglib2.0-dev libxkbcommon-dev libgdk-pixbuf-2.0-dev libfontconfig1-dev
       - name: Test
         run: |

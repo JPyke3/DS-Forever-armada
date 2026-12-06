@@ -17,7 +17,7 @@ fi
 
 scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$scripts/../../../.." && pwd)
-for command in Xvfb xauth mcookie dbus-run-session; do
+for command in Xvfb xauth mcookie dbus-run-session python3 xdotool import; do
     command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 2; }
 done
 export ARMADA_ENTRY
@@ -48,9 +48,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 export XDG_RUNTIME_DIR="$scratch/runtime" XDG_DATA_HOME="$scratch/data"
 export XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state" XDG_CACHE_HOME="$scratch/cache"
-mkdir -p "$XDG_RUNTIME_DIR"
 export HOME="$scratch/home" DSF_PROTON="$scratch/no-proton"
-mkdir -p "$HOME"
+mkdir -p "$XDG_RUNTIME_DIR" "$HOME"
 if [[ $scenario == launcher-ready ]]; then
     export DSF_PROTON="$scratch/fixture-proton"
     game="$XDG_DATA_HOME/ds-forever-armada/game"
@@ -67,6 +66,7 @@ else
 fi
 export DBUS_SYSTEM_BUS_ADDRESS="unix:path=$scratch/no-system-bus" LC_ALL=C.UTF-8
 unset DSF_ART_DIR WAYLAND_DISPLAY WAYLAND_SOCKET
+export PATH="$scripts:$PATH"
 export ARMADA_SURFACE=$surface ARMADA_REVISION
 ARMADA_REVISION=$(git -C "$repo" rev-parse HEAD)
 {

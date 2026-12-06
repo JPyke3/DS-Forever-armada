@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use iced::advanced::image::{self, Renderer as _};
-use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, renderer, widget::Tree};
-use iced::{Element, Event, Fill, Length, Rectangle, Renderer, Size, Theme, event, mouse, window};
+use iced::advanced::{Layout, Widget, layout, renderer, widget::Tree};
+use iced::{Element, Fill, Length, Rectangle, Renderer, Size, Subscription, Theme, mouse, time};
 use tiny_skia::{
     Color, FilterQuality, GradientStop, IntSize, Mask, MaskType, Paint, Pixmap, PixmapPaint, Point,
     RadialGradient, Rect, SpreadMode, Transform,
@@ -17,8 +17,7 @@ use zip::ZipArchive;
 
 const CANVAS: (f32, f32) = (1920., 2300.);
 const SINGLE: (f32, f32) = (1240., 1080.);
-const FRAME_MS: f32 = 33.;
-const REDRAW_INTERVAL: Duration = Duration::from_millis(40);
+const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const INTERVAL: f32 = 5.6;
 const LEAD: f32 = 1.5;
 const MOTE_LIFETIME: f32 = 0.9;
@@ -39,12 +38,11 @@ pub enum Screen {
 }
 
 impl Screen {
-    fn region(self, solo: bool) -> Option<(f32, f32, f32, f32)> {
-        match (self, solo) {
-            (Self::Top, true) => None,
-            (Self::Top, false) => Some((0., 0., 1920., 1080.)),
-            (Self::Bottom, false) => Some((340., 1220., 1240., 1080.)),
-            _ => Some((0., 0., SINGLE.0, SINGLE.1)),
+    fn region(self) -> (f32, f32, f32, f32) {
+        match self {
+            Self::Top => (0., 0., 1920., 1080.),
+            Self::Bottom => (340., 1220., 1240., 1080.),
+            Self::Single => (0., 0., SINGLE.0, SINGLE.1),
         }
     }
 }
@@ -54,7 +52,7 @@ pub struct LoadingScene(RefCell<Scene>);
 struct Scene {
     fields: Option<Fields>,
     started: Instant,
-    last_top: Option<Instant>,
+    frame_time: Instant,
     seed: u64,
     arrivals: [f32; 257],
     paths: Vec<PathBuf>,
@@ -85,7 +83,7 @@ impl LoadingScene {
         Self(RefCell::new(Scene {
             fields,
             started,
-            last_top: None,
+            frame_time: started,
             seed,
             arrivals,
             paths: Vec::new(),
@@ -94,11 +92,24 @@ impl LoadingScene {
         }))
     }
 
-    pub fn view<Message: 'static>(&self, screen: Screen) -> Element<'_, Message> {
+    pub fn view<Message: 'static>(&self, screen: Screen, light: f32) -> Element<'_, Message> {
         Element::new(LoadingView {
             scene: self,
             screen,
+            light,
         })
+    }
+
+    pub fn frames(&self) -> Subscription<Instant> {
+        if self.0.borrow().fields.is_some() {
+            time::every(FRAME_INTERVAL)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    pub fn advance(&mut self) {
+        self.0.get_mut().frame_time = Instant::now();
     }
 
     pub fn set_art(&mut self, pack: Option<&Path>) {
@@ -123,6 +134,7 @@ impl LoadingScene {
 struct LoadingView<'a> {
     scene: &'a LoadingScene,
     screen: Screen,
+    light: f32,
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for LoadingView<'_> {
@@ -137,25 +149,6 @@ impl<Message> Widget<Message, Theme, Renderer> for LoadingView<'_> {
         limits: &layout::Limits,
     ) -> layout::Node {
         layout::atomic(limits, Fill, Fill)
-    }
-
-    fn on_event(
-        &mut self,
-        _state: &mut Tree,
-        event: Event,
-        _layout: Layout<'_>,
-        _cursor: mouse::Cursor,
-        _renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
-        _viewport: &Rectangle,
-    ) -> event::Status {
-        if let Event::Window(window::Event::RedrawRequested(at)) = event
-            && self.scene.0.borrow().fields.is_some()
-        {
-            shell.request_redraw(window::RedrawRequest::At(at + REDRAW_INTERVAL));
-        }
-        event::Status::Ignored
     }
 
     fn draw(
@@ -175,7 +168,7 @@ impl<Message> Widget<Message, Theme, Renderer> for LoadingView<'_> {
             (bounds.height * scale).ceil().max(1.) as u32,
         );
         if let Some(image) = self.scene.0.borrow_mut().render(self.screen, size) {
-            renderer.draw_image(image::Image::new(image), bounds);
+            renderer.draw_image(image::Image::new(image).opacity(self.light), bounds);
         }
     }
 }
@@ -500,46 +493,33 @@ impl Scene {
     }
 
     fn render(&mut self, screen: Screen, size: (u32, u32)) -> Option<image::Handle> {
-        let now = Instant::now();
-        if matches!(screen, Screen::Top) {
-            self.last_top = Some(now);
-        }
         let index = screen as usize;
         if let Some(frame) = &self.rendered[index]
             && frame.size == size
-            && (self.fields.is_none() || now.duration_since(frame.time) < REDRAW_INTERVAL)
+            && (self.fields.is_none() || frame.time == self.frame_time)
         {
             return Some(frame.image.clone());
         }
-        let surface = self.draw(screen, size, now)?;
+        let surface = self.draw(screen, size)?;
         let image = image::Handle::from_rgba(size.0, size.1, surface.take());
         self.rendered[index] = Some(Rendered {
-            time: now,
+            time: self.frame_time,
             size,
             image: image.clone(),
         });
         Some(image)
     }
 
-    fn draw(
-        &mut self,
-        screen: Screen,
-        (width, height): (u32, u32),
-        now: Instant,
-    ) -> Option<Pixmap> {
-        let solo = matches!(screen, Screen::Single)
-            || matches!(screen, Screen::Bottom)
-                && self.last_top.is_some_and(|top| {
-                    now.saturating_duration_since(top) > Duration::from_millis(400)
-                });
-        let (left, top, w, h) = screen.region(solo)?;
+    fn draw(&mut self, screen: Screen, (width, height): (u32, u32)) -> Option<Pixmap> {
+        let solo = matches!(screen, Screen::Single);
+        let (left, top, w, h) = screen.region();
         let scale = (width as f32 / w, height as f32 / h);
         let transform = Transform::from_scale(scale.0, scale.1).pre_translate(-left, -top);
         let mut pixels = Pixmap::new(width, height)?;
         pixels.fill(Color::BLACK);
         let mut surface = Surface { pixels, transform };
 
-        let elapsed = now.saturating_duration_since(self.started).as_secs_f32() + LEAD;
+        let elapsed = self.frame_time.duration_since(self.started).as_secs_f32() + LEAD;
         let number = (elapsed / INTERVAL) as u64;
         let canvas = if solo { SINGLE } else { CANVAS };
         let settled = self.arrivals[256] + 3.7;
@@ -555,7 +535,7 @@ impl Scene {
             let Some(fields) = self.fields.as_mut() else {
                 break;
             };
-            let frame = (pass.elapsed * 1000. / FRAME_MS).round() as u32;
+            let frame = (pass.elapsed / FRAME_INTERVAL.as_secs_f32()).round() as u32;
             if pass.elapsed < settled
                 && let Some(picture) = picture.as_ref()
                 && let Some(mask) = surface.mask(fields, &pass, "light", frame)
@@ -591,7 +571,7 @@ fn sparks(
     }
     let scale = pass.scale / (4000. / 280.);
     if pass.elapsed <= journey + TAIL_TIME {
-        let frame = (pass.elapsed * 1000. / FRAME_MS).round() as u32;
+        let frame = (pass.elapsed / FRAME_INTERVAL.as_secs_f32()).round() as u32;
         if let Some(mask) = surface.mask(fields, pass, "tail", frame) {
             surface.fill(tint, 0.5, width, height, &mask);
         }

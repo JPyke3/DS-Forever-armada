@@ -158,16 +158,33 @@ pub fn font_system() -> &'static RwLock<FontSystem> {
     static FONT_SYSTEM: OnceCell<RwLock<FontSystem>> = OnceCell::new();
 
     FONT_SYSTEM.get_or_init(|| {
+        let mut raw = cosmic_text::FontSystem::new_with_fonts([
+            cosmic_text::fontdb::Source::Binary(Arc::new(
+                include_bytes!("../fonts/Iced-Icons.ttf").as_slice(),
+            )),
+            #[cfg(all(target_arch = "wasm32", feature = "fira-sans"))]
+            cosmic_text::fontdb::Source::Binary(Arc::new(
+                include_bytes!("../fonts/FiraSans-Regular.ttf").as_slice(),
+            )),
+        ]);
+        // Cosmic Text defaults to DejaVu Serif, which is absent on Noto-only installs.
+        let serif = [
+            "DejaVu Serif",
+            "Noto Serif",
+            "Liberation Serif",
+            "FreeSerif",
+        ]
+        .into_iter()
+        .find(|family| {
+            raw.db()
+                .faces()
+                .any(|face| face.families.iter().any(|(name, _)| name == family))
+        });
+        if let Some(family) = serif {
+            raw.db_mut().set_serif_family(family);
+        }
         RwLock::new(FontSystem {
-            raw: cosmic_text::FontSystem::new_with_fonts([
-                cosmic_text::fontdb::Source::Binary(Arc::new(
-                    include_bytes!("../fonts/Iced-Icons.ttf").as_slice(),
-                )),
-                #[cfg(all(target_arch = "wasm32", feature = "fira-sans"))]
-                cosmic_text::fontdb::Source::Binary(Arc::new(
-                    include_bytes!("../fonts/FiraSans-Regular.ttf").as_slice(),
-                )),
-            ]),
+            raw,
             version: Version::default(),
         })
     })

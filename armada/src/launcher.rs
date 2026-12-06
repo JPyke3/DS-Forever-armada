@@ -10,14 +10,18 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::text_input;
-use iced::{Settings as IcedSettings, Subscription, Task, Theme, event, time, window};
+use iced::{Settings as IcedSettings, Size, Subscription, Task, event, time, window};
 use regex::Regex;
 
-use crate::launch::{self, LoginCredentials, Settings};
+use crate::appearance::{Appearance, Presentation};
+use crate::launch::{self, LaunchChoice, LaunchPreferences, LoginCredentials, Settings};
 use crate::loading::LoadingScene;
+use crate::localization::{tr, tr_format};
 use crate::platform::{self, PadButton, PadInput};
 
 use session::{Event, Operation, Outcome, Paths, Request, SetupError, Step};
+
+const WINDOW_SIZE: Size = Size::new(960.0, 720.0);
 
 pub struct LauncherOptions {
     pub game_root: Option<PathBuf>,
@@ -33,7 +37,7 @@ pub fn run(options: LauncherOptions, assets: PathBuf) -> Result<(), String> {
             id: Some("io.github.JPyke3.DSForeverArmada".into()),
             ..IcedSettings::default()
         })
-        .theme(|_, _| Theme::Dark)
+        .theme(|launcher: &Launcher, _| launcher.appearance.theme.clone())
         .subscription(Launcher::subscription)
         .run_with(move || Launcher::start(options, assets))
         .map_err(|error| error.to_string())
@@ -118,6 +122,7 @@ enum Action {
     Region(Region),
     Polestar,
     SmartGraphics,
+    LaunchChoice(LaunchChoice),
     Edit(Field),
     Browse,
     UseFolder,
@@ -133,8 +138,10 @@ enum Message {
     LoginForgotten(Result<(), String>),
     Key(window::Id, PadButton),
     WindowOpened(window::Id),
+    WindowResized(window::Id, Size),
     WindowFocused(window::Id, bool),
     CloseRequested,
+    Animate,
     Tick,
 }
 
@@ -195,9 +202,12 @@ struct Checks {
 
 struct Launcher {
     paths: Arc<Paths>,
+    appearance: Presentation,
     scene: LoadingScene,
     main_window: Option<window::Id>,
     checks_window: Option<window::Id>,
+    main_size: Size,
+    checks_size: Size,
     split: bool,
     monitor_count: u32,
     quit_after_play: bool,
@@ -208,8 +218,11 @@ struct Launcher {
     folder_dialog: Option<u64>,
     next_dialog: u64,
     region: Region,
+    region_selected: bool,
     polestar: bool,
     smart_graphics: bool,
+    launch_preferences: Option<LaunchPreferences>,
+    graphics_error: Option<String>,
     ready_root: Option<PathBuf>,
     last_request: Option<Request>,
     active: Option<Active>,
@@ -240,9 +253,12 @@ impl Launcher {
         scene.set_art(art.as_deref());
         let mut launcher = Self {
             paths,
+            appearance: Appearance::read().presentation(),
             scene,
             main_window: None,
             checks_window: None,
+            main_size: WINDOW_SIZE,
+            checks_size: WINDOW_SIZE,
             split: platform::can_split_setup(),
             monitor_count: platform::monitor_count(),
             quit_after_play: steam
@@ -256,10 +272,16 @@ impl Launcher {
             folder_dialog: None,
             next_dialog: 0,
             region,
+            region_selected: options.region.is_some()
+                || stored
+                    .as_ref()
+                    .is_some_and(|settings| settings.region_selected),
             polestar: stored.as_ref().is_some_and(|settings| settings.polestar),
             smart_graphics: stored
                 .as_ref()
                 .is_some_and(|settings| settings.smart_graphics),
+            launch_preferences: None,
+            graphics_error: None,
             ready_root: None,
             last_request: None,
             active: None,
@@ -273,7 +295,10 @@ impl Launcher {
             },
         };
 
-        let windows = launcher.open_windows();
+        let windows = Task::batch([
+            launcher.open_windows(),
+            crate::skin::load_fonts(art.as_deref()),
+        ]);
         if options.update && configured.is_none() {
             launcher
                 .ask_folder("Choose an existing managed WoW Forever installation before updating.");
@@ -308,15 +333,16 @@ impl Launcher {
 
     fn title(&self, id: window::Id) -> String {
         if self.checks_window == Some(id) {
-            "DS Forever startup checks".into()
+            tr("DS Forever startup checks").into()
         } else {
             "DS Forever Armada".into()
         }
     }
 
     fn open_windows(&mut self) -> Task<Message> {
+        self.scene.advance();
         let settings = window::Settings {
-            size: iced::Size::new(960.0, 720.0),
+            size: WINDOW_SIZE,
             decorations: !self.split && !launch::launched_by_steam(),
             exit_on_close_request: false,
             platform_specific: window::settings::PlatformSpecific {
@@ -350,6 +376,9 @@ impl Launcher {
     fn subscription(&self) -> Subscription<Message> {
         let input = event::listen_with(|event, status, id| match event {
             iced::Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
+            iced::Event::Window(window::Event::Resized(size)) => {
+                Some(Message::WindowResized(id, size))
+            }
             iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(id, true)),
             iced::Event::Window(window::Event::Unfocused) => {
                 Some(Message::WindowFocused(id, false))
@@ -379,6 +408,7 @@ impl Launcher {
         if self.main_window.is_some() {
             Subscription::batch([
                 input,
+                self.scene.frames().map(|_| Message::Animate),
                 time::every(Duration::from_millis(90)).map(|_| Message::Tick),
             ])
         } else if self.active.is_some() {
@@ -403,6 +433,14 @@ impl Launcher {
                 }
             }
             Message::WindowOpened(_) => Task::none(),
+            Message::WindowResized(id, size) => {
+                if self.main_window == Some(id) {
+                    self.main_size = size;
+                } else if self.checks_window == Some(id) {
+                    self.checks_size = size;
+                }
+                Task::none()
+            }
             Message::WindowFocused(id, focused) => {
                 if self.main_window == Some(id) {
                     self.input.set_active(focused);
@@ -446,6 +484,10 @@ impl Launcher {
                         }
                     }
                 }
+                Task::none()
+            }
+            Message::Animate => {
+                self.scene.advance();
                 Task::none()
             }
             Message::Tick => {
@@ -527,12 +569,18 @@ impl Launcher {
             }
             Action::Back => self.back(),
             Action::Graphics => {
+                self.graphics_error = None;
+                self.launch_preferences = self
+                    .ready_root
+                    .as_deref()
+                    .and_then(|root| LaunchPreferences::read(&self.paths.settings(), root));
                 self.show(Page::Graphics);
                 Task::none()
             }
             Action::Region(region) => {
                 self.focus = Some(action);
                 self.region = region;
+                self.region_selected = true;
                 Task::none()
             }
             Action::Polestar => {
@@ -543,6 +591,19 @@ impl Launcher {
             Action::SmartGraphics => {
                 self.focus = Some(action);
                 self.smart_graphics = !self.smart_graphics;
+                Task::none()
+            }
+            Action::LaunchChoice(choice) => {
+                if let Some(root) = &self.ready_root {
+                    match LaunchPreferences::update(&self.paths.settings(), root, choice) {
+                        Ok(preferences) => {
+                            self.launch_preferences = Some(preferences);
+                            self.graphics_error = None;
+                        }
+                        Err(error) => self.graphics_error = Some(error),
+                    }
+                }
+                self.focus = Some(action);
                 Task::none()
             }
             Action::Edit(field) => {
@@ -574,7 +635,7 @@ impl Launcher {
             return Task::none();
         };
         let directory = self.paths.expand_root(Path::new(path));
-        let mut dialog = rfd::AsyncFileDialog::new().set_title("Select WoW Forever folder");
+        let mut dialog = rfd::AsyncFileDialog::new().set_title(tr("Select WoW Forever folder"));
         if directory.is_dir() {
             dialog = dialog.set_directory(directory);
         }
@@ -598,9 +659,12 @@ impl Launcher {
         };
         for (label, value) in [("Email", &form.email), ("Password", &form.password)] {
             if value.is_empty() || value.contains(['\r', '\n', '\0']) {
-                form.notice = Some(format!(
-                    "{label} must be nonempty text without line breaks or NUL characters."
-                ));
+                let caption = if label == "Email" {
+                    "Email must be nonempty text without line breaks or NUL characters."
+                } else {
+                    "Password must be nonempty text without line breaks or NUL characters."
+                };
+                form.notice = Some(tr(caption).into());
                 return;
             }
         }
@@ -721,6 +785,7 @@ impl Launcher {
         let settings = Settings {
             root: request.root.clone(),
             region: self.region.code().into(),
+            region_selected: self.region_selected,
             polestar: self.polestar,
             smart_graphics: self.smart_graphics,
         };
@@ -760,7 +825,11 @@ impl Launcher {
             });
         match worker {
             Ok(_) => Task::none(),
-            Err(error) => self.finish(Err(format!("Could not start setup: {error}").into())),
+            Err(error) => self.finish(Err(tr_format(
+                "Could not start setup: {error}",
+                &[("error", &error)],
+            )
+            .into())),
         }
     }
 
@@ -801,6 +870,7 @@ impl Launcher {
             Event::Art(pack) => {
                 self.checks.art_ready = pack.is_some();
                 self.scene.set_art(pack.as_deref());
+                return crate::skin::load_fonts(pack.as_deref());
             }
             Event::Opening(ready) => {
                 let open = !self.cancelled();
@@ -821,12 +891,21 @@ impl Launcher {
 
     fn finish(&mut self, result: Result<Outcome, SetupError>) -> Task<Message> {
         let cancelled = self.cancelled();
-        self.active = None;
+        let active = self.active.take();
         let opened = matches!(self.page, Page::Opening);
         if (cancelled && !opened)
             || (self.quit_after_play && matches!(result, Ok(Outcome::Played(_))))
         {
             return iced::exit();
+        }
+        if opened
+            && let Some(active) = active
+            && let Ok(root) = active.request.root.canonicalize()
+            && let Some(settings) = Settings::read(&self.paths.settings())
+            && settings.root == root
+        {
+            self.polestar = settings.polestar;
+            self.smart_graphics = settings.smart_graphics;
         }
         self.checks.progress = None;
         match result {

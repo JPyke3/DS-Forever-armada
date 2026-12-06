@@ -1,0 +1,74 @@
+#!/usr/bin/python3
+import argparse
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from time import monotonic, sleep
+
+TITLES = {"launcher": "DS Forever Armada", "companion": "DS Forever Companion"}
+
+
+def record(evidence, message):
+    print(message, flush=True)
+    with (evidence / "actions.log").open("a", encoding="utf-8") as log:
+        print(message, file=log)
+
+
+def x11_window(pid, title, evidence):
+    deadline = monotonic() + 10
+    while Path(f"/proc/{pid}/exe").exists():
+        search = subprocess.run(
+            ["xdotool", "search", "--onlyvisible", "--all", "--pid", str(pid), "--name", f"^{title}$"],
+            capture_output=True, text=True,
+        )
+        if search.returncode == 0:
+            return search.stdout.splitlines()[0]
+        if monotonic() >= deadline:
+            raise RuntimeError(f"Timed out waiting for {title!r}. Read {evidence / 'app.log'}.")
+        sleep(0.1)
+    raise RuntimeError(f"The session's app exited. Read {evidence / 'app.log'}.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Drive the Armada app started by session.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("doctor")
+    commands.add_parser("window")
+    snapshot = commands.add_parser("snapshot")
+    snapshot.add_argument("stem")
+    args = parser.parse_args()
+
+    if "ARMADA_APP_PID" not in os.environ:
+        parser.error("Run this command inside the verification session.")
+    pid = int(os.environ["ARMADA_APP_PID"])
+    evidence = Path(os.environ["ARMADA_EVIDENCE"])
+    entry = os.environ["ARMADA_ENTRY"]
+    title = TITLES[os.environ["ARMADA_SURFACE"]]
+    command = args.command
+    ready = (f"Ready {title!r}, PID {pid}, display {os.environ['DISPLAY']}, "
+             f"revision {os.environ['ARMADA_REVISION']}, source {entry}")
+    if command == "snapshot" and not re.fullmatch(r"[a-zA-Z0-9_-]+", args.stem):
+        raise RuntimeError("Use letters, numbers, hyphens, or underscores for the snapshot name.")
+
+    window = x11_window(pid, title, evidence)
+    if command == "window":
+        print(window)
+    elif command == "doctor":
+        record(evidence, ready)
+    else:
+        image = evidence / f"{args.stem}.png"
+        subprocess.run(["import", "-window", window, str(image)], check=True)
+        record(evidence, f"Captured {image.name}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        if evidence_dir := os.environ.get("ARMADA_EVIDENCE"):
+            record(Path(evidence_dir), f"FAILED {error}")
+        else:
+            print(error, file=sys.stderr)
+        sys.exit(1)

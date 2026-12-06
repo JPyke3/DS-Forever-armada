@@ -1,29 +1,95 @@
 use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use iced::widget::{
-    Column, Row, Space, column, container, image, opaque, progress_bar, row, scrollable, stack,
-    text, tooltip,
+    Column, Space, button, canvas, column, container, image, opaque, row, scrollable, stack, text,
+    tooltip,
 };
-use iced::{Alignment, Color, Element, Fill, Length};
+use iced::{Alignment, Border, Color, Element, Fill, Length, Theme};
 use serde_json::Value;
 
-use super::{
-    CALENDAR, CHAT, GOLD, MAP, MUTED, Message, Page, action, focus, icon_button, panel,
-    styled_button,
-};
-use crate::terrain::TerrainWorker;
+use super::bottom::{Belt, Edge, Layout, Preferences, Quest as QuestPlacement, Rest, Scene};
+use super::controller::{self, Face, Glyphs};
+use super::icons::LiveIcons;
+use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
+use super::{CALENDAR, CHAT, MAP, Message, Page, focus};
+use crate::localization::{tr, tr_format};
+use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
+
+mod clock;
+mod hud;
+
+use clock::ClockBand;
+
+use hud::{CastBelt, ControllerBand, DockTrack, active_cast};
+
+const FRAME_EDGE: Color = Color::from_rgb(0.46, 0.39, 0.29);
+const QUEST_BLUE: Color = Color::from_rgb(0.52, 0.81, 1.0);
+const DIRECTIONS: [&str; 4] = ["left", "up", "right", "down"];
+const FACE_PLATES: [&str; 4] = ["x", "y", "b", "a"];
 
 #[derive(Default)]
 struct Slot {
     label: String,
     icon: Option<u32>,
+    checked: bool,
+    count: Option<u64>,
+    art: Option<String>,
+    dimmed: bool,
 }
 
 struct PartyMember {
     name: String,
     detail: String,
+    class: String,
     selected: bool,
+}
+
+struct Cast {
+    name: String,
+    ends: Instant,
+    duration: f32,
+    channel: bool,
+}
+
+struct Swing {
+    ends: Instant,
+    duration: f32,
+}
+
+impl Swing {
+    fn progress(&self) -> Option<f32> {
+        let left = self.ends.checked_duration_since(Instant::now())?;
+        Some((1.0 - left.as_secs_f32() / self.duration).clamp(0.0, 1.0))
+    }
+}
+
+struct BeltSlots {
+    base: [Option<Slot>; 8],
+    combat: [Option<Slot>; 8],
+    party: [Option<Slot>; 8],
+    show_party: bool,
+}
+
+impl BeltSlots {
+    fn visible(&self, combat: bool, party: bool) -> [Option<&Slot>; 8] {
+        std::array::from_fn(|index| {
+            (party && self.show_party)
+                .then(|| self.party[index].as_ref())
+                .flatten()
+                .or_else(|| combat.then(|| self.combat[index].as_ref()).flatten())
+                .or(self.base[index].as_ref())
+        })
+    }
+}
+
+struct Experience {
+    fill: f32,
+    rested: f32,
+    detail: String,
 }
 
 struct Quest {
@@ -37,21 +103,23 @@ struct ChatLine {
 }
 
 pub(super) struct Dashboard {
-    pub compact: bool,
-    pub quest_docked: bool,
     pub quest_expanded: bool,
     pub live_hud: bool,
     controller_live: bool,
-    previous: [Value; 4],
+    previous: [Value; 7],
+    art: HashMap<String, image::Handle>,
+    plates: [Option<image::Handle>; 8],
     calendar: Option<image::Handle>,
-    swapped: bool,
     actions: [Slot; 8],
-    belt: Option<[Slot; 8]>,
-    icon_cache: HashMap<u32, Option<image::Handle>>,
-    hud_status: String,
-    clock: String,
-    bag_space: String,
-    xp: Option<(f32, String)>,
+    belt: Option<BeltSlots>,
+    icons: Rc<LiveIcons>,
+    combat: bool,
+    fight: bool,
+    party_mode: bool,
+    cast: Option<Cast>,
+    swings: [Option<Swing>; 2],
+    clock: ClockBand,
+    xp: Option<Experience>,
     zone: String,
     zone_color: Color,
     location: String,
@@ -61,24 +129,72 @@ pub(super) struct Dashboard {
 }
 
 impl Dashboard {
-    pub fn new(calendar: Option<image::Handle>) -> Self {
+    pub fn new(assets: &Path, icons: Rc<LiveIcons>) -> Self {
+        let mut art = HashMap::new();
+        for key in [
+            "fixed_interact",
+            "fixed_inspect",
+            "fixed_jump",
+            "pad_rev_a",
+            "pad_rev_b",
+            "pad_rev_x",
+            "pad_rev_y",
+            "classicon_druid",
+            "classicon_hunter",
+            "classicon_mage",
+            "classicon_paladin",
+            "classicon_priest",
+            "classicon_rogue",
+            "classicon_shaman",
+            "classicon_warlock",
+            "classicon_warrior",
+            "ring_square",
+            "track_pip",
+        ] {
+            if let Some(image) = kit_art(assets, key) {
+                art.insert(key.to_owned(), image);
+            }
+        }
+        for glyphs in [Glyphs::Nintendo, Glyphs::Xbox, Glyphs::PlayStation] {
+            for face in [Face::X, Face::Y, Face::B, Face::A] {
+                let key = glyphs.badge(face).art;
+                if let Some(image) = kit_art(assets, key) {
+                    art.insert(key.to_owned(), image);
+                }
+            }
+        }
+        for key in ["home", "chat", "map", "controller", "bags"] {
+            if let Some(image) = icon_art(assets, key) {
+                art.insert(key.to_owned(), image);
+            }
+        }
+        let plates = std::array::from_fn(|index| {
+            let name = if index < 4 {
+                format!("ui/cast/slot_dpad_{}.png", DIRECTIONS[index])
+            } else {
+                format!("ui/cast/slot_face_xbox_{}.png", FACE_PLATES[index - 4])
+            };
+            art_handle(assets, &name)
+        });
         Self {
-            compact: false,
-            quest_docked: false,
             quest_expanded: true,
             live_hud: false,
             controller_live: false,
             previous: Default::default(),
-            calendar,
-            swapped: crate::platform::steam_face_swap() != Some(false),
+            art,
+            plates,
+            calendar: icon_art(assets, "calendar"),
             actions: Default::default(),
             belt: None,
-            icon_cache: HashMap::new(),
-            hud_status: "Waiting for controller".into(),
-            clock: String::new(),
-            bag_space: String::new(),
+            icons,
+            combat: false,
+            fight: false,
+            party_mode: false,
+            cast: None,
+            swings: [None, None],
+            clock: ClockBand::default(),
             xp: None,
-            zone: "Waiting for map data".into(),
+            zone: tr("Waiting for map data").into(),
             zone_color: GOLD,
             location: String::new(),
             party: None,
@@ -88,16 +204,27 @@ impl Dashboard {
     }
 
     pub fn update(&mut self, fields: &Value) {
-        for (index, key) in ["map", "party", "chat", "quests"].into_iter().enumerate() {
-            let current = &fields[key];
+        let action_state = &fields["actionbar"]["hudS"];
+        for (index, current) in [
+            &fields["map"],
+            &fields["party"],
+            &fields["chat"],
+            &fields["quests"],
+            action_state,
+            &fields["castbar"],
+            &fields["itemcd"],
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if &self.previous[index] == current {
                 continue;
             }
-            match key {
-                "map" => self.update_map(current),
-                "party" => self.party = party_members(current),
-                "chat" => self.chat = chat_lines(current),
-                _ => {
+            match index {
+                0 => self.update_map(current),
+                1 => self.party = party_members(current),
+                2 => self.chat = chat_lines(current),
+                3 => {
                     let quest = focused_quest(current);
                     if quest.as_ref().map(|quest| &quest.title)
                         != self.quest.as_ref().map(|quest| &quest.title)
@@ -106,6 +233,12 @@ impl Dashboard {
                     }
                     self.quest = quest;
                 }
+                4 => {
+                    self.cast = active_cast(current);
+                    self.swings = ["sw", "so"].map(|key| active_swing(current, key));
+                }
+                5 => self.belt = cast_belt(current),
+                _ => self.clock.update_items(current),
             }
             self.previous[index].clone_from(current);
         }
@@ -113,7 +246,7 @@ impl Dashboard {
     }
 
     fn update_map(&mut self, place: &Value) {
-        self.zone = "Waiting for map data".into();
+        self.zone = tr("Waiting for map data").into();
         self.zone_color = GOLD;
         self.location.clear();
         if place["ok"].as_bool() == Some(false) {
@@ -159,6 +292,10 @@ impl Dashboard {
         let combat = state["c"].as_bool() == Some(true);
         let fight =
             combat && (state["aa"].as_bool() == Some(true) || state["ar"].as_bool() == Some(true));
+        let party_mode = fields["party"]["on"].as_bool() == Some(true);
+        self.combat = combat;
+        self.fight = fight;
+        self.party_mode = party_mode;
         let live = hud["ok"].as_bool() == Some(true) && state["bu"].as_u64() != Some(0);
         self.controller_live = live;
         self.live_hud = live
@@ -169,345 +306,486 @@ impl Dashboard {
             });
 
         let toolbar = &fields["padmap"]["dpad"];
-        self.actions = std::array::from_fn(|index| {
-            let slot = if self.swapped && index >= 4 {
-                index ^ 1
-            } else {
-                index
-            };
-            if slot < 4 && live && !combat && toolbar["on"].as_bool() == Some(true) {
-                let binding = clean_text(&toolbar["d"][(slot + 1).to_string()]);
-                if !binding.is_empty() {
+        self.actions = std::array::from_fn(|slot| {
+            if slot < 4 && active == "n" && live && !combat && toolbar["on"].as_bool() == Some(true)
+            {
+                let binding = &toolbar["d"][(slot + 1).to_string()];
+                if let Some(binding) = binding.as_str().filter(|value| !value.is_empty()) {
+                    let art = match binding {
+                        "chat" | "home" | "map" => Some(binding.into()),
+                        "radial" => Some("controller".into()),
+                        _ => None,
+                    };
                     return Slot {
-                        label: title_case(&binding),
-                        icon: None,
+                        label: tr(&title_case(binding)).into(),
+                        art,
+                        ..Slot::default()
                     };
                 }
             }
-            match actions[slot] {
-                Some(item) => Slot {
-                    label: action_name(item),
-                    icon: file_id(&item["look"]["i"]).or_else(|| file_id(&item["i"])),
-                },
-                None => Slot::default(),
+            let Some(item) = actions[slot] else {
+                return Slot::default();
+            };
+            let look = &state["F"][format!("{active}{}", slot + 1)];
+            if look["e"].as_u64() == Some(0) {
+                return Slot::default();
+            }
+            let icon = file_id(&look["i"])
+                .or_else(|| file_id(&item["look"]["i"]))
+                .or_else(|| file_id(&item["i"]));
+            let checked = rows(&state["L"][active]).take(8).any(|entry| {
+                slot_number(&entry["p"]) == Some(slot) && entry["chk"].as_u64() == Some(1)
+            });
+            let art = match item["fx"].as_str() {
+                Some("interact") => Some("fixed_interact".into()),
+                Some("inspect") => Some("fixed_inspect".into()),
+                Some("jump") => Some("fixed_jump".into()),
+                _ => None,
+            };
+            Slot {
+                label: action_name(item),
+                icon,
+                checked,
+                art,
+                ..Slot::default()
             }
         });
 
-        let bags = &fields["bags"];
-        self.hud_status = if live {
-            bags["money"]
-                .as_u64()
-                .map(|copper| {
-                    format!(
-                        "{}g  {}s  {}c",
-                        copper / 10_000,
-                        copper / 100 % 100,
-                        copper % 100
-                    )
-                })
-                .unwrap_or_default()
-        } else {
-            "Waiting for controller".into()
-        };
-        self.bag_space = if live {
-            bags["free"]
-                .as_u64()
-                .zip(bags["total"].as_u64())
-                .filter(|(free, total)| free <= total)
-                .map(|(free, total)| format!("{}/{total}", total - free))
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
+        self.clock.update_bags(&fields["bags"], &fields["equipped"]);
 
         let xp = &fields["character"]["xp"];
         self.xp = xp["cur"]
             .as_f64()
             .zip(xp["max"].as_f64().filter(|max| *max > 0.0))
             .filter(|_| xp["show"].as_bool() == Some(true))
-            .map(|(cur, max)| ((cur / max).clamp(0.0, 1.0) as f32, clean_text(&xp["text"])));
-
-        let belt = &fields["castbar"];
-        let show_combat = belt["show"].as_u64() == Some(1);
-        let show_party =
-            fields["party"]["on"].as_bool() == Some(true) && belt["ps"].as_u64() == Some(1);
-        self.belt = (!fight || show_combat || show_party).then(|| {
-            let mut slots = [None; 8];
-            for (key, enabled) in [("e", true), ("f", fight && show_combat), ("p", show_party)] {
-                if !enabled {
-                    continue;
-                }
-                for entry in rows(&belt[key]).take(32) {
-                    if let Some(index) = slot_number(&entry["s"]) {
-                        slots[index] = Some(entry);
-                    }
-                }
-            }
-            slots.map(|item| {
-                let Some(item) = item else {
-                    return Slot::default();
-                };
-                let count = item["ct"]
-                    .as_u64()
-                    .filter(|count| *count > 1)
-                    .map(|count| count.to_string())
-                    .unwrap_or_default();
-                Slot {
-                    label: joined([action_name(item), count]),
-                    icon: file_id(&item["i"]),
-                }
-            })
-        });
+            .map(|(cur, max)| Experience {
+                fill: (cur / max).clamp(0.0, 1.0) as f32,
+                rested: ((cur + xp["rest"].as_f64().unwrap_or_default().max(0.0)) / max)
+                    .clamp(0.0, 1.0) as f32,
+                detail: clean_text(&xp["text"]),
+            });
     }
 
-    pub fn tick(&mut self, worker: Option<&TerrainWorker>) {
+    pub fn tick(&mut self) {
         if self.controller_live
-            && !self.compact
             && let Ok(time) = glib::DateTime::now_local().and_then(|time| time.format("%-I:%M %p"))
         {
-            self.clock = time.to_string();
-        }
-        let Some(worker) = worker else { return };
-        while let Some((id, image)) = worker.take_icon() {
-            self.icon_cache
-                .insert(id, image.map(|image| image.handle()));
-        }
-        for id in self
-            .actions
-            .iter()
-            .chain(self.belt.iter().flatten())
-            .filter_map(|slot| slot.icon)
-        {
-            if !self.icon_cache.contains_key(&id) {
-                worker.request_icon(id);
-            }
+            self.clock.time = time.to_string();
         }
     }
 
-    pub fn view<'a>(&'a self, map: &'a TerrainView) -> Element<'a, Message> {
+    pub fn view<'a>(
+        &'a self,
+        map: &'a TerrainView,
+        scale: f32,
+        controller: controller::Display,
+        layout: Layout,
+        prefs: Preferences,
+        preview: Option<Scene>,
+    ) -> Element<'a, Message> {
+        let (combat, fight, party_mode) = preview
+            .map_or((self.combat, self.fight, self.party_mode), |scene| {
+                (scene != Scene::Rest, scene != Scene::Rest, scene.party())
+            });
         let quest = self.quest.as_ref().map(|quest| {
+            let arrow = if self.quest_expanded { "−" } else { "+" };
             let control = focus::button(
-                styled_button(text(format!("!   {}", quest.title)).color(GOLD).size(16))
-                    .width(Fill),
+                flat_button(
+                    text(format!("{arrow} !  {}", quest.title))
+                        .font(SERIF)
+                        .color(QUEST_BLUE)
+                        .size(29.0 * scale)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .width(Fill),
                 Message::QuestExpand,
             );
             let contents = column![control].push_maybe(
-                (self.quest_expanded && !quest.detail.is_empty())
-                    .then(|| container(text(&quest.detail).size(14)).padding([4, 8])),
+                (self.quest_expanded && !quest.detail.is_empty()).then(|| {
+                    container(text(&quest.detail).font(SERIF).size(23.0 * scale)).padding([1, 12])
+                }),
             );
-            panel(contents).width(Fill)
+            container(stack![
+                contents.padding([4, 12]).width(Fill),
+                accent(|theme| skin::colors(theme).accent),
+            ])
+            .clip(true)
+            .width(Fill)
+            .style(|theme| framed(theme, Color::from_rgba(0.085, 0.069, 0.08, 0.88)))
         });
-        let (left_quest, map_quest) = if self.quest_docked {
-            (quest, None)
-        } else {
-            (None, quest)
+        let (left_quest, map_quest) = match layout.quest {
+            QuestPlacement::Chat => (quest, None),
+            QuestPlacement::Map => (None, quest),
+            QuestPlacement::Off => (None, None),
         };
-        let party = self.party.as_ref().map(|members| self.party_view(members));
+
+        let calendar: Element<'_, Message> = match &self.calendar {
+            Some(art) => image(art.clone())
+                .width(30.0 * scale)
+                .height(30.0 * scale)
+                .into(),
+            None => room_glyph("calendar", 22.0 * scale, true).into(),
+        };
         let map_header = row![
             focus::button_with_id(
-                styled_button(text(&self.zone).color(self.zone_color).center().width(Fill))
-                    .width(Fill),
+                map_button(
+                    text(&self.zone)
+                        .font(SERIF)
+                        .size(31.0 * scale)
+                        .style(move |theme| text::Style {
+                            color: Some(if self.zone_color == GOLD {
+                                skin::colors(theme).accent
+                            } else {
+                                self.zone_color
+                            }),
+                        })
+                        .wrapping(iced::widget::text::Wrapping::None)
+                        .center()
+                        .width(Fill)
+                )
+                .width(Fill)
+                .height(53.0 * scale),
                 Message::Show(Page::Room(MAP)),
                 Some("dashboard-zone"),
             ),
-            container(icon_button(
-                "Calendar",
-                CALENDAR.fallback,
-                self.calendar.as_ref(),
-                23.0,
-                false,
-                Message::Show(Page::Room(CALENDAR)),
-            ))
-            .width(44),
+            tooltip(
+                focus::button(
+                    map_button(iced::widget::center(calendar))
+                        .width(52.0 * scale)
+                        .height(53.0 * scale),
+                    Message::Show(Page::Room(CALENDAR)),
+                ),
+                tr("Calendar"),
+                tooltip::Position::Top,
+            ),
         ]
-        .spacing(5)
-        .align_y(Alignment::Center);
+        .spacing(8.0 * scale);
+
         let mut map = stack![map.view().map(Message::DashboardMap)].height(Fill);
         if let Some(quest) = map_quest {
-            map = map.push(container(opaque(quest)).padding(6).width(Fill));
+            map = map.push(container(opaque(quest)).width(Fill));
         }
-        let map_contents = column![map_header].spacing(5).push(map).push(
+        let map_contents = column![
+            map_header,
+            map,
             text(&self.location)
-                .size(14)
-                .color(MUTED)
+                .size(14.0 * scale)
+                .color(Color::from_rgb8(183, 195, 232))
                 .center()
                 .width(Fill),
-        );
-        let dashboard = column![
-            self.controller(),
+        ]
+        .spacing(8.0 * scale);
+        let grows = layout.controller_grows(fight, party_mode);
+        let thin = !grows && layout.rest == Rest::Thin;
+        let controller_height = if grows {
+            416.0
+        } else if thin {
+            156.0
+        } else {
+            226.0
+        };
+        let belt = if layout.belt != Belt::Off && (!combat || layout.belt_combat) {
+            self.belt
+                .as_ref()
+                .map(|belt| belt.visible(combat, party_mode))
+                .or_else(|| preview.map(|_| [None; 8]))
+        } else {
+            None
+        };
+        let belt_at = |placement, edge| {
+            belt.filter(|_| layout.belt == placement && layout.belt_edge == edge)
+                .map(|slots| self.belt_view(slots, 0..8, scale))
+        };
+        let split = |range| {
+            belt.filter(|_| layout.belt == Belt::Split)
+                .map(|slots| self.belt_view(slots, range, scale))
+        };
+        column![
+            canvas(ControllerBand {
+                dashboard: self,
+                scale,
+                controller,
+                combat,
+                grows,
+                thin,
+                prefs,
+            })
+            .width(Fill)
+            .height(controller_height * scale),
+        ]
+        .push_maybe(belt_at(Belt::Across, Edge::Above))
+        .push(
             row![
                 Column::new()
+                    .push_maybe(self.party.as_ref().map(|members| {
+                        self.party_view(members, scale, layout.party_height(fight, party_mode))
+                    }))
                     .push_maybe(left_quest)
-                    .push_maybe(party)
-                    .push(self.chat_view())
-                    .spacing(7)
+                    .push_maybe(belt_at(Belt::Chat, Edge::Above))
+                    .push(self.chat_view(scale))
+                    .push_maybe(belt_at(Belt::Chat, Edge::Below))
+                    .push_maybe(split(0..4))
+                    .spacing(8.0 * scale)
                     .width(Fill)
                     .height(Fill),
-                panel(map_contents).padding(7).width(Fill).height(Fill),
-            ]
-            .spacing(8)
-            .height(Fill),
-        ]
-        .spacing(7)
-        .padding(8)
-        .height(Fill);
-        dashboard
-            .push_maybe(self.belt.as_ref().map(|slots| {
-                panel(Row::with_children(slots.iter().map(|slot| self.slot(slot, None))).spacing(3))
-                    .padding(4)
-            }))
-            .push_maybe(self.xp.as_ref().map(|(fraction, detail)| {
-                tooltip(
-                    progress_bar(0.0..=1.0, *fraction).height(7),
-                    text(detail).size(13),
-                    tooltip::Position::Top,
-                )
-            }))
-            .into()
-    }
-
-    fn controller(&self) -> Element<'_, Message> {
-        let face = if self.swapped {
-            ["Y", "X", "A", "B"]
-        } else {
-            ["X", "Y", "B", "A"]
-        };
-        let mut contents = row![
-            shoulder("L"),
-            self.pad_group(0, ["Left", "Up", "Right", "Down"])
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        if !self.compact {
-            let info = Column::new()
-                .align_x(Alignment::Center)
-                .spacing(3)
-                .push_maybe(self.controller_live.then(|| text(&self.clock).size(17)))
-                .push(text(&self.hud_status).size(13).color(MUTED).center())
-                .push_maybe((!self.bag_space.is_empty()).then(|| {
-                    tooltip(
-                        text(&self.bag_space).size(13).color(MUTED),
-                        "Used bag slots",
-                        tooltip::Position::Bottom,
+                Column::new()
+                    .push_maybe(belt_at(Belt::Map, Edge::Above))
+                    .push(
+                        container(map_contents)
+                            .style(|theme| framed(theme, Color::from_rgb8(37, 59, 121)))
+                            .padding(9.0 * scale)
+                            .width(Fill)
+                            .height(Fill),
                     )
-                }));
-            contents = contents.push(container(info).width(120).align_x(Alignment::Center));
-        }
-        panel(contents.push(self.pad_group(4, face)).push(shoulder("R")))
-            .padding(6)
-            .width(Fill)
-            .into()
-    }
-
-    fn pad_group(&self, start: usize, keys: [&'static str; 4]) -> Element<'_, Message> {
-        let slot = |index| self.slot(&self.actions[start + index], Some(keys[index]));
-        if self.compact {
-            return Row::with_children((0..4).map(slot))
-                .spacing(3)
-                .width(Fill)
-                .into();
-        }
-        let empty = || Space::with_width(Fill);
-        column![
-            row![empty(), slot(1), empty()].spacing(3),
-            row![slot(0), empty(), slot(2)].spacing(3),
-            row![empty(), slot(3), empty()].spacing(3),
-        ]
-        .spacing(2)
-        .width(Fill)
+                    .push_maybe(belt_at(Belt::Map, Edge::Below))
+                    .push_maybe(split(4..8))
+                    .spacing(8.0 * scale)
+                    .width(Fill)
+                    .height(Fill),
+            ]
+            .spacing(8.0 * scale)
+            .height(Fill),
+        )
+        .push_maybe(belt_at(Belt::Across, Edge::Below))
+        .spacing(8.0 * scale)
+        .padding(8.0 * scale)
+        .height(Fill)
         .into()
     }
 
-    fn slot<'a>(&'a self, slot: &'a Slot, key: Option<&'static str>) -> Element<'a, Message> {
-        let icon = slot.icon.and_then(|id| self.icon_cache.get(&id)?.as_ref());
-        let mut contents = Column::new().align_x(Alignment::Center).spacing(1);
-        if let Some(handle) = icon {
-            let size = if self.compact { 15 } else { 22 };
-            contents = contents.push(image(handle.clone()).width(size).height(size));
-        }
-        if !slot.label.is_empty() {
-            let display: String = slot.label.chars().take(15).collect();
-            contents = contents.push(tooltip(
-                text(display).size(11).center(),
-                text(&slot.label).size(13),
-                tooltip::Position::Top,
-            ));
-        }
-        contents = contents.push_maybe(key.map(|name| text(name).color(GOLD).size(12)));
-        panel(contents)
+    fn belt_view<'a>(
+        &'a self,
+        slots: [Option<&'a Slot>; 8],
+        range: std::ops::Range<usize>,
+        scale: f32,
+    ) -> Element<'a, Message> {
+        tooltip(
+            canvas(CastBelt {
+                dashboard: self,
+                slots,
+                range,
+            })
             .width(Fill)
-            .height(if key.is_some() && self.compact {
-                34
-            } else {
-                42
-            })
-            .center_x(Fill)
-            .center_y(if key.is_some() && self.compact {
-                34
-            } else {
-                42
-            })
-            .padding(2)
-            .into()
+            .height(132.0 * scale),
+            "Cast belt (read-only)",
+            tooltip::Position::Top,
+        )
+        .into()
     }
 
-    fn party_view<'a>(&self, members: &'a [PartyMember]) -> Element<'a, Message> {
+    pub(super) fn dock_track(&self, height: f32, in_room: bool) -> Element<'_, Message> {
+        let track = canvas(DockTrack {
+            dashboard: self,
+            in_room,
+        })
+        .width(Fill)
+        .height(height);
+        let detail = if in_room {
+            self.cast_progress().map(|(cast, _)| cast.name.as_str())
+        } else {
+            None
+        }
+        .or_else(|| self.xp.as_ref().map(|xp| xp.detail.as_str()));
+        match detail.filter(|detail| !detail.is_empty()) {
+            Some(detail) => tooltip(track, text(detail).size(13), tooltip::Position::Top).into(),
+            None => track.into(),
+        }
+    }
+
+    fn slot_art(&self, slot: &Slot) -> Option<image::Handle> {
+        slot.icon
+            .and_then(|id| self.icons.get(id))
+            .or_else(|| self.art.get(slot.art.as_deref()?).cloned())
+    }
+
+    fn cast_progress(&self) -> Option<(&Cast, f32)> {
+        let cast = self.cast.as_ref()?;
+        let left = cast.ends.checked_duration_since(Instant::now())?;
+        let remaining = (left.as_secs_f32() / cast.duration).clamp(0.0, 1.0);
+        Some((
+            cast,
+            if cast.channel {
+                remaining
+            } else {
+                1.0 - remaining
+            },
+        ))
+    }
+
+    fn party_view<'a>(
+        &'a self,
+        members: &'a [PartyMember],
+        scale: f32,
+        row_height: f32,
+    ) -> Element<'a, Message> {
         let mut contents: Column<'a, Message> = Column::new().spacing(3).width(Fill);
         if members.is_empty() {
-            contents = contents.push(text("No party members").size(14));
+            contents = contents.push(text(tr("No party members")).size(14));
         }
         for member in members {
+            let size = 38.0 * scale;
+            let avatar: Element<'_, Message> = match self.art.get(&member.class) {
+                Some(art) => image(art.clone()).width(size).height(size).into(),
+                None => {
+                    let initial = member.name.chars().next().unwrap_or('?');
+                    container(
+                        text(initial)
+                            .font(SERIF)
+                            .size(25.0 * scale)
+                            .color(QUEST_BLUE),
+                    )
+                    .center_x(size)
+                    .center_y(size)
+                    .style(|theme| framed(theme, Color::from_rgb8(30, 33, 39)))
+                    .into()
+                }
+            };
             let title = text(&member.name)
-                .size(16)
+                .font(SERIF)
+                .size(24.0 * scale)
                 .color(Color::from_rgb8(72, 197, 226));
-            let entry = column![title].push_maybe(
-                (!member.detail.is_empty()).then(|| text(&member.detail).size(12).color(MUTED)),
-            );
-            contents = contents.push(container(entry).width(Fill).padding([3, 7]).style(
-                move |theme: &iced::Theme| {
-                    let palette = theme.extended_palette();
-                    container::Style::default().background(if member.selected {
-                        palette.primary.weak.color
+            let entry = column![title].push_maybe((!member.detail.is_empty()).then(|| {
+                text(&member.detail)
+                    .size(16.0 * scale)
+                    .style(skin::muted_text)
+            }));
+            let selected = member.selected;
+            contents = contents.push(
+                container(stack![
+                    row![avatar, entry]
+                        .align_y(Alignment::Center)
+                        .spacing(10.0 * scale)
+                        .padding([0.0, 11.0 * scale])
+                        .height(row_height * scale)
+                        .width(Fill),
+                    accent(move |theme| if selected {
+                        skin::colors(theme).accent
                     } else {
-                        palette.background.base.color
-                    })
-                },
-            ));
+                        Color::from_rgb8(61, 182, 209)
+                    }),
+                ])
+                .width(Fill)
+                .style(move |theme| {
+                    let colors = skin::colors(theme);
+                    let color = match (selected, skin::is_classic(theme)) {
+                        (true, true) => Color::from_rgb8(43, 33, 17),
+                        (true, false) => colors.selected,
+                        (false, _) => colors.ink,
+                    };
+                    container::Style::default().background(color)
+                }),
+            );
         }
-        panel(scrollable(contents).height(Length::Shrink))
-            .padding(5)
-            .max_height(160)
+        container(scrollable(contents).height(Length::Shrink))
+            .style(|theme| framed(theme, skin::PANEL))
+            .padding(7.0 * scale)
+            .max_height(280.0 * scale)
             .width(Fill)
             .into()
     }
 
-    fn chat_view(&self) -> Element<'_, Message> {
+    fn chat_view(&self, scale: f32) -> Element<'_, Message> {
         let mut lines = Column::new().height(Length::Shrink).spacing(4);
         if self.chat.is_empty() {
-            lines = lines.push(text("Waiting for chat").size(14).color(MUTED));
+            lines = lines.push(
+                text(tr("Waiting for chat"))
+                    .size(17.0 * scale)
+                    .style(skin::muted_text),
+            );
         }
-        lines = lines.extend(
-            self.chat
-                .iter()
-                .map(|line| text(&line.message).size(14).color(line.color).into()),
-        );
-        let scroll = scrollable(container(lines).padding(7).width(Fill))
-            .height(Fill)
+        lines = lines.extend(self.chat.iter().map(|line| {
+            text(&line.message)
+                .size(18.0 * scale)
+                .color(line.color)
+                .into()
+        }));
+        let scroll = scrollable(container(lines).padding([5, 10]).width(Fill))
+            .height(Length::Shrink)
             .anchor_bottom();
-        panel(column![
-            scroll,
-            action("Chat", Message::Show(Page::Room(CHAT)))
+        container(column![
+            container(scroll).align_bottom(Fill).width(Fill),
+            focus::button(
+                flat_button(
+                    text(tr("Chat"))
+                        .style(skin::muted_text)
+                        .size(18.0 * scale)
+                        .center()
+                        .width(Fill)
+                )
+                .width(Fill),
+                Message::Show(Page::Room(CHAT)),
+            )
         ])
         .height(Fill)
         .width(Fill)
+        .style(|theme| framed(theme, skin::PANEL))
         .into()
     }
 }
 
-fn shoulder(name: &'static str) -> Element<'static, Message> {
-    panel(text(name).size(16).color(GOLD))
-        .padding([7, 11])
+fn accent(color: impl Fn(&Theme) -> Color + 'static) -> Element<'static, Message> {
+    container(Space::new(4, Fill))
+        .style(move |theme| container::Style::default().background(color(theme)))
         .into()
+}
+
+fn framed(theme: &Theme, classic_fill: Color) -> container::Style {
+    let colors = skin::colors(theme);
+    let classic = skin::is_classic(theme);
+    container::Style::default()
+        .background(if classic { classic_fill } else { colors.panel })
+        .border(Border {
+            color: if classic { FRAME_EDGE } else { colors.edge },
+            width: 3.0,
+            radius: 9.0.into(),
+        })
+}
+
+fn flat_button<'a>(content: impl Into<Element<'a, Message>>) -> button::Button<'a, Message> {
+    button(content).padding([4, 8]).style(|theme, status| {
+        let colors = skin::colors(theme);
+        let hover = if skin::is_classic(theme) {
+            Color::from_rgb8(50, 39, 24)
+        } else {
+            colors.selected
+        };
+        button::Style {
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                .then_some(hover.into()),
+            text_color: colors.text,
+            ..button::Style::default()
+        }
+    })
+}
+
+fn map_button<'a>(content: impl Into<Element<'a, Message>>) -> button::Button<'a, Message> {
+    button(content).padding([1, 6]).style(|theme, status| {
+        let colors = skin::colors(theme);
+        let classic = skin::is_classic(theme);
+        button::Style {
+            text_color: colors.accent,
+            background: Some(
+                if classic {
+                    Color::from_rgb8(14, 20, 39)
+                } else {
+                    colors.field
+                }
+                .into(),
+            ),
+            border: Border {
+                color: if status == button::Status::Hovered {
+                    colors.accent
+                } else if classic {
+                    Color::from_rgb8(129, 115, 95)
+                } else {
+                    colors.edge
+                },
+                width: 3.0,
+                radius: 9.0.into(),
+            },
+            ..button::Style::default()
+        }
+    })
 }
 
 fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
@@ -524,23 +802,23 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
         }
         has_pet |= unit == "pet";
         let kind = match unit.as_str() {
-            "player" => "You",
-            "pet" => "Pet",
+            "player" => tr("You"),
+            "pet" => tr("Pet"),
             _ => "",
         };
         let status = if member["off"].as_bool() == Some(true) {
-            "Offline"
+            tr("Offline")
         } else if member["dead"].as_bool() == Some(true) {
-            "Dead"
+            tr("Dead")
         } else if member["rng"].as_bool() == Some(false) {
-            "Out of range"
+            tr("Out of range")
         } else {
             ""
         };
         let level = member["lv"]
             .as_u64()
             .filter(|level| *level > 0)
-            .map(|level| format!("Level {level}"))
+            .map(|level| tr_format("Level {level}", &[("level", &level)]))
             .unwrap_or_default();
         let role = clean_text(&member["role"]);
         let detail = joined([
@@ -557,11 +835,15 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
         let name = clean_text(&member["n"]);
         members.push(PartyMember {
             name: if name.is_empty() {
-                "Unknown member".into()
+                tr("Unknown member").into()
             } else {
                 name
             },
             detail,
+            class: format!(
+                "classicon_{}",
+                clean_text(&member["c"]).to_ascii_lowercase()
+            ),
             selected: party_mode && party["box"].as_u64() == Some((index + 1) as u64),
         });
     }
@@ -569,13 +851,18 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
     if !has_pet && pet.is_object() {
         let name = clean_text(&pet["n"]);
         members.push(PartyMember {
-            name: if name.is_empty() { "Pet".into() } else { name },
-            detail: if pet["k"].as_str() == Some("call") {
-                "Pet away"
+            name: if name.is_empty() {
+                tr("Pet").into()
             } else {
-                "Pet dead"
+                name
+            },
+            detail: if pet["k"].as_str() == Some("call") {
+                tr("Pet away")
+            } else {
+                tr("Pet dead")
             }
             .into(),
+            class: String::new(),
             selected: false,
         });
     }
@@ -622,9 +909,9 @@ fn focused_quest(quests: &Value) -> Option<Quest> {
         })?;
     let title = clean_text(&quest["title"]);
     let status = [
-        ("failed", "Failed"),
-        ("ready", "Ready to turn in"),
-        ("done", "Complete"),
+        ("failed", tr("Failed")),
+        ("ready", tr("Ready to turn in")),
+        ("done", tr("Complete")),
     ]
     .into_iter()
     .find_map(|(flag, status)| (quest[flag].as_bool() == Some(true)).then_some(status));
@@ -646,11 +933,58 @@ fn focused_quest(quests: &Value) -> Option<Quest> {
         .join("\n");
     Some(Quest {
         title: if title.is_empty() {
-            "Untitled quest".into()
+            tr("Untitled quest").into()
         } else {
             title
         },
         detail,
+    })
+}
+
+fn cast_belt(report: &Value) -> Option<BeltSlots> {
+    report["e"].as_array()?;
+    let layer = |key| {
+        let mut slots = std::array::from_fn(|_| None);
+        for entry in rows(&report[key]).take(32) {
+            if let Some(index) = slot_number(&entry["s"]) {
+                let count = entry["ct"].as_u64();
+                slots[index] = Some(Slot {
+                    label: action_name(entry),
+                    icon: file_id(&entry["i"]),
+                    count: count.filter(|&count| count != 1 || entry["cons"].as_u64() == Some(1)),
+                    dimmed: entry["q"].as_u64() == Some(1)
+                        || entry["miss"].as_u64() == Some(1)
+                        || count == Some(0),
+                    ..Slot::default()
+                });
+            }
+        }
+        slots
+    };
+    Some(BeltSlots {
+        base: layer("e"),
+        combat: layer("f"),
+        party: layer("p"),
+        show_party: report["ps"].as_u64() == Some(1),
+    })
+}
+
+fn active_swing(state: &Value, key: &str) -> Option<Swing> {
+    let swing = &state[key];
+    let (start, duration, game_time) = (
+        swing["s"].as_f64()?,
+        swing["d"].as_f64()?,
+        state["g"].as_f64()?,
+    );
+    let end = start + duration;
+    if !(start <= game_time && game_time < end) {
+        return None;
+    }
+    let duration = Duration::try_from_secs_f64(duration).ok()?;
+    let left = Duration::try_from_secs_f64(end - game_time).ok()?;
+    Some(Swing {
+        ends: Instant::now().checked_add(left)?,
+        duration: duration.as_secs_f32(),
     })
 }
 
@@ -681,7 +1015,7 @@ fn action_name(entry: &Value) -> String {
             let value = clean_text(&entry[key]);
             (!value.is_empty()).then(|| {
                 if matches!(key, "fx" | "k") {
-                    title_case(&value)
+                    tr(&title_case(&value)).into()
                 } else {
                     value
                 }

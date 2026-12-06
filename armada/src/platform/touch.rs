@@ -325,7 +325,7 @@ impl WinePost {
     }
 
     /// Post one click using the caller's validated TapPad geometry and expiry.
-    /// Run off the UI thread. An expired or uncertain post must not be retried.
+    /// Run off the GTK thread. An expired or uncertain post must not be retried.
     pub(crate) fn post(
         &self,
         aim: TouchAim,
