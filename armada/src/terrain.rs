@@ -30,6 +30,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const MAP_DB2: u32 = 1349477;
+const ROOM_YARDS: f64 = 400.0;
 const MAX_VIEW_PX: f64 = 720.0;
 const MAX_ICON_QUEUE: usize = 32;
 const MAX_ICON_IDS: usize = 512;
@@ -77,6 +78,11 @@ impl MapRect {
     }
 }
 
+pub(crate) fn map_dimensions(place: &Value) -> Option<(f64, f64)> {
+    let MapRect(_, top, bottom, left, right) = MapRect::from_map(place)?;
+    Some((left - right, top - bottom))
+}
+
 #[derive(Deserialize)]
 struct Recipe {
     rects: HashMap<u32, MapRect>,
@@ -115,7 +121,7 @@ pub(crate) struct MapRequest {
     rect: Option<MapRect>,
     width: i32,
     height: i32,
-    zoom: f64,
+    yards_across: f64,
     offset: (f64, f64),
 }
 
@@ -161,15 +167,20 @@ impl MapRequest {
             rect: MapRect::from_map(place),
             width: ((f64::from(width) * factor) as i32).max(2),
             height: ((f64::from(height) * factor) as i32).max(2),
-            zoom: 1.0,
+            yards_across: ROOM_YARDS,
             offset: (0.0, 0.0),
         })
     }
 
     /// The offset moves the image right and down by a fraction of the viewport.
     pub(crate) fn with_view(mut self, zoom: f64, offset_x: f64, offset_y: f64) -> Self {
-        self.zoom = zoom;
+        self.yards_across = ROOM_YARDS / zoom;
         self.offset = (offset_x, offset_y);
+        self
+    }
+
+    pub(crate) fn with_minimap_range(mut self, yards: u16) -> Self {
+        self.yards_across = f64::from(yards);
         self
     }
 

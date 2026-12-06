@@ -8,7 +8,6 @@ const MAP_WDT_FIELD: usize = 21;
 const ADT_YARDS: f64 = 533.33333;
 const GRID: i32 = 64;
 const TILE_PX: i32 = 512;
-const VIEW_YARDS: f64 = 400.0;
 
 #[derive(Default)]
 pub(super) struct Terrain {
@@ -102,18 +101,15 @@ impl Terrain {
         request: MapRequest,
         read: &mut impl FnMut(u32) -> Result<Option<Vec<u8>>, String>,
     ) -> FrameResult {
-        if !(1.0..=4.0).contains(&request.zoom)
-            || !request.offset.0.is_finite()
-            || !request.offset.1.is_finite()
-        {
-            return Err("Invalid terrain zoom or pan".into());
+        if !request.offset.0.is_finite() || !request.offset.1.is_finite() {
+            return Err("Invalid terrain pan".into());
         }
         let Some((player, rect)) = request.projection()? else {
             return Ok(None);
         };
         let width = request.width;
         let height = request.height;
-        let span_x = VIEW_YARDS / request.zoom;
+        let span_x = request.yards_across;
         let yards_per_pixel = span_x / f64::from(width);
         let span_y = yards_per_pixel * f64::from(height);
         if !(0.0 < span_x && span_x <= 4.0 * ADT_YARDS && span_y <= 4.0 * ADT_YARDS) {
@@ -226,4 +222,47 @@ fn maid(mut wdt: &[u8]) -> Result<Vec<u32>, &'static str> {
         wdt = rest;
     }
     Ok(vec![0; ENTRIES])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn minimap_range_changes_actual_terrain_and_marker_projection() {
+        let tile = Pixbuf::new(Colorspace::Rgb, true, 8, TILE_PX, TILE_PX).unwrap();
+        tile.fill(0x46723fff);
+        let mut terrain = Terrain {
+            wdts: Some(HashMap::from([(0, 1)])),
+            indices: HashMap::from([(0, vec![2; (GRID * GRID) as usize])]),
+            tiles: VecDeque::from([(2, tile)]),
+        };
+        let place = json!({
+            "mapID":27,"x":0.5,"y":0.5,
+            "rect":{"c":0,"t":100,"b":-100,"l":100,"r":-100}
+        });
+        let request = MapRequest::from_map(&place, 300, 200).unwrap();
+        for yards in [20, 30, 40, 60, 80, 120, 160, 250, 400, 600, 1000, 1600] {
+            let frame = terrain
+                .render(request.with_minimap_range(yards), &mut |_| {
+                    panic!("test seeded terrain")
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(frame.image.width(), 300);
+            assert_eq!(frame.image.height(), 200);
+            assert_eq!(frame.yards_per_pixel, f64::from(yards) / 300.0);
+            let (x, y) = frame.marker_pixel(0.51, 0.5).unwrap();
+            assert!((x - (150.0 + 600.0 / f64::from(yards))).abs() < 0.001);
+            assert_eq!(y, 100.0);
+        }
+        let room = terrain
+            .render(request.with_view(1.0, 0.0, 0.0), &mut |_| {
+                panic!("test seeded terrain")
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(room.yards_per_pixel, 400.0 / 300.0);
+    }
 }

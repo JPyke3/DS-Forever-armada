@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::widget::{
     Column, Space, button, canvas, column, container, image, opaque, row, scrollable, stack, text,
@@ -10,6 +10,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Fill, Length, Theme};
 use serde_json::Value;
 
+use super::bottom::{Belt, Edge, Layout, Preferences, Quest as QuestPlacement, Rest, Scene};
 use super::controller::{self, Face, Glyphs};
 use super::icons::LiveIcons;
 use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
@@ -18,7 +19,10 @@ use crate::localization::{tr, tr_format};
 use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
 
+mod clock;
 mod hud;
+
+use clock::ClockBand;
 
 use hud::{CastBelt, ControllerBand, DockTrack, active_cast};
 
@@ -34,6 +38,7 @@ struct Slot {
     checked: bool,
     count: Option<u64>,
     art: Option<String>,
+    dimmed: bool,
 }
 
 struct PartyMember {
@@ -48,6 +53,37 @@ struct Cast {
     ends: Instant,
     duration: f32,
     channel: bool,
+}
+
+struct Swing {
+    ends: Instant,
+    duration: f32,
+}
+
+impl Swing {
+    fn progress(&self) -> Option<f32> {
+        let left = self.ends.checked_duration_since(Instant::now())?;
+        Some((1.0 - left.as_secs_f32() / self.duration).clamp(0.0, 1.0))
+    }
+}
+
+struct BeltSlots {
+    base: [Option<Slot>; 8],
+    combat: [Option<Slot>; 8],
+    party: [Option<Slot>; 8],
+    show_party: bool,
+}
+
+impl BeltSlots {
+    fn visible(&self, combat: bool, party: bool) -> [Option<&Slot>; 8] {
+        std::array::from_fn(|index| {
+            (party && self.show_party)
+                .then(|| self.party[index].as_ref())
+                .flatten()
+                .or_else(|| combat.then(|| self.combat[index].as_ref()).flatten())
+                .or(self.base[index].as_ref())
+        })
+    }
 }
 
 struct Experience {
@@ -67,24 +103,22 @@ struct ChatLine {
 }
 
 pub(super) struct Dashboard {
-    pub compact: bool,
-    pub quest_docked: bool,
     pub quest_expanded: bool,
     pub live_hud: bool,
     controller_live: bool,
-    previous: [Value; 5],
+    previous: [Value; 7],
     art: HashMap<String, image::Handle>,
     plates: [Option<image::Handle>; 8],
     calendar: Option<image::Handle>,
     actions: [Slot; 8],
-    belt: Option<[Slot; 8]>,
+    belt: Option<BeltSlots>,
     icons: Rc<LiveIcons>,
-    money: Option<u64>,
     combat: bool,
     fight: bool,
+    party_mode: bool,
     cast: Option<Cast>,
-    clock: String,
-    bag_space: String,
+    swings: [Option<Swing>; 2],
+    clock: ClockBand,
     xp: Option<Experience>,
     zone: String,
     zone_color: Color,
@@ -101,9 +135,10 @@ impl Dashboard {
             "fixed_interact",
             "fixed_inspect",
             "fixed_jump",
-            "coin_gold",
-            "coin_silver",
-            "coin_copper",
+            "pad_rev_a",
+            "pad_rev_b",
+            "pad_rev_x",
+            "pad_rev_y",
             "classicon_druid",
             "classicon_hunter",
             "classicon_mage",
@@ -142,8 +177,6 @@ impl Dashboard {
             art_handle(assets, &name)
         });
         Self {
-            compact: false,
-            quest_docked: false,
             quest_expanded: true,
             live_hud: false,
             controller_live: false,
@@ -154,12 +187,12 @@ impl Dashboard {
             actions: Default::default(),
             belt: None,
             icons,
-            money: None,
             combat: false,
             fight: false,
+            party_mode: false,
             cast: None,
-            clock: String::new(),
-            bag_space: String::new(),
+            swings: [None, None],
+            clock: ClockBand::default(),
             xp: None,
             zone: tr("Waiting for map data").into(),
             zone_color: GOLD,
@@ -178,6 +211,8 @@ impl Dashboard {
             &fields["chat"],
             &fields["quests"],
             action_state,
+            &fields["castbar"],
+            &fields["itemcd"],
         ]
         .into_iter()
         .enumerate()
@@ -198,7 +233,12 @@ impl Dashboard {
                     }
                     self.quest = quest;
                 }
-                _ => self.cast = active_cast(current),
+                4 => {
+                    self.cast = active_cast(current);
+                    self.swings = ["sw", "so"].map(|key| active_swing(current, key));
+                }
+                5 => self.belt = cast_belt(current),
+                _ => self.clock.update_items(current),
             }
             self.previous[index].clone_from(current);
         }
@@ -254,7 +294,8 @@ impl Dashboard {
             combat && (state["aa"].as_bool() == Some(true) || state["ar"].as_bool() == Some(true));
         let party_mode = fields["party"]["on"].as_bool() == Some(true);
         self.combat = combat;
-        self.fight = fight && !party_mode;
+        self.fight = fight;
+        self.party_mode = party_mode;
         let live = hud["ok"].as_bool() == Some(true) && state["bu"].as_u64() != Some(0);
         self.controller_live = live;
         self.live_hud = live
@@ -310,18 +351,7 @@ impl Dashboard {
             }
         });
 
-        let bags = &fields["bags"];
-        self.money = if live { bags["money"].as_u64() } else { None };
-        self.bag_space = if live {
-            bags["free"]
-                .as_u64()
-                .zip(bags["total"].as_u64())
-                .filter(|(free, total)| free <= total)
-                .map(|(free, total)| format!("{}/{total}", total - free))
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
+        self.clock.update_bags(&fields["bags"], &fields["equipped"]);
 
         let xp = &fields["character"]["xp"];
         self.xp = xp["cur"]
@@ -334,42 +364,13 @@ impl Dashboard {
                     .clamp(0.0, 1.0) as f32,
                 detail: clean_text(&xp["text"]),
             });
-
-        let belt = &fields["castbar"];
-        let show_combat = belt["show"].as_u64() == Some(1);
-        let show_party = party_mode && belt["ps"].as_u64() == Some(1);
-        self.belt = (!fight || show_combat || show_party).then(|| {
-            let mut slots = [None; 8];
-            for (key, enabled) in [("e", true), ("f", fight && show_combat), ("p", show_party)] {
-                if !enabled {
-                    continue;
-                }
-                for entry in rows(&belt[key]).take(32) {
-                    if let Some(index) = slot_number(&entry["s"]) {
-                        slots[index] = Some(entry);
-                    }
-                }
-            }
-            slots.map(|item| {
-                let Some(item) = item else {
-                    return Slot::default();
-                };
-                Slot {
-                    label: action_name(item),
-                    icon: file_id(&item["i"]),
-                    count: item["ct"].as_u64().filter(|count| *count > 1),
-                    ..Slot::default()
-                }
-            })
-        });
     }
 
     pub fn tick(&mut self) {
         if self.controller_live
-            && !self.compact
             && let Ok(time) = glib::DateTime::now_local().and_then(|time| time.format("%-I:%M %p"))
         {
-            self.clock = time.to_string();
+            self.clock.time = time.to_string();
         }
     }
 
@@ -378,7 +379,14 @@ impl Dashboard {
         map: &'a TerrainView,
         scale: f32,
         controller: controller::Display,
+        layout: Layout,
+        prefs: Preferences,
+        preview: Option<Scene>,
     ) -> Element<'a, Message> {
+        let (combat, fight, party_mode) = preview
+            .map_or((self.combat, self.fight, self.party_mode), |scene| {
+                (scene != Scene::Rest, scene != Scene::Rest, scene.party())
+            });
         let quest = self.quest.as_ref().map(|quest| {
             let arrow = if self.quest_expanded { "−" } else { "+" };
             let control = focus::button(
@@ -405,10 +413,10 @@ impl Dashboard {
             .width(Fill)
             .style(|theme| framed(theme, Color::from_rgba(0.085, 0.069, 0.08, 0.88)))
         });
-        let (left_quest, map_quest) = if self.quest_docked {
-            (quest, None)
-        } else {
-            (None, quest)
+        let (left_quest, map_quest) = match layout.quest {
+            QuestPlacement::Chat => (quest, None),
+            QuestPlacement::Map => (None, quest),
+            QuestPlacement::Off => (None, None),
         };
 
         let calendar: Element<'_, Message> = match &self.calendar {
@@ -467,53 +475,101 @@ impl Dashboard {
                 .width(Fill),
         ]
         .spacing(8.0 * scale);
-        let controller_height = if self.fight {
+        let grows = layout.controller_grows(fight, party_mode);
+        let thin = !grows && layout.rest == Rest::Thin;
+        let controller_height = if grows {
             416.0
-        } else if self.compact {
-            138.0
+        } else if thin {
+            156.0
         } else {
             226.0
+        };
+        let belt = if layout.belt != Belt::Off && (!combat || layout.belt_combat) {
+            self.belt
+                .as_ref()
+                .map(|belt| belt.visible(combat, party_mode))
+                .or_else(|| preview.map(|_| [None; 8]))
+        } else {
+            None
+        };
+        let belt_at = |placement, edge| {
+            belt.filter(|_| layout.belt == placement && layout.belt_edge == edge)
+                .map(|slots| self.belt_view(slots, 0..8, scale))
+        };
+        let split = |range| {
+            belt.filter(|_| layout.belt == Belt::Split)
+                .map(|slots| self.belt_view(slots, range, scale))
         };
         column![
             canvas(ControllerBand {
                 dashboard: self,
                 scale,
                 controller,
+                combat,
+                grows,
+                thin,
+                prefs,
             })
             .width(Fill)
             .height(controller_height * scale),
+        ]
+        .push_maybe(belt_at(Belt::Across, Edge::Above))
+        .push(
             row![
                 Column::new()
+                    .push_maybe(self.party.as_ref().map(|members| {
+                        self.party_view(members, scale, layout.party_height(fight, party_mode))
+                    }))
                     .push_maybe(left_quest)
-                    .push_maybe(
-                        self.party
-                            .as_ref()
-                            .map(|members| self.party_view(members, scale))
-                    )
+                    .push_maybe(belt_at(Belt::Chat, Edge::Above))
                     .push(self.chat_view(scale))
+                    .push_maybe(belt_at(Belt::Chat, Edge::Below))
+                    .push_maybe(split(0..4))
                     .spacing(8.0 * scale)
                     .width(Fill)
                     .height(Fill),
-                container(map_contents)
-                    .style(|theme| framed(theme, Color::from_rgb8(37, 59, 121)))
-                    .padding(9.0 * scale)
+                Column::new()
+                    .push_maybe(belt_at(Belt::Map, Edge::Above))
+                    .push(
+                        container(map_contents)
+                            .style(|theme| framed(theme, Color::from_rgb8(37, 59, 121)))
+                            .padding(9.0 * scale)
+                            .width(Fill)
+                            .height(Fill),
+                    )
+                    .push_maybe(belt_at(Belt::Map, Edge::Below))
+                    .push_maybe(split(4..8))
+                    .spacing(8.0 * scale)
                     .width(Fill)
                     .height(Fill),
             ]
             .spacing(8.0 * scale)
             .height(Fill),
-        ]
-        .push_maybe(self.belt.as_ref().map(|slots| {
-            canvas(CastBelt {
-                dashboard: self,
-                slots,
-            })
-            .width(Fill)
-            .height(132.0 * scale)
-        }))
+        )
+        .push_maybe(belt_at(Belt::Across, Edge::Below))
         .spacing(8.0 * scale)
         .padding(8.0 * scale)
         .height(Fill)
+        .into()
+    }
+
+    fn belt_view<'a>(
+        &'a self,
+        slots: [Option<&'a Slot>; 8],
+        range: std::ops::Range<usize>,
+        scale: f32,
+    ) -> Element<'a, Message> {
+        tooltip(
+            canvas(CastBelt {
+                dashboard: self,
+                slots,
+                range,
+            })
+            .width(Fill)
+            .height(132.0 * scale),
+            "Cast belt (read-only)",
+            tooltip::Position::Top,
+        )
         .into()
     }
 
@@ -556,7 +612,12 @@ impl Dashboard {
         ))
     }
 
-    fn party_view<'a>(&'a self, members: &'a [PartyMember], scale: f32) -> Element<'a, Message> {
+    fn party_view<'a>(
+        &'a self,
+        members: &'a [PartyMember],
+        scale: f32,
+        row_height: f32,
+    ) -> Element<'a, Message> {
         let mut contents: Column<'a, Message> = Column::new().spacing(3).width(Fill);
         if members.is_empty() {
             contents = contents.push(text(tr("No party members")).size(14));
@@ -594,7 +655,8 @@ impl Dashboard {
                     row![avatar, entry]
                         .align_y(Alignment::Center)
                         .spacing(10.0 * scale)
-                        .padding([5, 11])
+                        .padding([0.0, 11.0 * scale])
+                        .height(row_height * scale)
                         .width(Fill),
                     accent(move |theme| if selected {
                         skin::colors(theme).accent
@@ -617,7 +679,7 @@ impl Dashboard {
         container(scrollable(contents).height(Length::Shrink))
             .style(|theme| framed(theme, skin::PANEL))
             .padding(7.0 * scale)
-            .max_height(160.0 * scale)
+            .max_height(280.0 * scale)
             .width(Fill)
             .into()
     }
@@ -876,6 +938,53 @@ fn focused_quest(quests: &Value) -> Option<Quest> {
             title
         },
         detail,
+    })
+}
+
+fn cast_belt(report: &Value) -> Option<BeltSlots> {
+    report["e"].as_array()?;
+    let layer = |key| {
+        let mut slots = std::array::from_fn(|_| None);
+        for entry in rows(&report[key]).take(32) {
+            if let Some(index) = slot_number(&entry["s"]) {
+                let count = entry["ct"].as_u64();
+                slots[index] = Some(Slot {
+                    label: action_name(entry),
+                    icon: file_id(&entry["i"]),
+                    count: count.filter(|&count| count != 1 || entry["cons"].as_u64() == Some(1)),
+                    dimmed: entry["q"].as_u64() == Some(1)
+                        || entry["miss"].as_u64() == Some(1)
+                        || count == Some(0),
+                    ..Slot::default()
+                });
+            }
+        }
+        slots
+    };
+    Some(BeltSlots {
+        base: layer("e"),
+        combat: layer("f"),
+        party: layer("p"),
+        show_party: report["ps"].as_u64() == Some(1),
+    })
+}
+
+fn active_swing(state: &Value, key: &str) -> Option<Swing> {
+    let swing = &state[key];
+    let (start, duration, game_time) = (
+        swing["s"].as_f64()?,
+        swing["d"].as_f64()?,
+        state["g"].as_f64()?,
+    );
+    let end = start + duration;
+    if !(start <= game_time && game_time < end) {
+        return None;
+    }
+    let duration = Duration::try_from_secs_f64(duration).ok()?;
+    let left = Duration::try_from_secs_f64(end - game_time).ok()?;
+    Some(Swing {
+        ends: Instant::now().checked_add(left)?,
+        duration: duration.as_secs_f32(),
     })
 }
 

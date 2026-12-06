@@ -50,9 +50,12 @@ impl Navigation {
         page: Page,
         scale: f32,
         (badge, badge_art): (Badge, Option<image::Handle>),
+        show_home_xp: bool,
     ) -> Element<'a, Message> {
-        let track = 34.0 * scale;
-        let height = 145.0 * scale;
+        let show_track = page != Page::Home || show_home_xp;
+        let track = if show_track { 34.0 * scale } else { 0.0 };
+        let height = 111.0 * scale + track;
+        let swirl = height.min(140.0 * scale);
         let home_width = 148.0 * scale;
         let (left, right) = self.icons.split_at(LEFT_ROOMS.len());
         let side = |icons: &[NavigationIcon]| {
@@ -96,7 +99,7 @@ impl Navigation {
             button(container(home_face).center_x(Fill))
                 .padding(0)
                 .width(home_width)
-                .height(140.0 * scale)
+                .height(swirl)
                 .style(|_, _| button::Style::default()),
             Message::Pick(Page::Home),
         );
@@ -109,12 +112,13 @@ impl Navigation {
             .width(Fill)
         };
         let buttons = row![side(left), home, side(right)].padding([0.0, 7.0 * scale]);
-        let track = dashboard.dock_track(track, matches!(page, Page::Room(_) | Page::Settings));
         stack![
-            container(track)
-                .width(Fill)
-                .height(height)
-                .style(|theme| container::Style::default().background(skin::colors(theme).panel)),
+            container(column![].push_maybe(show_track.then(|| {
+                dashboard.dock_track(track, matches!(page, Page::Room(_) | Page::Settings))
+            })))
+            .width(Fill)
+            .height(height)
+            .style(|theme| container::Style::default().background(skin::colors(theme).panel)),
             buttons,
         ]
         .width(Fill)

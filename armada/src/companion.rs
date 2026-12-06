@@ -22,6 +22,7 @@ use crate::terrain_view::{self, TerrainView};
 use crate::world::{LogObservation, WorldLog};
 use crate::{rooms, skin};
 
+mod bottom;
 pub(crate) mod controller;
 mod dashboard;
 pub(crate) mod focus;
@@ -42,6 +43,7 @@ const WAITING_MESSAGE: &str = "Waiting for the world.";
 enum Page {
     Home,
     HomeMenu,
+    EditHome,
     Settings,
     Room(Room),
 }
@@ -160,6 +162,7 @@ enum Message {
     KeyboardToggle,
     Keyboard(game_keyboard::Message),
     Settings(settings::Event),
+    Bottom(bottom::Event),
     QuestExpand,
     Room(rooms::Message),
     DashboardMap(terrain_view::Message),
@@ -280,9 +283,7 @@ impl Companion {
             .then(|| TerrainWorker::start(flavor.parent().unwrap_or(&flavor), &assets).ok())
             .flatten();
         let icons = Rc::new(icons::LiveIcons::new(terrain.is_some()));
-        let mut dashboard = Dashboard::new(&assets, Rc::clone(&icons));
-        dashboard.compact = settings.prefs.thin_controller;
-        dashboard.quest_docked = settings.prefs.dock_quest;
+        let dashboard = Dashboard::new(&assets, Rc::clone(&icons));
         let navigation = Navigation::new(&assets);
         let controller = controller::State::new();
         let pause = PauseWheel::new(&assets, controller.display().glyphs);
@@ -399,6 +400,7 @@ impl Companion {
             Message::Key(key, modifiers, pressed) => self.key(key, modifiers, pressed),
             Message::Close => self.begin_close(),
             Message::Tick => self.refresh(),
+            Message::Pick(Page::Room(_)) if self.page == Page::EditHome => Task::none(),
             Message::Pick(requested) => {
                 let page = match (self.page, requested) {
                     (Page::Home, Page::Home) if self.log.world.in_world => Page::HomeMenu,
@@ -407,6 +409,7 @@ impl Companion {
                 };
                 self.show(page)
             }
+            Message::Show(Page::Room(_)) if self.page == Page::EditHome => Task::none(),
             Message::Show(page) => self.show(page),
             Message::KeyboardToggle => {
                 if !self.log.world.in_world {
@@ -424,6 +427,7 @@ impl Companion {
                 Task::none()
             }
             Message::Settings(event) => self.update_settings(event),
+            Message::Bottom(event) => self.update_bottom(event),
             Message::QuestExpand => {
                 self.dashboard.quest_expanded = !self.dashboard.quest_expanded;
                 Task::none()
@@ -470,7 +474,14 @@ impl Companion {
 
         self.keyboard.refresh();
         let in_world = self.log.world.in_world;
-        let page_focus = if was_in_world != in_world {
+        let editor_closed = (changed || was_in_world != in_world)
+            && self
+                .settings
+                .bottom
+                .character_changed(&self.log.world.fields);
+        let page_focus = if editor_closed || (self.page == Page::EditHome && !in_world) {
+            self.show(Page::Settings)
+        } else if was_in_world != in_world {
             self.keyboard.close();
             self.wheel = None;
             if self.page == Page::Settings {
@@ -485,14 +496,20 @@ impl Companion {
         };
         let map = &self.log.world.fields["map"];
         let room_open = self.page == Page::Room(MAP);
-        self.dashboard_map.refresh(
+        let prefs = self.settings.bottom.preferences();
+        let range = if map["indoors"].as_bool() == Some(true) {
+            prefs.indoors
+        } else {
+            prefs.outdoors
+        };
+        self.dashboard_map.refresh_minimap(
             self.terrain.as_ref(),
-            MapView::Dashboard,
             if in_world && !matches!(self.page, Page::Room(_)) && !self.settings.prefs.lighter {
                 map
             } else {
                 &Value::Null
             },
+            range.yards(),
         );
         self.room_map.refresh(
             self.terrain.as_ref(),
@@ -586,6 +603,12 @@ impl Companion {
         }
         self.keyboard.close();
         self.wheel = None;
+        if self.page == Page::Settings {
+            self.settings.bottom.dismiss_confirmation();
+        }
+        if self.page == Page::EditHome {
+            self.settings.bottom.close_editor();
+        }
         self.page = page;
         if page == Page::HomeMenu {
             self.pause.open();
@@ -604,6 +627,7 @@ impl Companion {
             Page::Home if self.log.world.in_world => "dashboard-zone",
             Page::Home => "waiting-menu",
             Page::Settings => return self.settings.focus(),
+            Page::EditHome => "edit-home-cancel",
             Page::HomeMenu => return Task::none(),
             Page::Room(_) => "room-back",
         };
@@ -618,6 +642,12 @@ impl Companion {
             && let Some(task) = self.settings.cancel_prompt()
         {
             return task;
+        }
+        if self.page == Page::EditHome {
+            return self.show(Page::Settings);
+        }
+        if self.page == Page::Settings && self.settings.bottom.dismiss_confirmation() {
+            return focus::set("home-reset");
         }
         if self.keyboard.close() {
             return self.focus_page();
@@ -668,6 +698,10 @@ impl Companion {
         let scale = (self.viewport.width / 1240.0)
             .min(self.viewport.height / 960.0)
             .clamp(0.01, 1.0);
+        if self.page == Page::EditHome {
+            return self.edit_home_view(scale);
+        }
+        let layout = self.settings.bottom.layout();
         let main = match self.page {
             Page::Settings => self.settings_view(),
             Page::Room(room) => container(
@@ -705,16 +739,25 @@ impl Companion {
             .width(Fill)
             .height(Fill)
             .into(),
-            _ if self.log.world.in_world => {
-                self.dashboard
-                    .view(&self.dashboard_map, scale, self.controller.display())
-            }
+            _ if self.log.world.in_world => self.dashboard.view(
+                &self.dashboard_map,
+                scale,
+                self.controller.display(),
+                layout,
+                self.settings.bottom.preferences(),
+                None,
+            ),
             _ => self.waiting(scale),
         };
         column![main]
             .push_maybe(self.log.world.in_world.then(|| {
-                self.navigation
-                    .view(&self.dashboard, self.page, scale, self.pause.back_badge())
+                self.navigation.view(
+                    &self.dashboard,
+                    self.page,
+                    scale,
+                    self.pause.back_badge(),
+                    layout.xp_bar,
+                )
             }))
             .height(Fill)
             .into()

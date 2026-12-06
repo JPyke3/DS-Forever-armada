@@ -430,6 +430,7 @@ impl World {
             "castbar" if doc.get("e").is_some_and(Value::is_array) => {
                 self.set("castbar", Some(Value::Object(doc)))
             }
+            "itemcd" => self.set("itemcd", Some(Value::Object(doc))),
             "partycfg" => self.set(
                 "partycfg",
                 Some(Value::Object(

@@ -8,7 +8,7 @@ use iced::{mouse, touch};
 use serde_json::Value;
 
 use crate::localization::tr;
-use crate::terrain::{MapFrame, MapRequest, MapView, TerrainWorker};
+use crate::terrain::{MapFrame, MapRequest, MapView, TerrainWorker, map_dimensions};
 
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
@@ -46,11 +46,32 @@ pub(crate) struct TerrainView {
     current: Option<MapFrame>,
     viewport: Viewport,
     canvas_size: Cell<Size>,
+    range: Option<u16>,
 }
 
 impl TerrainView {
     pub(crate) fn refresh(&mut self, worker: Option<&TerrainWorker>, view: MapView, place: &Value) {
+        self.refresh_view(worker, view, place, None);
+    }
+
+    pub(crate) fn refresh_minimap(
+        &mut self,
+        worker: Option<&TerrainWorker>,
+        place: &Value,
+        yards: u16,
+    ) {
+        self.refresh_view(worker, MapView::Dashboard, place, Some(yards));
+    }
+
+    fn refresh_view(
+        &mut self,
+        worker: Option<&TerrainWorker>,
+        view: MapView,
+        place: &Value,
+        range: Option<u16>,
+    ) {
         let map_changed = self.mode != Some(view)
+            || self.range != range
             || ["mapID", "cont", "indoors", "rect"]
                 .iter()
                 .any(|&key| self.place[key] != place[key]);
@@ -60,6 +81,7 @@ impl TerrainView {
             worker.request_frame(previous, None);
         }
         self.mode = Some(view);
+        self.range = range;
         if self.place != *place {
             self.place.clone_from(place);
         }
@@ -70,8 +92,13 @@ impl TerrainView {
         };
         let size = self.canvas_size.get();
         let (x, y) = self.viewport.offset;
-        let request = MapRequest::from_map(place, size.width as i32, size.height as i32)
-            .map(|request| request.with_view(self.viewport.zoom, x, y));
+        let request =
+            MapRequest::from_map(place, size.width as i32, size.height as i32).map(|request| {
+                match range {
+                    Some(yards) => request.with_minimap_range(yards),
+                    None => request.with_view(self.viewport.zoom, x, y),
+                }
+            });
         if map_changed || request.is_none() {
             self.current = None;
             worker.request_frame(view, None);
@@ -291,6 +318,17 @@ impl canvas::Program<Message> for TerrainView {
                 bounds.height * (y / f64::from(frame.image.height())) as f32,
             )
         };
+        let range = f64::from(self.range.unwrap_or(80));
+        let marker_scale = map_dimensions(&self.place).map_or_else(
+            || {
+                let scale = f64::from(radius) * 8.0 * 80.0 / range;
+                (scale, scale)
+            },
+            |(width, height)| {
+                let pixels_per_yard = f64::from(bounds.width) / range;
+                (width * pixels_per_yard, height * pixels_per_yard)
+            },
+        );
         let marker_point = |(x, y)| {
             if !room && position.is_none() {
                 return None;
@@ -304,8 +342,8 @@ impl canvas::Program<Message> for TerrainView {
                 return Some(map_point((x, y)));
             }
             let (px, py) = position?;
-            let dx = (x - px) as f32 * radius * 8.0;
-            let dy = (y - py) as f32 * radius * 8.0;
+            let dx = ((x - px) * marker_scale.0) as f32;
+            let dy = ((y - py) * marker_scale.1) as f32;
             (dx.hypot(dy) <= radius).then_some(center + Vector::new(dx, dy))
         };
         for (quest, key) in [(false, "pois"), (true, "quests")] {

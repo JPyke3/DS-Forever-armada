@@ -1,0 +1,284 @@
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
+
+use super::{Layout, LayoutChange, Preferences, Setting};
+
+type Document = Map<String, Value>;
+
+const ICED_LAYOUT: &str = "iced_home_layout";
+
+pub(super) struct Store {
+    path: PathBuf,
+    legacy: LegacyLayout,
+    document: Document,
+}
+
+#[derive(Default)]
+struct LegacyLayout {
+    thin: Option<bool>,
+    docked: Option<bool>,
+}
+
+pub(super) enum Edit<'a> {
+    Setting(Setting),
+    Layout(Option<&'a str>, LayoutChange),
+    Draft(Option<&'a str>, Layout, Layout),
+    Classic(&'a str),
+    Share(&'a str),
+    Defaults,
+}
+
+impl Store {
+    pub(super) fn new(companion_settings: &Path) -> (Self, String) {
+        let path = companion_settings.with_file_name("bottom-screen.json");
+        let legacy = fs::read(companion_settings)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .map(|value| LegacyLayout {
+                thin: value["thin_controller"].as_bool(),
+                docked: value["dock_quest"].as_bool(),
+            })
+            .unwrap_or_default();
+        let (mut document, feedback) = match read(&path) {
+            Ok(document) => (document, String::new()),
+            Err(error) => (
+                Document::new(),
+                format!("Could not read Bottom screen settings. {error}"),
+            ),
+        };
+        legacy.import(&mut document);
+        (
+            Self {
+                path,
+                legacy,
+                document,
+            },
+            feedback,
+        )
+    }
+
+    pub(super) fn preferences(&self) -> Preferences {
+        Preferences::decode(Preferences::default(), self.document.get("settings"))
+    }
+
+    pub(super) fn layout(&self, character: Option<&str>) -> Layout {
+        layout(&self.document, character)
+    }
+
+    pub(super) fn update(&mut self, edit: Edit<'_>) -> io::Result<()> {
+        let directory = self.path.parent().expect("settings path has a directory");
+        fs::create_dir_all(directory)?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.with_extension("lock"))?;
+        lock.lock()?;
+        let mut document = read(&self.path)?;
+        self.legacy.import(&mut document);
+        document.insert(ICED_LAYOUT.to_owned(), true.into());
+        match edit {
+            Edit::Setting(setting) => {
+                let mut prefs =
+                    Preferences::decode(Preferences::default(), document.get("settings"));
+                setting.apply(&mut prefs);
+                let entry = object(&mut document, "settings");
+                let key = setting.key();
+                let saved = encode(&prefs);
+                entry.insert(key.into(), saved[key].clone());
+            }
+            Edit::Layout(character, change) => {
+                let mut current = layout(&document, character);
+                change.apply(&mut current);
+                save_layout(&mut document, character, current);
+            }
+            Edit::Draft(character, initial, draft) => {
+                let mut current = encode(&layout(&document, character));
+                let initial = encode(&initial);
+                for (key, value) in encode(&draft) {
+                    if initial[&key] != value {
+                        current.insert(key, value);
+                    }
+                }
+                save_layout(
+                    &mut document,
+                    character,
+                    Layout::decode(Layout::default(), Some(&Value::Object(current))),
+                );
+            }
+            Edit::Classic(character) => {
+                let classic = layout(&document, Some(character)).classic();
+                save_layout(&mut document, Some(character), classic);
+            }
+            Edit::Share(character) => {
+                let shared = layout(&document, Some(character));
+                save_layout(&mut document, None, shared);
+                document.remove("characters");
+            }
+            Edit::Defaults => {
+                for key in ["default_home", "characters"] {
+                    document.remove(key);
+                }
+                if let Some(settings) = document.get_mut("settings").and_then(Value::as_object_mut)
+                {
+                    let defaults = encode(&Preferences::default());
+                    settings.retain(|key, _| !defaults.contains_key(key));
+                }
+            }
+        }
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer(&mut file, &document)?;
+        file.write_all(b"\n")?;
+        file.as_file().sync_all()?;
+        file.persist(&self.path)?;
+        self.document = document;
+        Ok(())
+    }
+}
+
+impl LegacyLayout {
+    fn import(&self, document: &mut Document) {
+        if document.contains_key(ICED_LAYOUT) || (self.thin.is_none() && self.docked.is_none()) {
+            return;
+        }
+        let saved = object(document, "default_home");
+        if let Some(thin) = self.thin {
+            saved.insert(
+                "rest".into(),
+                if thin { "Thin row" } else { "Diamonds" }.into(),
+            );
+        }
+        if let Some(docked) = self.docked {
+            // The Iced preview could not represent a hidden GTK quest.
+            if docked || saved.get("quest").and_then(Value::as_str) != Some("Off") {
+                saved.insert(
+                    "quest".into(),
+                    if docked { "Above chat" } else { "On map" }.into(),
+                );
+            }
+        }
+    }
+}
+
+fn read(path: &Path) -> io::Result<Document> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(Into::into),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Document::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn layout(document: &Document, character: Option<&str>) -> Layout {
+    let default = Layout::decode(Layout::default(), document.get("default_home"));
+    let saved = character.and_then(|key| document.get("characters")?.get(key));
+    Layout::decode(default, saved)
+}
+
+fn save_layout(document: &mut Document, character: Option<&str>, layout: Layout) {
+    let entry = match character {
+        Some(key) => object(object(document, "characters"), key),
+        None => object(document, "default_home"),
+    };
+    entry.extend(encode(&layout));
+}
+
+fn object<'a>(parent: &'a mut Document, key: &str) -> &'a mut Document {
+    let value = parent.entry(key).or_insert(Value::Null);
+    if !value.is_object() {
+        *value = Value::Object(Document::new());
+    }
+    value.as_object_mut().unwrap()
+}
+
+pub(super) fn decode_field<T: DeserializeOwned>(record: Option<&Value>, key: &str) -> Option<T> {
+    T::deserialize(record?.get(key)?).ok()
+}
+
+fn encode(record: &impl Serialize) -> Document {
+    let Value::Object(document) = serde_json::to_value(record).expect("Bottom settings serialize")
+    else {
+        unreachable!("Bottom settings are objects");
+    };
+    document
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::companion::bottom::{Belt, Combat, Quest, Rest};
+    use serde_json::json;
+
+    #[test]
+    fn gtk_fields_fall_back_individually_and_iced_preview_choices_migrate_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("companion-settings.json");
+        let bottom = path.with_file_name("bottom-screen.json");
+        fs::write(&path, r#"{"thin_controller":true,"dock_quest":false}"#).unwrap();
+        fs::write(
+            &bottom,
+            serde_json::to_vec(&json!({
+                "default_home": {"quest":"Off","combat":"Same size"},
+                "settings": {"gold":false,"rank_badges":true,"indoors":9999},
+                "characters": {"eira-realm": {"xp_bar":false,"quest":"garbage"}},
+                "top_screen": {"minimap":"hide"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let (mut store, error) = Store::new(&path);
+        assert!(error.is_empty());
+        assert_eq!(store.layout(None).rest, Rest::Thin);
+        let character = store.layout(Some("eira-realm"));
+        assert_eq!(character.quest, Quest::Off);
+        assert_eq!(character.combat, Combat::SameSize);
+        assert!(!character.xp_bar);
+        assert!(!store.preferences().gold);
+        assert_eq!(store.preferences().indoors.yards(), 60);
+        store
+            .update(Edit::Layout(None, LayoutChange::Rest(Rest::Diamonds)))
+            .unwrap();
+        let (mut store, _) = Store::new(&path);
+        assert_eq!(store.layout(None).rest, Rest::Diamonds);
+        store.update(Edit::Defaults).unwrap();
+        let actual = read(&bottom).unwrap();
+        assert_eq!(actual["top_screen"]["minimap"], "hide");
+        assert_eq!(actual["settings"]["rank_badges"], true);
+    }
+
+    #[test]
+    fn classic_and_share_follow_the_character_and_draft_keeps_unedited_fields() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("companion-settings.json");
+        let (mut store, _) = Store::new(&path);
+        let (mut concurrent, _) = Store::new(&path);
+        let character = Some("eira-realm");
+        let initial = store.layout(character);
+        let draft = Layout {
+            belt: Belt::Split,
+            xp_bar: false,
+            ..initial
+        };
+        concurrent
+            .update(Edit::Layout(
+                character,
+                LayoutChange::Combat(Combat::SameSize),
+            ))
+            .unwrap();
+        store
+            .update(Edit::Draft(character, initial, draft))
+            .unwrap();
+        assert_eq!(store.layout(character).combat, Combat::SameSize);
+        assert!(!store.layout(character).xp_bar);
+        assert!(store.layout(Some("other-realm")).xp_bar);
+        store.update(Edit::Classic(character.unwrap())).unwrap();
+        assert_eq!(store.layout(character).belt, Belt::Chat);
+        assert!(store.layout(character).xp_bar);
+        store.update(Edit::Share(character.unwrap())).unwrap();
+        assert_eq!(store.layout(Some("other-realm")), store.layout(character));
+        assert_eq!(store.layout(None).combat, Combat::SameSize);
+    }
+}

@@ -5,6 +5,7 @@ use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, mouse};
 use serde_json::Value;
 
 use super::{Cast, Dashboard, FRAME_EDGE, Slot, clean_text};
+use crate::companion::bottom::Preferences;
 use crate::companion::{
     Message,
     controller::{self, Face},
@@ -17,6 +18,10 @@ pub(super) struct ControllerBand<'a> {
     pub(super) dashboard: &'a Dashboard,
     pub(super) scale: f32,
     pub(super) controller: controller::Display,
+    pub(super) combat: bool,
+    pub(super) grows: bool,
+    pub(super) thin: bool,
+    pub(super) prefs: Preferences,
 }
 
 impl canvas::Program<Message> for ControllerBand<'_> {
@@ -41,8 +46,8 @@ impl canvas::Program<Message> for ControllerBand<'_> {
         frame.scale(self.scale);
         let width = bounds.width / self.scale;
         let height = bounds.height / self.scale;
-        let thin = dashboard.compact && !dashboard.fight;
-        if dashboard.combat {
+        let thin = self.thin;
+        if self.combat {
             frame.fill_rectangle(
                 Point::ORIGIN,
                 Size::new(width, height),
@@ -143,7 +148,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 let offset = [-1.5, -0.5, 1.5, 0.5][part];
                 let pitch = (width / 12.0).min(104.0);
                 (center + offset * pitch, 66.0, 0.91 * pitch)
-            } else if dashboard.fight {
+            } else if self.grows {
                 let pitch = (width / 7.0).min(170.0);
                 (
                     center + across * pitch,
@@ -231,95 +236,84 @@ impl canvas::Program<Message> for ControllerBand<'_> {
             }
         }
 
-        if !dashboard.fight && !thin {
+        if !self.grows {
             let x = width / 2.0;
             if dashboard.controller_live {
                 label(
                     &mut frame,
-                    &dashboard.clock,
-                    Point::new(x, 42.0),
-                    31.0,
+                    &dashboard.clock.time,
+                    Point::new(x, if thin { 40.0 } else { 42.0 }),
+                    if thin { 23.0 } else { 31.0 },
                     colors.text,
                     Font {
                         weight: iced::font::Weight::Bold,
                         ..Font::DEFAULT
                     },
                 );
-                if let Some(copper) = dashboard.money {
-                    let coins = [
-                        (copper / 10_000, "coin_gold", Color::from_rgb8(206, 169, 80)),
-                        (
-                            copper / 100 % 100,
-                            "coin_silver",
-                            Color::from_rgb8(175, 170, 159),
-                        ),
-                        (copper % 100, "coin_copper", Color::from_rgb8(174, 113, 84)),
-                    ];
-                    let count = coins
-                        .iter()
-                        .filter(|(amount, _, _)| *amount > 0)
-                        .count()
-                        .max(1);
-                    let mut offset = x - (count - 1) as f32 * 25.0;
-                    for (amount, key, color) in coins.into_iter().filter(|(amount, key, _)| {
-                        *amount > 0 || (copper == 0 && *key == "coin_copper")
-                    }) {
+                let badges = dashboard.clock.badges(self.prefs);
+                let columns = if thin { 6 } else { 3 };
+                let pitch = if thin { 120.0 } else { 110.0 };
+                let top = if thin { 115.0 } else { 96.0 };
+                for (index, cells) in badges.chunks(columns).enumerate() {
+                    let y = top + index as f32 * 47.0;
+                    for (column, (caption, value)) in cells.iter().enumerate() {
+                        let x = x + (column as f32 - (cells.len() - 1) as f32 * 0.5) * pitch;
+                        let caption: String = caption.chars().take(15).collect();
                         label(
                             &mut frame,
-                            &amount.to_string(),
-                            Point::new(offset - 8.0, 105.0),
-                            17.0,
-                            colors.muted,
+                            &caption,
+                            Point::new(x, y),
+                            14.0,
+                            colors.gold,
                             Font::DEFAULT,
                         );
-                        let position = Point::new(offset + 16.0, 105.0);
-                        if let Some(art) = dashboard.art.get(key) {
-                            frame.draw_image(at(position, 15.0), art);
-                        } else {
-                            frame.fill(&canvas::Path::circle(position, 5.5), color);
-                        }
-                        offset += 50.0;
+                        label(
+                            &mut frame,
+                            value,
+                            Point::new(x, y + 17.0),
+                            15.0,
+                            colors.text,
+                            Font::DEFAULT,
+                        );
                     }
                 }
-                if !dashboard.bag_space.is_empty() {
-                    let center = Point::new(x, 144.0);
-                    if let Some(art) = dashboard.art.get("bags") {
-                        frame.draw_image(at(center, 36.0), art);
-                    } else {
-                        metal(&mut frame, at(center, 30.0), false, true, false, theme);
-                        label(&mut frame, "▣", center, 22.0, colors.accent, Font::DEFAULT);
-                    }
-                    label(
-                        &mut frame,
-                        &dashboard.bag_space,
-                        Point::new(x, 180.0),
-                        18.0,
-                        colors.text,
-                        Font::DEFAULT,
-                    );
-                }
-            } else {
+            } else if !thin {
                 label(
                     &mut frame,
-                    tr("Waiting for"),
-                    Point::new(x, 80.0),
-                    18.0,
-                    colors.muted,
-                    Font::DEFAULT,
-                );
-                label(
-                    &mut frame,
-                    tr("controller"),
-                    Point::new(x, 102.0),
+                    tr("Waiting for controller"),
+                    Point::new(x, 82.0),
                     18.0,
                     colors.muted,
                     Font::DEFAULT,
                 );
             }
         }
+        if self.combat && dashboard.fight && self.prefs.swing_timer {
+            let y = if self.grows {
+                height - 19.0
+            } else {
+                height - 33.0
+            };
+            let width = (width - 6.0) * 0.5;
+            for (index, (swing, color)) in dashboard
+                .swings
+                .iter()
+                .zip([
+                    Color::from_rgb8(201, 158, 77),
+                    Color::from_rgb8(103, 151, 205),
+                ])
+                .enumerate()
+            {
+                if let Some(progress) = swing.as_ref().and_then(|swing| swing.progress()) {
+                    let x = 3.0 + width * index as f32;
+                    frame.fill_rectangle(Point::new(x, y), Size::new(width, 5.0), INK);
+                    frame.fill_rectangle(Point::new(x, y), Size::new(width * progress, 5.0), color);
+                }
+            }
+        }
         if let Some((cast, progress)) = dashboard.cast_progress() {
-            let y = if dashboard.fight { 4.0 } else { height - 17.0 };
-            let lane = if dashboard.fight { 20.0 } else { 12.0 };
+            let y = if self.grows { 4.0 } else { height - 17.0 };
+            let lane = if self.grows { 20.0 } else { 12.0 };
             draw_cast(
                 &mut frame,
                 Rectangle::new(Point::new(3.0, y), Size::new(width - 6.0, lane)),
@@ -335,7 +329,8 @@ impl canvas::Program<Message> for ControllerBand<'_> {
 
 pub(super) struct CastBelt<'a> {
     pub(super) dashboard: &'a Dashboard,
-    pub(super) slots: &'a [Slot; 8],
+    pub(super) slots: [Option<&'a Slot>; 8],
+    pub(super) range: std::ops::Range<usize>,
 }
 
 impl canvas::Program<Message> for CastBelt<'_> {
@@ -362,9 +357,9 @@ impl canvas::Program<Message> for CastBelt<'_> {
         );
         frame.fill(&rim, colors.panel);
         outline(&mut frame, &rim, edge, 2.5);
-        let pitch = (bounds.width - 16.0) / self.slots.len() as f32;
+        let pitch = ((bounds.width - 16.0) / self.range.len() as f32).max(1.0);
         let size = (bounds.height * 0.85).min(pitch * 0.90);
-        for (index, slot) in self.slots.iter().enumerate() {
+        for (index, slot) in self.slots[self.range.clone()].iter().enumerate() {
             let center = Point::new(8.0 + pitch * (index as f32 + 0.5), bounds.height / 2.0);
             let recess = bevel(at(center, size), size * 0.1);
             frame.fill(&recess, colors.ink);
@@ -372,10 +367,14 @@ impl canvas::Program<Message> for CastBelt<'_> {
             if let Some(ring) = self.dashboard.art.get("ring_square") {
                 frame.draw_image(at(center, size), ring);
             }
+            let Some(slot) = slot else { continue };
             if let Some(art) = self.dashboard.slot_art(slot) {
                 frame.draw_image(at(center, size * 0.82), &art);
             } else {
                 slot_label(&mut frame, &slot.label, center, size * 0.18, colors.text);
+            }
+            if slot.dimmed {
+                frame.fill(&recess, Color::from_rgba(0.0, 0.0, 0.0, 0.55));
             }
             if let Some(count) = slot.count {
                 let position = center + Vector::new(size * 0.30, size * 0.31);

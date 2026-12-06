@@ -8,9 +8,8 @@ use std::path::{Path, PathBuf};
 use iced::widget::{Column, Row, Space, button, column, container, row, scrollable, text, tooltip};
 use iced::{Alignment, Element, Fill, Length, Task};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use super::{Companion, Display, Message, Page, controller, focus};
+use super::{Companion, Display, Message, Page, bottom, controller, focus};
 use crate::input_controls::{Choice, Group};
 use crate::launch::{LaunchChoice, LaunchPreferences, Settings};
 use crate::localization::{Choice as LanguageChoice, tr, tr_format};
@@ -66,8 +65,6 @@ impl Tab {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Preference {
     Display(Display),
-    ThinController(bool),
-    DockQuest(bool),
     Lighter(bool),
     Defaults,
 }
@@ -93,29 +90,18 @@ pub(super) enum Event {
 #[serde(default)]
 pub(super) struct Preferences {
     pub(super) display: Option<Display>,
-    pub(super) thin_controller: bool,
-    pub(super) dock_quest: bool,
     pub(super) lighter: bool,
+    #[serde(rename = "thin_controller", skip_serializing_if = "Option::is_none")]
+    legacy_thin_controller: Option<bool>,
+    #[serde(rename = "dock_quest", skip_serializing_if = "Option::is_none")]
+    legacy_dock_quest: Option<bool>,
 }
 
 impl Preferences {
-    fn from_gtk(path: &Path) -> Self {
-        let old = fs::read(path.with_file_name("bottom-screen.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .unwrap_or_default();
-        let layout = &old["default_home"];
-        Self {
-            thin_controller: layout["rest"].as_str() == Some("Thin row"),
-            dock_quest: layout["quest"].as_str() == Some("Above chat"),
-            ..Self::default()
-        }
-    }
-
     fn read(path: &Path) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(Into::into),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::from_gtk(path)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error),
         }
     }
@@ -136,8 +122,6 @@ impl Preferences {
         };
         match change {
             Preference::Display(display) => prefs.display = Some(display),
-            Preference::ThinController(thin) => prefs.thin_controller = thin,
-            Preference::DockQuest(docked) => prefs.dock_quest = docked,
             Preference::Lighter(lighter) => prefs.lighter = lighter,
             Preference::Defaults => {}
         }
@@ -155,6 +139,7 @@ pub(super) struct State {
     pub(super) theme: theme::Picker,
     language: LanguageChoice,
     pub(super) prefs: Preferences,
+    pub(super) bottom: bottom::State,
     path: PathBuf,
     addons: addons::State,
     launch_preferences: Option<LaunchPreferences>,
@@ -175,10 +160,12 @@ impl State {
                 ),
             ),
         };
+        let bottom = bottom::State::new(&path);
         Self {
             tab: Tab::default(),
             theme: theme::Picker::new(),
             language: LanguageChoice::saved(),
+            bottom,
             prefs,
             path,
             addons: addons::State::default(),
@@ -217,6 +204,7 @@ impl State {
     fn select(&mut self, tab: Tab, log_path: &Path) -> Task<Message> {
         self.tab = tab;
         self.reset_confirmation = false;
+        self.bottom.dismiss_confirmation();
         if tab == Tab::Addons {
             self.addons.refresh(log_path);
         } else {
@@ -290,8 +278,12 @@ impl Companion {
                 self.settings.feedback.clear();
                 self.settings.reset_confirmation = false;
                 self.settings.prefs = prefs;
-                self.dashboard.compact = prefs.thin_controller;
-                self.dashboard.quest_docked = prefs.dock_quest;
+                if matches!(change, Preference::Defaults)
+                    && let Err(error) = self.settings.bottom.reset()
+                {
+                    self.settings.feedback =
+                        format!("Could not reset Bottom screen settings. {error}");
+                }
                 let display = match change {
                     Preference::Display(display) => display,
                     Preference::Defaults if self.display != Display::GamingMode => {
@@ -581,62 +573,6 @@ impl Companion {
         ]
     }
 
-    fn bottom_settings(&self) -> Column<'_, Message> {
-        let prefs = self.settings.prefs;
-        column![
-            tiles([
-                tile(
-                    "Home",
-                    column![
-                        text(tr("Rest controller")).size(15),
-                        choices([
-                            (
-                                "Thin row",
-                                prefs.thin_controller,
-                                Preference::ThinController(true)
-                            ),
-                            (
-                                "Diamonds",
-                                !prefs.thin_controller,
-                                Preference::ThinController(false)
-                            ),
-                        ]),
-                        text(tr("Focused quest")).size(15),
-                        choices([
-                            ("On map", !prefs.dock_quest, Preference::DockQuest(false)),
-                            ("Above chat", prefs.dock_quest, Preference::DockQuest(true)),
-                        ]),
-                        note(
-                            "Combat layout, swing timer, spell rank badges, and XP bar options are unavailable."
-                        ),
-                    ],
-                ),
-                unavailable(
-                    "Clock band",
-                    "Hearthstone, class teleport, gold, free bag slots, ammo, and pet happiness options are unavailable."
-                ),
-                unavailable(
-                    "Party list",
-                    "Party growth and combat size options are unavailable."
-                ),
-            ]),
-            tiles([
-                unavailable(
-                    "Cast belt",
-                    "Cast belt placement, edge, and combat options are unavailable."
-                ),
-                unavailable(
-                    "Map",
-                    "Indoor and outdoor minimap zoom presets are unavailable."
-                ),
-                unavailable(
-                    "Reset Home",
-                    "Per-character layouts are unavailable. Use Restore defaults in General."
-                ),
-            ]),
-        ]
-    }
-
     fn top_settings(&self) -> Column<'_, Message> {
         column![
             self.game_group("Your HUD", Group::Hud),
@@ -774,7 +710,7 @@ pub(super) fn control(label: &'static str, message: Message) -> Element<'static,
     named_control(label, message, None)
 }
 
-fn named_control(
+pub(super) fn named_control(
     label: &'static str,
     message: Message,
     id: Option<&'static str>,
