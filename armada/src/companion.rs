@@ -156,6 +156,7 @@ enum Message {
     Wheel(wheel::Action),
     Key(Named, keyboard::Modifiers, bool),
     Close,
+    Animate,
     Tick,
     Pick(Page),
     Show(Page),
@@ -351,6 +352,13 @@ impl Companion {
                     .map(|_| Message::Monitors(platform::monitor_count())),
             );
         }
+        if self.closing_at.is_none()
+            && self.wheel.is_none()
+            && !self.log.world.in_world
+            && matches!(self.page, Page::Home | Page::HomeMenu)
+        {
+            subscriptions.push(self.loading.frames().map(|_| Message::Animate));
+        }
         Subscription::batch(subscriptions)
     }
 
@@ -399,6 +407,10 @@ impl Companion {
             Message::Wheel(action) => self.update_wheel(action),
             Message::Key(key, modifiers, pressed) => self.key(key, modifiers, pressed),
             Message::Close => self.begin_close(),
+            Message::Animate => {
+                self.loading.advance();
+                Task::none()
+            }
             Message::Tick => self.refresh(),
             Message::Pick(Page::Room(_)) if self.page == Page::EditHome => Task::none(),
             Message::Pick(requested) => {
