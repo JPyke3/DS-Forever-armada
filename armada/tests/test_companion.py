@@ -119,10 +119,15 @@ class HomeFeedTests(unittest.TestCase):
         slots = self.companion.poll()[1].cast_slots
         self.assertEqual((slots[0].name, slots[0].dimmed, slots[7].name), ("Combat macro", True, "Shiny Red Apple"))
 
-        self.append(document(4, {"type": "party", "p": {"on": True, "m": []}}))
+        self.append(document(4, {**belt, "show": 0}))
+        frame = self.companion.poll()[1]
+        self.assertEqual(frame.cast_slots, ())
+        self.assertEqual(frame.cast_belt.combat[0].name, "Combat macro")
+
+        self.append(document(5, {"type": "party", "p": {"on": True, "m": []}}))
         self.assertEqual(self.companion.poll()[1].cast_slots[0].name, "Inspect")
 
-        self.append(document(5, {"type": "bye"}))
+        self.append(document(6, {"type": "bye"}))
         self.assertEqual(self.companion.poll()[1].cast_slots, (None,) * 8)
 
     def test_live_party_quests_character_and_deltas(self):

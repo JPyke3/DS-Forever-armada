@@ -422,9 +422,11 @@ EMPTY_CAST_BELT = (None,) * 8
 
 @dataclass(frozen=True)
 class CastBelt:
-    base: tuple[CastSlot | None, ...] = EMPTY_CAST_BELT
-    combat: tuple[CastSlot | None, ...] = ()
-    party: tuple[CastSlot | None, ...] = ()
+    base: tuple[CastSlot | None, ...] | None = None
+    combat: tuple[CastSlot | None, ...] | None = None
+    party: tuple[CastSlot | None, ...] | None = None
+    show_combat: bool = False
+    show_party: bool = False
 
     @staticmethod
     def slots(entries):
@@ -459,11 +461,14 @@ class CastBelt:
         return tuple(slots)
 
     def visible_slots(self, fight, party_mode):
-        if party_mode and self.party:
-            return tuple(override or slot for slot, override in zip(self.base, self.party))
+        base = self.base or EMPTY_CAST_BELT
+        if party_mode and self.show_party and self.party:
+            return tuple(override or slot for slot, override in zip(base, self.party))
         if fight:
-            return tuple(override or slot for slot, override in zip(self.base, self.combat))
-        return self.base
+            if not self.show_combat:
+                return ()
+            return tuple(override or slot for slot, override in zip(base, self.combat or EMPTY_CAST_BELT))
+        return base
 
 
 @dataclass(frozen=True)
@@ -588,7 +593,12 @@ class HomeFrame:
     rooms: tuple = ()
     bag_inventory: tuple[Bag, ...] | None = None
     active_layer: str = "n"
-    cast_slots: tuple[CastSlot | None, ...] = EMPTY_CAST_BELT
+    cast_belt: CastBelt = CastBelt()
+    party_mode: bool = False
+
+    @property
+    def cast_slots(self):
+        return self.cast_belt.visible_slots(self.fight, self.party_mode)
 
     def controller_band(self, now):
         actions = next((actions for layer, actions in self.layers if layer == self.active_layer), ())
@@ -764,8 +774,10 @@ class Companion:
         elif kind == "castbar" and isinstance(doc.get("e"), list):
             self.cast_belt = CastBelt(
                 CastBelt.slots(doc["e"]),
-                CastBelt.slots(doc.get("f")) if doc.get("show") == 1 else (),
-                CastBelt.slots(doc.get("p")) if doc.get("ps") == 1 else (),
+                CastBelt.slots(doc["f"]) if isinstance(doc.get("f"), list) else None,
+                CastBelt.slots(doc["p"]) if isinstance(doc.get("p"), list) else None,
+                show_combat=doc.get("show") == 1,
+                show_party=doc.get("ps") == 1,
             )
         elif kind == "chat":
             self._chat(object_at(doc, "chat"))
@@ -860,7 +872,7 @@ class Companion:
             rooms=tuple(self.rooms.snapshot().items()),
             bag_inventory=self.bag_inventory,
             active_layer=self.active_layer,
-            cast_slots=self.cast_belt.visible_slots(fight, self.party_mode),
+            cast_belt=self.cast_belt, party_mode=self.party_mode,
         )
 
 
