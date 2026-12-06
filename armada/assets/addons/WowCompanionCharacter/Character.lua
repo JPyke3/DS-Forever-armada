@@ -4,12 +4,13 @@
 -- Currency, Statistics. The paper doll's worn gear is Bags' (`bags.equipped`) and the PvP tab is the
 -- PVP session's (`addon/WowCompanionPvp/`), so neither is read here.
 --
--- READ-ONLY. Nothing in this file changes the game: no fold / unfold, no selection, no check box, no
+-- The feed reads the game: no fold / unfold, no selection, no check box, no
 -- secure frame, no slash command, no pad row. It reads, and it hooks the Character window's show / hide
 -- and tab switch to tell the app which tab the game has open. The one exception is the controller (below):
 -- while the game's window is open the room borrows the controller through interact's shared capture; B gives
 -- it back. No game window is ever opened or closed from this file. (The game's buttons come in a second
 -- step, after the user has signed off the look: user ruling 2026-09-28.)
+-- The portrait cell asks Portrait.lua for a still only when the companion player requests one.
 --
 -- WHAT IT SENDS: {"type":"character","v":CV,"c":{<parts>}}. The parts are
 --   who   name, rank title, level, class, spec, race, faction, the game's level line
@@ -23,6 +24,8 @@
 --   xp    the XP bar: shown or not (the game's rule), current / max, rested, rest state
 --   watch the reputation bar: the faction shown as the experience bar, or false
 --   str   the game's own words for the room's fixed labels (constant)
+--   grid.portrait   the portrait request column on auracancel, when capture is supported
+--   portrait   a one-shot capture result, { token = number } or false
 -- Only the parts that changed go out (each part is deduped on its encoded form), so a kill that moves
 -- a statistic does not re-send the reputations. The core's heartbeat carries every part (`full`).
 --
@@ -43,6 +46,7 @@ local WC = _G.WowCompanion
 if type(WC) ~= "table" or type(WC.S) ~= "function" or type(WC.send) ~= "function" then return end
 local CALL, isPlain = WC.CALL, WC.isPlain
 local format = string.format
+local capturePortrait = WC.captureCharacterPortrait
 
 -- BARS ONLY (2026-09-29; the user on the Thor, 16:35: "the XP bar is not tracking XP like it should"): while the
 -- Character room is in no installed build, this addon sends ONLY what the bottom bar draws: the XP bar (`xp`) and the
@@ -51,7 +55,7 @@ local format = string.format
 -- and the core's heartbeat. Set to false when the Character room itself goes to the device.
 local BARS_ONLY = false
 
-local CV = BARS_ONLY and "c21b" or "c21"     -- bump on every change; c21 (char-popout; THE USER, 2026-11-16, picked "Allow it in fights": the hand swap works in combat; if the game refuses, the pop-out says so): wswap's swap of the TWO HANDS runs in a fight too (Bags bags-swap2: weapon Unequip's watched route; a block = ack why combat, another refusal = refused), rings / trinkets stay out of a fight; c20 (char-popout; the user, 2026-11-16: "on weapons that are both 1 hand or can actually be swapped to the offhand or vice versa then that option should be listed in the pop out options."): one more key on the eqset cells (no new pad row), wswap = the ARM of a swap between two worn slots: the app's next two bmvq columns name the slot the piece comes FROM, then the slot it goes TO (Bags.lua's WC._bagsUnequipArm("swap") -> WC.bagsSwapWorn, out of a fight only), its answer the ack `swap` (swapAck); c19 (the equip slide-out; the user, 2026-11-16: "The Y text menu stays for enchant and bind (use-effect items)."): the Y menu's Bind to a Button for a worn piece with a use effect opens the Spellbook's Bind box for it HOSTED by this room (Book b59 WC.spellsBindItem, as the Bags room hosts one): three more keys on the eqset cells (no new pad row): wbind = the arm (the next bmvq column slot - 1 names the slot, Bags' WC._bagsUnequipArm("bind") -> bindWorn), boxa / boxb = a finger's A / B in the box; while the box is up every press is the box's (B too, taken off the game's window: eqs box = true) and its end hands the room back; c18 (the user on build 1462: "pressing B in the more menu closes the character page and leaves the menu open."): the eqs part says what B does while the More menu / its lists / the save question are up (gask = the game's own question holds B; bgo = the capture refused to take B off the game's window, in a fight) so the app goes Home on B only when B really leaves; a refused B pass is tried again on the 0.25 s tick; c17 (char-more2, review of c16; the user: "we should have options there like unequip, replace and enchant"): the game's question keeps A / B until it is gone (a pass the capture refused in a fight is tried again; the menu's own B pass never overrides it); c16 (char-more, the user: "we should have options there like unequip, replace and enchant"): the More menu's lists hold B (moresub: B one step back to the menu) and the game's own questions over the room (bind it to you? Replace enchant?) get A / B; c15 (uneq2, the user: "Never let a stale bag pick equip anything"): moreon also voids a Bags drag pick; c14 (uneq1): the Unequip route's cells (see THE GEAR SETS' BUTTONS); c13: the stat pane's Blizzard code runs only while the game's stat values are plain (the user on 1.0.18-test11: errors "basically after I loot"; the taint log: PaperDollFrame's updateFuncs hit secret values as ours), else the last stats are sent again; the app shows it, so a stale build is visible
+local CV = BARS_ONLY and "c22b" or "c22"     -- bump on every change; c21 (char-popout; THE USER, 2026-11-16, picked "Allow it in fights": the hand swap works in combat; if the game refuses, the pop-out says so): wswap's swap of the TWO HANDS runs in a fight too (Bags bags-swap2: weapon Unequip's watched route; a block = ack why combat, another refusal = refused), rings / trinkets stay out of a fight; c20 (char-popout; the user, 2026-11-16: "on weapons that are both 1 hand or can actually be swapped to the offhand or vice versa then that option should be listed in the pop out options."): one more key on the eqset cells (no new pad row), wswap = the ARM of a swap between two worn slots: the app's next two bmvq columns name the slot the piece comes FROM, then the slot it goes TO (Bags.lua's WC._bagsUnequipArm("swap") -> WC.bagsSwapWorn, out of a fight only), its answer the ack `swap` (swapAck); c19 (the equip slide-out; the user, 2026-11-16: "The Y text menu stays for enchant and bind (use-effect items)."): the Y menu's Bind to a Button for a worn piece with a use effect opens the Spellbook's Bind box for it HOSTED by this room (Book b59 WC.spellsBindItem, as the Bags room hosts one): three more keys on the eqset cells (no new pad row): wbind = the arm (the next bmvq column slot - 1 names the slot, Bags' WC._bagsUnequipArm("bind") -> bindWorn), boxa / boxb = a finger's A / B in the box; while the box is up every press is the box's (B too, taken off the game's window: eqs box = true) and its end hands the room back; c18 (the user on build 1462: "pressing B in the more menu closes the character page and leaves the menu open."): the eqs part says what B does while the More menu / its lists / the save question are up (gask = the game's own question holds B; bgo = the capture refused to take B off the game's window, in a fight) so the app goes Home on B only when B really leaves; a refused B pass is tried again on the 0.25 s tick; c17 (char-more2, review of c16; the user: "we should have options there like unequip, replace and enchant"): the game's question keeps A / B until it is gone (a pass the capture refused in a fight is tried again; the menu's own B pass never overrides it); c16 (char-more, the user: "we should have options there like unequip, replace and enchant"): the More menu's lists hold B (moresub: B one step back to the menu) and the game's own questions over the room (bind it to you? Replace enchant?) get A / B; c15 (uneq2, the user: "Never let a stale bag pick equip anything"): moreon also voids a Bags drag pick; c14 (uneq1): the Unequip route's cells (see THE GEAR SETS' BUTTONS); c13: the stat pane's Blizzard code runs only while the game's stat values are plain (the user on 1.0.18-test11: errors "basically after I loot"; the taint log: PaperDollFrame's updateFuncs hit secret values as ours), else the last stats are sent again; the app shows it, so a stale build is visible
 
 -- ---------------------------------------------------------------- safe reads
 
@@ -443,6 +447,7 @@ local function collectSets()
     if WC.pad and type(WC.pad.retain) == "function" then
         local keep = { yes = true, no = true, uneq = true, moreon = true, moreoff = true, moresub = true,
                        wbind = true, boxa = true, boxb = true, wswap = true }   -- c19: the Bind box's arm and its finger's A / B; c20: the swap's arm
+        keep.portrait = capturePortrait ~= nil
         for _, r in ipairs(out) do keep["equip:" .. r.id] = true; keep["save:" .. r.id] = true end
         pcall(WC.pad.retain, "eqset", keep)
     end
@@ -862,6 +867,7 @@ local function collectGrid()
     local ok, d = pcall(pad.describe)
     if not ok or type(d) ~= "table" then return false end
     return { row = "aurapick", open = pad.slotFor("aura", "open"), close = pad.slotFor("aura", "close"), pad = d,
+             portrait = capturePortrait and eqCell("portrait") or nil,
              -- the game's own window, opened / closed the game's way: SECURE cells 1 / 2 of my own `auracancel` row (below)
              secure = { row = "auracancel", open = 1, close = 2 } }
 end
@@ -1327,6 +1333,14 @@ end
 local function onSetCell(col)
     local t = WC.pad and WC.pad.ns and WC.pad.ns.eqset
     local key = t and type(col) == "number" and t.byCol[col - EQ_FIRST] or nil
+    if key == "portrait" then
+        if capturePortrait and not BARS_ONLY then
+            capturePortrait(function(result)
+                WC.emit({ type = "character", v = CV, c = { portrait = result } })
+            end)
+        end
+        return
+    end
     onSetTap(key)
 end
 

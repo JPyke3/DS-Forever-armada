@@ -21,6 +21,7 @@ use crate::terrain_view::TerrainView;
 mod calendar;
 pub(crate) mod chat;
 mod inventory;
+pub(crate) mod portrait;
 mod records;
 
 type Pane<'a> = Element<'a, Message>;
@@ -35,6 +36,7 @@ pub enum Message {
     CharacterPage(usize),
     CharacterSection(usize),
     Equipment(Option<u64>),
+    CapturePortrait,
     Calendar(calendar::Message),
     Record(records::Message),
     OpenSpellWheel,
@@ -49,6 +51,7 @@ pub struct RoomState {
     character_page: usize,
     character_section: usize,
     equipment: Option<u64>,
+    pub(crate) portrait: portrait::Portrait,
     calendar: calendar::State,
     records: records::State,
     pub(crate) spell_status: String,
@@ -65,6 +68,7 @@ impl RoomState {
             character_page: 0,
             character_section: 0,
             equipment: None,
+            portrait: portrait::Portrait::default(),
             calendar: Default::default(),
             records: Default::default(),
             spell_status: String::new(),
@@ -98,7 +102,10 @@ impl RoomState {
             Message::Equipment(slot) => self.equipment = slot,
             Message::Calendar(message) => self.calendar.update(message),
             Message::Record(message) => self.records.update(message),
-            Message::Spell(_) | Message::Map(_) | Message::OpenSpellWheel => {}
+            Message::CapturePortrait
+            | Message::Spell(_)
+            | Message::Map(_)
+            | Message::OpenSpellWheel => {}
         }
         Task::none()
     }

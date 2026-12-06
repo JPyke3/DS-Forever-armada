@@ -1006,3 +1006,26 @@ fn spellbook_ignores_old_receipts_and_requires_current_unique_rows() {
     assert!(f.controls.spell_action_at(action, f.now).is_err());
     assert!(f.taps.try_recv().is_err());
 }
+
+#[test]
+fn character_preview_only_posts_to_the_current_advertised_cell() {
+    let mut fixture = Fixture::new();
+    let mut report = hub();
+    let pad = &mut report["hub"]["pad"];
+    pad["popupTop"] = json!(120);
+    pad["rows"]["auracancel"] = json!(43);
+    pad["sizes"]["auracancel"] = json!(40);
+    fixture.observe(report.clone());
+    assert!(fixture.controls.capture_portrait_at(fixture.now).is_err());
+    assert!(fixture.taps.try_recv().is_err());
+
+    let character = json!({"type": "character", "c": {"grid": {"portrait": 7}}});
+    fixture.observe(character);
+    fixture.controls.capture_portrait_at(fixture.now).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (402., 98., 408., 100.));
+
+    report["hub"]["combat"] = json!(true);
+    fixture.observe(report);
+    assert!(fixture.controls.capture_portrait_at(fixture.now).is_err());
+    assert!(fixture.taps.try_recv().is_err());
+}
