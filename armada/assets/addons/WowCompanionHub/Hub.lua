@@ -1731,11 +1731,14 @@ do
             lost()
         end
     end
-    local function clear()
+    local function close()
         if available() and WC.padMap.armadaWorld() then release(true)
         else handoffUntil = nil; release(false) end
-        expires = 0
         syncSticks()
+    end
+    local function clear()
+        expires = 0
+        close()
     end
     local function abort()
         expires, handoffUntil = 0, nil
@@ -1821,7 +1824,7 @@ do
         local row, cap, pm = WC.pauseRow, WC.capture, WC.padMap
         if row and row.armada and cap and cap.version >= 22 and pm and pm.armadaWorld and WC.armadaStick then
             return { v = VERSION, row = row.armada.row, renew = row.armada.renew, release = row.armada.release,
-                     room = row.armada.room, tool = row.armada.tool, wheel = row.armada.wheel }
+                     room = row.armada.room, tool = row.armada.tool, wheel = row.armada.wheel, close = row.armada.close }
         end
     end
     local function sticks()
@@ -1863,7 +1866,7 @@ do
         return false
     end
     WC.armadaPad = {
-        leased = leased, clear = clear, abort = abort, room = function() enter("room") end,
+        leased = leased, clear = clear, close = close, abort = abort, room = function() enter("room") end,
         tool = function() enter("tool") end, wheel = function() start(false) end, sticks = sticks, stick = stick,
         startEdge = function(down)
             if phase then

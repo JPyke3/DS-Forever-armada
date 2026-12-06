@@ -404,7 +404,7 @@ impl Companion {
                 if self.relayed_pad {
                     self.release_relayed_pad();
                 } else if let Some(controls) = &mut self.controls {
-                    controls.release_armada_pad();
+                    controls.close_armada_pad();
                 }
                 self.show(Page::Home)
             }

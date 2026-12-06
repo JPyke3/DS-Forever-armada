@@ -33,7 +33,7 @@ fn hub() -> Value {
 
 fn armada_pad_hub() -> Value {
     let mut report = hub();
-    report["hub"]["armadapad"] = json!({"v": "ap2", "row": "pause", "renew": 18, "release": 19, "room": 36, "tool": 37, "wheel": 38});
+    report["hub"]["armadapad"] = json!({"v": "ap2", "row": "pause", "renew": 18, "release": 19, "room": 36, "tool": 37, "wheel": 38, "close": 39});
     report["hub"]["pad"]["rows"]["pause"] = json!(10);
     report["hub"]["pad"]["sizes"]["pause"] = json!(40);
     report
@@ -485,7 +485,7 @@ fn armada_pause_actions_post_once_to_the_live_cell_before_releasing() {
         assert!(fixture.taps.try_recv().is_err());
         fixture.advance(Duration::from_millis(1));
         fixture.controls.tick_at(true, fixture.now);
-        assert_eq!(coordinates(&fixture.receive()), (474., 32., 480., 34.));
+        assert_eq!(coordinates(&fixture.receive()), (594., 32., 600., 34.));
 
         let mut combat = armada_pad_hub();
         combat["hub"]["combat"] = json!(true);

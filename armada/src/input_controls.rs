@@ -401,6 +401,11 @@ impl InputControls {
         self.service_pad_release()
     }
 
+    pub(crate) fn close_armada_pad(&mut self) {
+        self.state.armada_pad.request_close(Instant::now());
+        self.service_pad_release();
+    }
+
     pub(crate) fn service_pad_release(&mut self) -> bool {
         let now = Clock::now();
         self.collect_reply();
@@ -473,7 +478,7 @@ impl InputControls {
     fn pad_post_error(&mut self, command: PadTap, error: io::Error) {
         match command {
             PadTap::Action(_) => eprintln!("DS Forever pause action: {error}"),
-            PadTap::Release => {}
+            PadTap::Release | PadTap::Close => {}
             PadTap::Renew | PadTap::Phase(_) => {
                 self.state.armada_pad.request_release(Instant::now())
             }

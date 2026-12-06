@@ -782,7 +782,7 @@ impl Companion {
             self.relayed_pad = false;
             self.sync_local_pad();
             if let Some(controls) = &mut self.controls {
-                controls.release_armada_pad();
+                controls.close_armada_pad();
             }
         }
     }

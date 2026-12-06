@@ -14,6 +14,7 @@ const RELEASE: u32 = 19;
 const ROOM: u32 = 36;
 const TOOL: u32 = 37;
 const WHEEL: u32 = 38;
+const CLOSE: u32 = 39;
 const EVENT_AGE: Duration = Duration::from_secs(2);
 const RENEW_EVERY: Duration = Duration::from_secs(2);
 const MAX_EVENTS: usize = 16;
@@ -133,6 +134,7 @@ pub(crate) enum PadPhase {
 pub(super) enum PadTap {
     Renew,
     Release,
+    Close,
     Phase(PadPhase),
     Action(PauseAction),
 }
@@ -142,6 +144,7 @@ impl PadTap {
         match self {
             Self::Renew => RENEW,
             Self::Release => RELEASE,
+            Self::Close => CLOSE,
             Self::Phase(PadPhase::Room) => ROOM,
             Self::Phase(PadPhase::Tool) => TOOL,
             Self::Phase(PadPhase::Wheel) => WHEEL,
@@ -165,6 +168,7 @@ impl PadLayout {
                 ("room", ROOM),
                 ("tool", TOOL),
                 ("wheel", WHEEL),
+                ("close", CLOSE),
             ]
             .into_iter()
             .any(|(name, col)| marker[name].as_u64() != Some(u64::from(col)))
@@ -172,7 +176,7 @@ impl PadLayout {
             return None;
         }
         let row = TapRow::parse(pad, ROW).ok()?;
-        if row.columns != 40 || row.aim(WHEEL).is_err() {
+        if row.columns != 40 || row.aim(CLOSE).is_err() {
             return None;
         }
         Some(Self(row))
@@ -192,7 +196,7 @@ pub(super) struct PadRelay {
     next_attempt: Option<Instant>,
     lease_reset_posted: bool,
     renewed: bool,
-    release_by: Option<Instant>,
+    release: Option<(PadTap, Instant)>,
     intent: Option<(PadTap, Instant)>,
 }
 
@@ -258,7 +262,7 @@ impl PadRelay {
         self.lease_reset_posted = false;
         self.renewed = false;
         self.next_attempt = None;
-        self.release_by = None;
+        self.release = None;
         self.intent = None;
         if new_boot {
             self.seen = 0;
@@ -266,17 +270,27 @@ impl PadRelay {
     }
 
     pub(super) fn request_release(&mut self, now: Instant) {
-        self.end();
-        self.intent = None;
         self.lease_reset_posted = false;
         self.renewed = false;
-        self.release_by = Some(now + super::POST_TIME);
+        self.queue_release(PadTap::Release, now);
+    }
+
+    pub(super) fn request_close(&mut self, now: Instant) {
+        if !matches!(self.release, Some((PadTap::Release, deadline)) if now < deadline) {
+            self.queue_release(PadTap::Close, now);
+        }
+    }
+
+    fn queue_release(&mut self, command: PadTap, now: Instant) {
+        self.end();
+        self.intent = None;
+        self.release = Some((command, now + super::POST_TIME));
         self.next_attempt = None;
     }
 
     pub(super) fn request(&mut self, tap: PadTap, now: Instant) {
         if matches!(tap, PadTap::Action(_)) {
-            self.request_release(now);
+            self.request_close(now);
         }
         self.intent = Some((tap, now + EVENT_AGE));
     }
@@ -286,7 +300,7 @@ impl PadRelay {
     }
 
     pub(super) fn releasing(&self, now: Instant) -> bool {
-        self.release_by.is_some_and(|deadline| now < deadline)
+        self.release.is_some_and(|(_, deadline)| now < deadline)
     }
 
     pub(super) fn next_tap(&mut self, renew: bool, now: Instant) -> Option<PadTap> {
@@ -305,11 +319,17 @@ impl PadRelay {
             return None;
         }
         self.next_attempt = Some(now + RENEW_EVERY);
-        Some(if !self.lease_reset_posted {
-            PadTap::Release
-        } else {
-            PadTap::Renew
-        })
+        Some(
+            if let Some((command, deadline)) = self.release
+                && now < deadline
+            {
+                command
+            } else if !self.lease_reset_posted {
+                PadTap::Release
+            } else {
+                PadTap::Renew
+            },
+        )
     }
 
     pub(super) fn posted(&mut self, command: PadTap) {
@@ -319,8 +339,15 @@ impl PadRelay {
                 self.tool = false;
                 self.renewed = false;
                 self.lease_reset_posted = true;
-                self.release_by = None;
+                self.release = None;
                 self.next_attempt = None;
+            }
+            PadTap::Close => {
+                self.tool = false;
+                if matches!(self.release, Some((PadTap::Close, _))) {
+                    self.release = None;
+                    self.next_attempt = None;
+                }
             }
             PadTap::Phase(phase) => self.tool = phase == PadPhase::Tool,
             PadTap::Action(_) => {}

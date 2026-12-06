@@ -1387,7 +1387,7 @@ local function pauseRow()
     local PRV = "pr4"   -- pr4: column 11 "wininfo" = the game windows' `gwin` document, fresh (r31; its own answer, never a pauseack); pr3: columns 20-27 = PadMap m175 RESET TO DEFAULTS (WC.dsfReset answers itself: {type = "dsfreset"})
     local EMOTES = { [2] = "Dance", [3] = "Point", [4] = "Wave", [5] = "Kneel", [6] = "Train", [7] = "Chicken", [8] = "Angry", [9] = "Cheer" }
     local CMDS = { [0] = "sit", [1] = "pvp", [10] = "menu", [11] = "wininfo" }
-    local armada = { row = "pause", renew = 18, release = 19, room = 36, tool = 37, wheel = 38 }
+    local armada = { row = "pause", renew = 18, release = 19, room = 36, tool = 37, wheel = 38, close = 39 }
     local smart = { v = "fs1", row = "pause", off = 28, on = 29 }
     local presets = { v = "fsp1", row = "pause", cols = { ow = {}, city = {} } }
     local byColumn = {}
@@ -1445,6 +1445,8 @@ local function pauseRow()
             if WC.armadaPad then WC.armadaPad.renew() end
         elseif col == armada.release then
             if WC.armadaPad then WC.armadaPad.clear() end
+        elseif col == armada.close then
+            if WC.armadaPad then WC.armadaPad.close() end
         elseif col == armada.room or col == armada.tool or col == armada.wheel then
             if WC.armadaPad then
                 if col == armada.room then WC.armadaPad.room()
