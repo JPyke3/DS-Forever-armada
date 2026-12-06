@@ -19,6 +19,7 @@ if __package__:
     from .hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
     from .hud_strip import HudStrip
     from .loading_scene import LoadingScene
+    from .map_view import MapView
     from .pad import steam_face_swap
     from .quests_view import QuestsView
     from .rendering import SnapshotArea, circle, color, fill, gradient, pixels, point, polygon, rect
@@ -31,6 +32,7 @@ else:
     from hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
     from hud_strip import HudStrip
     from loading_scene import LoadingScene
+    from map_view import MapView
     from pad import steam_face_swap
     from quests_view import QuestsView
     from rendering import SnapshotArea, circle, color, fill, gradient, pixels, point, polygon, rect
@@ -498,6 +500,8 @@ class HomeView:
 
         self.lists = {}
         self.aux_rooms = {}
+        self.map_view = MapView(map_draw, lambda: self.navigate("home"))
+        self.body.add_named(self.map_view, "map")
         self.bags_view = BagsView(texture, lambda fid: self.live_icons.get(fid) or action_icon(fid),
                                   lambda: self.navigate("home"))
         self.body.add_named(self.bags_view, "bags")
@@ -572,15 +576,16 @@ class HomeView:
         if previous == "bags" and target != "bags":
             self.bags_view.dismiss_inspection()
         self.active = target
-        world = target in ("home", "map", "chat")
+        world = target in ("home", "chat")
         self.strip.set_visible(self.frame.in_world)
         if world:
             self.world_page = target
             self.hud.set_visible(target == "home")
-            self.left.set_visible(target != "map")
             self.right.set_visible(target != "chat")
             self.party.set_visible(self.frame.party_visible and target == "home")
-        page = ("world" if self.frame.in_world else "waiting") if world else target
+        page = "world" if world else target
+        if not self.frame.in_world and (world or target == "map"):
+            page = "waiting"
         direction = (0, 0)
         if self.frame.in_world and self.body.current_name == "world" and not world:
             direction = (0, 1)
@@ -865,6 +870,7 @@ class HomeView:
             self.terrain = None
             self.map_note.set_label("Position and nearby markers · terrain unavailable")
         self.radar.queue_draw()
+        self.map_view.update(place, self.terrain)
         return GLib.SOURCE_REMOVE
 
     def activate_tap(self, action):
@@ -895,6 +901,7 @@ class HomeView:
                 self.terrain = None
                 self.radar.queue_draw()
                 self.map_note.set_label("Position and nearby markers · terrain unavailable")
+        self.map_view.update(frame.place if frame.in_world else None, self.terrain)
         if previous.in_world != frame.in_world or previous.combat != frame.combat:
             for control in self.control_buttons:
                 control.set_sensitive(frame.in_world and not frame.combat)

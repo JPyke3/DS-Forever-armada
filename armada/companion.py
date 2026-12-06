@@ -897,8 +897,10 @@ def create_application(path, display, enable_controls=False):
                 lower_visible = (selector.get_selected() == choices.index("lower") and (gaming_mode or monitors.get_n_items() > 1)
                                  and view.band.get_mapped() and fullscreen and not window.is_suspended())
                 controls.sync_hud(bool(lower_visible and frame.in_world and frame.hud_live and frame.layers))
-            if terrain and frame.in_world and view.radar.get_mapped():
-                terrain.request_frame(frame.place, view.radar.get_width(), view.radar.get_height())
+            if terrain and frame.in_world:
+                canvas = view.map_view.canvas if view.active == "map" else view.radar
+                if canvas.get_mapped():
+                    terrain.request_frame(frame.place, canvas.get_width(), canvas.get_height())
             if icons and frame.in_world:
                 icons.request(frame.layers)
                 if view.active == "bags" and frame.bag_inventory:
