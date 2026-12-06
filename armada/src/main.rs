@@ -1,3 +1,4 @@
+mod appearance;
 mod art;
 mod companion;
 mod dependencies;

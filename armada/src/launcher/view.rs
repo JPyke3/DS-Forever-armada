@@ -7,7 +7,7 @@ use iced::{Alignment, Border, Color, Element, Fill, Font, Length, Shadow, Shrink
 
 use crate::launch::{LaunchChoice, LaunchPreferences};
 use crate::loading::Screen;
-use crate::skin::{self, EDGE, GOLD, INK, MUTED, PANEL, RAISED, SERIF, TEXT};
+use crate::skin::{self, PANEL, SERIF};
 
 use super::{
     Action, CheckState, Edit, Field, Launcher, Login, Message, Overlay, Page, Region, Step,
@@ -18,7 +18,9 @@ pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message
         let size = launcher.checks_size;
         let width = (size.width * 0.72).min(size.height * 0.93);
         return stack![
-            launcher.scene.view(Screen::Top),
+            launcher
+                .scene
+                .view(Screen::Top, launcher.appearance.art_light),
             container(scrollable(
                 container(checks(launcher, size.height >= 800.0)).width(width)
             ))
@@ -59,11 +61,14 @@ pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message
         container(scroller).center_y(Fill)
     };
     stack![
-        launcher.scene.view(if split {
-            Screen::Bottom
-        } else {
-            Screen::Single
-        }),
+        launcher.scene.view(
+            if split {
+                Screen::Bottom
+            } else {
+                Screen::Single
+            },
+            launcher.appearance.art_light,
+        ),
         container(column![body, footer(launcher, compact)].spacing(24))
             .padding(margin)
             .width(Fill)
@@ -288,7 +293,7 @@ fn page(launcher: &Launcher, compact: bool, width: f32) -> Element<'_, Message> 
             content = content.push(graphics_options(launcher, preferences));
         }
         if let Some(error) = &launcher.graphics_error {
-            content = content.push(body_text(error, compact).color(GOLD));
+            content = content.push(body_text(error, compact).style(skin::accent_text));
         }
     }
     if options {
@@ -323,15 +328,15 @@ fn graphics_options(
                     true,
                     true,
                 )
-                .style(move |_, status| {
+                .style(move |theme, status| {
                     let kind = if preferences.selected(choice) {
                         skin::Button::Selected
                     } else {
                         skin::Button::Bronze
                     };
-                    let mut style = skin::button_style(kind, status);
+                    let mut style = skin::button_style(theme, kind, status);
                     if focused {
-                        style.border.color = GOLD;
+                        style.border.color = skin::colors(theme).focus;
                         style.border.width = 2.0;
                     }
                     style
@@ -399,7 +404,7 @@ fn folder_picker<'a>(
     ]
     .spacing(16);
     if let Some(error) = error {
-        content = content.push(body_text(error, compact).color(GOLD));
+        content = content.push(body_text(error, compact).style(skin::accent_text));
     }
     content = content.push(
         row![
@@ -473,7 +478,16 @@ fn login_form<'a>(
         "Use this login once. Armada writes a temporary login.txt beside the chosen client.",
     );
     let content = column![
-        body_text(notice, compact).color(if form.notice.is_some() { GOLD } else { TEXT }),
+        body_text(notice, compact).style(move |theme| {
+            let colors = skin::colors(theme);
+            text::Style {
+                color: Some(if form.notice.is_some() {
+                    colors.accent
+                } else {
+                    colors.text
+                }),
+            }
+        }),
         field(
             Field::Email,
             "Battle.net email",
@@ -507,29 +521,32 @@ fn field<'a>(
         .font(SERIF)
         .size(19)
         .padding(12)
-        .style(|_, status| text_input::Style {
-            background: INK.into(),
-            border: Border {
-                color: if status == text_input::Status::Focused {
-                    GOLD
-                } else {
-                    EDGE
+        .style(|theme, status| {
+            let colors = skin::colors(theme);
+            text_input::Style {
+                background: colors.field.into(),
+                border: Border {
+                    color: if status == text_input::Status::Focused {
+                        colors.focus
+                    } else {
+                        colors.edge
+                    },
+                    width: if status == text_input::Status::Focused {
+                        2.0
+                    } else {
+                        1.0
+                    },
+                    radius: 4.0.into(),
                 },
-                width: if status == text_input::Status::Focused {
-                    2.0
+                icon: colors.muted,
+                placeholder: colors.muted,
+                value: if status == text_input::Status::Disabled {
+                    colors.muted
                 } else {
-                    1.0
+                    colors.text
                 },
-                radius: 4.0.into(),
-            },
-            icon: MUTED,
-            placeholder: MUTED,
-            value: if status == text_input::Status::Disabled {
-                MUTED
-            } else {
-                TEXT
-            },
-            selection: EDGE,
+                selection: colors.edge,
+            }
         });
     if enabled {
         input
@@ -553,26 +570,33 @@ fn toggle(
         .text_size(20)
         .spacing(9)
         .on_toggle(move |_| Message::Action(action))
-        .style(move |_, status| checkbox::Style {
-            background: if matches!(status, checkbox::Status::Hovered { .. }) {
-                RAISED
-            } else {
-                INK
+        .style(move |theme, status| {
+            let colors = skin::colors(theme);
+            checkbox::Style {
+                background: if matches!(status, checkbox::Status::Hovered { .. }) {
+                    colors.raised
+                } else {
+                    colors.ink
+                }
+                .into(),
+                icon_color: colors.accent,
+                border: Border {
+                    color: if checked { colors.accent } else { colors.edge },
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                text_color: Some(if checked { colors.accent } else { colors.text }),
             }
-            .into(),
-            icon_color: GOLD,
-            border: Border {
-                color: if checked { GOLD } else { EDGE },
-                width: 1.0,
-                radius: 3.0.into(),
-            },
-            text_color: Some(if checked { GOLD } else { TEXT }),
         });
     container(toggle)
         .padding([4, 8])
-        .style(move |_| {
+        .style(move |theme| {
             container::Style::default().border(Border {
-                color: if focused { GOLD } else { Color::TRANSPARENT },
+                color: if focused {
+                    skin::colors(theme).focus
+                } else {
+                    Color::TRANSPARENT
+                },
                 width: 2.0,
                 radius: 4.0.into(),
             })
@@ -605,13 +629,16 @@ fn control<'a>(
     .width(width)
     .padding([5, 12])
     .height(if compact { 50 } else { 72 })
-    .style(move |_, status| {
-        let mut style = skin::button_style(kind, status);
+    .style(move |theme, status| {
+        let mut style = skin::button_style(theme, kind, status);
         if focused {
-            style.border.color = GOLD;
+            style.border.color = skin::colors(theme).focus;
             style.border.width = 2.0;
-            style.shadow = focus_glow();
-        } else if kind == skin::Button::Red && status == button::Status::Active {
+            style.shadow = focus_glow(theme);
+        } else if kind == skin::Button::Red
+            && status == button::Status::Active
+            && skin::is_classic(theme)
+        {
             style.border.color = Color::from_rgb8(114, 119, 109);
             style.border.width = 2.0;
         }
@@ -637,9 +664,16 @@ fn focused(launcher: &Launcher, action: Action) -> bool {
         == Some(action)
 }
 
-fn focus_glow() -> Shadow {
+fn focus_glow(theme: &iced::Theme) -> Shadow {
     Shadow {
-        color: Color::from_rgba8(202, 132, 39, 0.9),
+        color: if skin::is_classic(theme) {
+            Color::from_rgba8(202, 132, 39, 0.9)
+        } else {
+            Color {
+                a: 0.9,
+                ..skin::colors(theme).focus
+            }
+        },
         blur_radius: 10.0,
         ..Shadow::default()
     }
@@ -658,16 +692,22 @@ fn framed<'a>(
 ) -> container::Container<'a, Message> {
     container(content.width(Fill).style(move |theme| {
         let mut style = skin::panel(theme);
-        style.background = Some(background.into());
-        style.border.color = Color::from_rgb8(84, 66, 48);
+        if skin::is_classic(theme) {
+            style.background = Some(background.into());
+            style.border.color = Color::from_rgb8(84, 66, 48);
+        } else {
+            let colors = skin::colors(theme);
+            style.background = Some(colors.panel.into());
+            style.border.color = colors.edge_dim;
+        }
         style
     }))
     .padding(1)
     .width(Fill)
-    .style(|_| {
+    .style(|theme| {
         container::Style::default()
             .border(Border {
-                color: EDGE,
+                color: skin::colors(theme).edge,
                 width: 1.0,
                 radius: 5.0.into(),
             })
@@ -712,13 +752,14 @@ fn body_text(value: &str, compact: bool) -> iced::widget::Text<'_> {
 
 fn checks(launcher: &Launcher, large: bool) -> Element<'_, Message> {
     let model = &launcher.checks;
+    let colors = skin::colors(&launcher.appearance.theme);
     let mut rows = column![
         title_text("World of Warcraft: Forever", if large { 46 } else { 32 }),
-        container(Space::new(Fill, 1)).style(|_| {
+        container(Space::new(Fill, 1)).style(move |_| {
             container::Style::default().background(
                 iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
                     .add_stop(0.0, Color::TRANSPARENT)
-                    .add_stop(0.5, EDGE)
+                    .add_stop(0.5, colors.edge)
                     .add_stop(1.0, Color::TRANSPARENT),
             )
         }),
@@ -736,53 +777,55 @@ fn checks(launcher: &Launcher, large: bool) -> Element<'_, Message> {
         ] {
             let (mark, color, title) = if step < model.step {
                 if step == Step::Art && !model.art_ready {
-                    ("◆", MUTED, "Game art (waiting for local files)")
+                    ("◆", colors.muted, "Game art (waiting for local files)")
                 } else {
-                    ("✓", GOLD, title)
+                    ("✓", colors.accent, title)
                 }
             } else if step == model.step {
                 match model.state {
                     CheckState::Idle if step == Step::Addons => {
-                        ("◆", MUTED, "Add-ons (installed when you play)")
+                        ("◆", colors.muted, "Add-ons (installed when you play)")
                     }
-                    CheckState::Idle => ("◆", MUTED, title),
-                    CheckState::Running => ("›", GOLD, title),
+                    CheckState::Idle => ("◆", colors.muted, title),
+                    CheckState::Running => ("›", colors.accent, title),
                     CheckState::Failed => ("!", Color::from_rgb8(255, 99, 68), title),
                 }
             } else {
-                ("◆", MUTED, title)
+                ("◆", colors.muted, title)
             };
-            rows = rows.push(check_row(mark, color, title, size));
+            rows = rows.push(check_row(mark, color, title, size, colors.text));
             if step == model.step
                 && let Some(fraction) = model.progress
             {
                 rows = rows.push(
-                    container(progress_bar(0.0..=1.0, fraction).height(12).style(|_| {
-                        progress_bar::Style {
-                            background: INK.into(),
-                            bar: GOLD.into(),
-                            border: Border {
-                                color: EDGE,
-                                width: 1.0,
-                                radius: 2.0.into(),
-                            },
-                        }
-                    }))
+                    container(
+                        progress_bar(0.0..=1.0, fraction)
+                            .height(12)
+                            .style(move |_| progress_bar::Style {
+                                background: colors.ink.into(),
+                                bar: colors.accent.into(),
+                                border: Border {
+                                    color: colors.edge,
+                                    width: 1.0,
+                                    radius: 2.0.into(),
+                                },
+                            }),
+                    )
                     .padding([0, 26]),
                 );
             }
             if step == Step::Folder {
                 let (mark, color, title) = match launcher.login {
-                    Login::Ask => ("◆", MUTED, "Battle.net login"),
-                    Login::Manual => ("✓", GOLD, "Battle.net login (in game)"),
-                    Login::Once(_) => ("✓", GOLD, "Battle.net login (use once)"),
+                    Login::Ask => ("◆", colors.muted, "Battle.net login"),
+                    Login::Manual => ("✓", colors.accent, "Battle.net login (in game)"),
+                    Login::Once(_) => ("✓", colors.accent, "Battle.net login (use once)"),
                 };
-                rows = rows.push(check_row(mark, color, title, size));
+                rows = rows.push(check_row(mark, color, title, size, colors.text));
             }
         }
     }
     if launcher.split && !model.status.is_empty() {
-        rows = rows.push(body_text(model.status.as_str(), !large).color(GOLD));
+        rows = rows.push(body_text(model.status.as_str(), !large).style(skin::accent_text));
     }
     framed(
         container(rows).padding(if large { [42, 58] } else { [22, 26] }),
@@ -796,6 +839,7 @@ fn check_row(
     color: Color,
     title: &'static str,
     size: u16,
+    normal: Color,
 ) -> Element<'static, Message> {
     container(
         row![
@@ -808,7 +852,7 @@ fn check_row(
             text(title)
                 .font(SERIF)
                 .size(size)
-                .color(if mark == "✓" { TEXT } else { color }),
+                .color(if mark == "✓" { normal } else { color }),
         ]
         .align_y(Alignment::Center)
         .spacing(10),
@@ -827,15 +871,20 @@ fn play_card<'a>(launcher: &Launcher, compact: bool) -> Button<'a, Message> {
     ]
     .spacing(12)
     .align_x(Horizontal::Center);
-    let accept = container(text("A").font(SERIF).size(24).color(TEXT))
-        .center(36)
-        .style(|_| {
-            container::Style::default().background(INK).border(Border {
+    let accept = container(text("A").font(SERIF).size(24).style(|theme| text::Style {
+        color: Some(skin::colors(theme).text),
+    }))
+    .center(36)
+    .style(|theme| {
+        let colors = skin::colors(theme);
+        container::Style::default()
+            .background(colors.ink)
+            .border(Border {
                 width: 2.0,
-                color: MUTED,
+                color: colors.muted,
                 radius: 18.0.into(),
             })
-        });
+    });
     let contents: Element<'_, _> = if focused {
         stack![card, accept].into()
     } else {
@@ -844,15 +893,15 @@ fn play_card<'a>(launcher: &Launcher, compact: bool) -> Button<'a, Message> {
     button(contents)
         .width(Fill)
         .padding([18, 24])
-        .style(move |_, status| {
-            let mut style = skin::button_style(skin::Button::Bronze, status);
-            if status == button::Status::Active {
+        .style(move |theme, status| {
+            let mut style = skin::button_style(theme, skin::Button::Bronze, status);
+            if status == button::Status::Active && skin::is_classic(theme) {
                 style.background = Some(Color::from_rgba8(20, 15, 9, 0.89).into());
             }
             style.border.width = if focused { 3.0 } else { 2.0 };
             if focused {
-                style.border.color = GOLD;
-                style.shadow = focus_glow();
+                style.border.color = skin::colors(theme).focus;
+                style.shadow = focus_glow(theme);
             }
             style
         })
@@ -862,11 +911,13 @@ fn play_card<'a>(launcher: &Launcher, compact: bool) -> Button<'a, Message> {
 fn handheld(compact: bool) -> Element<'static, Message> {
     let scale = if compact { 1.0 } else { 1.5 };
     let gold = |width: f32, height: f32| {
-        container(Space::new(width * scale, height * scale)).style(|_| {
-            container::Style::default().background(GOLD).border(Border {
-                radius: 5.0.into(),
-                ..Border::default()
-            })
+        container(Space::new(width * scale, height * scale)).style(|theme| {
+            container::Style::default()
+                .background(skin::colors(theme).accent)
+                .border(Border {
+                    radius: 5.0.into(),
+                    ..Border::default()
+                })
         })
     };
     let dpad = stack![
@@ -882,12 +933,13 @@ fn handheld(compact: bool) -> Element<'static, Message> {
         container(contents)
             .center_x(102.0 * scale)
             .center_y(72.0 * scale)
-            .style(move |_| {
+            .style(move |theme| {
+                let accent = skin::colors(theme).accent;
                 container::Style::default()
-                    .background(Color { a: 0.26, ..GOLD })
+                    .background(Color { a: 0.26, ..accent })
                     .border(Border {
                         width: 4.0 * scale,
-                        color: GOLD,
+                        color: accent,
                         radius: (9.0 * scale).into(),
                     })
             })

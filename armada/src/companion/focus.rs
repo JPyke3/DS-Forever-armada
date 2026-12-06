@@ -160,7 +160,11 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
                 Quad {
                     bounds: layout.bounds(),
                     border: iced::Border {
-                        color: theme.palette().primary,
+                        color: if crate::skin::is_classic(theme) {
+                            theme.palette().primary
+                        } else {
+                            crate::skin::colors(theme).focus
+                        },
                         width: 2.0,
                         radius: 4.0.into(),
                     },

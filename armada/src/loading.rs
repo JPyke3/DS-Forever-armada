@@ -94,10 +94,11 @@ impl LoadingScene {
         }))
     }
 
-    pub fn view<Message: 'static>(&self, screen: Screen) -> Element<'_, Message> {
+    pub fn view<Message: 'static>(&self, screen: Screen, light: f32) -> Element<'_, Message> {
         Element::new(LoadingView {
             scene: self,
             screen,
+            light,
         })
     }
 
@@ -123,6 +124,7 @@ impl LoadingScene {
 struct LoadingView<'a> {
     scene: &'a LoadingScene,
     screen: Screen,
+    light: f32,
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for LoadingView<'_> {
@@ -175,7 +177,7 @@ impl<Message> Widget<Message, Theme, Renderer> for LoadingView<'_> {
             (bounds.height * scale).ceil().max(1.) as u32,
         );
         if let Some(image) = self.scene.0.borrow_mut().render(self.screen, size) {
-            renderer.draw_image(image::Image::new(image), bounds);
+            renderer.draw_image(image::Image::new(image).opacity(self.light), bounds);
         }
     }
 }

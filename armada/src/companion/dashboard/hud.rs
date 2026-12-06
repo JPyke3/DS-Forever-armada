@@ -9,7 +9,7 @@ use crate::companion::{
     Message,
     paint::{self, at, bevel, label, outline, polygon},
 };
-use crate::skin::{GOLD, INK, MUTED, PANEL, TEXT};
+use crate::skin::{self, Colors};
 
 pub(super) struct ControllerBand<'a> {
     pub(super) dashboard: &'a Dashboard,
@@ -23,10 +23,16 @@ impl canvas::Program<Message> for ControllerBand<'_> {
         &self,
         _: &(),
         renderer: &Renderer,
-        _: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        let colors = skin::colors(theme);
+        let edge = if skin::is_classic(theme) {
+            FRAME_EDGE
+        } else {
+            colors.edge
+        };
         let dashboard = self.dashboard;
         let mut frame = paint::frame(renderer, bounds);
         frame.scale(self.scale);
@@ -61,8 +67,15 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 ]
                 .map(|(x, y)| Point::new(x, y)),
             );
-            frame.fill(&plate, Color::from_rgb8(32, 25, 17));
-            outline(&mut frame, &plate, FRAME_EDGE, 3.0);
+            frame.fill(
+                &plate,
+                if skin::is_classic(theme) {
+                    Color::from_rgb8(32, 25, 17)
+                } else {
+                    colors.panel
+                },
+            );
+            outline(&mut frame, &plate, edge, 3.0);
             let center = Point::new(x(65.0), 48.0);
             if dashboard.controller_live {
                 outline(&mut frame, &canvas::Path::circle(center, 20.0), color, 4.0);
@@ -80,13 +93,14 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 false,
                 false,
                 false,
+                theme,
             );
             label(
                 &mut frame,
                 if right { "R" } else { "L" },
                 badge,
                 14.0,
-                TEXT,
+                colors.text,
                 Font::DEFAULT,
             );
             if !thin {
@@ -100,14 +114,14 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                     });
                     path.close();
                 });
-                frame.fill(&cap, INK);
-                outline(&mut frame, &cap, FRAME_EDGE, 2.0);
+                frame.fill(&cap, colors.ink);
+                outline(&mut frame, &cap, edge, 2.0);
                 label(
                     &mut frame,
                     if right { "ZR" } else { "ZL" },
                     center - Vector::new(0.0, 10.0),
                     15.0,
-                    MUTED,
+                    colors.muted,
                     Font::DEFAULT,
                 );
             }
@@ -156,13 +170,21 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                     !left,
                     dashboard.controller_live,
                     slot.checked,
+                    theme,
                 );
-                metal(&mut frame, at(center, size * 0.79), !left, false, false);
+                metal(
+                    &mut frame,
+                    at(center, size * 0.79),
+                    !left,
+                    false,
+                    false,
+                    theme,
+                );
             }
             if let Some(art) = dashboard.slot_art(slot) {
                 frame.draw_image(at(center, size * 0.57), &art);
             } else {
-                slot_label(&mut frame, &slot.label, center, size * 0.17);
+                slot_label(&mut frame, &slot.label, center, size * 0.17, colors.text);
             }
             let badge = center + Vector::new(size * 0.31, size * -0.28);
             if left {
@@ -179,7 +201,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                     if dashboard.controller_live {
                         Color::from_rgb8(200, 170, 110)
                     } else {
-                        MUTED
+                        colors.muted
                     },
                 );
             } else {
@@ -190,8 +212,15 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 {
                     frame.draw_image(at(badge, size * 0.44), art);
                 } else {
-                    metal(&mut frame, at(badge, size * 0.34), true, true, false);
-                    label(&mut frame, key, badge, size * 0.23, TEXT, Font::DEFAULT);
+                    metal(&mut frame, at(badge, size * 0.34), true, true, false, theme);
+                    label(
+                        &mut frame,
+                        key,
+                        badge,
+                        size * 0.23,
+                        colors.text,
+                        Font::DEFAULT,
+                    );
                 }
             }
         }
@@ -204,7 +233,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                     &dashboard.clock,
                     Point::new(x, 42.0),
                     31.0,
-                    TEXT,
+                    colors.text,
                     Font {
                         weight: iced::font::Weight::Bold,
                         ..Font::DEFAULT
@@ -234,7 +263,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                             &amount.to_string(),
                             Point::new(offset - 8.0, 105.0),
                             17.0,
-                            MUTED,
+                            colors.muted,
                             Font::DEFAULT,
                         );
                         let position = Point::new(offset + 16.0, 105.0);
@@ -251,15 +280,15 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                     if let Some(art) = dashboard.art.get("bags") {
                         frame.draw_image(at(center, 36.0), art);
                     } else {
-                        metal(&mut frame, at(center, 30.0), false, true, false);
-                        label(&mut frame, "▣", center, 22.0, GOLD, Font::DEFAULT);
+                        metal(&mut frame, at(center, 30.0), false, true, false, theme);
+                        label(&mut frame, "▣", center, 22.0, colors.accent, Font::DEFAULT);
                     }
                     label(
                         &mut frame,
                         &dashboard.bag_space,
                         Point::new(x, 180.0),
                         18.0,
-                        TEXT,
+                        colors.text,
                         Font::DEFAULT,
                     );
                 }
@@ -269,7 +298,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                     "Waiting for",
                     Point::new(x, 80.0),
                     18.0,
-                    MUTED,
+                    colors.muted,
                     Font::DEFAULT,
                 );
                 label(
@@ -277,7 +306,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                     "controller",
                     Point::new(x, 102.0),
                     18.0,
-                    MUTED,
+                    colors.muted,
                     Font::DEFAULT,
                 );
             }
@@ -290,6 +319,8 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 Rectangle::new(Point::new(3.0, y), Size::new(width - 6.0, lane)),
                 cast,
                 progress,
+                colors,
+                edge,
             );
         }
         vec![frame.into_geometry()]
@@ -308,31 +339,37 @@ impl canvas::Program<Message> for CastBelt<'_> {
         &self,
         _: &(),
         renderer: &Renderer,
-        _: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        let colors = skin::colors(theme);
+        let edge = if skin::is_classic(theme) {
+            FRAME_EDGE
+        } else {
+            colors.edge
+        };
         let mut frame = paint::frame(renderer, bounds);
         let rim = bevel(
             Rectangle::new(Point::new(1.0, 1.0), bounds.size() - Size::new(2.0, 2.0)),
             9.0,
         );
-        frame.fill(&rim, PANEL);
-        outline(&mut frame, &rim, FRAME_EDGE, 2.5);
+        frame.fill(&rim, colors.panel);
+        outline(&mut frame, &rim, edge, 2.5);
         let pitch = (bounds.width - 16.0) / self.slots.len() as f32;
         let size = (bounds.height * 0.85).min(pitch * 0.90);
         for (index, slot) in self.slots.iter().enumerate() {
             let center = Point::new(8.0 + pitch * (index as f32 + 0.5), bounds.height / 2.0);
             let recess = bevel(at(center, size), size * 0.1);
-            frame.fill(&recess, INK);
-            outline(&mut frame, &recess, FRAME_EDGE, 1.6);
+            frame.fill(&recess, colors.ink);
+            outline(&mut frame, &recess, edge, 1.6);
             if let Some(ring) = self.dashboard.art.get("ring_square") {
                 frame.draw_image(at(center, size), ring);
             }
             if let Some(art) = self.dashboard.slot_art(slot) {
                 frame.draw_image(at(center, size * 0.82), &art);
             } else {
-                slot_label(&mut frame, &slot.label, center, size * 0.18);
+                slot_label(&mut frame, &slot.label, center, size * 0.18, colors.text);
             }
             if let Some(count) = slot.count {
                 let position = center + Vector::new(size * 0.30, size * 0.31);
@@ -341,7 +378,7 @@ impl canvas::Program<Message> for CastBelt<'_> {
                     &count.to_string(),
                     position,
                     size * 0.2,
-                    TEXT,
+                    colors.text,
                     Font::DEFAULT,
                 );
             }
@@ -362,10 +399,16 @@ impl canvas::Program<Message> for DockTrack<'_> {
         &self,
         _: &(),
         renderer: &Renderer,
-        _: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        let colors = skin::colors(theme);
+        let edge = if skin::is_classic(theme) {
+            FRAME_EDGE
+        } else {
+            colors.edge
+        };
         let mut frame = paint::frame(renderer, bounds);
         let width = bounds.width;
         let height = bounds.height;
@@ -376,9 +419,14 @@ impl canvas::Program<Message> for DockTrack<'_> {
                 Point::new(8.0, height * 0.14),
                 Size::new(width - 16.0, height * 0.72),
             );
-            draw_cast(&mut frame, track, cast, progress);
+            draw_cast(&mut frame, track, cast, progress, colors, edge);
         } else {
-            frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::from_rgb8(20, 18, 20));
+            let background = if skin::is_classic(theme) {
+                Color::from_rgb8(20, 18, 20)
+            } else {
+                colors.panel
+            };
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), background);
             if let Some(xp) = &self.dashboard.xp {
                 let inset = height * 0.08;
                 let gap = height * 4.24;
@@ -406,7 +454,7 @@ impl canvas::Program<Message> for DockTrack<'_> {
                         frame.fill_rectangle(
                             Point::new(at(segment as f32 / 10.0) - 1.0, inset),
                             Size::new(2.0, height - 2.0 * inset),
-                            FRAME_EDGE,
+                            edge,
                         );
                     }
                 }
@@ -417,7 +465,7 @@ impl canvas::Program<Message> for DockTrack<'_> {
                     Point::new(0.5, 0.5),
                     Size::new(width - 1.0, height - 1.0),
                 ),
-                FRAME_EDGE,
+                edge,
                 1.0,
             );
         }
@@ -425,8 +473,15 @@ impl canvas::Program<Message> for DockTrack<'_> {
     }
 }
 
-fn draw_cast(frame: &mut canvas::Frame, track: Rectangle, cast: &Cast, progress: f32) {
-    frame.fill_rectangle(track.position(), track.size(), INK);
+fn draw_cast(
+    frame: &mut canvas::Frame,
+    track: Rectangle,
+    cast: &Cast,
+    progress: f32,
+    colors: Colors,
+    edge: Color,
+) {
+    frame.fill_rectangle(track.position(), track.size(), colors.ink);
     frame.fill_rectangle(
         track.position() + Vector::new(2.0, 2.0),
         Size::new((track.width - 4.0) * progress, track.height - 4.0),
@@ -439,26 +494,38 @@ fn draw_cast(frame: &mut canvas::Frame, track: Rectangle, cast: &Cast, progress:
     outline(
         frame,
         &canvas::Path::rectangle(track.position(), track.size()),
-        FRAME_EDGE,
+        edge,
         1.5,
     );
     let center = Point::new(track.x + track.width * 0.25, track.center_y());
-    slot_label(frame, &cast.name, center, track.height * 0.85);
+    slot_label(frame, &cast.name, center, track.height * 0.85, colors.text);
 }
 
-fn metal(frame: &mut canvas::Frame, bounds: Rectangle, round: bool, live: bool, selected: bool) {
+fn metal(
+    frame: &mut canvas::Frame,
+    bounds: Rectangle,
+    round: bool,
+    live: bool,
+    selected: bool,
+    theme: &Theme,
+) {
+    let colors = skin::colors(theme);
+    let classic = skin::is_classic(theme);
     let path = if round {
         canvas::Path::circle(bounds.center(), bounds.height / 2.0)
     } else {
         bevel(bounds, bounds.height * 0.14)
     };
-    let top = if live {
-        Color::from_rgb8(60, 46, 25)
-    } else {
-        Color::from_rgb8(43, 36, 27)
+    let top = match (classic, live) {
+        (true, true) => Color::from_rgb8(60, 46, 25),
+        (true, false) => Color::from_rgb8(43, 36, 27),
+        (false, true) => colors.raised,
+        (false, false) => colors.panel,
     };
     let edge = if selected {
-        GOLD
+        colors.accent
+    } else if !classic {
+        colors.edge
     } else if live {
         Color::from_rgb8(131, 112, 83)
     } else {
@@ -472,13 +539,13 @@ fn metal(frame: &mut canvas::Frame, bounds: Rectangle, round: bool, live: bool, 
                 bounds.position() + Vector::new(0.0, bounds.height),
             )
             .add_stop(0.0, top)
-            .add_stop(1.0, INK),
+            .add_stop(1.0, colors.ink),
         ),
     );
     outline(frame, &path, edge, 2.3);
 }
 
-fn slot_label(frame: &mut canvas::Frame, value: &str, center: Point, size: f32) {
+fn slot_label(frame: &mut canvas::Frame, value: &str, center: Point, size: f32, color: Color) {
     let count = value.chars().count();
     let size = size * (12.0 / count.max(12) as f32).max(0.62);
     let mut value: String = value.chars().take(18).collect();
@@ -490,7 +557,7 @@ fn slot_label(frame: &mut canvas::Frame, value: &str, center: Point, size: f32) 
         &value,
         center,
         size,
-        TEXT,
+        color,
         Font {
             weight: iced::font::Weight::Bold,
             ..Font::DEFAULT
