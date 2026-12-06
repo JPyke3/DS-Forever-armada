@@ -75,7 +75,8 @@ pub fn game_at(root: &Path) -> Result<Option<Game>, String> {
             if !products.contains(&product) || !flavor.is_dir() {
                 continue;
             }
-            for entry in flavor.read_dir()? {
+            let resolved_flavor = flavor.canonicalize()?;
+            for entry in resolved_flavor.read_dir()? {
                 let entry = entry?;
                 if entry.file_name().eq_ignore_ascii_case(filename) && entry.file_type()?.is_file()
                 {
