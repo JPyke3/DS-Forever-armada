@@ -1,0 +1,49 @@
+.character-room { background: #15100c; color: #eedbbd; }
+.character-room .character-header { padding: 7px 12px; }
+.character-room .character-title {
+    font: bold 27px Morpheus, Georgia, serif; color: #ffcf58;
+}
+.character-room .character-subtitle { color: #c3ac88; }
+.character-room .character-tab {
+    background: linear-gradient(180deg, #55402b, #1d1510 47%, #110e0c);
+    color: #f1cf89; border: 1px solid #82613c; border-radius: 5px 5px 0 0;
+    min-width: 0; min-height: 0; padding: 5px 7px;
+}
+.character-room .character-tab:checked {
+    border-color: #ffce61; box-shadow: inset 0 0 0 1px #be751b;
+    color: #fff1b6;
+}
+.character-room .character-tab:focus-visible,
+.character-room .character-slot:focus-visible { outline: 2px solid #ffe5a1; outline-offset: -3px; }
+.character-room .character-doll {
+    background: radial-gradient(ellipse at center, #32251b, #17110d 73%, #100c09);
+    border: 1px solid #61462b; border-radius: 5px;
+}
+.character-room .character-emblem {
+    background: radial-gradient(ellipse at center, #58402d, #26190f 71%, #15100b);
+    border: 1px solid #5b4129; border-radius: 3px; padding: 8px;
+}
+.character-room .character-crest { font: 86px Georgia, serif; color: #a28055; }
+.character-room .character-slot {
+    min-width: 0; min-height: 0; padding: 2px;
+    background: linear-gradient(140deg, #2a211c, #0c0a09 70%);
+    color: #9c876d; border: 1px solid #6a5b47; border-radius: 4px;
+    box-shadow: inset 0 0 0 1px #2c231b;
+}
+.character-room .character-slot:hover, .character-room .character-slot:checked {
+    border-color: #ffd371; color: #f0d8a6;
+}
+.character-room .character-slot-mark { font-size: 19px; }
+.character-room .character-tab-glyph { font-size: 25px; }
+.character-room .character-section {
+    background: linear-gradient(180deg, #604733, #362518 42%, #26190f 70%, #49321d);
+    color: #fff0d2; border: 1px solid #806044; border-radius: 4px;
+    padding: 4px 9px; font: bold 15px Georgia, serif;
+}
+.character-room .character-record {
+    background: rgba(100, 71, 48, .27); border-radius: 2px; padding: 4px 8px;
+}
+.character-room .character-value { color: #fff1d8; font-size: 16px; }
+.character-room .character-key { color: #f4cf80; font-size: 16px; }
+.character-room progressbar trough { background: #1a120c; min-height: 4px; }
+.character-room progressbar progress { background: #b28b49; min-height: 4px; }

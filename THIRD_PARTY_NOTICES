@@ -43,6 +43,13 @@ The AppImage does not include any of them. The client installer downloads the
 game from Blizzard and does not redistribute game files. World of Warcraft and
 Battle.net are their owners’ marks.
 
+## Rust preview
+
+The native preview links the Rust dependencies pinned in `armada/Cargo.lock`.
+The AppImage lists the crate versions and license identifiers in
+`notices/rust/crates.txt` and includes the license and notice files supplied
+with those crates.
+
 ## Forever Smart Graphics
 
 The setup option downloads HouseLegend’s MIT-licensed

@@ -1,0 +1,330 @@
+use std::fs::{DirBuilder, OpenOptions, TryLockError};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+
+use gtk::glib;
+
+use crate::launch::{self, Game, LoginCredentials, Settings};
+use crate::platform;
+
+pub(super) struct Paths {
+    pub(super) assets: PathBuf,
+    home: PathBuf,
+    data: PathBuf,
+    pub(super) config: PathBuf,
+    state: PathBuf,
+}
+
+impl Paths {
+    pub(super) fn new(assets: PathBuf) -> Self {
+        let home = glib::home_dir();
+        let storage = |variable, fallback: &str| {
+            std::env::var_os(variable)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| home.join(fallback))
+                .join("ds-forever-armada")
+        };
+        Self {
+            assets,
+            data: storage("XDG_DATA_HOME", ".local/share"),
+            config: storage("XDG_CONFIG_HOME", ".config"),
+            state: storage("XDG_STATE_HOME", ".local/state"),
+            home,
+        }
+    }
+
+    pub(super) fn game(&self) -> PathBuf {
+        self.data.join("game")
+    }
+
+    pub(super) fn settings(&self) -> PathBuf {
+        self.config.join("settings.json")
+    }
+
+    fn create_storage(&self) -> Result<(), String> {
+        for directory in [&self.data, &self.config, &self.state] {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(directory)
+                .map_err(|error| format!("Could not open {}: {error}", directory.display()))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn expand_root(&self, root: &Path) -> PathBuf {
+        root.strip_prefix("~")
+            .map(|tail| self.home.join(tail))
+            .unwrap_or_else(|_| root.to_owned())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Operation {
+    Check,
+    Install,
+    Update,
+    Play,
+}
+
+impl Operation {
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Self::Check => "Checking WoW Forever",
+            Self::Install => "Installing WoW Forever",
+            Self::Update => "Updating WoW Forever",
+            Self::Play => "Preparing WoW Forever",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Request {
+    pub(super) root: PathBuf,
+    pub(super) operation: Operation,
+    pub(super) play: bool,
+    pub(super) missing_ok: bool,
+}
+
+impl Request {
+    pub(super) fn new(root: PathBuf, operation: Operation) -> Self {
+        Self {
+            root,
+            operation,
+            play: operation == Operation::Play,
+            missing_ok: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Step {
+    Folder,
+    Build,
+    Art,
+    Runtime,
+    Addons,
+    Game,
+    Finished,
+}
+
+pub(super) enum Event {
+    Stage(Step),
+    Progress(String),
+    Art(Option<PathBuf>),
+    Opening(mpsc::Sender<bool>),
+    Hide,
+    Done(Result<Outcome, SetupError>),
+}
+
+pub(super) enum Outcome {
+    Missing,
+    Ready(PathBuf),
+    Played(PathBuf),
+}
+
+pub(super) enum SetupError {
+    Failure(String),
+    UpdateRequired(PathBuf, String),
+}
+
+impl From<String> for SetupError {
+    fn from(message: String) -> Self {
+        Self::Failure(message)
+    }
+}
+
+impl From<&str> for SetupError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+pub(super) fn setup(
+    paths: &Paths,
+    request: &Request,
+    mut settings: Settings,
+    credentials: Option<&LoginCredentials>,
+    monitor_count: u32,
+    cancel: &AtomicBool,
+    send: &impl Fn(Event),
+) -> Result<Outcome, SetupError> {
+    let progress = |message: &str| {
+        println!("{message}");
+        send(Event::Progress(message.into()));
+    };
+    let check_cancelled = || {
+        (!cancel.load(Ordering::Relaxed))
+            .then_some(())
+            .ok_or("Setup cancelled.")
+    };
+    paths.create_storage()?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(paths.state.join("session.lock"))
+        .map_err(|error| format!("Could not open Armada’s session lock: {error}"))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err("DS Forever is already running.".into()),
+        Err(TryLockError::Error(error)) => {
+            return Err(format!("Could not lock Armada’s session: {error}").into());
+        }
+    }
+    check_cancelled()?;
+    if request.operation == Operation::Install {
+        send(Event::Stage(Step::Build));
+        crate::installer::install(&request.root, &settings.region, false, cancel, &progress)?;
+    }
+    let Some(game) = launch::game_at(&request.root)? else {
+        if request.missing_ok && request.operation == Operation::Check {
+            return Ok(Outcome::Missing);
+        }
+        return Err("Choose the folder that contains .build.info, Data, and the Windows ARM64 Forever client.".into());
+    };
+    send(Event::Stage(Step::Build));
+    if request.operation == Operation::Update {
+        crate::installer::install(&game.root, &settings.region, true, cancel, &progress)?;
+    } else if request.operation != Operation::Install && game.root.join(".ds-streamed").is_file() {
+        if game.root.join(".dsf-update").exists() {
+            return Err(SetupError::UpdateRequired(
+                game.root,
+                "An interrupted update needs to finish before you can play.".into(),
+            ));
+        }
+        progress("Checking Blizzard’s WoW Forever build…");
+        if let Ok(Some(version)) =
+            crate::installer::update_available(&game.root, &settings.region, cancel)
+        {
+            return Err(SetupError::UpdateRequired(
+                game.root,
+                format!("WoW Forever {version} is available."),
+            ));
+        }
+    }
+    check_cancelled()?;
+
+    send(Event::Stage(Step::Art));
+    progress("Preparing the game’s local art…");
+    let pack =
+        match crate::art::prepare_art_cancellable(&game.root, &paths.assets, cancel, &progress) {
+            Ok(pack) => pack,
+            Err(error) => {
+                eprintln!("Local game art could not be prepared: {error}");
+                None
+            }
+        };
+    check_cancelled()?;
+    send(Event::Art(pack.clone()));
+    send(Event::Stage(Step::Runtime));
+    progress("Checking Armada’s ARM64 Proton…");
+    let runtime = launch::runtime_at(&paths.home)?;
+    if request.play {
+        send(Event::Stage(Step::Addons));
+        progress("Installing the DS Forever add-ons…");
+        launch::install_bundled_addons_for_region(
+            &paths.assets.join("assets"),
+            &game,
+            &settings.region,
+        )?;
+        if game.product == "wowf" {
+            if let Err(error) = crate::dependencies::install_dependencies(
+                game.flavor(),
+                settings.polestar,
+                settings.smart_graphics,
+                cancel,
+                &progress,
+            ) {
+                check_cancelled()?;
+                eprintln!("Optional add-ons could not be prepared: {error}");
+            }
+        }
+    }
+    check_cancelled()?;
+    settings.root = game.root.clone();
+    settings.write(&paths.settings())?;
+    if !request.play {
+        return Ok(Outcome::Ready(game.root));
+    }
+
+    send(Event::Stage(Step::Game));
+    progress("Starting World of Warcraft with Armada’s Proton…");
+    check_cancelled()?;
+    let (ready, opening) = mpsc::channel();
+    send(Event::Opening(ready));
+    if !matches!(opening.recv(), Ok(true)) {
+        return Err("Setup cancelled.".into());
+    }
+    play_game(
+        paths,
+        &game,
+        &runtime,
+        credentials,
+        monitor_count,
+        pack.as_deref(),
+        || send(Event::Hide),
+    )?;
+    Ok(Outcome::Played(game.root))
+}
+
+fn play_game(
+    paths: &Paths,
+    game: &Game,
+    runtime: &launch::Runtime,
+    credentials: Option<&LoginCredentials>,
+    monitor_count: u32,
+    pack: Option<&Path>,
+    hide: impl FnOnce(),
+) -> Result<(), String> {
+    let steam = launch::launched_by_steam();
+    let _gamepad = (!steam).then(platform::desktop_gamepad).flatten();
+    let prefix = paths.data.join("compatdata");
+    let log = paths.state.join("session.log");
+    let mut login = credentials
+        .map(|credentials| launch::stage_login(game, credentials))
+        .transpose()?;
+    let mut game_process = if let Some(login) = &mut login {
+        login.spawn_game(runtime, game, &prefix, &log)?
+    } else {
+        launch::spawn_game(runtime, game, &prefix, &log)?
+    };
+    let bottom = steam && platform::bottom_display().is_some();
+    let show_companion = bottom || !steam || monitor_count > 1;
+    let game_open =
+        bottom || !show_companion || launch::wait_for_game_window(&mut game_process, game, &prefix);
+    let running = matches!(game_process.try_wait(), Ok(None));
+    let mut companion = if game_open && running && show_companion {
+        match launch::launch_session_companion_with_art(game, monitor_count, pack) {
+            Ok(companion) => companion,
+            Err(error) => {
+                eprintln!("Could not open the companion: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if game_open && running {
+        hide();
+    }
+    let result = game_process.wait();
+    if let Some(companion) = &mut companion {
+        let _ = companion.kill();
+        let _ = companion.wait();
+    }
+    let status = result.map_err(|error| format!("Could not wait for Proton: {error}"))?;
+    if !status.success() {
+        let code = status
+            .code()
+            .map_or_else(|| status.to_string(), |code| code.to_string());
+        return Err(format!(
+            "Proton exited with status {code}. See {}.",
+            log.display()
+        ));
+    }
+    Ok(())
+}

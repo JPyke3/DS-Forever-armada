@@ -54,6 +54,23 @@ APPIMAGE_CASC_HELPER=dist/dsf-casc-read APPIMAGE_TOUCH_HELPER=dist/post.exe \
 
 `armada/build.sh` fetches the pinned AppImage runtime and checks its digest before packaging. Run `armada/build-appimage.sh --help` for the offline inputs.
 
+## Build the Rust preview
+
+The Rust preview runs the launcher, installer, and companion in one native GTK 4 executable. The AppImage uses the existing game folder, XDG profile, and Proton prefix. It needs GTK 4.14 or later and curl at runtime. The build-time Python tools prepare native dependencies and drive the verification sessions.
+
+Install Rust 1.89 or later and the GTK 4 development files, then build the preview after preparing the helpers above.
+
+```sh
+cargo test --locked --manifest-path armada/Cargo.toml
+cargo build --locked --release --manifest-path armada/Cargo.toml
+APPIMAGE_CASC_HELPER=dist/dsf-casc-read APPIMAGE_TOUCH_HELPER=dist/post.exe \
+    APPIMAGE_LAYER_SHELL=dist/layer-shell \
+    APPIMAGE_RUST_BINARY=armada/target/release/ds-forever-armada \
+    armada/build.sh dist/DS-Forever-Armada-rust-preview-aarch64.AppImage
+```
+
+Open the Rust preview AppImage with the same arguments as the current release. CI builds both artifacts. Use a disposable profile for fixture verification. The physical Thor release checks are in the [UI parity gate](docs/ui-parity.md).
+
 ## Licenses
 
 DS Forever Armada is a fork of [DS Forever](https://github.com/Jreese702/DS-Forever). See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES). This is an unofficial community project. Blizzard does not endorse it.

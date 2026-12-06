@@ -1,0 +1,190 @@
+use std::os::unix::fs::symlink;
+
+use super::*;
+
+pub(super) struct Fixture(PathBuf);
+
+impl Fixture {
+    pub(super) fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let number = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!("dsf-launch-{}-{number}", std::process::id()));
+            let mut builder = fs::DirBuilder::new();
+            match builder.mode(0o700).create(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(super) fn game(&self) -> Game {
+        let root = self.path();
+        fs::create_dir_all(root.join("Data")).unwrap();
+        fs::create_dir_all(root.join("_forever_")).unwrap();
+        fs::write(
+            root.join(".build.info"),
+            b"\xef\xbb\xbfActive!DEC:1|Product!STRING:0\n1|wow\n0|wowf\n",
+        )
+        .unwrap();
+        fs::write(root.join("_forever_/WOW-ARM64.EXE"), b"").unwrap();
+        game_at(root).unwrap().unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn reads_python_settings_and_round_trips_flags() {
+    let fixture = Fixture::new();
+    let path = fixture.path().join("settings.json");
+    fs::write(
+        &path,
+        br#"{"game_root":"/WoW Forever","region":"eu","polestar":1}"#,
+    )
+    .unwrap();
+    let mut settings = Settings::read(&path).unwrap();
+    assert_eq!(settings.root, Path::new("/WoW Forever"));
+    assert!(!settings.polestar && !settings.smart_graphics);
+    settings.smart_graphics = true;
+    settings.write(&path).unwrap();
+    assert_eq!(Settings::read(&path), Some(settings));
+    let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(document["game_root"], "/WoW Forever");
+    assert_eq!(document["smart_graphics"], true);
+}
+
+#[test]
+fn selects_arm64_executable_and_preserves_steam_runtime_order() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    assert_eq!(game.product, "wowf");
+    assert_eq!(game.executable.file_name().unwrap(), "WOW-ARM64.EXE");
+    let steam = fixture.path().join(".steam/steam");
+    let patched = steam.join("compatibilitytools.d/proton-11.0-2e-arm64-fix/proton");
+    let experimental = steam.join("steamapps/common/Proton Experimental (ARM64)/proton");
+    let runner = steam.join("steamapps/common/SteamLinuxRuntime_4-arm64/run");
+    for path in [&patched, &experimental, &runner] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let absent_system_tools = fixture.path().join("none");
+    let runtime = find_runtime(fixture.path(), &absent_system_tools, None).unwrap();
+    assert_eq!(runtime.proton, patched);
+    assert_eq!(runtime.container.as_ref(), Some(&runner));
+    let override_dir = experimental.parent().unwrap().as_os_str();
+    assert_eq!(
+        find_runtime(fixture.path(), &absent_system_tools, Some(override_dir))
+            .unwrap()
+            .proton,
+        experimental,
+    );
+    let prefix = fixture.path().join("Private Prefix");
+    let command = proton_command(&runtime, &game, &prefix).unwrap();
+    assert_eq!(command.get_program(), runner.as_os_str());
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        [
+            OsStr::new("--"),
+            patched.as_os_str(),
+            OsStr::new("waitforexitandrun"),
+            game.executable.as_os_str(),
+            OsStr::new("-d3d11")
+        ],
+    );
+    assert!(
+        command.get_envs().any(
+            |(key, value)| key == "STEAM_COMPAT_DATA_PATH" && value == Some(prefix.as_os_str())
+        )
+    );
+    assert_eq!(command.get_current_dir(), Some(game.flavor()));
+    assert_eq!(
+        prefix.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    for (id, expected) in [
+        ("0", false),
+        ("01", false),
+        ("1\n", false),
+        ("12527339731723223040", true),
+    ] {
+        assert_eq!(steam_game_id(Some(OsStr::new(id))), expected);
+    }
+}
+
+#[test]
+fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let wtf = game.flavor().join("WTF");
+    let account = wtf.join("Account/player");
+    fs::create_dir_all(&account).unwrap();
+    let config = wtf.join("Config.wtf");
+    let list = account.join("AddOns.txt");
+    fs::write(
+        &config,
+        b"\xef\xbb\xbfSET developerLog \"0\"\r\nSET gxApi \"D3D12\"\r\n",
+    )
+    .unwrap();
+    fs::write(
+        &list,
+        b"\xef\xbb\xbfWowCompanion: disabled\r\nUserAddon: disabled\r\n",
+    )
+    .unwrap();
+
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    install_bundled_addons_for_region(&assets, &game, "tw").unwrap();
+    let prepared = fs::read(&config).unwrap();
+    assert!(prepared.starts_with(b"\xef\xbb\xbfSET developerLog \"1\"\r\nSET gxApi \"D3D12\"\r\n"));
+    assert!(String::from_utf8_lossy(&prepared).contains("SET portal \"kr\"\r\n"));
+    assert_eq!(
+        fs::read(&list).unwrap(),
+        b"\xef\xbb\xbfWowCompanion: enabled\r\nUserAddon: disabled\r\n"
+    );
+    assert_eq!(
+        fs::read_to_string(game.flavor().join(".flavor.info")).unwrap(),
+        "Product Flavor!STRING:0\nwowf\n"
+    );
+    install_bundled_addons_for_region(&assets, &game, "tw").unwrap();
+    assert_eq!(fs::read(config).unwrap(), prepared);
+}
+
+#[test]
+fn manual_login_refuses_case_variants_and_dangling_links() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    assert!(check_manual_login(&game).is_ok());
+    let conflict = game.flavor().join("LOGIN.TXT");
+    symlink("missing-target", &conflict).unwrap();
+    assert!(check_manual_login(&game).is_err());
+    assert_eq!(conflict.read_link().unwrap(), Path::new("missing-target"));
+}
+
+#[test]
+fn staging_with_no_guardian_entry_point_fails_closed() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let credentials = LoginCredentials {
+        email: "fixture@example.invalid".into(),
+        password: "fixture password".into(),
+        account: None,
+    };
+    // The libtest executable lacks main's internal guardian dispatch.
+    let Err(error) = stage_login(&game, &credentials) else {
+        panic!("staging succeeded without a guardian");
+    };
+    assert!(error.contains("cleanup"));
+    assert!(!error.contains("fixture"));
+    assert!(!game.flavor().join("login.txt").exists());
+}

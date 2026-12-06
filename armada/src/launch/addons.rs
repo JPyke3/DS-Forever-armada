@@ -1,0 +1,315 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, DirEntry, OpenOptions},
+    io::{self, Read},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+use gtk::glib::{ChecksumType, compute_checksum_for_data};
+use regex::bytes::{Captures, Regex};
+
+use super::{Game, atomic_write};
+
+const CONFIG: &str = "WTF/Config.wtf";
+const ADDONS: &str = "Interface/AddOns";
+
+pub fn install_bundled_addons_for_region(
+    assets: &Path,
+    game: &Game,
+    region: &str,
+) -> Result<(), String> {
+    prepare(assets, game, region)
+        .map_err(|error| format!("Could not prepare the bundled add-ons. {error}"))
+}
+
+fn prepare(assets: &Path, game: &Game, region: &str) -> io::Result<()> {
+    let files = bundled_files(assets)?;
+    let mut changes = Vec::new();
+    let mut managed = BTreeSet::new();
+    for (relative, wanted) in files {
+        if relative
+            .extension()
+            .is_some_and(|extension| extension == "toc")
+        {
+            let folder = relative.iter().next().unwrap().to_str().unwrap();
+            managed.insert(folder.to_string());
+        }
+        let path = Path::new(ADDONS).join(relative);
+        let current = read_existing(game.flavor(), &path)?;
+        push_change(&mut changes, path, current, wanted);
+    }
+
+    let config_path = PathBuf::from(CONFIG);
+    let current = read_existing(game.flavor(), &config_path)?;
+    let updated = configure(current.as_ref().map_or(&[], |(data, _)| data), game, region);
+    push_change(&mut changes, config_path, current, updated);
+
+    let flavor_info = PathBuf::from(".flavor.info");
+    if read_existing(game.flavor(), &flavor_info)?.is_none() {
+        let wanted = format!("Product Flavor!STRING:0\n{}\n", game.product);
+        changes.push((flavor_info, wanted.into_bytes(), None));
+    }
+
+    if !managed.is_empty() {
+        for path in addon_lists(game.flavor())? {
+            if path.is_symlink() {
+                continue;
+            }
+            let path = path.strip_prefix(game.flavor()).unwrap().to_path_buf();
+            let current = read_existing(game.flavor(), &path)?;
+            if let Some((data, _)) = current.as_ref() {
+                let updated = enable_addons(data, &managed);
+                push_change(&mut changes, path, current, updated);
+            }
+        }
+    }
+
+    for (relative, data, mode) in changes {
+        let path = game.flavor().join(relative);
+        fs::create_dir_all(path.parent().unwrap())?;
+        atomic_write(&path, &data, mode)?;
+    }
+    Ok(())
+}
+
+fn bundled_files(assets: &Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+    let manifest = fs::read_to_string(assets.join("manifest.txt"))?;
+    if !manifest.is_ascii() {
+        return Err(invalid("The bundled add-on manifest must be ASCII."));
+    }
+    let mut lines = manifest.lines();
+    let set = lines.next().and_then(|line| line.strip_prefix("set "));
+    if !set.is_some_and(|set| !set.is_empty() && set.bytes().all(|byte| byte.is_ascii_digit())) {
+        return Err(invalid(
+            "The bundled add-on manifest has no valid set header.",
+        ));
+    }
+    let mut files = BTreeMap::new();
+    for line in lines.filter(|line| !line.is_empty()) {
+        let (digest, name) = line
+            .split_once("  ")
+            .ok_or_else(|| invalid("Invalid bundled add-on entry."))?;
+        if digest.len() != 32
+            || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || name.contains(['\\', ':', '\0'])
+            || !name.contains('/')
+            || name
+                .split('/')
+                .any(|component| matches!(component, "" | "." | ".."))
+        {
+            return Err(invalid("Invalid bundled add-on entry."));
+        }
+        let relative = PathBuf::from(name);
+        if files.contains_key(&relative) {
+            return Err(invalid(format!("Duplicate bundled add-on file {name}.")));
+        }
+        let data = fs::read(assets.join("addons").join(&relative))?;
+        if !compute_checksum_for_data(ChecksumType::Md5, &data)
+            .is_some_and(|actual| actual.as_str().eq_ignore_ascii_case(digest))
+        {
+            return Err(invalid(format!(
+                "Bundled add-on checksum mismatch for {name}."
+            )));
+        }
+        files.insert(relative, data);
+    }
+    if files.is_empty() {
+        return Err(invalid("The bundled add-on manifest has no files."));
+    }
+    Ok(files)
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn read_existing(flavor: &Path, relative: &Path) -> io::Result<Option<(Vec<u8>, u32)>> {
+    let mut path = flavor.to_path_buf();
+    for parent in relative.parent().unwrap().iter() {
+        path.push(parent);
+        match path.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(invalid(format!(
+                    "Expected a real directory at {}.",
+                    path.display()
+                )));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    path.push(relative.file_name().unwrap());
+    match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => {
+            return Err(invalid(format!(
+                "Expected a regular file at {}.",
+                path.display()
+            )));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(invalid(format!(
+            "Expected a regular file at {}.",
+            path.display()
+        )));
+    }
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    Ok(Some((data, metadata.permissions().mode() & 0o7777)))
+}
+
+fn push_change(
+    changes: &mut Vec<(PathBuf, Vec<u8>, Option<u32>)>,
+    path: PathBuf,
+    current: Option<(Vec<u8>, u32)>,
+    wanted: Vec<u8>,
+) {
+    if !current.as_ref().is_some_and(|(data, _)| *data == wanted) {
+        changes.push((path, wanted, current.map(|(_, mode)| mode)));
+    }
+}
+
+fn addon_lists(flavor: &Path) -> io::Result<Vec<PathBuf>> {
+    let wtf = flavor.join("WTF");
+    let accounts = wtf.join("Account");
+    if !wtf.symlink_metadata().is_ok_and(|info| info.is_dir())
+        || !accounts.symlink_metadata().is_ok_and(|info| info.is_dir())
+    {
+        return Ok(Vec::new());
+    }
+    let mut paths = Vec::new();
+    for account in real_directories(&accounts)? {
+        paths.push(account.path().join("AddOns.txt"));
+        for realm in real_directories(&account.path())? {
+            for character in real_directories(&realm.path())? {
+                paths.push(character.path().join("AddOns.txt"));
+            }
+        }
+    }
+    Ok(paths)
+}
+
+fn real_directories(root: &Path) -> io::Result<Vec<DirEntry>> {
+    let entries = match root.read_dir() {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut directories = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_name().eq_ignore_ascii_case("SavedVariables") && entry.file_type()?.is_dir()
+        {
+            directories.push(entry);
+        }
+    }
+    Ok(directories)
+}
+
+fn enable_addons(config: &[u8], managed: &BTreeSet<String>) -> Vec<u8> {
+    static DISABLED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?m-u)^((?:\xEF\xBB\xBF)?[ \t]*([A-Za-z0-9_]+)[ \t]*:[ \t]*)disabled([ \t]*\r?)$",
+        )
+        .unwrap()
+    });
+    DISABLED
+        .replace_all(config, |groups: &Captures<'_>| {
+            if std::str::from_utf8(&groups[2]).is_ok_and(|name| managed.contains(name)) {
+                [&groups[1], b"enabled", &groups[3]].concat()
+            } else {
+                groups[0].to_vec()
+            }
+        })
+        .into_owned()
+}
+
+fn configure(existing: &[u8], game: &Game, region: &str) -> Vec<u8> {
+    static CVAR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?im-u)^((?:\xEF\xBB\xBF)?[ \t]*SET[ \t]+([A-Za-z0-9_]+)[ \t]+")([^"\r\n]*)""#,
+        )
+        .unwrap()
+    });
+    static KEYS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?im-u)^(?:\xEF\xBB\xBF)?[ \t]*SET[ \t]+([A-Za-z0-9_]+)[ \t]+").unwrap()
+    });
+    let portal = if game.product == "wow_classic_beta" {
+        "test"
+    } else {
+        match region {
+            "tw" | "kr" => "kr",
+            "eu" => "eu",
+            _ => "us",
+        }
+    };
+    let forced = ["developerLog", "GamePadEnable", "InputDeviceInterfaceStyle"];
+    let mut config = CVAR
+        .replace_all(existing, |groups: &Captures<'_>| {
+            if forced
+                .iter()
+                .any(|key| groups[2].eq_ignore_ascii_case(key.as_bytes()))
+            {
+                [&groups[1], b"1\""].concat()
+            } else {
+                groups[0].to_vec()
+            }
+        })
+        .into_owned();
+    let mut keys: BTreeSet<_> = KEYS
+        .captures_iter(&config)
+        .map(|found| found[1].to_ascii_lowercase())
+        .collect();
+    // The old launcher adds a well-formed enabled line even when a broken
+    // existing declaration has the key but no quoted value.
+    for key in forced {
+        if !CVAR
+            .captures_iter(&config)
+            .any(|found| found[2].eq_ignore_ascii_case(key.as_bytes()))
+        {
+            append(&mut config, key, "1");
+            keys.insert(key.as_bytes().to_ascii_lowercase());
+        }
+    }
+    for (key, value) in [
+        ("textLocale", "enUS"),
+        ("audioLocale", "enUS"),
+        ("portal", portal),
+        ("agentUID", &game.product),
+        ("gxApi", "D3D11"),
+        ("graphicsQuality", "0"),
+        ("gxMaximize", "1"),
+        ("gxWindowedResolution", "1920x1080"),
+        ("GamepadDisableTooltips", "1"),
+        ("GamePadTurnWithCamera", "1"),
+    ] {
+        if !keys.contains(&key.as_bytes().to_ascii_lowercase()) {
+            append(&mut config, key, value);
+        }
+    }
+    config
+}
+
+fn append(config: &mut Vec<u8>, key: &str, value: &str) {
+    let newline: &[u8] = if config.windows(2).any(|bytes| bytes == b"\r\n") {
+        b"\r\n"
+    } else {
+        b"\n"
+    };
+    if !config.is_empty() && config.as_slice() != b"\xef\xbb\xbf" && !config.ends_with(b"\n") {
+        config.extend_from_slice(newline);
+    }
+    config.extend_from_slice(format!("SET {key} \"{value}\"").as_bytes());
+    config.extend_from_slice(newline);
+}

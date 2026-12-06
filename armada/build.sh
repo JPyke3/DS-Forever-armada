@@ -17,6 +17,9 @@ fi
 if [[ -n ${APPIMAGE_LAYER_SHELL:-} ]]; then
     APPIMAGE_LAYER_SHELL=$(realpath -e -- "$APPIMAGE_LAYER_SHELL")
 fi
+if [[ -n ${APPIMAGE_RUST_BINARY:-} ]]; then
+    APPIMAGE_RUST_BINARY=$(realpath -e -- "$APPIMAGE_RUST_BINARY")
+fi
 cd -- "$(dirname -- "$0")/.."
 mkdir -p -- "$(dirname -- "$output")"
 work=$(mktemp -d)
@@ -27,7 +30,7 @@ mkdir -p -- "$app/armada"
 install -m755 armada/AppRun "$app/AppRun"
 install -m644 "armada/$id.desktop" "armada/$id.png" LICENSE THIRD_PARTY_NOTICES "$app/"
 ln -s "$id.png" "$app/.DirIcon"
-install -m644 armada/*.py armada/*.css "$app/armada/"
+install -m644 armada/*.css "$app/armada/"
 if [[ -n ${APPIMAGE_LAYER_SHELL:-} ]]; then
     install -Dm644 -t "$app/armada/layer-shell" \
         "$APPIMAGE_LAYER_SHELL"/{libgtk4-layer-shell.so.0,Gtk4LayerShell-1.0.typelib,LICENSE}
@@ -35,11 +38,51 @@ fi
 cp -a -- armada/assets armada/art "$app/armada/"
 cp -a -- armada/notices "$app/"
 mkdir -p -- "$app/armada/harvest"
-install -m644 armada/harvest/{harvest,db2,pixels}.py armada/harvest/kit.json "$app/armada/harvest/"
+install -m644 armada/harvest/kit.json "$app/armada/harvest/"
 install -m644 armada/harvest/LICENSE.CascLib "$app/notices/"
 mkdir -p -- "$app/armada/maps" "$app/armada/touch"
-install -m644 armada/maps/{__init__,_casc,loose_cache}.py armada/maps/worldmap.json "$app/armada/maps/"
-install -m644 armada/touch/{__init__,controls,session,wine}.py "$app/armada/touch/"
+install -m644 armada/maps/worldmap.json "$app/armada/maps/"
+if [[ -n ${APPIMAGE_RUST_BINARY:-} ]]; then
+    LC_ALL=C readelf -h "$APPIMAGE_RUST_BINARY" | grep -qE 'Machine:[[:space:]]+AArch64' || {
+        printf 'APPIMAGE_RUST_BINARY must be a native AArch64 executable.\n' >&2
+        exit 2
+    }
+    install -m755 "$APPIMAGE_RUST_BINARY" "$app/armada/ds-forever-armada"
+    cargo metadata --locked --format-version 1 --filter-platform aarch64-unknown-linux-gnu \
+        --manifest-path armada/Cargo.toml > "$work/cargo-metadata.json"
+    python3 - "$work/cargo-metadata.json" "$app/notices/rust" <<'PY'
+import json
+import shutil
+import sys
+from pathlib import Path
+
+metadata = json.loads(Path(sys.argv[1]).read_text())
+destination = Path(sys.argv[2])
+destination.mkdir()
+resolved = {node["id"] for node in metadata["resolve"]["nodes"]}
+notices = []
+for package in metadata["packages"]:
+    if package["id"] not in resolved or package["source"] is None:
+        continue
+    name = f'{package["name"]}-{package["version"]}'
+    notices.append(f'{name}\t{package["license"] or package["license_file"]}')
+    source = Path(package["manifest_path"]).parent
+    files = {file for pattern in ("LICENSE*", "LICENCE*", "COPYING*", "NOTICE*")
+             for file in source.glob(pattern) if file.is_file()}
+    if package["license_file"]:
+        files.add(source / package["license_file"])
+    if files:
+        (destination / name).mkdir()
+        for file in files:
+            shutil.copyfile(file, destination / name / file.name)
+(destination / "crates.txt").write_text("\n".join(sorted(notices)) + "\n")
+PY
+else
+    install -m644 armada/*.py "$app/armada/"
+    install -m644 armada/harvest/{harvest,db2,pixels}.py "$app/armada/harvest/"
+    install -m644 armada/maps/{__init__,_casc,loose_cache}.py "$app/armada/maps/"
+    install -m644 armada/touch/{__init__,controls,session,wine}.py "$app/armada/touch/"
+fi
 if [[ -n ${APPIMAGE_TOUCH_HELPER:-} ]]; then
     python3 - "$APPIMAGE_TOUCH_HELPER" <<'PY'
 import sys
