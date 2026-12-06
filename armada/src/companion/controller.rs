@@ -1,0 +1,539 @@
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use iced::keyboard::key::Named;
+use iced::widget::{Column, column, text};
+use iced::{Color, Element, Task};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+use super::{Companion, Message, settings};
+use crate::launch::Settings;
+
+pub(super) mod wheel;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Location {
+    #[default]
+    Auto,
+    Nintendo,
+    Xbox,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Glyphs {
+    #[default]
+    Auto,
+    Nintendo,
+    Xbox,
+    PlayStation,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum HoldTime {
+    Short,
+    #[default]
+    Normal,
+    Long,
+}
+
+impl HoldTime {
+    fn duration(self) -> Duration {
+        Duration::from_millis(match self {
+            Self::Short => 200,
+            Self::Normal => 400,
+            Self::Long => 600,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Open {
+    #[default]
+    Tap,
+    Hold,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Pick {
+    #[default]
+    Accept,
+    Release,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Kind {
+    Pause,
+    Item,
+    Spell,
+    Left,
+    Right,
+}
+
+impl Kind {
+    pub(super) fn from_key(key: Named) -> Option<Self> {
+        match key {
+            Named::F6 => Some(Self::Pause),
+            Named::F7 => Some(Self::Item),
+            Named::F8 => Some(Self::Spell),
+            Named::F9 => Some(Self::Left),
+            Named::F10 => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_class(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pause => "Pause menu",
+            Self::Item => "Item wheel",
+            Self::Spell => "Spell wheel",
+            Self::Left => "Left class radial",
+            Self::Right => "Right class radial",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Change {
+    Location(Location),
+    Glyphs(Glyphs),
+    Hold(HoldTime),
+    Open(Kind, Option<Open>),
+    Pick(Kind, Option<Pick>),
+    Defaults,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Rules {
+    pub(super) open: Open,
+    pub(super) pick: Pick,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Preferences {
+    #[serde(deserialize_with = "legacy_choice")]
+    location: Option<Location>,
+    #[serde(deserialize_with = "legacy_choice")]
+    glyphs: Option<Glyphs>,
+    #[serde(deserialize_with = "legacy_choice")]
+    hold: Option<HoldTime>,
+    #[serde(deserialize_with = "legacy_choice")]
+    pause_open: Option<Open>,
+    #[serde(deserialize_with = "legacy_choice")]
+    pause_pick: Option<Pick>,
+    #[serde(deserialize_with = "legacy_choice")]
+    item_open: Option<Open>,
+    #[serde(deserialize_with = "legacy_choice")]
+    item_pick: Option<Pick>,
+    #[serde(deserialize_with = "legacy_choice")]
+    spell_open: Option<Open>,
+    #[serde(deserialize_with = "legacy_choice")]
+    spell_pick: Option<Pick>,
+    #[serde(deserialize_with = "legacy_choice")]
+    left_open: Option<Open>,
+    #[serde(deserialize_with = "legacy_choice")]
+    left_pick: Option<Pick>,
+    #[serde(deserialize_with = "legacy_choice")]
+    right_open: Option<Open>,
+    #[serde(deserialize_with = "legacy_choice")]
+    right_pick: Option<Pick>,
+}
+
+fn legacy_choice<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+
+impl Preferences {
+    fn read(path: &Path) -> io::Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn update(path: &Path, change: Change) -> io::Result<Self> {
+        let directory = path.parent().expect("controller path has a directory");
+        fs::create_dir_all(directory)?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let mut prefs = Self::read(path)?;
+        match change {
+            Change::Location(choice) => {
+                prefs.location = (choice != Location::Auto).then_some(choice)
+            }
+            Change::Glyphs(choice) => prefs.glyphs = (choice != Glyphs::Auto).then_some(choice),
+            Change::Hold(choice) => prefs.hold = (choice != HoldTime::Normal).then_some(choice),
+            Change::Open(kind, choice) => match kind {
+                Kind::Pause => prefs.pause_open = choice,
+                Kind::Item => prefs.item_open = choice,
+                Kind::Spell => prefs.spell_open = choice,
+                Kind::Left => prefs.left_open = choice,
+                Kind::Right => prefs.right_open = choice,
+            },
+            Change::Pick(kind, choice) => match kind {
+                Kind::Pause => prefs.pause_pick = choice,
+                Kind::Item => prefs.item_pick = choice,
+                Kind::Spell => prefs.spell_pick = choice,
+                Kind::Left => prefs.left_pick = choice,
+                Kind::Right => prefs.right_pick = choice,
+            },
+            Change::Defaults => prefs = Self::default(),
+        }
+        // GTK reads the same sparse, flat file. Missing and inherited choices stay absent.
+        let mut doc = serde_json::to_value(&prefs)?;
+        doc.as_object_mut()
+            .expect("controller preferences are an object")
+            .retain(|_, value| !value.is_null());
+        if doc.as_object().is_some_and(|settings| settings.is_empty()) {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        } else {
+            let mut file = tempfile::NamedTempFile::new_in(directory)?;
+            serde_json::to_writer_pretty(&mut file, &doc)?;
+            file.write_all(b"\n")?;
+            file.as_file().sync_all()?;
+            file.persist(path)?;
+        }
+        Ok(prefs)
+    }
+
+    fn rules(&self, kind: Kind) -> Rules {
+        let (open, pick) = match kind {
+            Kind::Pause => (self.pause_open, self.pause_pick),
+            Kind::Item => (self.item_open, self.item_pick),
+            Kind::Spell => (
+                self.spell_open.or(self.item_open),
+                self.spell_pick.or(self.item_pick),
+            ),
+            Kind::Left => (self.left_open, self.left_pick),
+            Kind::Right => (self.right_open, self.right_pick),
+        };
+        let (default_open, default_pick) = if kind.is_class() {
+            (Open::Hold, Pick::Release)
+        } else {
+            (Open::Tap, Pick::Accept)
+        };
+        Rules {
+            open: open.unwrap_or(default_open),
+            pick: pick.unwrap_or(default_pick),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Display {
+    nintendo: bool,
+    pub(crate) glyphs: Glyphs,
+    pub(crate) hold: Duration,
+}
+
+impl Display {
+    pub(crate) fn at_position(self, index: usize) -> usize {
+        if self.nintendo && index >= 4 {
+            index ^ 1
+        } else {
+            index
+        }
+    }
+
+    pub(crate) fn position_of(self, slot: usize) -> usize {
+        self.at_position(slot)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Face {
+    X,
+    Y,
+    B,
+    A,
+}
+
+impl Face {
+    pub(crate) fn for_slot(slot: usize) -> Option<Self> {
+        slot.checked_sub(4)
+            .and_then(|index| [Self::X, Self::Y, Self::B, Self::A].get(index).copied())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Badge {
+    pub(crate) symbol: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) art: &'static str,
+    pub(crate) ink: Color,
+}
+
+impl Glyphs {
+    pub(crate) fn badge(self, face: Face) -> Badge {
+        let (letter, shape, name) = match face {
+            Face::X => ("X", "□", "Square"),
+            Face::Y => ("Y", "△", "Triangle"),
+            Face::B => ("B", "○", "Circle"),
+            Face::A => ("A", "×", "Cross"),
+        };
+        let index = face as usize;
+        match self {
+            Self::Auto | Self::Nintendo => Badge {
+                symbol: letter,
+                name: letter,
+                art: ["pad_rev_x", "pad_rev_y", "pad_rev_b", "pad_rev_a"][index],
+                ink: Color::from_rgb8(232, 220, 192),
+            },
+            Self::Xbox => Badge {
+                symbol: letter,
+                name: letter,
+                art: ["pad_ltr_x", "pad_ltr_y", "pad_ltr_b", "pad_ltr_a"][index],
+                ink: [
+                    Color::from_rgb8(147, 201, 255),
+                    Color::from_rgb8(255, 226, 138),
+                    Color::from_rgb8(255, 146, 144),
+                    Color::from_rgb8(156, 223, 130),
+                ][index],
+            },
+            Self::PlayStation => Badge {
+                symbol: shape,
+                name,
+                art: [
+                    "pad_shp_square",
+                    "pad_shp_triangle",
+                    "pad_shp_circle",
+                    "pad_shp_cross",
+                ][index],
+                ink: [
+                    Color::from_rgb8(239, 171, 232),
+                    Color::from_rgb8(164, 223, 203),
+                    Color::from_rgb8(255, 158, 165),
+                    Color::from_rgb8(165, 186, 255),
+                ][index],
+            },
+        }
+    }
+
+    pub(super) fn shoulders(self) -> ([&'static str; 2], [&'static str; 2]) {
+        match self {
+            Self::Auto | Self::Nintendo => (["L", "R"], ["ZL", "ZR"]),
+            Self::Xbox => (["LB", "RB"], ["LT", "RT"]),
+            Self::PlayStation => (["L1", "R1"], ["L2", "R2"]),
+        }
+    }
+}
+
+pub(super) struct State {
+    path: PathBuf,
+    prefs: Preferences,
+    steam_nintendo: bool,
+}
+
+impl State {
+    pub(super) fn new() -> Self {
+        let path = Settings::config_dir().join("controller.json");
+        let prefs = Preferences::read(&path).unwrap_or_default();
+        Self {
+            path,
+            prefs,
+            steam_nintendo: crate::platform::steam_face_swap() != Some(false),
+        }
+    }
+
+    pub(super) fn display(&self) -> Display {
+        Display {
+            nintendo: match self.prefs.location.unwrap_or_default() {
+                Location::Auto => self.steam_nintendo,
+                Location::Nintendo => true,
+                Location::Xbox => false,
+            },
+            glyphs: self.prefs.glyphs.unwrap_or_default(),
+            hold: self.prefs.hold.unwrap_or_default().duration(),
+        }
+    }
+
+    pub(super) fn rules(&self, kind: Kind) -> Rules {
+        self.prefs.rules(kind)
+    }
+
+    pub(super) fn view(&self) -> Column<'static, Message> {
+        use settings::{control, note, tile, tiles};
+
+        let prefs = &self.prefs;
+        column![
+            tiles([
+                tile(
+                    "Buttons",
+                    column![
+                        text("ABXY location").size(15),
+                        choices(
+                            prefs.location.unwrap_or_default(),
+                            [
+                                ("Automatic", Location::Auto),
+                                ("Nintendo", Location::Nintendo),
+                                ("Xbox", Location::Xbox),
+                            ],
+                            Change::Location
+                        ),
+                        text("Button glyphs").size(15),
+                        choices(
+                            prefs.glyphs.unwrap_or_default(),
+                            [
+                                ("Automatic", Glyphs::Auto),
+                                ("Nintendo", Glyphs::Nintendo),
+                                ("Xbox", Glyphs::Xbox),
+                                ("PlayStation", Glyphs::PlayStation),
+                            ],
+                            Change::Glyphs
+                        ),
+                        text("Hold time").size(15),
+                        choices(
+                            prefs.hold.unwrap_or_default(),
+                            [
+                                ("Short", HoldTime::Short),
+                                ("Normal", HoldTime::Normal),
+                                ("Long", HoldTime::Long),
+                            ],
+                            Change::Hold
+                        ),
+                        note("These options apply to the companion preview.")
+                    ]
+                ),
+                wheel_tile(Kind::Pause, "Pause menu · F6", prefs),
+                wheel_tile(Kind::Item, "Item wheel · F7", prefs),
+            ]),
+            tiles([
+                wheel_tile(Kind::Spell, "Spell wheel · F8", prefs),
+                wheel_tile(Kind::Left, "Left class radial · F9", prefs),
+                wheel_tile(Kind::Right, "Right class radial · F10", prefs),
+            ]),
+            note("Item, spell, and class radial picks show details from WoW."),
+            control(
+                "Restore controller defaults",
+                Message::Settings(settings::Event::Controller(Change::Defaults))
+            ),
+        ]
+    }
+}
+
+impl Companion {
+    pub(super) fn update_controller(&mut self, change: Change) -> Task<Message> {
+        match Preferences::update(&self.controller.path, change) {
+            Ok(prefs) => {
+                self.controller.prefs = prefs;
+                self.pause
+                    .set_glyphs(&self.assets, self.controller.display().glyphs);
+                self.settings.feedback.clear();
+            }
+            Err(error) => {
+                self.settings.feedback = format!("Could not save controller settings. {error}");
+            }
+        }
+        Task::none()
+    }
+}
+
+fn choices<T: Copy + PartialEq, const N: usize>(
+    active: T,
+    choices: [(&'static str, T); N],
+    change: impl Fn(T) -> Change,
+) -> iced::widget::Row<'static, Message> {
+    settings::choices(choices.map(|(label, value)| {
+        (
+            label,
+            active == value,
+            Message::Settings(settings::Event::Controller(change(value))),
+        )
+    }))
+}
+
+fn wheel_tile(kind: Kind, title: &'static str, prefs: &Preferences) -> Element<'static, Message> {
+    let rules = prefs.rules(kind);
+    let open_options = [("Tap", Some(Open::Tap)), ("Hold", Some(Open::Hold))];
+    let pick_options = [("A", Some(Pick::Accept)), ("Release", Some(Pick::Release))];
+    let change_open = |choice| Change::Open(kind, choice);
+    let change_pick = |choice| Change::Pick(kind, choice);
+    let (open, pick) = if kind == Kind::Spell {
+        (
+            choices(
+                prefs.spell_open,
+                [("Follow item", None), open_options[0], open_options[1]],
+                change_open,
+            ),
+            choices(
+                prefs.spell_pick,
+                [("Follow item", None), pick_options[0], pick_options[1]],
+                change_pick,
+            ),
+        )
+    } else {
+        (
+            choices(Some(rules.open), open_options, change_open),
+            choices(Some(rules.pick), pick_options, change_pick),
+        )
+    };
+    settings::tile(
+        title,
+        column![text("Open").size(15), open, text("Pick").size(15), pick,].push_maybe(
+            (kind == Kind::Pause).then(|| {
+                settings::note("Start over game windows requires the game controller router.")
+            }),
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_file_keeps_location_glyphs_and_wheel_rules_independent() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("controller.json");
+        fs::write(
+            &path,
+            r#"{"location":"xbox","glyphs":"playstation","hold":"invalid","item_open":"hold","item_pick":"release","spell_open":"tap","spell_pick":"item"}"#,
+        )
+        .unwrap();
+        let prefs = Preferences::read(&path).unwrap();
+        assert_eq!(prefs.location, Some(Location::Xbox));
+        assert_eq!(prefs.glyphs, Some(Glyphs::PlayStation));
+        assert_eq!(
+            prefs.hold.unwrap_or_default().duration(),
+            Duration::from_millis(400)
+        );
+        assert_eq!(prefs.rules(Kind::Spell).open, Open::Tap);
+        assert_eq!(prefs.rules(Kind::Spell).pick, Pick::Release);
+        assert_eq!(prefs.rules(Kind::Left).open, Open::Hold);
+
+        Preferences::update(&path, Change::Pick(Kind::Item, Some(Pick::Accept))).unwrap();
+        let reopened = Preferences::read(&path).unwrap();
+        assert_eq!(reopened.rules(Kind::Spell).pick, Pick::Accept);
+        assert_eq!(reopened.glyphs, Some(Glyphs::PlayStation));
+
+        let reset = Preferences::update(&path, Change::Defaults).unwrap();
+        assert!(!path.exists());
+        assert_eq!(reset.rules(Kind::Pause).open, Open::Tap);
+        assert_eq!(reset.rules(Kind::Right).pick, Pick::Release);
+    }
+}
