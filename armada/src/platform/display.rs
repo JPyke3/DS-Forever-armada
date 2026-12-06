@@ -1,6 +1,10 @@
-use iced::{Task, window, window::raw_window_handle::RawWindowHandle};
+use iced::{Size, Task, window, window::raw_window_handle::RawWindowHandle};
 use std::{env, os::unix::net::UnixStream, path::PathBuf};
-use wayland_client::{Connection, Dispatch, QueueHandle, protocol::wl_registry};
+use wayland_client::{
+    Connection, Dispatch, QueueHandle, WEnum,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_output, wl_registry},
+};
 use x11rb::{
     connection::Connection as _,
     errors::ReplyError,
@@ -211,7 +215,7 @@ fn uses_wayland() -> bool {
         .any(|key| env::var(key).is_ok_and(|value| !value.is_empty()))
 }
 
-fn wayland_monitor_count() -> Option<u32> {
+fn wayland_connection() -> Option<Connection> {
     // Use a separate connection. WAYLAND_SOCKET may be an inherited descriptor
     // reserved for the renderer, so this probe must not consume it.
     let socket = PathBuf::from(env::var_os("WAYLAND_DISPLAY")?);
@@ -224,7 +228,64 @@ fn wayland_monitor_count() -> Option<u32> {
         }
         runtime.join(socket)
     };
-    let connection = Connection::from_socket(UnixStream::connect(socket).ok()?).ok()?;
+    Connection::from_socket(UnixStream::connect(socket).ok()?).ok()
+}
+
+pub(crate) fn wayland_output_size() -> Option<Size> {
+    let connection = wayland_connection()?;
+    let (globals, mut queue) = registry_queue_init(&connection).ok()?;
+    let _output: wl_output::WlOutput = globals.bind(&queue.handle(), 2..=4, ()).ok()?;
+    let mut output = OutputSize::default();
+    queue.roundtrip(&mut output).ok()?;
+    let pixels = output.pixels?;
+    let scale = output.scale.max(1) as f32;
+    Some(Size::new(pixels.width / scale, pixels.height / scale))
+}
+
+#[derive(Default)]
+struct OutputSize {
+    pixels: Option<Size>,
+    scale: i32,
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for OutputSize {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for OutputSize {
+    fn event(
+        state: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_output::Event::Mode {
+                flags: WEnum::Value(flags),
+                width,
+                height,
+                ..
+            } if flags.contains(wl_output::Mode::Current) && width > 0 && height > 0 => {
+                state.pixels = Some(Size::new(width as f32, height as f32));
+            }
+            wl_output::Event::Scale { factor } => state.scale = factor,
+            _ => {}
+        }
+    }
+}
+
+fn wayland_monitor_count() -> Option<u32> {
+    let connection = wayland_connection()?;
     let mut queue = connection.new_event_queue();
     let _registry = connection.display().get_registry(&queue.handle(), ());
     let mut outputs = WaylandOutputs::default();

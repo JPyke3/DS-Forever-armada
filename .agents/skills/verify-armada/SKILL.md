@@ -39,8 +39,9 @@ Run `armada-ui doctor` inside each session before driving it. It checks for the 
 
 After Doctor, check the first prompt. Use `armada-ui snapshot` to capture it.
 
-- `launcher` shows **Where is WoW Forever?**
-- `launcher-ready` shows **Your Battle.net login**.
+- Both launcher fixtures start at **How do you want to play?** Select **Local** to continue.
+- `launcher` shows **Where is WoW Forever?** at local setup.
+- `launcher-ready` shows **Your Battle.net login** at local setup.
 - `companion` shows **Waiting for the world.**
 
 ## Drive

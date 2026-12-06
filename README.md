@@ -7,7 +7,7 @@ DS Forever Armada is a launcher and second-screen companion for World of Warcraf
 1. Install **Steam Linux Runtime 4 (ARM64)**. Follow the [tested compatibility setup](docs/ui-parity.md#current-thor-checkpoint) if stock Proton stalls before sign-in.
 2. Switch to Desktop Mode. Download the AArch64 AppImage from [Releases](https://github.com/JPyke3/DS-Forever-armada/releases).
 3. Make the AppImage executable in your file manager or run `chmod +x DS-Forever-Armada-*.AppImage`. Open it.
-4. Watch the startup checks on the upper display and follow the prompt on the lower display. Select your region and choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
+4. Select **Local** under **How do you want to play?**. **Remote** is disabled. Select your region and choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
 5. Sign in with your own entitled Battle.net account. Prefer WoW’s sign-in screen. **Configure Login** and **Use once** write credentials to a temporary `login.txt` beside the selected client. Use this option only with a client you trust. The file expires. This preview does not reuse saved credentials.
 
 Select **Play** when the checks finish. The launcher installs the bundled add-ons, enables their game log, and starts WoW. The companion takes over the lower display. The shared startup animation reveals art from your game files as it becomes available. Open **Menu** to change folders, configure sign-in, or update an installation created by DS Forever. The launcher downloads QuestieDB from its publisher. Polestar is optional.
@@ -24,7 +24,7 @@ To add in-game graphics tuning, open **Menu** and select **Install Forever Smart
 2. In Steam, choose **Games → Add a Non-Steam Game to My Library → Browse** and select the AppImage. Name the shortcut **DS Forever Armada**. Under **Compatibility**, leave **Force the use of a specific Steam Play compatibility tool** unchecked. The AppImage starts ARM64 Proton for WoW.
 3. Switch to Gaming Mode and launch **DS Forever Armada** from your library. Under the shortcut’s **Controller** settings, enable Steam Input and start with the **Gamepad** layout. Add a **Show Virtual Keyboard** binding to type through the Steam overlay. [Steam Input bindings](https://partner.steamgames.com/doc/features/steam_controller/legacy_mode)
 
-On the Thor, Gamescope runs WoW on the top panel and the companion uses Armada’s bottom display. The bottom screen shell returns when the companion exits. On a single-display Steam session, the shortcut opens WoW on its own.
+In Thor Gaming Mode, select **Local** on the lower display to start a configured game. Gamescope runs WoW on the upper display and the companion on the lower display. The lower-screen shell returns when the companion exits. With one display, the chooser and WoW use the same display.
 
 Use Steam’s **Performance Overlay Level** to show MangoHud. For Armada’s per-game tweaks, including Auto HDR, set the shortcut’s **Launch Options** to `/usr/libexec/armada/armada-game-launch %command%` and choose the HDR mode in Armada Control.
 
