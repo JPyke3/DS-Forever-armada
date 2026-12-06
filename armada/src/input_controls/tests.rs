@@ -19,7 +19,7 @@ fn hub() -> Value {
         "hub": {
             "boot": 12, "typing": false, "combat": false,
             "sw": {
-                "row": "uisw",
+                "row": "uisw", "player": "hidden", "target": "shown",
                 "cols": {"PLAYER_SHOW": 0, "PLAYER_HIDE": 1, "TARGET_SHOW": 2, "TARGET_HIDE": 3}
             },
             "pad": {
@@ -126,8 +126,20 @@ impl Fixture {
         self.now.steady += duration;
     }
 
-    fn press(&mut self, action: Action) -> io::Result<()> {
-        self.controls.press_at(action, self.now)
+    fn choose(&mut self, label: &str, index: usize) -> io::Result<()> {
+        let setting = SETTINGS
+            .iter()
+            .find(|setting| setting.label == label)
+            .unwrap();
+        self.controls.choose_at(Choice { setting, index }, self.now)
+    }
+
+    fn reported(&self, label: &str) -> SettingView {
+        let setting = SETTINGS
+            .iter()
+            .find(|setting| setting.label == label)
+            .unwrap();
+        self.controls.setting_at(setting, self.now).unwrap()
     }
 
     fn sync(&mut self, hide: bool) -> bool {
@@ -163,30 +175,42 @@ fn fragmented_log_arms_only_a_named_single_press_and_caps_its_lifetime() {
     let published = fixture.now.wall - seconds(1);
     write!(writer, "{}", wire(1, 1, 2, published, first)).unwrap();
     fixture.poll(&mut log);
-    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.choose("Player frame", 1).is_err());
     write!(writer, "{}", wire(2, 2, 2, published, second)).unwrap();
     fixture.poll(&mut log);
     assert!(fixture.taps.try_recv().is_err());
 
-    fixture.press(Action::HideTarget).unwrap();
+    fixture.choose("Target frame", 0).unwrap();
     let tap = fixture.receive();
     assert_eq!((tap.aim.width, tap.aim.height), (960, 540));
     assert_eq!(coordinates(&tap), (378., 12., 384., 14.));
     assert_eq!(tap.published, published);
     assert_eq!(tap.expires, fixture.now.wall + POST_TIME);
-    assert!(fixture.controls.take_press_result().unwrap().is_ok());
-    assert!(fixture.press(Action::ShowTarget).is_err());
+    assert_eq!(fixture.reported("Target frame").value, Some(1));
+    assert_eq!(
+        fixture.reported("Target frame").note,
+        "Waiting for WoW to confirm…"
+    );
+    assert!(fixture.choose("Target frame", 1).is_err());
 
-    fixture.advance(seconds(18));
-    fixture.press(Action::ShowTarget).unwrap();
+    fixture.advance(seconds(1));
+    let mut reply = hub();
+    reply["hub"]["sw"]["target"] = json!("hidden");
+    fixture.observe_at(reply, fixture.now.wall);
+    fixture.controls.tick_at(true, fixture.now);
+    assert_eq!(fixture.reported("Target frame").value, Some(0));
+    assert!(fixture.reported("Target frame").note.is_empty());
+
+    fixture.advance(seconds(19));
+    fixture.choose("Target frame", 1).unwrap();
     let tap = fixture.receive();
     assert_eq!(coordinates(&tap), (372., 12., 378., 14.));
-    assert_eq!(tap.expires, published + FRESH_TIME);
+    assert_eq!(tap.expires, published + seconds(2) + FRESH_TIME);
 
     write!(writer, "{}", wire(4, 1, 2, fixture.now.wall, "{\"type\":")).unwrap();
     fixture.poll(&mut log);
     fixture.advance(COOLDOWN);
-    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.choose("Player frame", 1).is_err());
 }
 
 #[test]
@@ -204,7 +228,7 @@ fn an_invalid_replacement_hub_disarms_a_previously_valid_cell() {
     let stamp = fixture.now.wall - seconds(1);
     write!(writer, "{}", wire(1, 1, 1, stamp, &payload)).unwrap();
     fixture.poll(&mut log);
-    fixture.press(Action::ShowPlayer).unwrap();
+    fixture.choose("Player frame", 1).unwrap();
     fixture.receive();
     fixture.advance(COOLDOWN);
 
@@ -212,7 +236,7 @@ fn an_invalid_replacement_hub_disarms_a_previously_valid_cell() {
     assert_ne!(invalid, payload);
     write!(writer, "{}", wire(2, 1, 1, stamp, &invalid)).unwrap();
     fixture.poll(&mut log);
-    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.choose("Player frame", 1).is_err());
 }
 
 #[test]
@@ -224,7 +248,7 @@ dofile("Sink.lua")
 local w = WowCompanion
 w.send(w.encode({ type = "hub", hub = {
     boot = 12, typing = false, combat = false, padding = string.rep("x", 1000),
-    sw = {row = "uisw", cols = {PLAYER_SHOW = 0, PLAYER_HIDE = 1, TARGET_SHOW = 2, TARGET_HIDE = 3}},
+    sw = {row = "uisw", player = "shown", target = "hidden", cols = {PLAYER_SHOW = 0, PLAYER_HIDE = 1, TARGET_SHOW = 2, TARGET_HIDE = 3}},
     pad = {v = "pad27", x = 360, y = 12, cw = 6, ch = 2, cols = 40, pw = 960, ph = 540,
            popupTop = 94.9, rows = {uisw = 0}, sizes = {uisw = 40}, off = {uisw = 13.1}}
 }}))
@@ -254,7 +278,7 @@ w.send(w.encode({ type = "hub", hub = {
     let path = dir.path().join("General.log");
     std::fs::write(&path, output.stdout).unwrap();
     fixture.poll(&mut WorldLog::new(path));
-    fixture.press(Action::HidePlayer).unwrap();
+    fixture.choose("Player frame", 0).unwrap();
     let tap = fixture.receive();
     assert_eq!(coordinates(&tap), (366., 13.1, 372., 15.1));
     assert_eq!(tap.published, published);
@@ -269,18 +293,18 @@ fn only_a_fresh_lua_stamp_can_arm_input() {
         "2/30 12:00:00.000 [N][Lua] WCB1|1|1/1|{}".into(),
     ] {
         fixture.observe_line(hub(), &line);
-        assert!(fixture.press(Action::ShowPlayer).is_err());
+        assert!(fixture.choose("Player frame", 1).is_err());
     }
     fixture.observe_at(hub(), fixture.now.wall - seconds(3));
-    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.choose("Player frame", 1).is_err());
     fixture.observe_at(hub(), fixture.now.wall + seconds(1));
-    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.choose("Player frame", 1).is_err());
     fixture.observe(hub());
     fixture.now.steady += FRESH_TIME;
-    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.choose("Player frame", 1).is_err());
     fixture.observe(hub());
     fixture.now.wall += FRESH_TIME;
-    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.choose("Player frame", 1).is_err());
     assert!(fixture.taps.try_recv().is_err());
 }
 
@@ -291,17 +315,17 @@ fn logout_reset_and_read_failure_invalidate_previous_geometry() {
     fixture.observe(json!({"type": "bye", "boot": 12}));
     fixture.observe(json!({"type": "load", "on": false}));
     fixture.observe(hub());
-    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.choose("Player frame", 1).is_err());
     fixture.observe(json!({"type": "hello"}));
     fixture.observe(hub());
     fixture.controls.invalidate_log();
-    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.choose("Player frame", 1).is_err());
     fixture.observe(hub());
     fixture.controls.reset_log();
     fixture.observe_at(hub(), fixture.now.wall - seconds(3));
-    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.choose("Player frame", 1).is_err());
     fixture.observe(hub());
-    fixture.press(Action::ShowPlayer).unwrap();
+    fixture.choose("Player frame", 1).unwrap();
     assert_eq!(coordinates(&fixture.receive()), (360., 12., 366., 14.));
 }
 
@@ -330,7 +354,7 @@ fn malformed_switch_advertisement_and_unsafe_pad_geometry_refuse_input() {
             doc["hub"]["pad"]["off"] = value;
         }
         fixture.observe(doc);
-        assert!(fixture.press(Action::ShowPlayer).is_err(), "{path}");
+        assert!(fixture.choose("Player frame", 1).is_err(), "{path}");
     }
     assert!(fixture.taps.try_recv().is_err());
 }
@@ -347,16 +371,23 @@ fn a_busy_worker_refuses_other_taps_and_reports_the_original_result() {
     })
     .unwrap();
     fixture.observe(layout(false));
-    fixture.press(Action::ShowPlayer).unwrap();
+    fixture.choose("Player frame", 1).unwrap();
     started_rx.recv_timeout(TIMEOUT).unwrap();
     fixture.advance(seconds(1));
-    assert!(fixture.press(Action::HidePlayer).is_err());
+    assert!(fixture.choose("Player frame", 0).is_err());
     assert!(!fixture.sync(true));
     release.send(()).unwrap();
     let deadline = Instant::now() + TIMEOUT;
     loop {
-        if let Some(result) = fixture.controls.take_press_result() {
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        fixture.controls.tick_at(true, fixture.now);
+        if fixture.controls.pending.is_none() {
+            assert!(
+                fixture
+                    .reported("Player frame")
+                    .note
+                    .to_lowercase()
+                    .contains("timed out")
+            );
             break;
         }
         assert!(Instant::now() < deadline, "worker did not reply");
@@ -385,7 +416,7 @@ fn hud_sync_preserves_layout_and_only_restores_a_hide_it_posted() {
     fixture.controls.reset_log();
     fixture.observe(hidden);
     assert!(fixture.sync(true));
-    assert!(fixture.press(Action::ShowPlayer).is_err());
+    assert!(fixture.choose("Player frame", 1).is_err());
     assert!(!fixture.sync(false));
     assert_eq!(coordinates(&fixture.receive()), (384., 14., 390., 16.));
     fixture.observe(layout(false));
@@ -432,5 +463,66 @@ fn hud_retries_once_and_releases_ownership_on_a_new_boot() {
     new_boot["hub"]["boot"] = json!(13);
     fixture.observe(new_boot);
     assert!(fixture.sync(false));
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn fresh_width_report_with_an_expired_selector_never_posts_a_nudge() {
+    let mut fixture = Fixture::new();
+    let mut doc = layout(false);
+    doc["hub"]["sw"]["prd"] = json!(true);
+    doc["hub"]["prd"] =
+        json!({"w": 242, "wmin": 200, "wmax": 300, "wdef": 240, "wstep": 2, "sel": "w"});
+    fixture.observe(doc.clone());
+    fixture.advance(Duration::from_secs(5));
+    fixture.observe_at(doc, fixture.now.wall);
+
+    let state = fixture.reported("HUD width");
+    assert_eq!(state.detail, "242 px · default 240 px");
+    assert!(state.enabled.is_empty());
+    assert!(fixture.choose("HUD width", 1).is_err());
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn smart_graphics_requires_the_current_boot_and_a_matching_acknowledgement() {
+    let mut fixture = Fixture::new();
+    let mut live = hub();
+    live["hub"]["hv"] = json!("hub96");
+    live["hub"]["pad"]["rows"]["pause"] = json!(10);
+    live["hub"]["pad"]["sizes"]["pause"] = json!(40);
+    fixture.observe(live.clone());
+    let mut report = json!({
+        "type": "fsg", "v": "hub96", "boot": 11, "i": 1, "on": 0, "cal": 0,
+        "touch": {"v": "fs1", "row": "pause", "off": 28, "on": 29}
+    });
+    fixture.observe(report.clone());
+    assert!(fixture.choose("Smart mode", 1).is_err());
+
+    report["boot"] = json!(12);
+    fixture.observe(report.clone());
+    fixture.choose("Smart mode", 1).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (534., 32., 540., 34.));
+
+    fixture.advance(COOLDOWN);
+    report["on"] = json!(1);
+    report["a"] = json!({"n": 1, "op": "mode", "col": 28, "ok": true});
+    fixture.observe_at(report.clone(), fixture.now.wall);
+    fixture.controls.tick_at(true, fixture.now);
+    assert_eq!(
+        fixture.reported("Smart mode").note,
+        "Waiting for WoW to confirm…"
+    );
+
+    fixture.advance(COOLDOWN);
+    report["a"]["col"] = json!(29);
+    fixture.observe_at(report.clone(), fixture.now.wall);
+    fixture.controls.tick_at(true, fixture.now);
+    assert_eq!(fixture.reported("Smart mode").value, Some(1));
+    assert!(fixture.reported("Smart mode").note.is_empty());
+
+    live["hub"]["typing"] = json!(true);
+    fixture.observe_at(live, fixture.now.wall);
+    assert!(fixture.choose("Smart mode", 0).is_err());
     assert!(fixture.taps.try_recv().is_err());
 }

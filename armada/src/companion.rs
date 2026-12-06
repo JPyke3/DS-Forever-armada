@@ -11,7 +11,7 @@ use iced::{Border, Color, Element, Fill, Font, Size, Subscription, Task, event, 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::input_controls::{Action, HUD_CLOSE_TIME, InputControls};
+use crate::input_controls::{HUD_CLOSE_TIME, InputControls};
 use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
@@ -162,18 +162,8 @@ enum Message {
     Keyboard(game_keyboard::Message),
     Settings(settings::Event),
     QuestExpand,
-    Frame(FrameRequest),
     Room(rooms::Message),
     DashboardMap(terrain_view::Message),
-}
-
-#[derive(Clone)]
-struct FrameRequest(&'static str, Action);
-
-impl std::fmt::Debug for FrameRequest {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.0)
-    }
 }
 
 pub fn run(
@@ -464,17 +454,6 @@ impl Companion {
                 self.dashboard.quest_expanded = !self.dashboard.quest_expanded;
                 Task::none()
             }
-            Message::Frame(FrameRequest(_, action)) => {
-                if self.log.world.in_world
-                    && let Some(controls) = &mut self.controls
-                {
-                    self.controls_status = match controls.press(action) {
-                        Ok(()) => "Sending request…".into(),
-                        Err(error) => error.to_string(),
-                    };
-                }
-                Task::none()
-            }
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
                     match message {
@@ -553,12 +532,7 @@ impl Companion {
         }
 
         if let Some(controls) = &mut self.controls {
-            if let Some(result) = controls.take_press_result() {
-                self.controls_status = match result {
-                    Ok(()) => "Request sent. Check the game’s player or target frame.".into(),
-                    Err(error) => error.to_string(),
-                };
-            }
+            controls.tick(in_world);
         }
         let hud = if self.controls.is_some() && self.can_replace_hud() {
             let display = self.display;
@@ -600,6 +574,9 @@ impl Companion {
 
     fn begin_close(&mut self) -> Task<Message> {
         self.keyboard.close();
+        if let Some(controls) = &mut self.controls {
+            controls.cancel_settings();
+        }
         if let Some(pad) = &self.pad {
             pad.set_active(false);
         }
@@ -653,8 +630,10 @@ impl Companion {
     }
 
     fn back(&mut self) -> Task<Message> {
-        if self.page == Page::Settings && self.settings.cancel_reset() {
-            return focus::set("settings-restore");
+        if self.page == Page::Settings
+            && let Some(task) = self.settings.cancel_prompt()
+        {
+            return task;
         }
         if self.keyboard.close() {
             return self.focus_page();
