@@ -3,13 +3,14 @@ use std::f32::consts::TAU;
 
 use iced::widget::{Space, Stack, button, canvas, column, container, image, text};
 use iced::{
-    Color, ContentFit, Element, Length::Fill, Point, Radians, Rectangle, Renderer, Size, Theme,
-    Vector,
+    Color, ContentFit, Element, Font, Length::Fill, Point, Radians, Rectangle, Renderer, Size,
+    Theme, Vector,
 };
 use iced::{mouse, touch};
 use serde_json::Value;
 
 use crate::localization::tr;
+use crate::skin;
 use crate::terrain::{MapFrame, MapRequest, MapView, MinimapZoom, TerrainWorker, map_dimensions};
 
 const GRID_YARDS: f64 = 50.0;
@@ -170,7 +171,7 @@ impl TerrainView {
                 .is_some()
     }
 
-    pub(crate) fn view(&self) -> Element<'_, Message> {
+    pub(crate) fn view(&self, scale: f32) -> Element<'_, Message> {
         let room = self.mode == Some(MapView::Room);
         let has_position = self.has_position();
         if room && !has_position {
@@ -205,24 +206,36 @@ impl TerrainView {
                 (self.viewport.zoom < 4.0, self.viewport.zoom > 1.0),
                 |zoom| (zoom.step(-1).is_some(), zoom.step(1).is_some()),
             );
-            let zoom_in = button("+").on_press_maybe(can_zoom_in.then_some(Message::ZoomIn));
-            let zoom_out = button("−").on_press_maybe(can_zoom_out.then_some(Message::ZoomOut));
+            let zoom_in = can_zoom_in.then_some(Message::ZoomIn);
+            let zoom_out = can_zoom_out.then_some(Message::ZoomOut);
             map = if room {
                 let center = button(tr("Center")).on_press_maybe(
                     (self.viewport.offset != (0.0, 0.0)).then_some(Message::Center),
                 );
                 map.push(
-                    container(column![zoom_in, zoom_out, center].spacing(8))
-                        .align_right(Fill)
-                        .center_y(Fill)
-                        .padding(12),
+                    container(
+                        column![
+                            button("+").on_press_maybe(zoom_in),
+                            button("−").on_press_maybe(zoom_out),
+                            center,
+                        ]
+                        .spacing(8),
+                    )
+                    .align_right(Fill)
+                    .center_y(Fill)
+                    .padding(12),
                 )
             } else {
+                let controls = column![
+                    minimap_zoom_button("+", zoom_in, scale),
+                    minimap_zoom_button("−", zoom_out, scale),
+                ]
+                .spacing(6.0 * scale);
                 map.push(
-                    container(column![zoom_in, zoom_out].spacing(4))
+                    container(controls)
                         .align_right(Fill)
                         .align_bottom(Fill)
-                        .padding(8),
+                        .padding(8.0 * scale),
                 )
             };
         }
@@ -257,6 +270,38 @@ impl TerrainView {
             Message::Pan(x, y) => self.viewport.pan(x, y),
         }
     }
+}
+
+fn minimap_zoom_button(
+    label: &'static str,
+    press: Option<Message>,
+    scale: f32,
+) -> button::Button<'static, Message> {
+    let size = 52.0 * scale;
+    button(
+        text(label)
+            .font(Font {
+                weight: iced::font::Weight::Bold,
+                ..Font::DEFAULT
+            })
+            .size(30.0 * scale)
+            .width(Fill)
+            .height(Fill)
+            .center(),
+    )
+    .width(size)
+    .height(size)
+    .padding(0)
+    .on_press_maybe(press)
+    .style(move |theme, status| {
+        let mut style = skin::button_style(theme, skin::Button::Bronze, status);
+        style.border.radius = (size / 2.0).into();
+        style.border.width = 2.0 * scale;
+        if status == button::Status::Disabled {
+            style.border.color = skin::colors(theme).edge_dim;
+        }
+        style
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]

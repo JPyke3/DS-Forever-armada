@@ -3,8 +3,8 @@ use crate::localization::{tr, tr_format};
 use super::{
     Art, EDGE, Entry, GOLD, INK, MUTED, Message, Pane, RoomState, SERIF, Surface, action, add_text,
     clean, color, count, entry_detail, flag, heading, hint, icon_id, image_at, joined, list,
-    location, note, number, or, pane_scroll, panel, press, ratio, rows, skin, stat, surface,
-    surface_art, tab, tabs, word,
+    location, note, number, or, pane_scroll, panel, portrait, press, ratio, rows, skin, stat,
+    surface, surface_art, tab, tabs, word,
 };
 use iced::widget::{
     Column, Space, column, container, image, progress_bar, row, stack, text, text_input,
@@ -417,6 +417,7 @@ pub(super) fn character<'a>(fields: &Value, art: &Art, state: &RoomState) -> Pan
             &or(word(&who["clsFile"]), || class),
             art,
             state.equipment,
+            &state.portrait,
         );
         let sections = [("st", "Stats"), ("sets", "Gear sets"), ("pet", "Pet")];
         let section = state.character_section.min(sections.len() - 1);
@@ -680,6 +681,7 @@ fn equipment<'a>(
     class: &str,
     art: &Art,
     selected: Option<u64>,
+    portrait: &portrait::Portrait,
 ) -> (Column<'a, Message>, Option<Column<'a, Message>>) {
     let mut slots: BTreeMap<_, _> = rows(&doc["slots"], 19)
         .filter_map(|entry| number(&entry["slot"], 1, 19).map(|slot| (slot, entry)))
@@ -796,9 +798,11 @@ fn equipment<'a>(
             *side = std::mem::replace(side, column![]).push(control);
         }
     }
-    let mut emblem = column![].align_x(iced::Alignment::Center);
-    if let Some(crest) = crest {
-        emblem = emblem.push(image(crest).width(Fill).height(205));
+    let mut preview = column![].spacing(6).align_x(iced::Alignment::Center);
+    if let Some(photo) = &portrait.image {
+        preview = preview.push(image(photo.clone()).width(Fill).height(316));
+    } else if let Some(crest) = crest {
+        preview = preview.push(image(crest).width(Fill).height(205));
     } else {
         let mark = match class.as_str() {
             "warrior" => "⚔",
@@ -812,16 +816,33 @@ fn equipment<'a>(
             "druid" => "♣",
             _ => "♙",
         };
-        emblem = emblem.push(
+        preview = preview.push(
             text(mark)
                 .shaping(text::Shaping::Advanced)
                 .size(84)
                 .color(MUTED),
         );
     }
+    let capture = action(
+        text(tr(if portrait.image.is_some() {
+            "Refresh preview"
+        } else {
+            "Capture preview"
+        }))
+        .size(15),
+        false,
+    );
+    preview = if portrait.busy() {
+        preview.push(capture)
+    } else {
+        preview.push(press(capture, Message::CapturePortrait))
+    };
+    if !portrait.status.is_empty() {
+        preview = preview.push(note(portrait.status.clone()).center());
+    }
     let [left, right] = columns;
     let doll = column![
-        row![left, emblem.width(Fill), right]
+        row![left, preview.width(Fill), right]
             .spacing(4)
             .align_y(iced::Alignment::Center),
         container(weapons).center_x(Fill)
