@@ -13,7 +13,7 @@ The launcher starts the game through ARM64 Proton. With one display, a Desktop M
 
 - Open the executable AppImage in Thor Desktop Mode. Choose a game folder on first launch. Once the checks finish, choose how to sign in and select **Play**.
 - Add the AppImage as a non-Steam game, then open it from Gaming Mode. Follow the [Steam shortcut setup](../../../../README.md#play-from-steam-gaming-mode).
-- Open **Menu** before entering the world or **Settings** in-world. Use **Companion display** to pick **Upper**, **Lower**, or **Windowed** when a second monitor is present. With one monitor the tile stays and tells you to connect a second display. In Gaming Mode the tile says the companion uses the Gaming Mode bottom display.
+- Open **Menu** before entering the world or **Settings** in-world. The **Companion display** card shows the current mode: **Upper display**, **Lower display**, **Windowed**, or **Gaming Mode**. Open the card when a second monitor is present and pick **Upper**, **Lower**, or **Windowed**. With one monitor the open card says **Connect a second display to change placement.** In Gaming Mode the open card says the companion uses the Gaming Mode bottom display.
 - Start just the companion with `--companion-only GAME_FLAVOR --display lower`, `--display upper`, or `--display windowed`.
 
 ## Driving it with the AppImage and Thor displays
@@ -42,7 +42,7 @@ On an AArch64 desktop with one display, run the built AppImage with an empty gam
 )
 ```
 
-Check that **Waiting for the world.** appears in a window. **Menu** still has a **Companion display** tile, and it has no **Upper**, **Lower**, or **Windowed** buttons. Choose **Close companion** and check that the command exits successfully.
+Check that **Waiting for the world.** appears in a window. **Menu** shows a **Companion display** card reading **Lower display**, because this command passes `--display lower`. Open that card and check for **Connect a second display to change placement.** It has no **Upper**, **Lower**, or **Windowed** buttons. Choose **Close companion** and check that the command exits successfully.
 
 ## Gotchas
 
