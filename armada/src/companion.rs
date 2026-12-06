@@ -14,6 +14,7 @@ use crate::platform::{
     PadButton, monitor_index, pause_bottom_shell, require_bottom_display, watch_pad,
 };
 use crate::terrain::TerrainWorker;
+use crate::theme::ArtTheme;
 use crate::world::{LogObservation, WorldLog};
 
 mod dashboard;
@@ -175,6 +176,10 @@ pub fn run(
             game_controls,
             gaming_mode,
         );
+        let art_theme = ArtTheme::new();
+        art_theme.install(&gdk_display);
+        let pack = std::env::var_os("DSF_ART_DIR").map(PathBuf::from);
+        art_theme.apply(pack.as_deref(), &view.root.pango_context());
         let monitors = gdk_display.monitors();
         let surface = Rc::new(Surface {
             app: app.downgrade(),
@@ -209,6 +214,7 @@ pub fn run(
             monitor_changed,
             gdk_display,
             css,
+            art_theme,
             surface,
         });
     });
@@ -231,7 +237,20 @@ pub fn run(
             session.stop();
         }
     });
-    application.run_with_args::<&str>(&[])
+    let app = application.downgrade();
+    let terminate = glib::unix_signal_add_local(libc::SIGTERM, move || {
+        if let Some(app) = app.upgrade() {
+            if let Some(window) = app.windows().first() {
+                window.close();
+            } else {
+                app.quit();
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+    let code = application.run_with_args::<&str>(&[]);
+    terminate.remove();
+    code
 }
 
 struct Session {
@@ -240,6 +259,7 @@ struct Session {
     monitor_changed: glib::SignalHandlerId,
     gdk_display: gdk::Display,
     css: gtk::CssProvider,
+    art_theme: ArtTheme,
     surface: Rc<Surface>,
 }
 
@@ -248,6 +268,7 @@ impl Session {
         self.timer.remove();
         self.monitors.disconnect(self.monitor_changed);
         gtk::style_context_remove_provider_for_display(&self.gdk_display, &self.css);
+        self.art_theme.uninstall(&self.gdk_display);
     }
 }
 
@@ -555,7 +576,7 @@ impl View {
             root: overlay,
             page: Cell::new(Page::Home),
             in_world: Cell::new(false),
-            assets: game_art.unwrap_or_else(|| assets.to_owned()),
+            assets: assets.to_owned(),
             body,
             dashboard,
             waiting_status,

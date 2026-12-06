@@ -13,6 +13,7 @@ mod platform;
 mod rooms;
 mod terrain;
 mod terrain_view;
+mod theme;
 mod world;
 
 use std::env;
@@ -88,6 +89,8 @@ struct Options {
 }
 
 fn main() {
+    // The launcher and its children create private profile and game session files.
+    unsafe { libc::umask(0o077) };
     if env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--login-guardian")
@@ -149,7 +152,7 @@ fn assets_dir() -> Result<PathBuf, String> {
     }
 
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if source.join("theme.css").is_file() {
+    if executable.starts_with(source.join("target")) && source.join("theme.css").is_file() {
         return Ok(source);
     }
 

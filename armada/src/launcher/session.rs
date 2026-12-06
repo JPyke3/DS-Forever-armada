@@ -3,6 +3,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use gtk::glib;
 
@@ -298,7 +299,7 @@ fn play_game(
         bottom || !show_companion || launch::wait_for_game_window(&mut game_process, game, &prefix);
     let running = matches!(game_process.try_wait(), Ok(None));
     let mut companion = if game_open && running && show_companion {
-        match launch::launch_session_companion_with_art(game, monitor_count, pack) {
+        match launch::launch_session_companion(game, monitor_count, pack, &log) {
             Ok(companion) => companion,
             Err(error) => {
                 eprintln!("Could not open the companion: {error}");
@@ -313,8 +314,7 @@ fn play_game(
     }
     let result = game_process.wait();
     if let Some(companion) = &mut companion {
-        let _ = companion.kill();
-        let _ = companion.wait();
+        stop_companion(companion);
     }
     let status = result.map_err(|error| format!("Could not wait for Proton: {error}"))?;
     if !status.success() {
@@ -327,4 +327,21 @@ fn play_game(
         ));
     }
     Ok(())
+}
+
+fn stop_companion(child: &mut std::process::Child) {
+    if !matches!(child.try_wait(), Ok(None)) {
+        return;
+    }
+    // The launcher owns this unreaped child, so its PID cannot be reused here.
+    let _ = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }

@@ -300,6 +300,7 @@ fn spawn_proton(
             .write(true)
             .create(true)
             .truncate(true)
+            .custom_flags(libc::O_APPEND)
             .mode(0o600)
             .open(log)?;
         command
@@ -323,24 +324,16 @@ fn companion_command(game: &Game, art: Option<&Path>) -> io::Result<Command> {
     Ok(command)
 }
 
-pub fn launch_companion(game: &Game) -> Result<Child, String> {
-    companion_command(game, None)
-        .and_then(|mut command| command.spawn())
-        .map_err(|error| format!("Could not start the companion. {error}"))
-}
-
-pub fn launch_session_companion_with_art(
+pub fn launch_session_companion(
     game: &Game,
     monitor_count: u32,
     art: Option<&Path>,
+    log: &Path,
 ) -> Result<Option<Child>, String> {
     let steam = launched_by_steam();
     let bottom = steam.then(crate::platform::bottom_display).flatten();
     if bottom.is_none() && steam && monitor_count < 2 {
         return Ok(None);
-    }
-    if bottom.is_none() && art.is_none() {
-        return launch_companion(game).map(Some);
     }
     let launch = || -> io::Result<Child> {
         let mut command = companion_command(game, art)?;
@@ -348,7 +341,8 @@ pub fn launch_session_companion_with_art(
             command.args(["--display", "gaming-mode"]);
             crate::platform::bottom_environment(&mut command, &bottom);
         }
-        command.spawn()
+        let output = OpenOptions::new().append(true).open(log)?;
+        command.stdout(output.try_clone()?).stderr(output).spawn()
     };
     launch()
         .map(Some)

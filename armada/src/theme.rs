@@ -7,20 +7,20 @@ use glib::translate::from_glib;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 
-pub(super) struct ArtTheme {
+pub(crate) struct ArtTheme {
     css: gtk::CssProvider,
     pack: RefCell<Option<PathBuf>>,
 }
 
 impl ArtTheme {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             css: gtk::CssProvider::new(),
             pack: RefCell::new(None),
         }
     }
 
-    pub(super) fn install(&self, display: &gdk::Display) {
+    pub(crate) fn install(&self, display: &gdk::Display) {
         gtk::style_context_add_provider_for_display(
             display,
             &self.css,
@@ -28,7 +28,11 @@ impl ArtTheme {
         );
     }
 
-    pub(super) fn apply(&self, pack: Option<&Path>, context: &pango::Context) {
+    pub(crate) fn uninstall(&self, display: &gdk::Display) {
+        gtk::style_context_remove_provider_for_display(display, &self.css);
+    }
+
+    pub(crate) fn apply(&self, pack: Option<&Path>, context: &pango::Context) {
         if self.pack.borrow().as_deref() == pack {
             return;
         }
@@ -101,7 +105,7 @@ fn art_styles(pack: Option<&Path>) -> String {
     let mut styles = String::new();
     if let Some(stone) = asset("ground_rock.png") {
         styles.push_str(&format!(
-            ".ds-setup-prompt {{ background-image: radial-gradient(ellipse at top, rgba(14, 11, 8, 0.4), rgba(14, 11, 8, 0.77)), {stone}; background-repeat: no-repeat, repeat; }}",
+            ".ds-setup-prompt, .companion-home .ds-panel.home-room {{ background-image: radial-gradient(ellipse at top, rgba(14, 11, 8, 0.4), rgba(14, 11, 8, 0.77)), {stone}; background-repeat: no-repeat, repeat; }}",
         ));
     }
     for (state, selector) in [

@@ -1,5 +1,4 @@
 mod session;
-mod theme;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -17,6 +16,7 @@ use regex::Regex;
 use crate::launch::{self, LoginCredentials, Settings};
 use crate::loading::{LoadingScene, Screen};
 use crate::platform::{self, PadButton};
+use crate::theme::ArtTheme;
 
 use session::{Event, Operation, Outcome, Paths, Request, SetupError, Step};
 
@@ -252,7 +252,7 @@ struct Launcher {
     displays: Option<(gdk::Monitor, gdk::Monitor)>,
     top: Option<gtk::ApplicationWindow>,
     scene: LoadingScene,
-    art_theme: theme::ArtTheme,
+    art_theme: ArtTheme,
     checks: Checks,
     heading: gtk::Label,
     content: gtk::Box,
@@ -311,7 +311,7 @@ impl Launcher {
             .map(WidgetExt::display)
             .filter(|upper| *upper != display);
         let theme_displays = std::iter::once(&display).chain(upper_display.as_ref());
-        let art_theme = theme::ArtTheme::new();
+        let art_theme = ArtTheme::new();
         for display in theme_displays {
             let priority = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
             for name in ["theme.css", "launcher.css"] {
