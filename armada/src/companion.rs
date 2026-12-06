@@ -27,7 +27,6 @@ mod settings;
 
 use dashboard::Dashboard;
 use navigation::{Navigation, PauseWheel, WheelControl};
-use skin::MUTED;
 
 const INITIAL_SIZE: Size = Size::new(760.0, 662.0);
 const TITLE: &str = "DS Forever Companion";
