@@ -5,8 +5,8 @@
 //! Submit `None` when the view closes or loses the player's outdoor position.
 //! Poll [TerrainWorker::take_frame] on the UI thread. Keep the last image
 //! during movement and clear it when the world or map changes, or when a
-//! completed request returns no terrain. Scale image-space marker and player
-//! coordinates by the same factors as the image when drawing.
+//! completed request returns no terrain. Draw the overlays with the frame's
+//! projection while displaying its image.
 //!
 //! Use [RgbaImage::handle] to draw the image with Iced. The worker handles all
 //! game reads, decoding, and scaling.
@@ -174,7 +174,7 @@ impl MapRequest {
 
     /// The offset moves the image right and down by a fraction of the viewport.
     pub(crate) fn with_view(mut self, zoom: f64, offset_x: f64, offset_y: f64) -> Self {
-        self.yards_across = ROOM_YARDS / zoom;
+        self.yards_across /= zoom;
         self.offset = (offset_x, offset_y);
         self
     }
@@ -184,28 +184,79 @@ impl MapRequest {
         self
     }
 
-    fn projection(self) -> Result<Option<(WorldPoint, Option<MapRect>)>, String> {
+    pub(crate) fn projection(self) -> Result<Option<MapProjection>, String> {
         let rect = self.rect.or_else(|| {
             let recipe = RECTS.as_ref().ok()?;
             recipe.get(&self.map_id?).copied()
         });
-        if let Some(world) = self.world {
-            return Ok(Some((world, rect)));
-        }
-        if self.rect.is_none() {
+        if self.world.is_none() && self.rect.is_none() {
             RECTS.as_ref().map_err(Clone::clone)?;
         }
-        Ok(rect
-            .zip(self.position)
-            .and_then(|(rect, (x, y))| rect.project(x, y).map(|point| (point, Some(rect)))))
+        let Some(player) = self.world.or_else(|| {
+            let (x, y) = self.position?;
+            rect?.project(x, y)
+        }) else {
+            return Ok(None);
+        };
+        let width = self.yards_across;
+        let height = width * f64::from(self.height) / f64::from(self.width);
+        let center = WorldPoint {
+            west: player.west + self.offset.0 * width,
+            north: player.north + self.offset.1 * height,
+            ..player
+        };
+        Ok(Some(MapProjection {
+            center,
+            player,
+            rect,
+            width,
+            height,
+        }))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MapProjection {
+    center: WorldPoint,
+    player: WorldPoint,
+    rect: Option<MapRect>,
+    width: f64,
+    height: f64,
+}
+
+impl MapProjection {
+    pub(crate) fn player(self) -> (f64, f64) {
+        self.project(self.player)
+    }
+
+    pub(crate) fn marker(self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let point = self.rect?.project(x, y)?;
+        (point.continent == self.center.continent).then(|| self.project(point))
+    }
+
+    pub(crate) fn scale(self, yards: f64) -> (f64, f64) {
+        (yards / self.width, yards / self.height)
+    }
+
+    pub(crate) fn grid_origin(self, interval: f64) -> (f64, f64) {
+        // The north and west coordinates decrease as screen x and y increase.
+        (
+            (self.center.west + self.width / 2.0).rem_euclid(interval) / self.width,
+            (self.center.north + self.height / 2.0).rem_euclid(interval) / self.height,
+        )
+    }
+
+    fn project(self, point: WorldPoint) -> (f64, f64) {
+        (
+            0.5 + (self.center.west - point.west) / self.width,
+            0.5 + (self.center.north - point.north) / self.height,
+        )
     }
 }
 
 #[derive(Clone)]
 pub(crate) struct RgbaImage {
     handle: Handle,
-    width: i32,
-    height: i32,
 }
 
 impl RgbaImage {
@@ -221,17 +272,7 @@ impl RgbaImage {
         }
         Self {
             handle: Handle::from_rgba(width as u32, height as u32, rgba),
-            width,
-            height,
         }
-    }
-
-    pub(crate) fn width(&self) -> i32 {
-        self.width
-    }
-
-    pub(crate) fn height(&self) -> i32 {
-        self.height
     }
 
     pub(crate) fn handle(&self) -> Handle {
@@ -242,30 +283,7 @@ impl RgbaImage {
 pub(crate) struct MapFrame {
     pub(crate) image: RgbaImage,
     pub(crate) map_id: Option<u32>,
-    center: WorldPoint,
-    player: WorldPoint,
-    rect: Option<MapRect>,
-    yards_per_pixel: f64,
-}
-
-impl MapFrame {
-    pub(crate) fn player_pixel(&self) -> (f64, f64) {
-        self.pixel(self.player)
-    }
-
-    pub(crate) fn marker_pixel(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        let point = self.rect?.project(x, y)?;
-        (point.continent == self.center.continent).then(|| self.pixel(point))
-    }
-
-    fn pixel(&self, point: WorldPoint) -> (f64, f64) {
-        (
-            f64::from(self.image.width) / 2.0
-                + (self.center.west - point.west) / self.yards_per_pixel,
-            f64::from(self.image.height) / 2.0
-                + (self.center.north - point.north) / self.yards_per_pixel,
-        )
-    }
+    pub(crate) projection: MapProjection,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

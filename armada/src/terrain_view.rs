@@ -1,14 +1,18 @@
 use std::cell::Cell;
+use std::f32::consts::TAU;
 
-use iced::widget::{Space, Stack, button, canvas, column, container, image, text};
+use iced::widget::{Space, Stack, button, canvas, column, container, image, row, text};
 use iced::{
-    Color, ContentFit, Element, Length::Fill, Point, Rectangle, Renderer, Size, Theme, Vector,
+    Color, ContentFit, Element, Length::Fill, Point, Radians, Rectangle, Renderer, Size, Theme,
+    Vector,
 };
 use iced::{mouse, touch};
 use serde_json::Value;
 
 use crate::localization::tr;
 use crate::terrain::{MapFrame, MapRequest, MapView, TerrainWorker, map_dimensions};
+
+const GRID_YARDS: f64 = 50.0;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
@@ -33,6 +37,14 @@ impl Default for Viewport {
 }
 
 impl Viewport {
+    fn project(&self, x: f64, y: f64) -> (f64, f64) {
+        let (offset_x, offset_y) = self.offset;
+        (
+            (x - 0.5) * self.zoom + 0.5 + offset_x,
+            (y - 0.5) * self.zoom + 0.5 + offset_y,
+        )
+    }
+
     fn pan(&mut self, x: f64, y: f64) {
         let margin = (self.zoom - 1.0) / 2.0;
         self.offset = (x.clamp(-margin, margin), y.clamp(-margin, margin));
@@ -80,6 +92,9 @@ impl TerrainView {
         {
             worker.request_frame(previous, None);
         }
+        if view == MapView::Room && self.place["mapID"] != place["mapID"] {
+            self.viewport = Viewport::default();
+        }
         self.mode = Some(view);
         self.range = range;
         if self.place != *place {
@@ -90,15 +105,7 @@ impl TerrainView {
             self.current = None;
             return;
         };
-        let size = self.canvas_size.get();
-        let (x, y) = self.viewport.offset;
-        let request =
-            MapRequest::from_map(place, size.width as i32, size.height as i32).map(|request| {
-                match range {
-                    Some(yards) => request.with_minimap_range(yards),
-                    None => request.with_view(self.viewport.zoom, x, y),
-                }
-            });
+        let request = self.request(self.canvas_size.get());
         if map_changed || request.is_none() {
             self.current = None;
             worker.request_frame(view, None);
@@ -112,9 +119,36 @@ impl TerrainView {
         worker.request_frame(view, request);
     }
 
+    fn request(&self, size: Size) -> Option<MapRequest> {
+        let (x, y) = self.viewport.offset;
+        MapRequest::from_map(&self.place, size.width as i32, size.height as i32).map(|request| {
+            let request = match self.range {
+                Some(yards) => request.with_minimap_range(yards),
+                None => request,
+            };
+            request.with_view(self.viewport.zoom, x, y)
+        })
+    }
+
+    fn position(&self) -> Option<(f64, f64)> {
+        if self.place["ok"].as_bool() == Some(false) {
+            return None;
+        }
+        point(&self.place)
+    }
+
+    fn has_position(&self) -> bool {
+        self.position().is_some()
+            || self
+                .request(Size::new(2.0, 2.0))
+                .and_then(|request| request.projection().ok().flatten())
+                .is_some()
+    }
+
     pub(crate) fn view(&self) -> Element<'_, Message> {
         let room = self.mode == Some(MapView::Room);
-        if room && (self.place.is_null() || self.place["ok"].as_bool() == Some(false)) {
+        let has_position = self.has_position();
+        if room && !has_position {
             return container(text(tr("Waiting for map data")))
                 .center_x(Fill)
                 .center_y(Fill)
@@ -141,21 +175,29 @@ impl TerrainView {
             .push(canvas(self).width(Fill).height(Fill))
             .width(Fill)
             .height(Fill);
-        if room {
-            let tools = column![
-                button("+").on_press_maybe((self.viewport.zoom < 4.0).then_some(Message::ZoomIn)),
-                button("−").on_press_maybe((self.viewport.zoom > 1.0).then_some(Message::ZoomOut)),
-                button(tr("Center")).on_press_maybe(
-                    (self.viewport.offset != (0.0, 0.0)).then_some(Message::Center)
-                ),
-            ]
-            .spacing(8);
-            map = map.push(
-                container(tools)
-                    .align_right(Fill)
-                    .center_y(Fill)
-                    .padding(12),
-            );
+        if has_position {
+            let zoom_in =
+                button("+").on_press_maybe((self.viewport.zoom < 4.0).then_some(Message::ZoomIn));
+            let zoom_out =
+                button("−").on_press_maybe((self.viewport.zoom > 1.0).then_some(Message::ZoomOut));
+            map = if room {
+                let center = button(tr("Center")).on_press_maybe(
+                    (self.viewport.offset != (0.0, 0.0)).then_some(Message::Center),
+                );
+                map.push(
+                    container(column![zoom_in, zoom_out, center].spacing(8))
+                        .align_right(Fill)
+                        .center_y(Fill)
+                        .padding(12),
+                )
+            } else {
+                map.push(
+                    container(row![zoom_out, zoom_in].spacing(4))
+                        .align_right(Fill)
+                        .align_bottom(Fill)
+                        .padding(8),
+                )
+            };
         }
         column![map]
             .push_maybe(
@@ -168,6 +210,9 @@ impl TerrainView {
     }
 
     pub(crate) fn update(&mut self, message: Message) {
+        if !self.has_position() {
+            return;
+        }
         match message {
             Message::ZoomIn | Message::ZoomOut => {
                 let scale = if matches!(message, Message::ZoomIn) {
@@ -214,7 +259,26 @@ impl canvas::Program<Message> for TerrainView {
         use mouse::{Button::Left, Event::*};
         use touch::Event::*;
 
-        if self.mode != Some(MapView::Room) {
+        if !self.has_position() {
+            *drag = None;
+            return (Ignored, None);
+        }
+        if drag.is_none()
+            && cursor.is_over(bounds)
+            && let Mouse(WheelScrolled { delta }) = event
+        {
+            let y = match delta {
+                mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => y,
+            };
+            if y > 0.0 {
+                return (Captured, Some(Message::ZoomIn));
+            }
+            if y < 0.0 {
+                return (Captured, Some(Message::ZoomOut));
+            }
+        }
+        if self.mode != Some(MapView::Room) || self.viewport.zoom <= 1.0 {
+            *drag = None;
             return (Ignored, None);
         }
 
@@ -280,84 +344,119 @@ impl canvas::Program<Message> for TerrainView {
     ) -> Vec<canvas::Geometry> {
         // Canvas events omit window resizes. The next refresh uses the last drawn size.
         self.canvas_size.set(bounds.size());
-        let mut layer = canvas::Frame::new(renderer, bounds.size());
+        // Tiny Skia reads the frame clip in window coordinates even after Canvas
+        // translates its paths. Let the surrounding Stack clip to the map.
+        let mut layer = canvas::Frame::new(
+            renderer,
+            Size::new(
+                bounds.x.max(0.0) + bounds.width,
+                bounds.y.max(0.0) + bounds.height,
+            ),
+        );
+        self.draw_overlays(&mut layer, bounds.size());
+        vec![layer.into_geometry()]
+    }
+}
+
+impl TerrainView {
+    fn draw_overlays(&self, layer: &mut canvas::Frame, size: Size) {
         let room = self.mode == Some(MapView::Room);
-        let center = layer.center();
-        let radius = bounds.width.min(bounds.height) * 0.35;
-        let position = (self.place["ok"].as_bool() != Some(false))
-            .then(|| point(&self.place))
-            .flatten();
-
-        if !room && self.current.is_none() {
-            let grid = canvas::Path::new(|path| {
-                for section in [0.25, 0.50, 0.75] {
-                    let x = bounds.width * section;
-                    let y = bounds.height * section;
-                    path.move_to(Point::new(x, 0.0));
-                    path.line_to(Point::new(x, bounds.height));
-                    path.move_to(Point::new(0.0, y));
-                    path.line_to(Point::new(bounds.width, y));
-                }
+        let center = Point::new(size.width / 2.0, size.height / 2.0);
+        let radius = size.width.min(size.height) * 0.35;
+        let position = self.position();
+        let projection = if let Some(frame) = &self.current {
+            Some(frame.projection)
+        } else {
+            self.request(size)
+                .and_then(|request| request.projection().ok().flatten())
+        };
+        let pixel = |(x, y): (f64, f64)| Point::new(size.width * x as f32, size.height * y as f32);
+        let player = projection
+            .map(|projection| pixel(projection.player()))
+            .or_else(|| {
+                position.map(|(x, y)| {
+                    if room {
+                        pixel(self.viewport.project(x, y))
+                    } else {
+                        center
+                    }
+                })
             });
-            layer.stroke(
-                &grid,
-                canvas::Stroke::default().with_color(Color::from_rgb(0.19, 0.27, 0.51)),
-            );
-        }
-
-        let (offset_x, offset_y) = self.viewport.offset;
-        let map_point = |(x, y): (f64, f64)| {
-            Point::new(
-                bounds.width * ((x - 0.5) * self.viewport.zoom + 0.5 + offset_x) as f32,
-                bounds.height * ((y - 0.5) * self.viewport.zoom + 0.5 + offset_y) as f32,
-            )
-        };
-        let image_point = |frame: &MapFrame, (x, y): (f64, f64)| {
-            Point::new(
-                bounds.width * (x / f64::from(frame.image.width())) as f32,
-                bounds.height * (y / f64::from(frame.image.height())) as f32,
-            )
-        };
-        let range = f64::from(self.range.unwrap_or(80));
+        let range = f64::from(self.range.unwrap_or(80)) / self.viewport.zoom;
         let marker_scale = map_dimensions(&self.place).map_or_else(
             || {
                 let scale = f64::from(radius) * 8.0 * 80.0 / range;
                 (scale, scale)
             },
             |(width, height)| {
-                let pixels_per_yard = f64::from(bounds.width) / range;
+                let pixels_per_yard = f64::from(size.width) / range;
                 (width * pixels_per_yard, height * pixels_per_yard)
             },
         );
         let marker_point = |(x, y)| {
-            if !room && position.is_none() {
-                return None;
-            }
-            if let Some(frame) = &self.current {
-                return frame
-                    .marker_pixel(x, y)
-                    .map(|pixel| image_point(frame, pixel));
-            }
-            if room {
-                return Some(map_point((x, y)));
+            if let Some(projection) = projection {
+                return projection.marker(x, y).map(pixel);
             }
             let (px, py) = position?;
+            if room {
+                return Some(pixel(self.viewport.project(x, y)));
+            }
             let dx = ((x - px) * marker_scale.0) as f32;
             let dy = ((y - py) * marker_scale.1) as f32;
             (dx.hypot(dy) <= radius).then_some(center + Vector::new(dx, dy))
         };
-        for (quest, key) in [(false, "pois"), (true, "quests")] {
-            for pixel in self.place[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .take(120)
-                .filter_map(point)
-                .filter_map(marker_point)
+        if let Some(projection) = projection {
+            let grid_color = if self.current.is_some() {
+                Color::from_rgba(0.74, 0.81, 0.88, 0.28)
+            } else {
+                Color::from_rgb(0.22, 0.31, 0.46)
+            };
+            draw_grid(
+                layer,
+                size,
+                projection.grid_origin(GRID_YARDS),
+                projection.scale(GRID_YARDS),
+                grid_color,
+            );
+            if let Some(yards) = self.place["viewRadius"]
+                .as_f64()
+                .filter(|&yards| yards > 0.0)
             {
-                if !room && quest {
+                let (x, y) = projection.scale(yards);
+                draw_range(layer, pixel(projection.player()), pixel((x, y)), size);
+            }
+        } else if room {
+            let step = self.viewport.zoom / 4.0;
+            draw_grid(
+                layer,
+                size,
+                self.viewport.project(0.0, 0.0),
+                (step, step),
+                Color::from_rgb(0.25, 0.22, 0.15),
+            );
+        } else {
+            draw_grid(
+                layer,
+                size,
+                (0.0, 0.0),
+                (0.25, 0.25),
+                Color::from_rgb(0.19, 0.27, 0.51),
+            );
+        }
+        for (quest, key) in [(false, "pois"), (true, "quests")] {
+            for marker in self.place[key].as_array().into_iter().flatten().take(120) {
+                let ready = quest && marker["done"].as_bool() == Some(true);
+                let position = if ready {
+                    coordinates(&marker["tx"], &marker["ty"]).or_else(|| point(marker))
+                } else {
+                    point(marker)
+                };
+                let Some(pixel) = position.and_then(marker_point) else {
+                    continue;
+                };
+                if ready || !room && quest {
                     layer.fill_text(canvas::Text {
-                        content: "!".into(),
+                        content: if ready { "?" } else { "!" }.into(),
                         position: pixel + Vector::new(-2.0, -7.0),
                         color: Color::from_rgb(1.0, 0.82, 0.0),
                         size: 12.0.into(),
@@ -374,15 +473,6 @@ impl canvas::Program<Message> for TerrainView {
             }
         }
 
-        let player = if !room && position.is_none() {
-            None
-        } else if let Some(frame) = &self.current {
-            Some(image_point(frame, frame.player_pixel()))
-        } else if room {
-            position.map(map_point)
-        } else {
-            Some(center)
-        };
         if let Some(player) = player {
             let facing = self.place["facing"].as_f64().unwrap_or_default() as f32;
             let (top, bottom, fill, outline, stroke_width) = if room {
@@ -422,12 +512,71 @@ impl canvas::Program<Message> for TerrainView {
                 layer.fill(&arrow, fill);
             }
         }
-        vec![layer.into_geometry()]
     }
 }
 
 fn point(value: &Value) -> Option<(f64, f64)> {
-    let x = value["x"].as_f64()?;
-    let y = value["y"].as_f64()?;
+    coordinates(&value["x"], &value["y"])
+}
+
+fn coordinates(x: &Value, y: &Value) -> Option<(f64, f64)> {
+    let x = x.as_f64()?;
+    let y = y.as_f64()?;
     ((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then_some((x, y))
+}
+
+fn draw_grid(
+    layer: &mut canvas::Frame,
+    size: Size,
+    origin: (f64, f64),
+    step: (f64, f64),
+    color: Color,
+) {
+    let grid = canvas::Path::new(|path| {
+        let mut x = origin.0.rem_euclid(step.0);
+        while x < 1.0 {
+            let pixel = x as f32 * size.width;
+            path.move_to(Point::new(pixel, 0.0));
+            path.line_to(Point::new(pixel, size.height));
+            x += step.0;
+        }
+        let mut y = origin.1.rem_euclid(step.1);
+        while y < 1.0 {
+            let pixel = y as f32 * size.height;
+            path.move_to(Point::new(0.0, pixel));
+            path.line_to(Point::new(size.width, pixel));
+            y += step.1;
+        }
+    });
+    layer.stroke(&grid, canvas::Stroke::default().with_color(color));
+}
+
+fn draw_range(layer: &mut canvas::Frame, center: Point, radii: Point, size: Size) {
+    for (fraction, opacity) in [(0.5, 0.45), (1.0, 0.78)] {
+        let radii = Vector::new(radii.x * fraction, radii.y * fraction);
+        if !radii.x.is_finite() || !radii.y.is_finite() {
+            continue;
+        }
+        // Skip an ellipse whose interior encloses the entire viewport.
+        let x = center.x.abs().max((size.width - center.x).abs());
+        let y = center.y.abs().max((size.height - center.y).abs());
+        if (x / radii.x).hypot(y / radii.y) < 1.0 {
+            continue;
+        }
+        let ring = canvas::Path::new(|path| {
+            path.ellipse(canvas::path::arc::Elliptical {
+                center,
+                radii,
+                rotation: Radians(0.0),
+                start_angle: Radians(0.0),
+                end_angle: Radians(TAU),
+            });
+        });
+        layer.stroke(
+            &ring,
+            canvas::Stroke::default()
+                .with_width(1.5)
+                .with_color(Color::from_rgba(0.94, 0.83, 0.47, opacity)),
+        );
+    }
 }

@@ -1,4 +1,4 @@
-use super::{FrameResult, MAP_DB2, MapFrame, MapRequest, RgbaImage, WorldPoint};
+use super::{FrameResult, MAP_DB2, MapFrame, MapRequest, RgbaImage};
 use crate::art::{db2, pixels};
 use gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
 use glib::Bytes;
@@ -104,22 +104,18 @@ impl Terrain {
         if !request.offset.0.is_finite() || !request.offset.1.is_finite() {
             return Err("Invalid terrain pan".into());
         }
-        let Some((player, rect)) = request.projection()? else {
+        let Some(projection) = request.projection()? else {
             return Ok(None);
         };
         let width = request.width;
         let height = request.height;
-        let span_x = request.yards_across;
+        let span_x = projection.width;
+        let span_y = projection.height;
         let yards_per_pixel = span_x / f64::from(width);
-        let span_y = yards_per_pixel * f64::from(height);
         if !(0.0 < span_x && span_x <= 4.0 * ADT_YARDS && span_y <= 4.0 * ADT_YARDS) {
             return Err("Terrain viewport must cover at most four ADTs along each axis".into());
         }
-        let center = WorldPoint {
-            west: player.west + request.offset.0 * span_x,
-            north: player.north + request.offset.1 * span_y,
-            ..player
-        };
+        let center = projection.center;
         let col = f64::from(GRID) / 2.0 - center.west / ADT_YARDS;
         let row = f64::from(GRID) / 2.0 - center.north / ADT_YARDS;
         if !(0.0..f64::from(GRID)).contains(&col) || !(0.0..f64::from(GRID)).contains(&row) {
@@ -194,10 +190,7 @@ impl Terrain {
         Ok(Some(MapFrame {
             image: RgbaImage::from_pixbuf(image),
             map_id: request.map_id,
-            center,
-            player,
-            rect,
-            yards_per_pixel,
+            projection,
         }))
     }
 }
