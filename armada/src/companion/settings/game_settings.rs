@@ -1,7 +1,7 @@
 use iced::widget::{Column, Row, button, column, text};
 use iced::{Element, Fill};
 
-use super::{Choice, Companion, Event, Group, Message, focus, note, skin, tile};
+use super::{Card, Choice, Companion, Event, Group, Message, Picture, focus, note, skin};
 use crate::input_controls::{SETTINGS, Setting, SettingView};
 
 impl Companion {
@@ -17,7 +17,12 @@ impl Companion {
         }
     }
 
-    pub(super) fn game_group(&self, title: &'static str, group: Group) -> Element<'_, Message> {
+    pub(super) fn game_group(
+        &self,
+        picture: Picture,
+        title: &'static str,
+        group: Group,
+    ) -> Card<'_> {
         let mut rows = Vec::new();
         if self.log.world.in_world
             && let Some(controls) = &self.controls
@@ -28,7 +33,8 @@ impl Companion {
                 }
             }
         }
-        if rows.is_empty() {
+        let available = !rows.is_empty();
+        if !available {
             let status = if self.controls.is_none() {
                 if self.controls_status.is_empty() {
                     "These controls require a launcher-owned WoW session."
@@ -46,7 +52,12 @@ impl Companion {
         } else if !self.controls_status.is_empty() {
             rows.push(note(self.controls_status.as_str()).into());
         }
-        tile(title, Column::with_children(rows).spacing(10))
+        Card::new(
+            picture,
+            title,
+            if available { "" } else { "Unavailable" },
+            Column::with_children(rows).spacing(10),
+        )
     }
 }
 

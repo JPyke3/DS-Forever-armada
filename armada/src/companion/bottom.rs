@@ -440,41 +440,90 @@ impl Companion {
                 value
             ))),
         ];
+        use settings::{Card, Picture, card_row, section};
+        let open = self.settings.open_card;
+        let enabled = |value| if value { "On" } else { "Off" };
+        let edit_home = if self.log.world.in_world {
+            Card::link(
+                Picture::Home,
+                "Edit Home",
+                "Open",
+                Event::EditHome.into(),
+                "edit-home",
+            )
+        } else {
+            Card::new(
+                Picture::Home,
+                "Edit Home",
+                "Unavailable",
+                column![settings::note(
+                    "Enter the world to preview your Home layout."
+                ),],
+            )
+        };
         column![
-            settings::tiles([
-                settings::tile(
-                    "Home",
-                    column![
-                        action_button(
-                            art,
-                            "Edit Home",
-                            self.log.world.in_world.then_some(Event::EditHome),
-                            Some("edit-home")
-                        ),
-                        choice(
+            section("Home"),
+            card_row(
+                open,
+                5,
+                [
+                    edit_home,
+                    Card::new(
+                        Picture::Rest,
+                        "Rest controller",
+                        Rest::OPTIONS
+                            .iter()
+                            .find(|(_, value)| *value == layout.rest)
+                            .map_or("", |(label, _)| *label),
+                        column![choice(
                             "Rest controller",
                             layout.rest,
                             Rest::OPTIONS,
-                            |value| local(LayoutChange::Rest(value))
-                        ),
-                        toggle("Swing timer", prefs.swing_timer, |value| global(
+                            |value| { local(LayoutChange::Rest(value)) }
+                        )],
+                    ),
+                    Card::new(
+                        Picture::Swing,
+                        "Swing timer",
+                        enabled(prefs.swing_timer),
+                        column![toggle("Swing timer", prefs.swing_timer, |value| global(
                             Setting::Swing(value)
-                        )),
-                        choice(
+                        ))]
+                    ),
+                    Card::new(Picture::Clock, "Clock band", "", clock),
+                    Card::new(
+                        Picture::Xp,
+                        "XP bar",
+                        if layout.xp_bar { "Show" } else { "Hide" },
+                        column![choice(
                             "XP bar",
                             layout.xp_bar,
                             [("Show", true), ("Hide", false)],
-                            |value| local(LayoutChange::Xp(value))
-                        ),
-                    ]
-                    .push_maybe(
-                        (!self.log.world.in_world).then(|| settings::note(
-                            "Enter the world to preview your Home layout."
-                        ))
-                    )
-                ),
-                settings::tile(
-                    "Map",
+                            |value| { local(LayoutChange::Xp(value)) }
+                        )]
+                    ),
+                ]
+            ),
+            card_row(
+                open,
+                5,
+                [Card::new(
+                    Picture::ResetHome,
+                    "Reset Home",
+                    "",
+                    reset.push_maybe(bottom.character.is_none().then(|| settings::note(
+                        "Available when the character and realm are known."
+                    )))
+                )]
+            ),
+            section("Map"),
+            card_row(
+                open,
+                5,
+                [Card::new(
+                    Picture::Map,
+                    "Minimap zoom",
+                    format!("{} yd", prefs.outdoors.yards()),
                     column![
                         stepper(
                             art,
@@ -484,17 +533,8 @@ impl Companion {
                         ),
                         stepper(art, "Minimap zoom indoors", prefs.indoors, Setting::Indoors),
                     ]
-                ),
-            ]),
-            settings::tiles([
-                settings::tile("Clock band", clock),
-                settings::tile(
-                    "Reset Home",
-                    reset.push_maybe(bottom.character.is_none().then(|| settings::note(
-                        "Available when the character and realm are known."
-                    )))
-                ),
-            ]),
+                )]
+            ),
         ]
         .push_maybe((!bottom.feedback.is_empty()).then(|| settings::note(&bottom.feedback)))
     }

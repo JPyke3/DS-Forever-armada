@@ -14,7 +14,10 @@ use image::RgbaImage;
 use image::imageops::{self, FilterType};
 
 #[derive(Default)]
-pub(crate) struct ButtonArt(Option<Rc<Plates>>);
+pub(crate) struct ButtonArt {
+    button: Option<Rc<Plates>>,
+    tabs: [Option<Rc<Plate>>; 2],
+}
 
 struct Plates {
     up: Option<Plate>,
@@ -33,6 +36,21 @@ impl Plates {
     }
 }
 
+#[derive(Clone)]
+enum Artwork {
+    Button(Rc<Plates>),
+    Tab(Rc<Plate>),
+}
+
+impl Artwork {
+    fn get(&self, status: button::Status) -> Option<&Plate> {
+        match self {
+            Self::Button(plates) => plates.get(status),
+            Self::Tab(plate) => Some(plate),
+        }
+    }
+}
+
 impl ButtonArt {
     pub(crate) fn load(pack: Option<&Path>) -> Self {
         let Some(pack) = pack else {
@@ -45,7 +63,10 @@ impl ButtonArt {
             disabled: Plate::load(&kit, "disabled"),
         };
         let available = plates.up.is_some() || plates.down.is_some() || plates.disabled.is_some();
-        Self(available.then(|| Rc::new(plates)))
+        Self {
+            button: available.then(|| Rc::new(plates)),
+            tabs: ["tab", "tab_on"].map(|name| Plate::read(&kit, name, true).map(Rc::new)),
+        }
     }
 
     pub(crate) fn button<'a, M: 'a>(
@@ -54,24 +75,50 @@ impl ButtonArt {
         padding: impl Into<Padding>,
         style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
     ) -> button::Button<'a, M> {
-        let Some(plates) = &self.0 else {
+        Self::with_art(
+            self.button.clone().map(Artwork::Button),
+            label,
+            padding,
+            style,
+        )
+    }
+
+    pub(crate) fn tab<'a, M: 'a>(
+        &self,
+        label: text::Text<'a>,
+        active: bool,
+        style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
+    ) -> button::Button<'a, M> {
+        Self::with_art(
+            self.tabs[usize::from(active)].clone().map(Artwork::Tab),
+            label,
+            [4, 3],
+            style,
+        )
+    }
+
+    fn with_art<'a, M: 'a>(
+        art: Option<Artwork>,
+        label: text::Text<'a>,
+        padding: impl Into<Padding>,
+        style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
+    ) -> button::Button<'a, M> {
+        let Some(art) = art else {
             return button(label).padding(padding).style(style);
         };
         let appearance = Rc::new(Cell::new((button::Status::Active, 0.0)));
         let content = PlateLabel {
             label: label.into(),
             padding: padding.into(),
-            plates: Rc::clone(plates),
+            art: art.clone(),
             appearance: Rc::clone(&appearance),
         };
-        let plates = Rc::clone(plates);
-
         // Iced resolves the native button's status immediately before drawing its content.
         button(Element::new(content))
             .padding(0)
             .style(move |theme, status| {
                 let mut style = style(theme, status);
-                if plates.get(status).is_some() {
+                if art.get(status).is_some() {
                     style.background = None;
                     if status != button::Status::Hovered && style.shadow.color.a == 0.0 {
                         style.border.width = 0.0;
@@ -86,7 +133,7 @@ impl ButtonArt {
 struct PlateLabel<'a, M> {
     label: Element<'a, M>,
     padding: Padding,
-    plates: Rc<Plates>,
+    art: Artwork,
     appearance: Rc<Cell<(button::Status, f32)>>,
 }
 
@@ -121,7 +168,7 @@ impl<M> Widget<M, Theme, Renderer> for PlateLabel<'_, M> {
         viewport: &Rectangle,
     ) {
         let (status, border) = self.appearance.get();
-        if let Some(plate) = self.plates.get(status) {
+        if let Some(plate) = self.art.get(status) {
             let mut bounds = layout.bounds();
             if status == button::Status::Pressed {
                 bounds = bounds.shrink([bounds.height * 0.03, bounds.width * 0.03]);
@@ -149,10 +196,19 @@ struct Plate {
 
 impl Plate {
     fn load(kit: &Path, state: &str) -> Option<Self> {
+        Self::read(kit, &format!("button_{state}"), false)
+    }
+
+    fn read(kit: &Path, name: &str, flip: bool) -> Option<Self> {
         let read = |part| {
-            image::open(kit.join(format!("button_{state}_{part}.png")))
-                .ok()
-                .map(|image| image.into_rgba8())
+            let image = image::open(kit.join(format!("{name}_{part}.png")))
+                .ok()?
+                .into_rgba8();
+            Some(if flip {
+                imageops::flip_vertical(&image)
+            } else {
+                image
+            })
         };
         Some(Self {
             left: read("left")?,

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use iced::keyboard::key::Named;
 use iced::widget::{Column, column, text};
-use iced::{Color, Element, Task};
+use iced::{Color, Task};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -377,57 +377,89 @@ impl State {
         self.prefs.rules(kind)
     }
 
-    pub(super) fn view(&self, art: &ButtonArt) -> Column<'static, Message> {
-        use settings::{control, note, tile, tiles};
+    pub(super) fn view(
+        &self,
+        art: &ButtonArt,
+        open: Option<settings::Picture>,
+    ) -> Column<'static, Message> {
+        use settings::{Card, Picture, card_row, control, note, section};
 
         let prefs = &self.prefs;
+        let location = prefs.location.unwrap_or_default();
+        let glyphs = prefs.glyphs.unwrap_or_default();
+        let hold = prefs.hold.unwrap_or_default();
+        let locations = [
+            ("Automatic", Location::Auto),
+            ("Nintendo", Location::Nintendo),
+            ("Xbox", Location::Xbox),
+        ];
+        let glyph_sets = [
+            ("Automatic", Glyphs::Auto),
+            ("Nintendo", Glyphs::Nintendo),
+            ("Xbox", Glyphs::Xbox),
+            ("PlayStation", Glyphs::PlayStation),
+        ];
+        let hold_times = [
+            ("Short", HoldTime::Short),
+            ("Normal", HoldTime::Normal),
+            ("Long", HoldTime::Long),
+        ];
         column![
-            tiles([
-                tile(
-                    "Buttons",
-                    column![
-                        text("ABXY location").size(15),
-                        choices(
-                            prefs.location.unwrap_or_default(),
-                            [
-                                ("Automatic", Location::Auto),
-                                ("Nintendo", Location::Nintendo),
-                                ("Xbox", Location::Xbox),
-                            ],
-                            Change::Location
-                        ),
-                        text("Button glyphs").size(15),
-                        choices(
-                            prefs.glyphs.unwrap_or_default(),
-                            [
-                                ("Automatic", Glyphs::Auto),
-                                ("Nintendo", Glyphs::Nintendo),
-                                ("Xbox", Glyphs::Xbox),
-                                ("PlayStation", Glyphs::PlayStation),
-                            ],
-                            Change::Glyphs
-                        ),
-                        text("Hold time").size(15),
-                        choices(
-                            prefs.hold.unwrap_or_default(),
-                            [
-                                ("Short", HoldTime::Short),
-                                ("Normal", HoldTime::Normal),
-                                ("Long", HoldTime::Long),
-                            ],
-                            Change::Hold
-                        ),
-                        note("These options apply to the companion preview.")
-                    ]
-                ),
-                wheel_tile(Kind::Pause, "Pause menu · F6", prefs),
-                wheel_tile(Kind::Item, "Item wheel · F7", prefs),
-            ]),
-            tiles([
-                wheel_tile(Kind::Spell, "Spell wheel · F8", prefs),
-                wheel_tile(Kind::Left, "Left class radial · F9", prefs),
-                wheel_tile(Kind::Right, "Right class radial · F10", prefs),
-            ]),
+            section("Buttons"),
+            card_row(
+                open,
+                5,
+                [
+                    Card::new(
+                        Picture::Buttons,
+                        "ABXY location",
+                        selected(location, locations),
+                        column![
+                            choices(location, locations, Change::Location),
+                            note("These options apply to the companion preview.")
+                        ]
+                    ),
+                    Card::new(
+                        Picture::Glyphs,
+                        "Button glyphs",
+                        selected(glyphs, glyph_sets),
+                        column![
+                            choices(glyphs, glyph_sets, Change::Glyphs),
+                            note("These options apply to the companion preview.")
+                        ]
+                    ),
+                    Card::new(
+                        Picture::SmartY,
+                        "Smart Y",
+                        "Unavailable",
+                        column![note(
+                            "Smart Y requires the game’s priority list and controller router."
+                        )]
+                    )
+                    .wide(),
+                    Card::new(
+                        Picture::Hold,
+                        "Hold time",
+                        selected(hold, hold_times),
+                        column![
+                            choices(hold, hold_times, Change::Hold),
+                            note("These options apply to the companion preview.")
+                        ]
+                    ),
+                ]
+            ),
+            section("Wheels"),
+            card_row(
+                open,
+                5,
+                [
+                    wheel_card(Kind::Pause, "Pause menu · F6", prefs),
+                    wheel_card(Kind::Item, "Item wheel · F7", prefs),
+                    wheel_card(Kind::Spell, "Spell wheel · F8", prefs),
+                    wheel_card(Kind::Left, "Left class radial · F9", prefs),
+                    wheel_card(Kind::Right, "Right class radial · F10", prefs),
+                ]
+            ),
             note("Item, spell, and class radial picks show details from WoW."),
             control(
                 art,
@@ -469,7 +501,17 @@ fn choices<T: Copy + PartialEq, const N: usize>(
     }))
 }
 
-fn wheel_tile(kind: Kind, title: &'static str, prefs: &Preferences) -> Element<'static, Message> {
+fn selected<T: PartialEq, const N: usize>(
+    value: T,
+    options: [(&'static str, T); N],
+) -> &'static str {
+    options
+        .into_iter()
+        .find(|(_, option)| *option == value)
+        .map_or("", |(label, _)| label)
+}
+
+fn wheel_card(kind: Kind, title: &'static str, prefs: &Preferences) -> settings::Card<'static> {
     let rules = prefs.rules(kind);
     let open_options = [("Tap", Some(Open::Tap)), ("Hold", Some(Open::Hold))];
     let pick_options = [("A", Some(Pick::Accept)), ("Release", Some(Pick::Release))];
@@ -494,8 +536,16 @@ fn wheel_tile(kind: Kind, title: &'static str, prefs: &Preferences) -> Element<'
             choices(Some(rules.pick), pick_options, change_pick),
         )
     };
-    settings::tile(
+    let open_label = selected(Some(rules.open), open_options);
+    let pick_label = selected(Some(rules.pick), pick_options);
+    settings::Card::new(
+        settings::Picture::Wheel(kind),
         title,
+        format!(
+            "{} · {}",
+            crate::localization::tr(open_label),
+            crate::localization::tr(pick_label)
+        ),
         column![text("Open").size(15), open, text("Pick").size(15), pick,].push_maybe(
             (kind == Kind::Pause).then(|| {
                 settings::note("Start over game windows requires the game controller router.")
