@@ -11,10 +11,22 @@ use crate::localization::tr;
 use crate::skin::{self, PANEL, SERIF};
 
 use super::{
-    Action, CheckState, Edit, Field, Launcher, Login, Message, Overlay, Page, Region, Step,
+    Action, CheckState, Edit, Field, Launcher, Login, Message, Overlay, Page, Region, Step, chooser,
 };
 
 pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message> {
+    if let Page::ChooseMode { lower, .. } = &launcher.page {
+        let upper = launcher.checks_window == Some(id) || lower.is_some();
+        let screen = if upper {
+            Screen::Top
+        } else if launcher.split {
+            Screen::Bottom
+        } else {
+            Screen::Single
+        };
+        return chooser::render(&launcher.scene, launcher.appearance.art_light, screen);
+    }
+
     if launcher.checks_window == Some(id) {
         let size = launcher.checks_size;
         let width = (size.width * 0.72).min(size.height * 0.93);
@@ -167,6 +179,7 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
 
 fn page_actions(launcher: &Launcher) -> Vec<Action> {
     match &launcher.page {
+        Page::ChooseMode { .. } => vec![Action::Local],
         Page::Folder(_) => vec![Action::Install, Action::Choose],
         Page::Working if !launcher.cancelled() => vec![Action::CancelSetup],
         Page::Working | Page::Opening => Vec::new(),
@@ -215,7 +228,7 @@ fn page(launcher: &Launcher, compact: bool, width: f32) -> Element<'_, Message> 
                 }),
             "",
         ),
-        Page::Opening => return Space::new(Fill, 0).into(),
+        Page::ChooseMode { .. } | Page::Opening => return Space::new(Fill, 0).into(),
         Page::Ready if matches!(launcher.login, Login::Ask) => (
             "Your Battle.net login",
             "Use your login once, or sign in directly in the game.",
@@ -660,7 +673,7 @@ fn focused(launcher: &Launcher, action: Action) -> bool {
         Page::Graphics => Some(Action::Back),
         Page::Failed(_) => Some(Action::Retry),
         Page::UpdateRequired(_) => Some(Action::Update),
-        Page::Working | Page::Opening => None,
+        Page::ChooseMode { .. } | Page::Working | Page::Opening => None,
     };
     launcher
         .focus
