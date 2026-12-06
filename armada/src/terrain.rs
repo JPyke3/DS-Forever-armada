@@ -364,7 +364,10 @@ impl TerrainWorker {
 
     /// Drain icon completions from one consumer. A missing icon has no image.
     pub(crate) fn take_icon(&self) -> Option<(u32, Option<RgbaImage>)> {
-        self.shared.queue.lock().unwrap().icons.pop_front()
+        let mut queue = self.shared.queue.lock().unwrap();
+        let icon = queue.icons.pop_front()?;
+        queue.icon_ids.remove(&icon.0);
+        Some(icon)
     }
 }
 

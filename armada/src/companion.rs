@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use iced::keyboard::{self, Key, key::Named};
@@ -21,6 +22,7 @@ use crate::{rooms, skin};
 
 mod dashboard;
 pub(crate) mod focus;
+pub(crate) mod icons;
 mod navigation;
 mod paint;
 mod settings;
@@ -232,6 +234,7 @@ struct Companion {
     keyboard: Keyboard,
     rooms: rooms::RoomState,
     terrain: Option<TerrainWorker>,
+    icons: Rc<icons::LiveIcons>,
     dashboard_map: TerrainView,
     room_map: TerrainView,
     controls: Option<InputControls>,
@@ -282,7 +285,8 @@ impl Companion {
             .is_file()
             .then(|| TerrainWorker::start(flavor.parent().unwrap_or(&flavor), &assets).ok())
             .flatten();
-        let mut dashboard = Dashboard::new(&assets);
+        let icons = Rc::new(icons::LiveIcons::new(terrain.is_some()));
+        let mut dashboard = Dashboard::new(&assets, Rc::clone(&icons));
         dashboard.compact = settings.prefs.thin_controller;
         dashboard.quest_docked = settings.prefs.dock_quest;
         let navigation = Navigation::new(&assets);
@@ -303,8 +307,9 @@ impl Companion {
                 settings,
                 dashboard,
                 keyboard,
-                rooms: rooms::RoomState::default(),
+                rooms: rooms::RoomState::new(Rc::clone(&icons)),
                 terrain,
+                icons,
                 dashboard_map: TerrainView::default(),
                 room_map: TerrainView::default(),
                 controls,
@@ -539,7 +544,10 @@ impl Companion {
             self.dashboard.update(&self.log.world.fields);
         }
         if in_world {
-            self.dashboard.tick(self.terrain.as_ref());
+            self.dashboard.tick();
+            if let Some(terrain) = &self.terrain {
+                self.icons.poll(terrain);
+            }
         }
 
         if let Some(controls) = &mut self.controls {
