@@ -148,7 +148,7 @@ enum Message {
     Opened(window::Id),
     Closed(window::Id),
     Focused(bool),
-    HudFullscreen(Display, bool),
+    HudWindowConfirmed(Display, bool),
     Monitors(u32),
     Resized(Size),
     ScaleFactor(f32),
@@ -369,7 +369,7 @@ impl Companion {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        if self.closing_at.is_some() && !matches!(message, Message::Tick | Message::Closed(_)) {
+        if self.closing_at.is_some() && !matches!(message, Message::Tick) {
             return Task::none();
         }
         match message {
@@ -378,7 +378,7 @@ impl Companion {
                 self.focus_page(),
                 window::get_size(id).map(Message::Resized),
             ]),
-            Message::Closed(id) if id == self.window => iced::exit(),
+            Message::Closed(id) if id == self.window => self.begin_close(),
             Message::Opened(_) | Message::Closed(_) => Task::none(),
             Message::Focused(focused) => {
                 if let Some(pad) = &self.pad {
@@ -390,8 +390,8 @@ impl Companion {
                 }
                 Task::none()
             }
-            Message::HudFullscreen(display, fullscreen) => {
-                let placement = if display == self.display && fullscreen && self.secondary_display()
+            Message::HudWindowConfirmed(display, confirmed) => {
+                let placement = if display == self.display && confirmed && self.secondary_display()
                 {
                     HudPlacement::Companion {
                         minimap: !self.settings.prefs.lighter,
@@ -567,12 +567,12 @@ impl Companion {
         }
         let hud = if self.controls.is_some() && self.secondary_display() {
             let display = self.display;
-            let fullscreen = if display == Display::GamingMode {
-                platform::fullscreen(self.window)
+            let confirmed = if display == Display::GamingMode {
+                platform::gamescope_bottom_window(self.window)
             } else {
                 platform::lower_fullscreen(self.window)
             };
-            fullscreen.map(move |fullscreen| Message::HudFullscreen(display, fullscreen))
+            confirmed.map(move |confirmed| Message::HudWindowConfirmed(display, confirmed))
         } else {
             self.hud_restored();
             Task::none()

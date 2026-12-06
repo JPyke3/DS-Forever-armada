@@ -64,25 +64,20 @@ pub(crate) fn place(id: window::Id, display: &str) -> Task<()> {
     })
 }
 
-/// Read the fullscreen state from the window manager or compositor.
-pub(crate) fn fullscreen(id: window::Id) -> Task<bool> {
-    fullscreen_on(id, None)
+/// Gamescope presents native Wayland windows on the startup-validated secondary socket
+/// even when it reports them as windowed.
+pub(crate) fn gamescope_bottom_window(id: window::Id) -> Task<bool> {
+    window::run_with_handle(id, |handle| {
+        matches!(handle.as_raw(), RawWindowHandle::Wayland(_))
+    })
 }
 
 /// The companion can hide WoW's HUD only when its lower desktop output is confirmed.
 pub(crate) fn lower_fullscreen(id: window::Id) -> Task<bool> {
-    fullscreen_on(id, Some(OutputEdge::Lower))
-}
-
-fn fullscreen_on(id: window::Id, output: Option<OutputEdge>) -> Task<bool> {
-    window::run_with_handle(id, move |handle| match x11_window(handle.as_raw()) {
-        Some(window) => Some(x11_fullscreen(window, output).unwrap_or(false)),
-        None if output.is_some() => Some(false),
-        None => None,
-    })
-    .then(move |state| match state {
-        Some(state) => Task::done(state),
-        None => window::get_mode(id).map(|mode| mode == window::Mode::Fullscreen),
+    window::run_with_handle(id, |handle| {
+        x11_window(handle.as_raw())
+            .and_then(x11_lower_fullscreen)
+            .unwrap_or(false)
     })
 }
 
@@ -94,7 +89,7 @@ fn x11_window(handle: RawWindowHandle) -> Option<Window> {
     }
 }
 
-fn x11_fullscreen(window: Window, output: Option<OutputEdge>) -> Option<bool> {
+fn x11_lower_fullscreen(window: Window) -> Option<bool> {
     let (connection, _) = x11rb::connect(None).ok()?;
     let state = connection.intern_atom(true, b"_NET_WM_STATE").ok()?;
     let fullscreen = connection
@@ -119,12 +114,9 @@ fn x11_fullscreen(window: Window, output: Option<OutputEdge>) -> Option<bool> {
     {
         return Some(false);
     }
-    let Some(output) = output else {
-        return Some(true);
-    };
     let root = connection.get_geometry(window).ok()?.reply().ok()?.root;
     let positions = x11_positions(&connection, root).ok()?;
-    let expected = positions[monitor_index(&positions, output)?];
+    let expected = positions[monitor_index(&positions, OutputEdge::Lower)?];
     let origin = connection
         .translate_coordinates(window, root, 0, 0)
         .ok()?

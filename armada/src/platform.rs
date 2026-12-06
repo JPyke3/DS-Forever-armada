@@ -5,7 +5,8 @@ mod gamepad;
 pub(crate) mod touch;
 
 pub(crate) use display::{
-    can_split_setup, fullscreen, lower_fullscreen, monitor_count, place, wayland_output_size,
+    can_split_setup, gamescope_bottom_window, lower_fullscreen, monitor_count, place,
+    wayland_output_size,
 };
 pub(crate) use gamepad::{PadButton, PadInput, desktop_gamepad, steam_face_swap};
 
@@ -50,7 +51,11 @@ fn find_bottom_display(
 /// Validate that the Gaming Mode companion inherited the secondary display.
 pub(crate) fn require_bottom_display() -> io::Result<PathBuf> {
     bottom_display()
-        .filter(|socket| env::var_os("WAYLAND_DISPLAY").as_deref() == Some(socket.as_os_str()))
+        .filter(|socket| {
+            // An inherited descriptor takes precedence over the named Wayland socket.
+            env::var_os("WAYLAND_SOCKET").is_none()
+                && env::var_os("WAYLAND_DISPLAY").as_deref() == Some(socket.as_os_str())
+        })
         .ok_or_else(|| io::Error::other("The Gaming Mode companion needs Armada’s bottom display."))
 }
 
