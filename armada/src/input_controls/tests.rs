@@ -424,6 +424,36 @@ fn hud_sync_preserves_layout_and_only_restores_a_hide_it_posted() {
 }
 
 #[test]
+fn fullscreen_companion_hides_mirrored_ui_and_restores_its_changes() {
+    let mut fixture = Fixture::new();
+    let mut doc = layout(false);
+    doc["hub"]["els"] = json!([
+        {"bit": 0, "id": "minimap", "hidden": false},
+        {"bit": 1, "id": "hud", "hidden": false},
+        {"bit": 2, "id": "tracker", "hidden": true},
+        {"bit": 3, "id": "chat", "hidden": false},
+        {"bit": 4, "id": "dialogs", "hidden": false}
+    ]);
+    fixture.observe(doc.clone());
+    assert!(!fixture.sync(true));
+    assert_eq!(coordinates(&fixture.receive()), (450., 14., 456., 16.));
+
+    let mut hidden = doc.clone();
+    hidden["hub"]["want"] = json!(15);
+    hidden["hub"]["hs"]["ch"] = json!(true);
+    for bit in [0, 1, 3] {
+        hidden["hub"]["els"][bit]["hidden"] = json!(true);
+    }
+    fixture.advance(COOLDOWN);
+    fixture.observe(hidden);
+    assert!(fixture.sync(true));
+    assert!(!fixture.sync(false));
+    assert_eq!(coordinates(&fixture.receive()), (384., 14., 390., 16.));
+    fixture.observe(doc);
+    assert!(fixture.sync(false));
+}
+
+#[test]
 fn hud_waits_for_loading_settle_and_other_layout_changes() {
     let mut fixture = Fixture::new();
     fixture.observe(json!({"type": "load", "on": true}));
