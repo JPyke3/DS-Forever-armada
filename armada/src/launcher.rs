@@ -19,6 +19,7 @@ use crate::launch::{self, LaunchChoice, LaunchPreferences, LoginCredentials, Set
 use crate::loading::LoadingScene;
 use crate::localization::{tr, tr_format};
 use crate::platform::{self, PadButton, PadInput};
+use crate::skin::ButtonArt;
 
 use session::{Event, Operation, Outcome, Paths, Request, SetupError, Step};
 
@@ -145,6 +146,7 @@ enum Message {
     WindowResized(window::Id, Size),
     WindowFocused(window::Id, bool),
     CloseRequested,
+    Animate,
     Tick,
 }
 
@@ -211,6 +213,7 @@ struct Launcher {
     paths: Arc<Paths>,
     appearance: Presentation,
     scene: LoadingScene,
+    button_art: ButtonArt,
     main_window: Option<window::Id>,
     checks_window: Option<window::Id>,
     main_size: Size,
@@ -262,6 +265,7 @@ impl Launcher {
             paths,
             appearance: Appearance::read().presentation(),
             scene,
+            button_art: ButtonArt::load(art.as_deref()),
             main_window: None,
             checks_window: None,
             main_size: WINDOW_SIZE,
@@ -360,6 +364,7 @@ impl Launcher {
     }
 
     fn open_windows(&mut self) -> Task<Message> {
+        self.scene.advance();
         let settings = window::Settings {
             size: WINDOW_SIZE,
             decorations: !self.split && !launch::launched_by_steam(),
@@ -427,6 +432,7 @@ impl Launcher {
         if self.main_window.is_some() {
             Subscription::batch([
                 input,
+                self.scene.frames().map(|_| Message::Animate),
                 time::every(Duration::from_millis(90)).map(|_| Message::Tick),
             ])
         } else if self.active.is_some() {
@@ -502,6 +508,10 @@ impl Launcher {
                         }
                     }
                 }
+                Task::none()
+            }
+            Message::Animate => {
+                self.scene.advance();
                 Task::none()
             }
             Message::Tick => {
@@ -899,6 +909,7 @@ impl Launcher {
             Event::Art(pack) => {
                 self.checks.art_ready = pack.is_some();
                 self.scene.set_art(pack.as_deref());
+                self.button_art = ButtonArt::load(pack.as_deref());
                 return crate::skin::load_fonts(pack.as_deref());
             }
             Event::Opening(ready) => {
@@ -920,12 +931,21 @@ impl Launcher {
 
     fn finish(&mut self, result: Result<Outcome, SetupError>) -> Task<Message> {
         let cancelled = self.cancelled();
-        self.active = None;
+        let active = self.active.take();
         let opened = matches!(self.page, Page::Opening);
         if (cancelled && !opened)
             || (self.quit_after_play && matches!(result, Ok(Outcome::Played(_))))
         {
             return iced::exit();
+        }
+        if opened
+            && let Some(active) = active
+            && let Ok(root) = active.request.root.canonicalize()
+            && let Some(settings) = Settings::read(&self.paths.settings())
+            && settings.root == root
+        {
+            self.polestar = settings.polestar;
+            self.smart_graphics = settings.smart_graphics;
         }
         self.checks.progress = None;
         match result {

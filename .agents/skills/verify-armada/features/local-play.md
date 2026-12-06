@@ -18,16 +18,16 @@ The launcher starts the game through ARM64 Proton. With one display, a Desktop M
 
 ## Driving it with the AppImage and Thor displays
 
-- **Prepare.** On AArch64, build the [GTK AppImage](../../../../README.md#build-the-appimage) or the [Iced preview AppImage](../../../../README.md#build-the-rust-preview). Set up the [tested runtime and driver](../../../../docs/ui-parity.md#current-thor-checkpoint) on Thor. Use a disposable game copy and fresh absolute XDG data, configuration, and state directories.
+- **Prepare.** On AArch64, build the [AppImage](../../../../README.md#build-the-appimage). Set up the [tested runtime and driver](../../../../docs/ui-parity.md#current-thor-checkpoint) on Thor. Use a disposable game copy and fresh absolute XDG data, configuration, and state directories.
 - **Launch.** Open the selected AppImage with `--choose` in Desktop Mode. Select the folder containing `.build.info`, and start the game. Check for the WoW sign-in form, the companion, `_forever_/Interface/AddOns/WowCompanion`, and the launcher's `session.log`. After world entry with the account owner, confirm the game writes WCB1 records under `_forever_/Logs/General.log`.
-- **Place.** Capture both physical displays during setup, sign-in, and world entry. Open **Settings** and exercise each offered display option. Check the physical destination in GTK or Iced on X11. On Wayland Desktop Mode, Iced requests fullscreen on the current output. Repeat with one display and check the windowed fallback.
+- **Place.** Capture both physical displays during setup, sign-in, and world entry. Open **Settings** and exercise each offered display option. Check the destination on X11. In Wayland Desktop Mode, the companion requests fullscreen on the current output. Repeat with one display and check the windowed fallback.
 - **Steam.** Launch the shortcut in Thor Gaming Mode. Check WoW on the upper display and the companion on the Gamescope lower socket. On a one-display Steam session without the secondary socket, check that only WoW starts. Verify Steam Input and the overlay using the configured controller layout.
 - **Exit.** Exit the game through WoW. Observe the launcher-owned companion close. A normal Desktop Mode launch returns to setup with **Play** and the stored game root and region. Stop a separately launched companion through **Close companion**.
 - **Compare.** For release parity, collect the matching Android and Armada `top.png` and `bottom.png` pairs described in the [parity gate](../../../../docs/ui-parity.md#visual-reference) and run `armada/compare-screens.sh` on the pair of capture directories.
 
 ## Check the AppImage on one display
 
-On an AArch64 desktop with one display, run the built AppImage with an empty game log directory and a disposable profile. Set `appimage` to the absolute path to the GTK AppImage or the Iced preview AppImage.
+On an AArch64 desktop with one display, run the built AppImage with an empty game log directory and a disposable profile. Set `appimage` to the absolute path to the AppImage.
 
 ```bash
 (

@@ -8,4 +8,4 @@ Start with [Launch and Doctor](../SKILL.md). Use a fresh session for each deskto
 - [Use the controller and keyboard](input.md) covers layer previews, the companion keyboard, and in-game input.
 - [Play on the Thor displays](local-play.md) covers AppImage launch, Steam Gaming Mode, screen placement, and session exit.
 
-Record each attempted entry point, the observed result, and the exact missing prerequisite if a journey fails. The desktop fixture exercises both GTK and Iced with the same game log and stub Proton. Use the Thor for live installs, Proton, the game, and physical input. Use the [release parity gate](../../../../docs/ui-parity.md) for matched Android and Armada screenshots.
+Record each attempted entry point, the observed result, and the exact missing prerequisite if a journey fails. The desktop fixture exercises Iced and the log reader with a synthetic game log and stub Proton. Use the Thor for live installs, Proton, the game, and physical input. Use the [release parity gate](../../../../docs/ui-parity.md) for matched Android and Armada screenshots.

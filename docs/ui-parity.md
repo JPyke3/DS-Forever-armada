@@ -29,7 +29,7 @@ Use one folder per capture, with `top.png` and `bottom.png` in each. Compare an 
 armada/compare-screens.sh /path/to/android/home /path/to/armada/home
 ```
 
-The matched Android screenshot set has not been captured for this port. Public upstream screenshots can guide the port but do not replace matched captures. Do not use the GTK preview as a reference.
+The matched Android screenshot set has not been captured for this port. Public upstream screenshots can guide the port but do not replace matched captures.
 
 ## Current Thor checkpoint
 

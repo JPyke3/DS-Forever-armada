@@ -629,21 +629,10 @@ fn control<'a>(
     let focused = focused(launcher, action);
     let kind = match action {
         Action::Region(region) if launcher.region == region => skin::Button::Selected,
-        Action::Region(_) => skin::Button::Bronze,
+        Action::Region(_) | Action::LaunchChoice(_) => skin::Button::Bronze,
         _ => skin::Button::Red,
     };
-    button(
-        text(tr(label))
-            .font(SERIF)
-            .size(if compact { 19 } else { 24 })
-            .width(if width == Shrink { Shrink } else { Fill })
-            .height(Fill)
-            .center(),
-    )
-    .width(width)
-    .padding([5, 12])
-    .height(if compact { 50 } else { 72 })
-    .style(move |theme, status| {
+    let style = move |theme: &iced::Theme, status| {
         let mut style = skin::button_style(theme, kind, status);
         if focused {
             style.border.color = skin::colors(theme).focus;
@@ -657,8 +646,22 @@ fn control<'a>(
             style.border.width = 2.0;
         }
         style
-    })
-    .on_press_maybe(enabled.then_some(Message::Action(action)))
+    };
+    let content = text(tr(label))
+        .font(SERIF)
+        .size(if compact { 19 } else { 24 })
+        .width(if width == Shrink { Shrink } else { Fill })
+        .height(Fill)
+        .center();
+    let button = if kind == skin::Button::Red {
+        launcher.button_art.button(content, [5, 12], style)
+    } else {
+        button(content).padding([5, 12]).style(style)
+    };
+    button
+        .width(width)
+        .height(if compact { 50 } else { 72 })
+        .on_press_maybe(enabled.then_some(Message::Action(action)))
 }
 
 fn focused(launcher: &Launcher, action: Action) -> bool {

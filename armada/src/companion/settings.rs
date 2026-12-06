@@ -1,3 +1,4 @@
+mod addons;
 mod theme;
 
 use std::fs::{self, OpenOptions};
@@ -7,16 +8,15 @@ use std::path::{Path, PathBuf};
 use iced::widget::{Column, Row, Space, button, column, container, row, scrollable, text, tooltip};
 use iced::{Alignment, Element, Fill, Length, Task};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use super::{Companion, Display, FrameRequest, Message, Page, focus};
-use crate::input_controls::Action;
+use super::{Companion, Display, Message, Page, bottom, controller, focus};
+use crate::input_controls::{Choice, Group};
 use crate::launch::{LaunchChoice, LaunchPreferences, Settings};
 use crate::localization::{Choice as LanguageChoice, tr, tr_format};
-use crate::skin;
+use crate::skin::{self, ButtonArt};
 
 const SCROLL: &str = "settings-scroll";
-const GAME_OPTIONS: &str = "These options require the game settings bridge.";
+mod game_settings;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -65,8 +65,6 @@ impl Tab {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Preference {
     Display(Display),
-    ThinController(bool),
-    DockQuest(bool),
     Lighter(bool),
     Defaults,
 }
@@ -78,40 +76,32 @@ pub(super) enum Event {
     Scroll(bool),
     Preference(Preference),
     Language(LanguageChoice),
+    Controller(controller::Change),
     Launch(LaunchChoice),
+    Game(Choice),
     ConfirmReset(bool),
     SaveReport,
     Support,
     Feedback(String),
+    Addons(addons::Event),
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Preferences {
     pub(super) display: Option<Display>,
-    pub(super) thin_controller: bool,
-    pub(super) dock_quest: bool,
     pub(super) lighter: bool,
+    #[serde(rename = "thin_controller", skip_serializing_if = "Option::is_none")]
+    legacy_thin_controller: Option<bool>,
+    #[serde(rename = "dock_quest", skip_serializing_if = "Option::is_none")]
+    legacy_dock_quest: Option<bool>,
 }
 
 impl Preferences {
-    fn from_gtk(path: &Path) -> Self {
-        let old = fs::read(path.with_file_name("bottom-screen.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .unwrap_or_default();
-        let layout = &old["default_home"];
-        Self {
-            thin_controller: layout["rest"].as_str() == Some("Thin row"),
-            dock_quest: layout["quest"].as_str() == Some("Above chat"),
-            ..Self::default()
-        }
-    }
-
     fn read(path: &Path) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(Into::into),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::from_gtk(path)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error),
         }
     }
@@ -132,8 +122,6 @@ impl Preferences {
         };
         match change {
             Preference::Display(display) => prefs.display = Some(display),
-            Preference::ThinController(thin) => prefs.thin_controller = thin,
-            Preference::DockQuest(docked) => prefs.dock_quest = docked,
             Preference::Lighter(lighter) => prefs.lighter = lighter,
             Preference::Defaults => {}
         }
@@ -146,51 +134,17 @@ impl Preferences {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Addon {
-    title: &'static str,
-    folder: &'static str,
-    summary: &'static str,
-}
-
-const ADDONS: [Addon; 5] = [
-    Addon {
-        title: "Polestar",
-        folder: "Polestar",
-        summary: "Quest guide and walking routes.",
-    },
-    Addon {
-        title: "Spoken",
-        folder: "Spoken",
-        summary: "Reads quests, NPC dialogue, and books aloud.",
-    },
-    Addon {
-        title: "Manners",
-        folder: "Manners",
-        summary: "Buffs other players and works with Smart Y.",
-    },
-    Addon {
-        title: "Loot Sparkles",
-        folder: "ForeverLootSparkles",
-        summary: "Marks lootable objects in the game.",
-    },
-    Addon {
-        title: "Smart Graphics",
-        folder: "ForeverSmartGraphics",
-        summary: "Adjusts game graphics based on where you play.",
-    },
-];
-
 pub(super) struct State {
     tab: Tab,
     pub(super) theme: theme::Picker,
     language: LanguageChoice,
     pub(super) prefs: Preferences,
+    pub(super) bottom: bottom::State,
     path: PathBuf,
-    addons: [bool; ADDONS.len()],
+    addons: addons::State,
     launch_preferences: Option<LaunchPreferences>,
     reset_confirmation: bool,
-    feedback: String,
+    pub(super) feedback: String,
 }
 
 impl State {
@@ -206,13 +160,15 @@ impl State {
                 ),
             ),
         };
+        let bottom = bottom::State::new(&path);
         Self {
             tab: Tab::default(),
             theme: theme::Picker::new(),
             language: LanguageChoice::saved(),
+            bottom,
             prefs,
             path,
-            addons: [false; ADDONS.len()],
+            addons: addons::State::default(),
             launch_preferences: None,
             reset_confirmation: false,
             feedback,
@@ -248,14 +204,11 @@ impl State {
     fn select(&mut self, tab: Tab, log_path: &Path) -> Task<Message> {
         self.tab = tab;
         self.reset_confirmation = false;
-        if tab == Tab::Addons
-            && let Some(flavor) = log_path.parent().and_then(Path::parent)
-        {
-            let addons = flavor.join("Interface/AddOns");
-            self.addons = ADDONS.map(|addon| {
-                let folder = addons.join(addon.folder);
-                folder.join(format!("{}.toc", addon.folder)).is_file()
-            });
+        self.bottom.dismiss_confirmation();
+        if tab == Tab::Addons {
+            self.addons.refresh(log_path);
+        } else {
+            self.addons.cancel_prompt();
         }
         if matches!(tab, Tab::General | Tab::Performance) {
             self.launch_preferences = game_root(log_path)
@@ -278,8 +231,14 @@ impl State {
         focus::set(self.tab.id())
     }
 
-    pub(super) fn cancel_reset(&mut self) -> bool {
-        std::mem::take(&mut self.reset_confirmation)
+    pub(super) fn cancel_prompt(&mut self) -> Option<Task<Message>> {
+        if self.tab == Tab::Addons && self.addons.cancel_prompt() {
+            Some(self.focus())
+        } else if std::mem::take(&mut self.reset_confirmation) {
+            Some(focus::set("settings-restore"))
+        } else {
+            None
+        }
     }
 }
 
@@ -287,6 +246,7 @@ impl Companion {
     pub(super) fn update_settings(&mut self, event: Event) -> Task<Message> {
         match event {
             Event::Theme(action) => return self.settings.theme.update(action),
+            Event::Controller(change) => return self.update_controller(change),
             Event::Tab(tab) => return self.settings.select(tab, &self.log_path),
             Event::Scroll(down) if self.page == Page::Settings => {
                 return scrollable::scroll_by(
@@ -318,8 +278,12 @@ impl Companion {
                 self.settings.feedback.clear();
                 self.settings.reset_confirmation = false;
                 self.settings.prefs = prefs;
-                self.dashboard.compact = prefs.thin_controller;
-                self.dashboard.quest_docked = prefs.dock_quest;
+                if matches!(change, Preference::Defaults)
+                    && let Err(error) = self.settings.bottom.reset()
+                {
+                    self.settings.feedback =
+                        format!("Could not reset Bottom screen settings. {error}");
+                }
                 let display = match change {
                     Preference::Display(display) => display,
                     Preference::Defaults if self.display != Display::GamingMode => {
@@ -352,6 +316,7 @@ impl Companion {
                     Err(error) => self.settings.feedback = error,
                 }
             }
+            Event::Game(choice) => self.choose_game_setting(choice),
             Event::ConfirmReset(confirm) => {
                 self.settings.reset_confirmation = confirm;
                 return focus::set(if confirm {
@@ -397,6 +362,7 @@ impl Companion {
                 }
             }
             Event::Feedback(feedback) => self.settings.feedback = feedback,
+            Event::Addons(event) => return self.settings.addons.update(event, &self.log_path),
         }
         Task::none()
     }
@@ -433,8 +399,18 @@ impl Companion {
             Tab::General => self.general_settings(),
             Tab::Bottom => self.bottom_settings(),
             Tab::Top => self.top_settings(),
-            Tab::Controller => controller_settings(),
-            Tab::Addons => self.addon_settings(),
+            Tab::Controller => self
+                .controller
+                .view(&self.button_art)
+                .push(tiles([
+                    unavailable("Pet", "Pet recall requires the game controller router."),
+                    unavailable(
+                        "Smart Y",
+                        "Smart Y requires the game’s priority list and controller router.",
+                    ),
+                ]))
+                .push(self.game_group("Combat helpers", Group::Combat)),
+            Tab::Addons => self.settings.addons.view(&self.button_art),
             Tab::Performance => self.performance_settings(),
         };
         let content = scrollable(content.spacing(14).padding(16).width(Fill))
@@ -445,7 +421,7 @@ impl Companion {
             column![
                 row![
                     skin::heading(tr("Settings"), 28).width(Fill),
-                    control("Back to Home", Message::Show(Page::Home)),
+                    control(&self.button_art, "Back to Home", Message::Show(Page::Home)),
                 ]
                 .align_y(Alignment::Center)
                 .padding([12, 16]),
@@ -471,6 +447,7 @@ impl Companion {
     }
 
     fn general_settings(&self) -> Column<'_, Message> {
+        let art = &self.button_art;
         let display = if self.display == Display::GamingMode {
             column![
                 text(tr("Gaming Mode")).size(15),
@@ -515,16 +492,18 @@ impl Companion {
                 )),
                 row![
                     named_control(
+                        art,
                         "Cancel",
                         Message::Settings(Event::ConfirmReset(false)),
                         Some("settings-cancel-reset"),
                     ),
-                    control("Reset settings", Preference::Defaults.into()),
+                    control(art, "Reset settings", Preference::Defaults.into()),
                 ]
                 .spacing(8),
             ]
         } else {
             column![named_control(
+                art,
                 "Restore defaults",
                 Message::Settings(Event::ConfirmReset(true)),
                 Some("settings-restore"),
@@ -579,6 +558,7 @@ impl Companion {
                 tile(
                     "Problem report",
                     column![control(
+                        art,
                         "Save problem report",
                         Message::Settings(Event::SaveReport)
                     )]
@@ -591,150 +571,25 @@ impl Companion {
             ]),
             section("Support"),
             tiles([
-                control("Support the Project", Message::Settings(Event::Support)),
-                control("Close companion", Message::Close),
+                control(
+                    art,
+                    "Support the Project",
+                    Message::Settings(Event::Support)
+                ),
+                control(art, "Close companion", Message::Close),
                 Space::with_width(Fill).into(),
             ]),
         ]
     }
 
-    fn bottom_settings(&self) -> Column<'_, Message> {
-        let prefs = self.settings.prefs;
-        column![
-            tiles([
-                tile(
-                    "Home",
-                    column![
-                        text(tr("Rest controller")).size(15),
-                        choices([
-                            (
-                                "Thin row",
-                                prefs.thin_controller,
-                                Preference::ThinController(true)
-                            ),
-                            (
-                                "Diamonds",
-                                !prefs.thin_controller,
-                                Preference::ThinController(false)
-                            ),
-                        ]),
-                        text(tr("Focused quest")).size(15),
-                        choices([
-                            ("On map", !prefs.dock_quest, Preference::DockQuest(false)),
-                            ("Above chat", prefs.dock_quest, Preference::DockQuest(true)),
-                        ]),
-                        note(
-                            "Combat layout, swing timer, spell rank badges, and XP bar options are unavailable."
-                        ),
-                    ],
-                ),
-                unavailable(
-                    "Clock band",
-                    "Hearthstone, class teleport, gold, free bag slots, ammo, and pet happiness options are unavailable."
-                ),
-                unavailable(
-                    "Party list",
-                    "Party growth and combat size options are unavailable."
-                ),
-            ]),
-            tiles([
-                unavailable(
-                    "Cast belt",
-                    "Cast belt placement, edge, and combat options are unavailable."
-                ),
-                unavailable(
-                    "Map",
-                    "Indoor and outdoor minimap zoom presets are unavailable."
-                ),
-                unavailable(
-                    "Reset Home",
-                    "Per-character layouts are unavailable. Use Restore defaults in General."
-                ),
-            ]),
-        ]
-    }
-
     fn top_settings(&self) -> Column<'_, Message> {
-        let frames = self.log.world.in_world && self.controls.is_some();
-        let status = if self.controls.is_none() {
-            if self.controls_status.is_empty() {
-                "Game frame actions require Armada’s WoW touch transport."
-            } else {
-                self.controls_status.as_str()
-            }
-        } else if !self.log.world.in_world {
-            "Enter the world to change game frames."
-        } else {
-            self.controls_status.as_str()
-        };
         column![
-            tiles([
-                unavailable(
-                    "Room visibility",
-                    "Minimap, quest tracker, and chat window options are unavailable."
-                ),
-                unavailable(
-                    "Your HUD",
-                    "Resource bar, pet bar, and HUD width options are unavailable."
-                ),
-                unavailable(
-                    "Target",
-                    "Target bar, health text, target of target, nameplates, and aggro tint options are unavailable."
-                ),
-            ]),
-            tiles([
-                unavailable("Party", "Party frame options are unavailable."),
-                unavailable(
-                    "Navigation",
-                    "Compass, world marker, and Polestar options are unavailable."
-                ),
-                tile(
-                    "Game windows",
-                    column![note(
-                        "Loot window, tooltips, cast bar, and other window options are unavailable."
-                    )]
-                ),
-            ]),
-            tile(
-                "Game frames",
-                column![
-                    tiles([
-                        frame_control("Show player frame", Action::ShowPlayer, frames),
-                        frame_control("Hide player frame", Action::HidePlayer, frames),
-                    ]),
-                    tiles([
-                        frame_control("Show target frame", Action::ShowTarget, frames),
-                        frame_control("Hide target frame", Action::HideTarget, frames),
-                    ]),
-                ]
-                .push_maybe((!status.is_empty()).then(|| note(tr(status)))),
-            ),
+            self.game_group("Your HUD", Group::Hud),
+            self.game_group("Target", Group::Target),
+            self.game_group("Party", Group::Party),
+            self.game_group("Navigation", Group::Navigation),
+            self.game_group("Game windows", Group::Windows),
         ]
-    }
-
-    fn addon_settings(&self) -> Column<'_, Message> {
-        let mut list = column![unavailable(
-            "Import add-ons",
-            "Use the game’s AddOns folder to install add-ons. Import and removal are unavailable here.",
-        )];
-        for (addon, installed) in ADDONS.into_iter().zip(self.settings.addons) {
-            list = list.push(tile(
-                addon.title,
-                column![
-                    note(tr(addon.summary)),
-                    text(if installed {
-                        tr("Present in AddOns")
-                    } else {
-                        tr("Not found in AddOns")
-                    })
-                    .size(15)
-                ],
-            ));
-        }
-        list.push(unavailable(
-            "Imported",
-            "Imported add-on management is unavailable.",
-        ))
     }
 
     fn performance_settings(&self) -> Column<'_, Message> {
@@ -775,7 +630,7 @@ impl Companion {
         column![
             section("Game graphics"),
             game,
-            unavailable("Smart Graphics", GAME_OPTIONS),
+            self.game_group("Smart Graphics", Group::Graphics),
             section("Memory"),
             tiles([
                 tile(
@@ -812,41 +667,6 @@ impl Companion {
     }
 }
 
-fn controller_settings() -> Column<'static, Message> {
-    column![
-        tiles([
-            unavailable(
-                "Buttons",
-                "ABXY location, button glyphs, and hold time options are unavailable."
-            ),
-            unavailable("Pause menu · F6", "Open and pick bindings are unavailable."),
-            unavailable("Item wheel · F7", "Open and pick bindings are unavailable."),
-        ]),
-        tiles([
-            unavailable(
-                "Spell wheel · F8",
-                "Open and pick bindings are unavailable."
-            ),
-            unavailable(
-                "Left class radial · F9",
-                "Open and pick bindings are unavailable."
-            ),
-            unavailable(
-                "Right class radial · F10",
-                "Open and pick bindings are unavailable."
-            ),
-        ]),
-        tiles([
-            unavailable("Pet", "Pet recall requires the game controller router."),
-            unavailable(
-                "Smart Y",
-                "Smart Y requires the game’s priority list and controller router."
-            ),
-            unavailable("Combat helpers", GAME_OPTIONS),
-        ]),
-    ]
-}
-
 fn game_root(log_path: &Path) -> Option<PathBuf> {
     log_path.ancestors().nth(3)?.canonicalize().ok()
 }
@@ -871,7 +691,7 @@ fn save_report(report: &str) -> io::Result<PathBuf> {
     file.keep().map(|(_, path)| path).map_err(Into::into)
 }
 
-fn note<'a>(value: impl text::IntoFragment<'a>) -> text::Text<'a> {
+pub(super) fn note<'a>(value: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(value).size(14).style(skin::muted_text)
 }
 
@@ -879,11 +699,11 @@ fn section(title: &'static str) -> text::Text<'static> {
     skin::heading(tr(title), 20)
 }
 
-fn tiles<'a, const N: usize>(children: [Element<'a, Message>; N]) -> Row<'a, Message> {
+pub(super) fn tiles<'a, const N: usize>(children: [Element<'a, Message>; N]) -> Row<'a, Message> {
     Row::with_children(children).spacing(10).width(Fill)
 }
 
-fn tile<'a>(title: &'static str, content: Column<'a, Message>) -> Element<'a, Message> {
+pub(super) fn tile<'a>(title: &'static str, content: Column<'a, Message>) -> Element<'a, Message> {
     container(column![skin::heading(tr(title), 18), content.spacing(7)].spacing(8))
         .padding(10)
         .width(Fill)
@@ -895,19 +715,24 @@ fn unavailable(title: &'static str, detail: &'static str) -> Element<'static, Me
     tile(title, column![note(tr(detail))])
 }
 
-fn control(label: &'static str, message: Message) -> Element<'static, Message> {
-    named_control(label, message, None)
+pub(super) fn control(
+    art: &ButtonArt,
+    label: &'static str,
+    message: Message,
+) -> Element<'static, Message> {
+    named_control(art, label, message, None)
 }
 
-fn named_control(
+pub(super) fn named_control(
+    art: &ButtonArt,
     label: &'static str,
     message: Message,
     id: Option<&'static str>,
 ) -> Element<'static, Message> {
     focus::button_with_id(
-        button(text(tr(label)).size(15))
-            .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status))
-            .padding([6, 9]),
+        art.button(text(tr(label)).size(15), [6, 9], |theme, status| {
+            skin::button_style(theme, skin::Button::Bronze, status)
+        }),
         message,
         id,
     )
@@ -925,7 +750,7 @@ impl From<LaunchChoice> for Message {
     }
 }
 
-fn choices<const N: usize>(
+pub(super) fn choices<const N: usize>(
     options: [(&'static str, bool, impl Into<Message>); N],
 ) -> Row<'static, Message> {
     choices_with_widths(options, [1; N])
@@ -955,20 +780,4 @@ fn choices_with_widths<const N: usize>(
             }),
     )
     .spacing(4)
-}
-
-fn frame_control(
-    label: &'static str,
-    action: Action,
-    available: bool,
-) -> Element<'static, Message> {
-    let button = button(text(tr(label)).size(15))
-        .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status))
-        .padding(7)
-        .width(Fill);
-    if available {
-        focus::button(button, Message::Frame(FrameRequest(label, action)))
-    } else {
-        button.into()
-    }
 }

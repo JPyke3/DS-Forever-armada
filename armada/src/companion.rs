@@ -1,17 +1,17 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    Space, button, canvas, column, container, focus_next, focus_previous, opaque, row, stack, text,
-    tooltip,
+    Space, canvas, column, container, focus_next, focus_previous, opaque, row, stack, text, tooltip,
 };
 use iced::{Border, Color, Element, Fill, Font, Size, Subscription, Task, event, window};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::input_controls::{Action, HUD_CLOSE_TIME, InputControls};
+use crate::input_controls::{HUD_CLOSE_TIME, InputControls};
 use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
@@ -21,6 +21,8 @@ use crate::terrain_view::{self, TerrainView};
 use crate::world::{LogObservation, WorldLog};
 use crate::{rooms, skin};
 
+mod bottom;
+pub(crate) mod controller;
 mod dashboard;
 pub(crate) mod focus;
 pub(crate) mod icons;
@@ -28,6 +30,7 @@ mod navigation;
 mod paint;
 mod settings;
 
+use controller::{Kind as WheelKind, wheel};
 use dashboard::Dashboard;
 use navigation::{Navigation, PauseWheel, WheelControl};
 
@@ -39,6 +42,7 @@ const WAITING_MESSAGE: &str = "Waiting for the world.";
 enum Page {
     Home,
     HomeMenu,
+    EditHome,
     Settings,
     Room(Room),
 }
@@ -148,32 +152,20 @@ enum Message {
     Monitors(u32),
     Resized(Size),
     Pause(WheelControl),
-    PauseTurn(i32),
-    PauseFocus(bool),
-    Accept,
+    Wheel(wheel::Action),
+    Key(Named, keyboard::Modifiers, bool),
     Close,
+    Animate,
     Tick,
     Pick(Page),
     Show(Page),
-    Back,
-    ForwardFocus,
-    BackwardFocus,
     KeyboardToggle,
     Keyboard(game_keyboard::Message),
     Settings(settings::Event),
+    Bottom(bottom::Event),
     QuestExpand,
-    Frame(FrameRequest),
     Room(rooms::Message),
     DashboardMap(terrain_view::Message),
-}
-
-#[derive(Clone)]
-struct FrameRequest(&'static str, Action);
-
-impl std::fmt::Debug for FrameRequest {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.0)
-    }
 }
 
 pub fn run(
@@ -230,6 +222,7 @@ struct Companion {
     log_path: PathBuf,
     log: WorldLog,
     loading: LoadingScene,
+    button_art: skin::ButtonArt,
     page: Page,
     settings: settings::State,
     dashboard: Dashboard,
@@ -245,6 +238,9 @@ struct Companion {
     pad: Option<PadInput>,
     navigation: Navigation,
     pause: PauseWheel,
+    controller: controller::State,
+    wheel: Option<wheel::Active>,
+    wheel_keys: HashSet<WheelKind>,
 }
 
 impl Companion {
@@ -263,8 +259,12 @@ impl Companion {
         });
         let log_path = flavor.join("Logs/General.log");
         let mut loading = LoadingScene::new(&assets);
-        let pack = std::env::var_os("DSF_ART_DIR").map(PathBuf::from);
+        let game_root = flavor.parent().unwrap_or(&flavor);
+        let pack = std::env::var_os("DSF_ART_DIR")
+            .map(PathBuf::from)
+            .or_else(|| crate::art::cached_art(game_root));
         loading.set_art(pack.as_deref());
+        let button_art = skin::ButtonArt::load(pack.as_deref());
         let fonts = crate::skin::load_fonts(pack.as_deref());
         let mut controls_status = String::new();
         let controls = if game_controls {
@@ -285,14 +285,13 @@ impl Companion {
         let terrain = assets
             .join("harvest/dsf-casc-read")
             .is_file()
-            .then(|| TerrainWorker::start(flavor.parent().unwrap_or(&flavor), &assets).ok())
+            .then(|| TerrainWorker::start(game_root, &assets).ok())
             .flatten();
         let icons = Rc::new(icons::LiveIcons::new(terrain.is_some()));
-        let mut dashboard = Dashboard::new(&assets, Rc::clone(&icons));
-        dashboard.compact = settings.prefs.thin_controller;
-        dashboard.quest_docked = settings.prefs.dock_quest;
+        let dashboard = Dashboard::new(&assets, Rc::clone(&icons));
         let navigation = Navigation::new(&assets);
-        let pause = PauseWheel::new(&assets);
+        let controller = controller::State::new();
+        let pause = PauseWheel::new(&assets, controller.display().glyphs);
         let keyboard = Keyboard::new(flavor, &assets, game_controls);
         (
             Self {
@@ -305,6 +304,7 @@ impl Companion {
                 log: WorldLog::new(log_path.clone()),
                 log_path,
                 loading,
+                button_art,
                 page: Page::Home,
                 settings,
                 dashboard,
@@ -320,6 +320,9 @@ impl Companion {
                 pad: (display != Display::GamingMode).then(PadInput::new),
                 navigation,
                 pause,
+                controller,
+                wheel: None,
+                wheel_keys: HashSet::new(),
             },
             Task::batch([opened.map(Message::Opened), fonts]),
         )
@@ -335,36 +338,16 @@ impl Companion {
                 iced::Event::Window(window::Event::Closed) => Some(Message::Closed(id)),
                 iced::Event::Window(window::Event::Focused) => Some(Message::Focused(true)),
                 iced::Event::Window(window::Event::Unfocused) => Some(Message::Focused(false)),
-                iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
-                    if status == event::Status::Ignored =>
-                {
-                    match key.as_ref() {
-                        Key::Named(Named::Escape | Named::Backspace) => Some(Message::Back),
-                        Key::Named(Named::Tab) if modifiers.shift() => Some(Message::BackwardFocus),
-                        Key::Named(Named::Tab) => Some(Message::ForwardFocus),
-                        Key::Named(Named::PageUp) => Some(Message::PauseTurn(-1)),
-                        Key::Named(Named::PageDown) => Some(Message::PauseTurn(1)),
-                        Key::Named(Named::Enter | Named::Space) if modifiers.is_empty() => {
-                            Some(Message::Accept)
-                        }
-                        Key::Named(Named::ArrowLeft) if modifiers.alt() => {
-                            Some(Message::Pick(Page::Room(CHAT)))
-                        }
-                        Key::Named(Named::ArrowRight) if modifiers.alt() => {
-                            Some(Message::Pick(Page::Room(MAP)))
-                        }
-                        Key::Named(Named::ArrowDown) if modifiers.alt() => {
-                            Some(Message::Show(Page::Home))
-                        }
-                        Key::Named(Named::ArrowUp | Named::ArrowLeft) => {
-                            Some(Message::PauseFocus(true))
-                        }
-                        Key::Named(Named::ArrowDown | Named::ArrowRight) => {
-                            Some(Message::PauseFocus(false))
-                        }
-                        _ => None,
-                    }
-                }
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Named(key),
+                    modifiers,
+                    ..
+                }) if status == event::Status::Ignored => Some(Message::Key(key, modifiers, true)),
+                iced::Event::Keyboard(keyboard::Event::KeyReleased {
+                    key: Key::Named(key),
+                    modifiers,
+                    ..
+                }) => Some(Message::Key(key, modifiers, false)),
                 _ => None,
             }),
         ];
@@ -373,6 +356,13 @@ impl Companion {
                 iced::time::every(Duration::from_secs(2))
                     .map(|_| Message::Monitors(platform::monitor_count())),
             );
+        }
+        if self.closing_at.is_none()
+            && self.wheel.is_none()
+            && !self.log.world.in_world
+            && matches!(self.page, Page::Home | Page::HomeMenu)
+        {
+            subscriptions.push(self.loading.frames().map(|_| Message::Animate));
         }
         Subscription::batch(subscriptions)
     }
@@ -392,6 +382,10 @@ impl Companion {
             Message::Focused(focused) => {
                 if let Some(pad) = &self.pad {
                     pad.set_active(focused);
+                }
+                if !focused {
+                    self.wheel_keys.clear();
+                    return self.close_wheel();
                 }
                 Task::none()
             }
@@ -414,24 +408,16 @@ impl Companion {
                 Task::none()
             }
             Message::Pause(control) if self.page == Page::HomeMenu => self.select_pause(control),
-            Message::PauseTurn(direction) if self.page == Page::Settings => {
-                self.update_settings(settings::Event::Scroll(direction > 0))
-            }
-            Message::PauseTurn(direction) if self.page == Page::HomeMenu => {
-                self.pause.turn(direction);
-                Task::none()
-            }
-            Message::PauseFocus(backwards) if self.page == Page::HomeMenu => {
-                self.pause.move_focus(backwards);
-                Task::none()
-            }
-            Message::Accept if self.page == Page::HomeMenu => self.select_pause(self.pause.focus),
-            Message::Pause(_)
-            | Message::PauseTurn(_)
-            | Message::PauseFocus(_)
-            | Message::Accept => Task::none(),
+            Message::Pause(_) => Task::none(),
+            Message::Wheel(action) => self.update_wheel(action),
+            Message::Key(key, modifiers, pressed) => self.key(key, modifiers, pressed),
             Message::Close => self.begin_close(),
+            Message::Animate => {
+                self.loading.advance();
+                Task::none()
+            }
             Message::Tick => self.refresh(),
+            Message::Pick(Page::Room(_)) if self.page == Page::EditHome => Task::none(),
             Message::Pick(requested) => {
                 let page = match (self.page, requested) {
                     (Page::Home, Page::Home) if self.log.world.in_world => Page::HomeMenu,
@@ -440,10 +426,8 @@ impl Companion {
                 };
                 self.show(page)
             }
+            Message::Show(Page::Room(_)) if self.page == Page::EditHome => Task::none(),
             Message::Show(page) => self.show(page),
-            Message::Back => self.back(),
-            Message::ForwardFocus => self.move_focus(false),
-            Message::BackwardFocus => self.move_focus(true),
             Message::KeyboardToggle => {
                 if !self.log.world.in_world {
                     self.page = Page::Home;
@@ -460,28 +444,22 @@ impl Companion {
                 Task::none()
             }
             Message::Settings(event) => self.update_settings(event),
+            Message::Bottom(event) => self.update_bottom(event),
             Message::QuestExpand => {
                 self.dashboard.quest_expanded = !self.dashboard.quest_expanded;
-                Task::none()
-            }
-            Message::Frame(FrameRequest(_, action)) => {
-                if self.log.world.in_world
-                    && let Some(controls) = &mut self.controls
-                {
-                    self.controls_status = match controls.press(action) {
-                        Ok(()) => "Sending request…".into(),
-                        Err(error) => error.to_string(),
-                    };
-                }
                 Task::none()
             }
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
                     match message {
+                        rooms::Message::OpenSpellWheel if room.key == "controller" => {
+                            return self.open_wheel(WheelKind::Spell, false);
+                        }
+                        rooms::Message::Chat(_) if room != CHAT || !self.log.world.in_world => {}
                         rooms::Message::Map(message) if room == MAP => {
                             self.room_map.update(message)
                         }
-                        message => self.rooms.update(message),
+                        message => return self.rooms.update(message).map(Message::Room),
                     }
                 }
                 Task::none()
@@ -514,8 +492,16 @@ impl Companion {
 
         self.keyboard.refresh();
         let in_world = self.log.world.in_world;
-        let page_focus = if was_in_world != in_world {
+        let editor_closed = (changed || was_in_world != in_world)
+            && self
+                .settings
+                .bottom
+                .character_changed(&self.log.world.fields);
+        let page_focus = if editor_closed || (self.page == Page::EditHome && !in_world) {
+            self.show(Page::Settings)
+        } else if was_in_world != in_world {
             self.keyboard.close();
+            self.wheel = None;
             if self.page == Page::Settings {
                 Task::none()
             } else if self.page == Page::Home {
@@ -528,14 +514,20 @@ impl Companion {
         };
         let map = &self.log.world.fields["map"];
         let room_open = self.page == Page::Room(MAP);
-        self.dashboard_map.refresh(
+        let prefs = self.settings.bottom.preferences();
+        let range = if map["indoors"].as_bool() == Some(true) {
+            prefs.indoors
+        } else {
+            prefs.outdoors
+        };
+        self.dashboard_map.refresh_minimap(
             self.terrain.as_ref(),
-            MapView::Dashboard,
             if in_world && !matches!(self.page, Page::Room(_)) && !self.settings.prefs.lighter {
                 map
             } else {
                 &Value::Null
             },
+            range.yards(),
         );
         self.room_map.refresh(
             self.terrain.as_ref(),
@@ -553,12 +545,7 @@ impl Companion {
         }
 
         if let Some(controls) = &mut self.controls {
-            if let Some(result) = controls.take_press_result() {
-                self.controls_status = match result {
-                    Ok(()) => "Request sent. Check the game’s player or target frame.".into(),
-                    Err(error) => error.to_string(),
-                };
-            }
+            controls.tick(in_world);
         }
         let hud = if self.controls.is_some() && self.can_replace_hud() {
             let display = self.display;
@@ -573,21 +560,28 @@ impl Companion {
             Task::none()
         };
         let pad = self.pad.as_ref().and_then(PadInput::take);
-        let navigation = match pad {
-            Some(PadButton::Back) => self.back(),
-            Some(PadButton::Accept) if self.page == Page::HomeMenu => {
-                self.select_pause(self.pause.focus)
+        let navigation = if self.wheel.is_some() {
+            self.wheel_pad(pad)
+        } else {
+            match pad {
+                Some(PadButton::Back) => self.back(),
+                Some(PadButton::Accept) => self.accept(),
+                Some(PadButton::Up | PadButton::Left) => self.move_focus(true),
+                Some(PadButton::Down | PadButton::Right) => self.move_focus(false),
+                None => Task::none(),
             }
-            Some(PadButton::Accept) if matches!(self.page, Page::Room(_)) => Task::batch([
+        };
+        Task::batch([page_focus, navigation, hud])
+    }
+
+    fn accept(&self) -> Task<Message> {
+        match self.page {
+            Page::Room(_) => Task::batch([
                 focus::activate(),
                 focus::activate::<rooms::Message>().map(Message::Room),
             ]),
-            Some(PadButton::Accept) => focus::activate(),
-            Some(PadButton::Up | PadButton::Left) => self.move_focus(true),
-            Some(PadButton::Down | PadButton::Right) => self.move_focus(false),
-            None => Task::none(),
-        };
-        Task::batch([page_focus, navigation, hud])
+            _ => focus::activate(),
+        }
     }
 
     fn can_replace_hud(&self) -> bool {
@@ -600,6 +594,9 @@ impl Companion {
 
     fn begin_close(&mut self) -> Task<Message> {
         self.keyboard.close();
+        if let Some(controls) = &mut self.controls {
+            controls.cancel_settings();
+        }
         if let Some(pad) = &self.pad {
             pad.set_active(false);
         }
@@ -629,9 +626,17 @@ impl Companion {
             self.rooms.dismiss_detail(room.key);
         }
         self.keyboard.close();
+        self.wheel = None;
+        if self.page == Page::Settings {
+            self.settings.bottom.dismiss_confirmation();
+        }
+        if self.page == Page::EditHome {
+            self.settings.bottom.close_editor();
+        }
         self.page = page;
         if page == Page::HomeMenu {
             self.pause.open();
+            self.wheel = Some(self.new_wheel(WheelKind::Pause, false));
         }
         if page == Page::Settings {
             self.settings.enter(&self.log_path)
@@ -646,6 +651,7 @@ impl Companion {
             Page::Home if self.log.world.in_world => "dashboard-zone",
             Page::Home => "waiting-menu",
             Page::Settings => return self.settings.focus(),
+            Page::EditHome => "edit-home-cancel",
             Page::HomeMenu => return Task::none(),
             Page::Room(_) => "room-back",
         };
@@ -653,8 +659,19 @@ impl Companion {
     }
 
     fn back(&mut self) -> Task<Message> {
-        if self.page == Page::Settings && self.settings.cancel_reset() {
-            return focus::set("settings-restore");
+        if self.wheel.is_some() {
+            return self.close_wheel();
+        }
+        if self.page == Page::Settings
+            && let Some(task) = self.settings.cancel_prompt()
+        {
+            return task;
+        }
+        if self.page == Page::EditHome {
+            return self.show(Page::Settings);
+        }
+        if self.page == Page::Settings && self.settings.bottom.dismiss_confirmation() {
+            return focus::set("home-reset");
         }
         if self.keyboard.close() {
             return self.focus_page();
@@ -668,10 +685,7 @@ impl Companion {
     }
 
     fn move_focus(&mut self, backwards: bool) -> Task<Message> {
-        if self.page == Page::HomeMenu {
-            self.pause.move_focus(backwards);
-            Task::none()
-        } else if backwards {
+        if backwards {
             focus_previous()
         } else {
             focus_next()
@@ -697,17 +711,26 @@ impl Companion {
     }
 
     fn view(&self, _: window::Id) -> Element<'_, Message> {
-        if self.page == Page::HomeMenu {
+        if let Some(wheel) = &self.wheel {
+            if let Some(preview) = &wheel.preview {
+                return preview.view(wheel.input.kind, self.viewport.width, |id| {
+                    self.rooms.icon(&self.assets, id)
+                });
+            }
             return canvas(&self.pause).width(Fill).height(Fill).into();
         }
         let scale = (self.viewport.width / 1240.0)
             .min(self.viewport.height / 960.0)
             .clamp(0.01, 1.0);
+        if self.page == Page::EditHome {
+            return self.edit_home_view(scale);
+        }
+        let layout = self.settings.bottom.layout();
         let main = match self.page {
             Page::Settings => self.settings_view(),
             Page::Room(room) => container(
                 column![
-                    red_action(
+                    self.red_action(
                         "Back to Home",
                         Message::Show(Page::Home),
                         Some("room-back"),
@@ -720,7 +743,8 @@ impl Companion {
                         &self.log.world.fields,
                         &self.assets,
                         &self.rooms,
-                        &self.room_map
+                        &self.room_map,
+                        self.controller.display(),
                     )
                     .map(Message::Room),
                 ]
@@ -739,16 +763,26 @@ impl Companion {
             .width(Fill)
             .height(Fill)
             .into(),
-            _ if self.log.world.in_world => self.dashboard.view(&self.dashboard_map, scale),
+            _ if self.log.world.in_world => self.dashboard.view(
+                &self.dashboard_map,
+                scale,
+                self.controller.display(),
+                layout,
+                self.settings.bottom.preferences(),
+                None,
+            ),
             _ => self.waiting(scale),
         };
         column![main]
-            .push_maybe(
-                self.log
-                    .world
-                    .in_world
-                    .then(|| self.navigation.view(&self.dashboard, self.page, scale)),
-            )
+            .push_maybe(self.log.world.in_world.then(|| {
+                self.navigation.view(
+                    &self.dashboard,
+                    self.page,
+                    scale,
+                    self.pause.back_badge(),
+                    layout.xp_bar,
+                )
+            }))
             .height(Fill)
             .into()
     }
@@ -784,7 +818,7 @@ impl Companion {
             tooltip::Position::Top,
         );
         let strip = row![
-            red_action(
+            self.red_action(
                 "Menu",
                 Message::Pick(Page::Settings),
                 Some("waiting-menu"),
@@ -793,7 +827,7 @@ impl Companion {
                 32.0 * scale,
             ),
             status,
-            red_action(
+            self.red_action(
                 "Keyboard",
                 Message::KeyboardToggle,
                 None,
@@ -819,23 +853,26 @@ impl Companion {
         .height(Fill)
         .into()
     }
-}
-
-fn red_action(
-    label: &'static str,
-    message: Message,
-    id: Option<&'static str>,
-    width: f32,
-    height: f32,
-    size: f32,
-) -> Element<'static, Message> {
-    focus::button_with_id(
-        button(text(tr(label)).size(size).center().width(Fill).height(Fill))
-            .padding(1)
-            .width(width)
-            .height(height)
-            .style(|theme, status| skin::button_style(theme, skin::Button::Red, status)),
-        message,
-        id,
-    )
+    fn red_action(
+        &self,
+        label: &'static str,
+        message: Message,
+        id: Option<&'static str>,
+        width: f32,
+        height: f32,
+        size: f32,
+    ) -> Element<'static, Message> {
+        focus::button_with_id(
+            self.button_art
+                .button(
+                    text(tr(label)).size(size).center().width(Fill).height(Fill),
+                    1,
+                    |theme, status| skin::button_style(theme, skin::Button::Red, status),
+                )
+                .width(width)
+                .height(height),
+            message,
+            id,
+        )
+    }
 }

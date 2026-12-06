@@ -6,7 +6,8 @@ use std::process::{Child, Command};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{button, canvas, column, container, row, scrollable, stack, text};
 use iced::{
-    Alignment, Element, Fill, Point, Rectangle, Renderer, Size, Task, Theme, event, window,
+    Alignment, Element, Fill, Point, Rectangle, Renderer, Size, Subscription, Task, Theme, event,
+    window,
 };
 
 use crate::appearance::{Appearance, Presentation};
@@ -111,17 +112,21 @@ pub(crate) fn run_lower_chooser(assets: PathBuf) -> Result<(), String> {
     let size = platform::wayland_output_size().unwrap_or(WINDOW_SIZE);
     iced::daemon(
         "DS Forever Armada",
-        |_: &mut LowerChooser, message: Message| match message {
+        |chooser: &mut LowerChooser, message: Message| match message {
             Message::Action(Action::Local) => std::process::exit(LOCAL_EXIT),
             Message::CloseRequested => iced::exit(),
             Message::WindowOpened(id) => platform::place(id, "gaming-mode").discard(),
+            Message::Animate => {
+                chooser.scene.advance();
+                Task::none()
+            }
             _ => Task::none(),
         },
         LowerChooser::view,
     )
     .theme(|view: &LowerChooser, _| view.appearance.theme.clone())
-    .subscription(|_: &LowerChooser| {
-        event::listen_with(|event, status, _| match event {
+    .subscription(|chooser: &LowerChooser| {
+        let input = event::listen_with(|event, status, _| match event {
             iced::Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
             iced::Event::Keyboard(keyboard::Event::KeyReleased { key, .. })
                 if status == event::Status::Ignored =>
@@ -133,7 +138,8 @@ pub(crate) fn run_lower_chooser(assets: PathBuf) -> Result<(), String> {
                 }
             }
             _ => None,
-        })
+        });
+        Subscription::batch([input, chooser.scene.frames().map(|_| Message::Animate)])
     })
     .run_with(move || {
         let (_, open) = window::open(window::Settings {
