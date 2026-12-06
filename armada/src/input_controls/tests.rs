@@ -195,6 +195,34 @@ impl Fixture {
 }
 
 #[test]
+fn touch_cast_posts_the_live_spell_cell_in_combat() {
+    let mut fixture = Fixture::new();
+    let mut report = hub();
+    report["hub"]["combat"] = json!(true);
+    report["hub"]["pad"]["rows"]["tcast"] = json!(34);
+    report["hub"]["pad"]["sizes"]["tcast"] = json!(32);
+    let hud = json!({
+        "type": "full",
+        "actionbar": {"hud": {"ok": true, "L": {"rt": [{"p": 5, "c": 20}]}}}
+    });
+    let spell = TouchCast::from_report(&json!(20)).unwrap();
+
+    fixture.observe_at(hud.clone(), fixture.now.wall - seconds(3));
+    fixture.observe(report.clone());
+    assert!(fixture.controls.touch_cast_at(spell, fixture.now).is_err());
+    assert!(fixture.taps.try_recv().is_err());
+
+    fixture.observe(hud);
+    fixture.controls.touch_cast_at(spell, fixture.now).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (480., 80., 486., 82.));
+
+    report["hub"]["pad"]["popupTop"] = json!(81);
+    fixture.observe(report);
+    assert!(fixture.controls.touch_cast_at(spell, fixture.now).is_err());
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
 fn fragmented_log_arms_only_a_named_single_press_and_caps_its_lifetime() {
     let mut fixture = Fixture::new();
     let dir = tempfile::tempdir().unwrap();

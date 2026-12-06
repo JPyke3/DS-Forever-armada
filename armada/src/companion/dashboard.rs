@@ -15,6 +15,7 @@ use super::controller::{self, Face, Glyphs};
 use super::icons::LiveIcons;
 use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
 use super::{CALENDAR, CHAT, MAP, Message, Page, focus};
+use crate::input_controls::TouchCast;
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
@@ -41,6 +42,7 @@ struct Slot {
     count: Option<u64>,
     art: Option<String>,
     dimmed: bool,
+    touch_cast: Option<TouchCast>,
 }
 
 struct PartyMember {
@@ -96,6 +98,11 @@ struct Quest {
 struct ChatLine {
     message: String,
     color: Color,
+}
+
+pub(super) enum Mode {
+    Play { touch_cast: bool },
+    Preview(Scene),
 }
 
 pub(super) struct Dashboard {
@@ -343,6 +350,7 @@ impl Dashboard {
                 icon,
                 checked,
                 art,
+                touch_cast: TouchCast::from_report(&item["c"]),
                 ..Slot::default()
             }
         });
@@ -365,8 +373,12 @@ impl Dashboard {
         controller: controller::Display,
         layout: Layout,
         prefs: Preferences,
-        preview: Option<Scene>,
+        mode: Mode,
     ) -> Element<'a, Message> {
+        let (preview, touch_cast) = match mode {
+            Mode::Play { touch_cast } => (None, touch_cast && self.controller_live),
+            Mode::Preview(scene) => (Some(scene), false),
+        };
         let (combat, fight, party_mode) = preview
             .map_or((self.combat, self.fight, self.party_mode), |scene| {
                 (scene != Scene::Rest, scene != Scene::Rest, scene.party())
@@ -493,6 +505,7 @@ impl Dashboard {
                 grows,
                 thin,
                 prefs,
+                touch_cast,
             })
             .width(Fill)
             .height(controller_height * scale),
