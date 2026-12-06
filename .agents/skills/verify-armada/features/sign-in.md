@@ -11,7 +11,7 @@ Use the game's own sign-in or prepare a one-use login for the next launch.
 
 ## How to get to it (user POV)
 
-- After startup checks, select **Play without** to sign in in WoW. To open **Configure Login**, select **Enter login** at that prompt or **Menu → Change login**. Then select **Use game sign-in** or **Use once**.
+- After startup checks, select **Use game sign-in** to sign in in WoW. To open **Configure Login**, select **Enter login** at that prompt or **Menu → Change login**. Then select **Use game sign-in** or **Use once**.
 - If a legacy saved-login marker exists, choose **Forget saved login** twice.
 - Start WoW with the AppImage to reach the native Battle.net sign-in screen.
 

@@ -20,7 +20,7 @@ Choose a region and use an existing Windows ARM64 client or let Armada download 
 
 Use the [window driver](../SKILL.md#drive). In `session launcher`, run `armada-ui doctor` and check the region buttons and both add-on options. Select **Choose folder** to open the path form. Select **Use folder** with the path empty and capture the missing-path error. Choose **Cancel** and check that the form closes and `settings.json` is absent. Use the path field for an existing client. **Browse…** needs a desktop file chooser portal, which the private session does not start.
 
-In `session launcher-ready`, select **Play without** and open **Menu**. Check **Setup options** and **Change login**. Select **Back**, then **Play**. Capture the status 125 error. Run Doctor again before **Try again**.
+In `session launcher-ready`, select **Use game sign-in** and open **Menu**. Check **Setup options** and **Change login**. Select **Back**, then **Play**. Capture the status 125 error. Run Doctor again before **Try again**.
 
 ## Installation and updates on Thor
 

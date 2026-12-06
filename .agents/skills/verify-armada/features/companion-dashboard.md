@@ -27,7 +27,7 @@ The companion shows a waiting screen before game data arrives. The dashboard and
    ```
 
 3. Capture the dashboard with Raven Hill, Trailkeeper, the chat message, and **Deliver the Letter**. Open **Map** and **Chat** and check the fixture location and chat message in their rooms.
-4. Open **Character** and check for Proofrunner. Open **Bags** and inspect Linen Cloth. Open **Quests** and check **Deliver the Letter**. Open **Calendar** using **Cal.** beside the zone button and select **Patrol briefing**. Capture the room and detail states before returning home.
+4. Open **Character** and check for Proofrunner. Open **Bags** and inspect Linen Cloth. Open **Quests** and check **Deliver the Letter**. Open **Calendar** using the button beside the zone and select **Patrol briefing**. Capture the room and detail states before returning home.
 5. Append the logout record.
 
    ```bash
