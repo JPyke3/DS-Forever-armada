@@ -2432,12 +2432,6 @@ function OV.pf.lost()
         and TS(function() return GetBindingAction(R.bkey, true) end) ~= ("CLICK " .. R.bbtn:GetName() .. ":LeftButton") or false
 end
 -- m37 START ON PLAIN HOME (Home's ask 2026-10-08, the user's sign-off of the RADIAL PAUSE MENU, wow-companion-pulse/RADIAL_PAUSE_MENU.md):
--- the game's Start (the key of its OPENRADIAL binding, PADFORWARD) -> Hub's plain button WowCompanionPadPause (barcmd "pause": Home opens
--- OUR wheel; the game's GamepadRadial stays shut). Bound as the D-pad layout is: while nothing holds and no game window is open, out of
--- combat, carried at a fight's start; a guest that holds keeps Start (the router is aside, as today).
--- m38 (the user 2026-10-08, Q7 "(a) Follow toolbar switch") bound it ONLY while the DS WoW toolbar was on; m186 (issue 588, the user's
--- ruling 2026-11-23, reversing Q7): the toolbar's switch no longer decides - Start is ours on or off, by R.startWanted's rules alone
--- (the "Start over game windows" setting, the Game Menu, the game's radial, a guest), and menuArm arms either way.
 -- THE GAME MENU, THE SECURE WAY (the pause row's column 10, Radial.lua): menuArm() points Start at the game's own TOGGLEGAMEMENU binding for
 -- ONE press (until the Game Menu shows, or MENU_S pass): the hardware press runs Blizzard's own binding, nothing of Blizzard's is called
 -- from here. Out of combat only (a binding change).
@@ -2523,21 +2517,23 @@ function R.closeName(f, name)
         if n and _G[n] == b then return n end
     end
 end
-function R.startInRoom(h) return type(h) == "string" and h:find("^pad:") == nil end
--- m160 (the user relaying a player, 2026-11-13: "the pause radial is appearing on the top and bottom"): Start over a GAME WINDOW (the
--- router aside for it, no room holding) is ours too, so the game's own radial never opens beside Home's; the Game Menu and the game's
--- own radial keep Start the game's (its own close / toggle), and a guest ("pad:...") binds Start itself (q35). `aside` / `holder` as
--- routerBind's; returns the reason it is NOT wanted (nil = wanted)
 function R.radialOpen() return TB(function() return _G.GamepadRadial:IsShown() end) == true end
+function R.armadaWorld()
+    return not fightNow.on and not inCombat() and not windowOpen()
+end
 function R.startWhyNot(aside, holder)
-    if not aside then return nil end
-    if R.startInRoom(holder) then return nil end
-    if type(holder) == "string" then return "guest" end
     if R.menuOpen() then return "menu" end
     if R.radialOpen() then return "radial" end
-    -- m161 (the user: "Make it a setting toggle defaulted to our wheel"): Game's wheel = a game window with no room holding is the game's
-    if R.startGame() then return "window" end
-    return nil
+    if menuArmed() then
+        if type(holder) == "string" and holder:find("^pad:") then return "guest" end
+        if aside and not holder and R.startGame() then return "window" end
+        return nil
+    end
+    if fightNow.on or inCombat() then return "combat" end
+    if holder then return "guest" end
+    if aside then return "window" end
+    if not WC.armadaPad or not WC.armadaPad.leased() then return "unleased" end
+    if startKey() ~= "PADFORWARD" then return "key" end
 end
 -- m161: the app's "Pause menu: over game windows" = "Game's wheel" (account-wide, the app tells it at every connect and change)
 function R.startGame()
@@ -2924,13 +2920,9 @@ local function routerBind(why, fightStart)
     end
     -- m37 START: our pause wheel (or, armed, the game's own Game Menu binding for one press)
     R.sbound, R.skey = nil, nil
-    -- m38: with the DS WoW toolbar only (m186: on or off now); m43: also while a ROOM holds (aside "room", or a game window a room opened behind itself); a
-    -- window the player opened with no room holding, or a guest, takes it
-    -- m160: over a game window too (R.startWanted: not the Game Menu, the game's radial or a guest)
-    -- m186 (issue 588): the DS WoW toolbar's switch (rbOn) no longer gates Start
-    R.swhy = nil
-    if not R.startWanted(aside, holder) then R.swhy = R.startWhyNot(aside, holder) end
-    if R.startWanted(aside, holder) then
+    R.swhy = R.startWhyNot(aside, holder)
+    R.startReady = R.swhy == nil
+    if R.startReady then
         local key = startKey()
         R.skey = key
         if menuArmed() then
@@ -3059,12 +3051,13 @@ local function routerCheck()
     if not aside and OV.pm and OV.pm.lost and OV.pm.lost() then lost = true end   -- m77: Party mode's keys and Select
     -- m37: the menu arm is spent once the Game Menu shows (the router is aside then) or MENU_S pass; Start goes back to our wheel
     if R.menuAt and (not menuArmed() or windowOpen() == "GameMenuFrame") then R.menuAt = nil; lost = true; R.lastBind = 0 end
-    if R.startWanted(aside, roomHolder()) then                          -- m43: in rooms too; m160: over game windows; m186: toolbar on or off
+    local startReady = R.startWanted(aside, roomHolder())
+    if startReady then
         local key = R.skey or startKey()
         local want = menuArmed() and "TOGGLEGAMEMENU" or (R.sbtn and routerAct(R.sbtn:GetName())) or nil
         if want == nil or TS(function() return GetBindingAction(key, true) end) ~= want then lost = true end
-    elseif R.sbound then lost = true end                                -- m43: bound, no longer wanted (a room let go, its window stays)
-    if aside ~= R.aside or (lost and GetTime() - (R.lastBind or 0) >= 1) then
+    elseif R.sbound then lost = true end
+    if aside ~= R.aside or startReady ~= R.startReady or (lost and GetTime() - (R.lastBind or 0) >= 1) then
         routerBind("check")
         pcall(emit, true); WC.push()
     end
@@ -5802,6 +5795,7 @@ WC.padMap = {
         return false, R.aside and "aside" or "refused"
     end,
     startState = function() return startState() end,
+    armadaWorld = R.armadaWorld,
     -- m161: the app's "Pause menu: over game windows": "game" = the game's own radial over a game window, nil / anything else = ours
     -- (the default); the router follows at once out of combat (its check), in a fight at its end
     startOver = function(v)

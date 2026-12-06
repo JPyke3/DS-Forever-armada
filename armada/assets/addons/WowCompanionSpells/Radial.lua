@@ -1357,6 +1357,7 @@ local function pauseRow()
     local PRV = "pr4"   -- pr4: column 11 "wininfo" = the game windows' `gwin` document, fresh (r31; its own answer, never a pauseack); pr3: columns 20-27 = PadMap m175 RESET TO DEFAULTS (WC.dsfReset answers itself: {type = "dsfreset"})
     local EMOTES = { [2] = "Dance", [3] = "Point", [4] = "Wave", [5] = "Kneel", [6] = "Train", [7] = "Chicken", [8] = "Angry", [9] = "Cheer" }
     local CMDS = { [0] = "sit", [1] = "pvp", [10] = "menu", [11] = "wininfo" }
+    local armada = { row = "pause", renew = 18, release = 19 }
     local smart = { v = "fs1", row = "pause", off = 28, on = 29 }
     local presets = { v = "fsp1", row = "pause", cols = { ow = {}, city = {} } }
     local byColumn = {}
@@ -1410,7 +1411,11 @@ local function pauseRow()
         end)
     end
     local function act(col)
-        if col == 0 then
+        if col == armada.renew then
+            if WC.armadaPad then WC.armadaPad.renew() end
+        elseif col == armada.release then
+            if WC.armadaPad then WC.armadaPad.clear() end
+        elseif col == 0 then
             -- pr2 (the user, streaming 2026-11-10: "I got a lua error when logging out" = ADDON_ACTION_FORBIDDEN ToggleSit() from this
             -- cell): this client forbids ToggleSit from add-on code, and a fresh saved file (a new PC, a new character) tried it once
             -- before falling back. The game's Sit / Stand emotes always; ToggleSit is never called
@@ -1446,7 +1451,7 @@ local function pauseRow()
     end
     local ok, row = pcall(pad.op, "pause", "pause", function(_, col) if type(col) == "number" then act(col) end end)
     local registered = ok and type(row) == "number"
-    WC.pauseRow = { version = PRV, act = act, cmds = CMDS,
+    WC.pauseRow = { version = PRV, act = act, cmds = CMDS, armada = registered and armada or nil,
                     smart = registered and smart or nil, presets = registered and presets or nil }
 end
 pauseRow()

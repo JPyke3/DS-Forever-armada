@@ -9225,7 +9225,8 @@ end
 
 WC.interactStage = "cap"
 WC.capture = {
-    version = 21,                    -- v21 (i161): spec.lootUnder() true = a loot window the room opened itself is shown OVER the room:
+    version = 22,                    -- v22: spec.both also accepts keys in spec.extra.
+                                     -- v21 (i161): spec.lootUnder() true = a loot window the room opened itself is shown OVER the room:
                                      --      the room is suspended under it and resumes when it closes (spec.resumed("loot")), not lost
                                      --      and spec.lootPass() true = the holder keeps the pad through an AUTO loot window (i161d)
                                      -- v20: spec.overlay: one level over a holding room; the room is suspended and resumed, not lost
@@ -9269,8 +9270,7 @@ WC.capture = {
             end
             if not next(extra) then extra = nil end
         end
-        -- version 6 (Bags, 2026-09-30: "X tapped = More, X held = Compare"): `both` names keys of the eight whose PRESS
-        -- and RELEASE both go to the guest, as press(key, true) / press(key, false); the rest keep today's timing.
+        -- `both` names captured keys whose press and release both go to the guest, as press(key, true/false).
         -- A list of names ({ "PAD3" }) or a set ({ PAD3 = true }).
         local both = nil
         if spec.both ~= nil then
@@ -9278,7 +9278,7 @@ WC.capture = {
             both = {}
             for k, v in pairs(spec.both) do
                 local name = (type(k) == "number") and v or (v == true and k) or nil
-                if not PAD_SET[name] then return false, "bad spec" end
+                if not PAD_SET[name] and not (extra and extra[name]) then return false, "bad spec" end
                 both[name] = true
             end
             if not next(both) then both = nil end
