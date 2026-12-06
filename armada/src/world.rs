@@ -459,6 +459,24 @@ impl World {
                 self.snapshot(&mut doc, "sradial", "r", |radial| radial["list"].is_array())
             }
             "pvp" => self.snapshot(&mut doc, "pvp", "pvp", nonempty_object),
+            "spellsctl" => {
+                let ctl = doc.remove("ctl").filter(Value::is_object);
+                if ctl
+                    .as_ref()
+                    .is_some_and(|c| c["note"] == "bind-wait" || c["on"] != true)
+                {
+                    self.set("spellsack", None);
+                }
+                self.set("spellsctl", ctl)
+            }
+            "spellsack"
+                if matches!(
+                    doc.get("op").and_then(Value::as_str),
+                    Some("bind" | "unbind")
+                ) =>
+            {
+                self.set("spellsack", Some(Value::Object(doc)))
+            }
             "spells" => self.snapshot(&mut doc, "spellbook", "s", |book| book["lines"].is_array()),
             "gfcat" => self.snapshot(&mut doc, "groupcatalogue", "c", |catalogue| {
                 catalogue["cats"].is_array()
