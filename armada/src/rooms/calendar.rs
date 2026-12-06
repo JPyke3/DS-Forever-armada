@@ -463,7 +463,7 @@ fn long_date(date: &NaiveDateTime, strings: &Value) -> String {
     )
 }
 
-pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
+pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State, ui_scale: f32) -> Pane<'a> {
     let mut page = column![heading(tr("Calendar"))].spacing(4).height(Fill);
     let words = Words {
         strings: &doc["str"],
@@ -555,9 +555,10 @@ pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
     .spacing(4)
     .align_y(iced::Alignment::Center);
     let first_weekday = number(&doc["first"], 1, 7).unwrap_or(1) as i32 - 1;
+    let weekday_size = 15.0_f32.min(18.0 / ui_scale);
     let weekday_labels = row((0..7).map(|i| {
         let name = weekday_name(words.strings, ((first_weekday + i) % 7) as usize);
-        container(text(name).font(SERIF).size(15).color(INK))
+        container(text(name).font(SERIF).size(weekday_size).color(INK))
             .center_x(Fill)
             .padding([4, 0])
             .style(|_| container::Style::default().background(color("#754017")))

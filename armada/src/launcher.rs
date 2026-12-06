@@ -269,7 +269,7 @@ impl Launcher {
             paths,
             appearance: Appearance::read().presentation(),
             scene,
-            button_art: ButtonArt::load(art.as_deref()),
+            button_art: ButtonArt::load(art.as_deref(), 1.0),
             main_window: None,
             checks_window: None,
             main_size: WINDOW_SIZE,
@@ -911,7 +911,7 @@ impl Launcher {
             Event::Art(pack) => {
                 self.checks.art_ready = pack.is_some();
                 self.scene.set_art(pack.as_deref());
-                self.button_art = ButtonArt::load(pack.as_deref());
+                self.button_art = ButtonArt::load(pack.as_deref(), 1.0);
                 return crate::skin::load_fonts(pack.as_deref());
             }
             Event::Opening(ready) => {
