@@ -20,7 +20,11 @@ repo=$(cd -- "$scripts/../../../.." && pwd)
 for command in Xvfb xauth mcookie dbus-run-session; do
     command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 2; }
 done
-if [[ -z ${ARMADA_BINARY:-} ]]; then
+if [[ -n ${ARMADA_BINARY:-} ]]; then
+    for command in xdotool import; do
+        command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 2; }
+    done
+else
     command -v gdbus >/dev/null || { echo "Missing gdbus" >&2; exit 2; }
     if [[ -z ${ARMADA_ATSPI_REGISTRY:-} ]]; then
         for candidate in /usr/libexec/at-spi2-registryd /usr/lib/at-spi2-core/at-spi2-registryd; do
@@ -58,10 +62,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 export XDG_RUNTIME_DIR="$scratch/runtime" XDG_DATA_HOME="$scratch/data"
 export XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state" XDG_CACHE_HOME="$scratch/cache"
-mkdir -p "$XDG_RUNTIME_DIR"
+export HOME="$scratch/home"
+mkdir -p "$XDG_RUNTIME_DIR" "$HOME"
 export DSF_PROTON="$scratch/no-proton"
 if [[ $scenario == launcher-ready ]]; then
-    export HOME="$scratch/home" DSF_PROTON="$scratch/fixture-proton"
+    export DSF_PROTON="$scratch/fixture-proton"
     game="$XDG_DATA_HOME/ds-forever-armada/game"
     export ARMADA_GAME_FLAVOR="$game/_classic_beta_"
     mkdir -p "$HOME/.local/share/Steam" "$DSF_PROTON" "$game/Data"
