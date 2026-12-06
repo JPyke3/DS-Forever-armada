@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use iced::widget::canvas;
-use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, mouse};
+use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch};
 use serde_json::Value;
 
 use super::{Cast, Dashboard, FRAME_EDGE, Slot, clean_text};
@@ -11,6 +11,7 @@ use crate::companion::{
     controller::{self, Face},
     paint::{self, at, bevel, label, outline, polygon},
 };
+use crate::input_controls::TouchCast;
 use crate::localization::tr;
 use crate::skin::{self, Colors};
 
@@ -22,14 +23,130 @@ pub(super) struct ControllerBand<'a> {
     pub(super) grows: bool,
     pub(super) thin: bool,
     pub(super) prefs: Preferences,
+    pub(super) touch_cast: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Contact {
+    Mouse,
+    Finger(touch::Finger),
+}
+
+impl ControllerBand<'_> {
+    fn slot_bounds(&self, index: usize, width: f32) -> Rectangle {
+        let left = index < 4;
+        let center = width * if left { 333.0 / 1240.0 } else { 888.0 / 1240.0 };
+        let part = index % 4;
+        let across = [-1.0, 0.0, 1.0, 0.0][part];
+        let down = [0.0, -1.0, 0.0, 1.0][part];
+        let (x, y, size) = if self.thin {
+            let offset = [-1.5, -0.5, 1.5, 0.5][part];
+            let pitch = (width / 12.0).min(104.0);
+            (center + offset * pitch, 66.0, 0.91 * pitch)
+        } else if self.grows {
+            let pitch = (width / 7.0).min(170.0);
+            (
+                center + across * pitch,
+                210.0 + down * 92.0,
+                if left { 172.0 } else { 164.0 },
+            )
+        } else {
+            (
+                center + across * 96.0,
+                106.0 + down * 51.0,
+                if left { 93.0 } else { 89.0 },
+            )
+        };
+        at(Point::new(x, y), size)
+    }
+
+    fn cast_at(&self, point: Point, bounds: Rectangle) -> Option<TouchCast> {
+        if !self.touch_cast || !bounds.contains(point) {
+            return None;
+        }
+        let local = Point::new(
+            (point.x - bounds.x) / self.scale,
+            (point.y - bounds.y) / self.scale,
+        );
+        let width = bounds.width / self.scale;
+        (0..self.dashboard.actions.len())
+            .rev()
+            .find_map(|index| {
+                let slot = self.slot_bounds(index, width);
+                let hit = if index < 4 {
+                    slot.contains(local)
+                } else {
+                    slot.center().distance(local) <= slot.width / 2.0
+                };
+                hit.then_some(self.controller.at_position(index))
+            })
+            .and_then(|slot| self.dashboard.actions[slot].touch_cast)
+    }
 }
 
 impl canvas::Program<Message> for ControllerBand<'_> {
-    type State = ();
+    type State = Option<(Contact, TouchCast)>;
+
+    fn update(
+        &self,
+        pressed: &mut Self::State,
+        event: canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> (canvas::event::Status, Option<Message>) {
+        use canvas::Event::{Mouse, Touch};
+        use canvas::event::Status::{Captured, Ignored};
+        use mouse::{Button::Left, Event::*};
+        use touch::Event::*;
+
+        let (contact, point, down) = match event {
+            Mouse(ButtonPressed(Left)) => (Contact::Mouse, cursor.position(), true),
+            Mouse(ButtonReleased(Left)) => (Contact::Mouse, cursor.position(), false),
+            Mouse(CursorLeft) => (Contact::Mouse, None, false),
+            Touch(FingerPressed { id, position }) => (Contact::Finger(id), Some(position), true),
+            Touch(FingerLifted { id, position }) => (Contact::Finger(id), Some(position), false),
+            Touch(FingerLost { id, .. }) => (Contact::Finger(id), None, false),
+            _ => return (Ignored, None),
+        };
+        let target = point.and_then(|point| self.cast_at(point, bounds));
+        if down && pressed.is_none_or(|(active, _)| active == contact) {
+            *pressed = target.map(|cell| (contact, cell));
+            if pressed.is_some() {
+                return (Captured, None);
+            }
+        }
+        if !down && pressed.is_some_and(|(active, _)| active == contact) {
+            let (_, cell) = pressed.take().expect("pressed contact matched");
+            return (
+                Captured,
+                target
+                    .filter(|&target| target == cell)
+                    .map(Message::TouchCast),
+            );
+        }
+        (Ignored, None)
+    }
+
+    fn mouse_interaction(
+        &self,
+        _: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if cursor
+            .position()
+            .and_then(|point| self.cast_at(point, bounds))
+            .is_some()
+        {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
 
     fn draw(
         &self,
-        _: &(),
+        _: &Self::State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
@@ -140,30 +257,10 @@ impl canvas::Program<Message> for ControllerBand<'_> {
             let action_slot = self.controller.at_position(index);
             let slot = &dashboard.actions[action_slot];
             let left = index < 4;
-            let center = width * if left { 333.0 / 1240.0 } else { 888.0 / 1240.0 };
             let part = index % 4;
-            let across = [-1.0, 0.0, 1.0, 0.0][part];
-            let down = [0.0, -1.0, 0.0, 1.0][part];
-            let (x, y, size) = if thin {
-                let offset = [-1.5, -0.5, 1.5, 0.5][part];
-                let pitch = (width / 12.0).min(104.0);
-                (center + offset * pitch, 66.0, 0.91 * pitch)
-            } else if self.grows {
-                let pitch = (width / 7.0).min(170.0);
-                (
-                    center + across * pitch,
-                    210.0 + down * 92.0,
-                    if left { 172.0 } else { 164.0 },
-                )
-            } else {
-                (
-                    center + across * 96.0,
-                    106.0 + down * 51.0,
-                    if left { 93.0 } else { 89.0 },
-                )
-            };
-            let center = Point::new(x, y);
-            let square = at(center, size);
+            let square = self.slot_bounds(index, width);
+            let center = square.center();
+            let size = square.width;
             if let Some(plate) = dashboard.plates[action_slot]
                 .as_ref()
                 .filter(|_| dashboard.controller_live)
@@ -547,4 +644,66 @@ pub(super) fn active_cast(state: &Value) -> Option<Cast> {
         duration: duration.as_secs_f32(),
         channel: cast["k"].as_str() == Some("h"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, rc::Rc};
+
+    use iced::widget::canvas::Program as _;
+    use serde_json::json;
+
+    use super::*;
+    use crate::companion::icons::LiveIcons;
+
+    #[test]
+    fn finger_lift_on_the_pressed_spell_casts_once() {
+        let mut dashboard = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)));
+        dashboard.update(&json!({
+            "actionbar": {
+                "hud": {"ok": true, "L": {"n": [{"p": 1, "n": "Heal", "c": 0}]}},
+                "hudS": {"bu": 1},
+            }
+        }));
+        let band = ControllerBand {
+            dashboard: &dashboard,
+            scale: 0.5,
+            controller: controller::State::new().display(),
+            combat: false,
+            grows: false,
+            thin: false,
+            prefs: Preferences::default(),
+            touch_cast: true,
+        };
+        let bounds = Rectangle::new(Point::new(20.0, 10.0), Size::new(620.0, 113.0));
+        let position = Point::new(138.5, 63.0);
+        let id = touch::Finger(1);
+        let mut state = None;
+        let mut send = |event| {
+            band.update(
+                &mut state,
+                canvas::Event::Touch(event),
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+            .1
+        };
+        use touch::Event::*;
+        assert!(send(FingerPressed { id, position }).is_none());
+        assert!(
+            send(FingerLifted {
+                id: touch::Finger(2),
+                position
+            })
+            .is_none()
+        );
+        assert!(matches!(
+            send(FingerLifted { id, position }),
+            Some(Message::TouchCast(cell)) if Some(cell) == TouchCast::from_report(&json!(0))
+        ));
+        assert!(send(FingerLifted { id, position }).is_none());
+        assert!(send(FingerPressed { id, position }).is_none());
+        assert!(send(FingerLost { id, position }).is_none());
+        assert!(send(FingerLifted { id, position }).is_none());
+    }
 }

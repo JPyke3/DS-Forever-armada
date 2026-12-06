@@ -1491,6 +1491,14 @@ function hub.rxTick()
 end
 if type(C_Timer) == "table" and type(C_Timer.NewTicker) == "function" then
     C_Timer.NewTicker(0.2, function() pcall(hub.rxTick) end)
+    -- The Core heartbeat pauses in combat. Armada still needs fresh TapPad geometry.
+    C_Timer.NewTicker(10, function()
+        if not hub.row or not inCombat() then return end
+        pcall(function()
+            emitHub(true)
+            WC.push()
+        end)
+    end)
 end
 
 -- ---------------------------------------------------------------- the pad row
