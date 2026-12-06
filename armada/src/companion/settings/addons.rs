@@ -11,6 +11,7 @@ use crate::dependencies::{
     game_for_log, install_managed,
 };
 use crate::launch::Game;
+use crate::skin::ButtonArt;
 
 #[derive(Clone, Debug)]
 pub(in crate::companion) enum Event {
@@ -213,12 +214,12 @@ impl State {
         self.refresh(log);
     }
 
-    pub(super) fn view(&self) -> Column<'_, Message> {
+    pub(super) fn view(&self, art: &ButtonArt) -> Column<'_, Message> {
         match &self.phase {
-            Phase::Idle => self.inventory_view(),
+            Phase::Idle => self.inventory_view(art),
             Phase::Picking => column![note("Choose one or more add-on ZIPs.")],
             Phase::Inspecting => column![note("Reading add-on ZIPs…")],
-            Phase::Review(review) => review_view(review),
+            Phase::Review(review) => review_view(art, review),
             Phase::ConfirmRemoval(removal, name) => {
                 let detail = if matches!(removal, Removal::Managed(package) if std::ptr::eq(*package, &SPOKEN))
                 {
@@ -234,8 +235,8 @@ impl State {
                         )),
                         note(detail),
                         row![
-                            cancel_prompt("Keep it"),
-                            control("Move to backup", Event::Remove.into())
+                            cancel_prompt(art, "Keep it"),
+                            control(art, "Move to backup", Event::Remove.into())
                         ]
                         .spacing(8),
                     ]
@@ -245,16 +246,17 @@ impl State {
                 cancel
                     .as_ref()
                     .filter(|flag| !flag.load(Ordering::Relaxed))
-                    .map(|_| control("Cancel download", Event::Cancel.into())),
+                    .map(|_| control(art, "Cancel download", Event::Cancel.into())),
             ),
         }
     }
 
-    fn inventory_view(&self) -> Column<'_, Message> {
+    fn inventory_view(&self, art: &ButtonArt) -> Column<'_, Message> {
         if let Some(issue) = &self.issue {
             return column![tile("Add-ons", column![note(issue)])];
         }
         let mut list = column![named_control(
+            art,
             "Import add-ons",
             Event::Pick.into(),
             Some("addon-import")
@@ -268,7 +270,7 @@ impl State {
             for package in PACKAGES {
                 let installed = self.inventory.package(package);
                 let mut content =
-                    column![note(package.summary), package_row(package, installed)].spacing(8);
+                    column![note(package.summary), package_row(art, package, installed)].spacing(8);
                 if std::ptr::eq(package, &SPOKEN)
                     && matches!(
                         installed,
@@ -276,7 +278,8 @@ impl State {
                     )
                 {
                     for module in SPOKEN_MODULES {
-                        content = content.push(package_row(module, self.inventory.package(module)));
+                        content =
+                            content.push(package_row(art, module, self.inventory.package(module)));
                     }
                 }
                 list = list.push(tile(package.title, content));
@@ -301,6 +304,7 @@ impl State {
                 row![
                     text(detail).size(15).width(iced::Fill),
                     control(
+                        art,
                         "Remove",
                         Event::ConfirmRemove(
                             Removal::Imported(addon.name.clone()),
@@ -342,11 +346,15 @@ fn prompt() -> Task<Message> {
     ])
 }
 
-fn cancel_prompt(label: &'static str) -> Element<'static, Message> {
-    named_control(label, Event::Cancel.into(), Some("addon-cancel"))
+fn cancel_prompt(art: &ButtonArt, label: &'static str) -> Element<'static, Message> {
+    named_control(art, label, Event::Cancel.into(), Some("addon-cancel"))
 }
 
-fn package_row(package: &'static Package, status: PackageState) -> Element<'static, Message> {
+fn package_row(
+    art: &ButtonArt,
+    package: &'static Package,
+    status: PackageState,
+) -> Element<'static, Message> {
     let description = match status {
         PackageState::Missing => format!("Download {}", size(package.size)),
         PackageState::Owned => "Installed by Armada".into(),
@@ -379,7 +387,7 @@ fn package_row(package: &'static Package, status: PackageState) -> Element<'stat
         } else {
             "Repair"
         };
-        actions = actions.push(control(label, Event::Install(package).into()));
+        actions = actions.push(control(art, label, Event::Install(package).into()));
     }
     if remove {
         let label = if matches!(status, PackageState::External { .. }) {
@@ -388,6 +396,7 @@ fn package_row(package: &'static Package, status: PackageState) -> Element<'stat
             "Remove"
         };
         actions = actions.push(control(
+            art,
             label,
             Event::ConfirmRemove(Removal::Managed(package), package.title.to_owned()).into(),
         ));
@@ -405,14 +414,14 @@ fn package_row(package: &'static Package, status: PackageState) -> Element<'stat
     .into()
 }
 
-fn review_view(review: &Review) -> Column<'_, Message> {
-    let mut actions = row![cancel_prompt("Cancel")].spacing(8);
+fn review_view<'a>(art: &ButtonArt, review: &'a Review) -> Column<'a, Message> {
+    let mut actions = row![cancel_prompt(art, "Cancel")].spacing(8);
     if review
         .candidates
         .iter()
         .any(|folder| folder.blocked.is_none())
     {
-        actions = actions.push(control("Install", Event::InstallImport.into()));
+        actions = actions.push(control(art, "Install", Event::InstallImport.into()));
     }
     let mut list = column![
         section("Review add-ons"),

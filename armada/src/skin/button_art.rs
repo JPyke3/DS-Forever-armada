@@ -1,0 +1,236 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
+
+use iced::advanced::image::{Handle, Image, Renderer as _};
+use iced::advanced::layout::{self, Limits, Node};
+use iced::advanced::renderer::Style;
+use iced::advanced::widget::{Tree, tree};
+use iced::advanced::{Layout, Widget, mouse};
+use iced::widget::{button, text};
+use iced::{Element, Length, Padding, Rectangle, Renderer, Size, Theme};
+use image::RgbaImage;
+use image::imageops::{self, FilterType};
+
+#[derive(Default)]
+pub(crate) struct ButtonArt(Option<Rc<Plates>>);
+
+struct Plates {
+    up: Option<Plate>,
+    down: Option<Plate>,
+    disabled: Option<Plate>,
+}
+
+impl Plates {
+    fn get(&self, status: button::Status) -> Option<&Plate> {
+        match status {
+            button::Status::Active | button::Status::Hovered => &self.up,
+            button::Status::Pressed => &self.down,
+            button::Status::Disabled => &self.disabled,
+        }
+        .as_ref()
+    }
+}
+
+impl ButtonArt {
+    pub(crate) fn load(pack: Option<&Path>) -> Self {
+        let Some(pack) = pack else {
+            return Self::default();
+        };
+        let kit = pack.join("ui/kit");
+        let plates = Plates {
+            up: Plate::load(&kit, "up"),
+            down: Plate::load(&kit, "down"),
+            disabled: Plate::load(&kit, "disabled"),
+        };
+        let available = plates.up.is_some() || plates.down.is_some() || plates.disabled.is_some();
+        Self(available.then(|| Rc::new(plates)))
+    }
+
+    pub(crate) fn button<'a, M: 'a>(
+        &self,
+        label: text::Text<'a>,
+        padding: impl Into<Padding>,
+        style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
+    ) -> button::Button<'a, M> {
+        let Some(plates) = &self.0 else {
+            return button(label).padding(padding).style(style);
+        };
+        let appearance = Rc::new(Cell::new((button::Status::Active, 0.0)));
+        let content = PlateLabel {
+            label: label.into(),
+            padding: padding.into(),
+            plates: Rc::clone(plates),
+            appearance: Rc::clone(&appearance),
+        };
+        let plates = Rc::clone(plates);
+
+        // Iced resolves the native button's status immediately before drawing its content.
+        button(Element::new(content))
+            .padding(0)
+            .style(move |theme, status| {
+                let mut style = style(theme, status);
+                if plates.get(status).is_some() {
+                    style.background = None;
+                    if status != button::Status::Hovered && style.shadow.color.a == 0.0 {
+                        style.border.width = 0.0;
+                    }
+                }
+                appearance.set((status, style.border.width));
+                style
+            })
+    }
+}
+
+struct PlateLabel<'a, M> {
+    label: Element<'a, M>,
+    padding: Padding,
+    plates: Rc<Plates>,
+    appearance: Rc<Cell<(button::Status, f32)>>,
+}
+
+impl<M> Widget<M, Theme, Renderer> for PlateLabel<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        self.label.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.label.as_widget().state()
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.label.as_widget().size()
+    }
+
+    fn layout(&self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
+        let size = self.size();
+        layout::padded(limits, size.width, size.height, self.padding, |limits| {
+            self.label.as_widget().layout(tree, renderer, limits)
+        })
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let (status, border) = self.appearance.get();
+        if let Some(plate) = self.plates.get(status) {
+            let mut bounds = layout.bounds();
+            if status == button::Status::Pressed {
+                bounds = bounds.shrink([bounds.height * 0.03, bounds.width * 0.03]);
+            }
+            plate.draw(renderer, bounds.shrink(border));
+        }
+        self.label.as_widget().draw(
+            tree,
+            renderer,
+            theme,
+            style,
+            layout.children().next().expect("button label"),
+            cursor,
+            viewport,
+        );
+    }
+}
+
+struct Plate {
+    left: RgbaImage,
+    center: RgbaImage,
+    right: RgbaImage,
+    rendered: RefCell<HashMap<(u32, u32), Handle>>,
+}
+
+impl Plate {
+    fn load(kit: &Path, state: &str) -> Option<Self> {
+        let read = |part| {
+            image::open(kit.join(format!("button_{state}_{part}.png")))
+                .ok()
+                .map(|image| image.into_rgba8())
+        };
+        Some(Self {
+            left: read("left")?,
+            center: read("center")?,
+            right: read("right")?,
+            rendered: RefCell::default(),
+        })
+    }
+
+    fn draw(&self, renderer: &mut Renderer, bounds: Rectangle) {
+        let size = (bounds.width.round() as u32, bounds.height.round() as u32);
+        if size.0 == 0 || size.1 == 0 {
+            return;
+        }
+        let mut rendered = self.rendered.borrow_mut();
+        if rendered.len() == 32 && !rendered.contains_key(&size) {
+            rendered.clear();
+        }
+        let handle = rendered
+            .entry(size)
+            .or_insert_with(|| self.compose(size.0, size.1));
+        // Tiny-Skia rounds placement in source pixels. Compose the slices at the
+        // button's size so a stretched strip cannot open a gap between the caps.
+        renderer.draw_image(
+            Image::from(&*handle),
+            Rectangle {
+                x: bounds.x.round(),
+                y: bounds.y.round(),
+                width: size.0 as f32,
+                height: size.1 as f32,
+            },
+        );
+    }
+
+    fn compose(&self, width: u32, height: u32) -> Handle {
+        let scale = height as f32 / self.left.height() as f32;
+        let natural_width = |source: &RgbaImage| (source.width() as f32 * scale).round() as u32;
+        let left_width = natural_width(&self.left).min(width / 2);
+        let right_width = natural_width(&self.right).max(1).min(width - left_width);
+        let right_x = width - right_width;
+        let mut pixels = RgbaImage::new(width, height);
+        let mut draw = |source: &RgbaImage, left, used, x, target_width| {
+            if target_width == 0 {
+                return;
+            }
+            let source = imageops::crop_imm(source, left, 0, used, source.height());
+            let scaled = imageops::resize(&*source, target_width, height, FilterType::Triangle);
+            imageops::replace(&mut pixels, &scaled, i64::from(x), 0);
+        };
+        let visible = |width: u32, source: &RgbaImage| {
+            if width >= natural_width(source) {
+                source.width()
+            } else {
+                ((width as f32 / scale) as u32).clamp(1, source.width())
+            }
+        };
+        let right_used = visible(right_width, &self.right);
+        draw(
+            &self.left,
+            0,
+            visible(left_width, &self.left),
+            0,
+            left_width,
+        );
+        draw(
+            &self.center,
+            0,
+            self.center.width(),
+            left_width,
+            right_x - left_width,
+        );
+        draw(
+            &self.right,
+            self.right.width() - right_used,
+            right_used,
+            right_x,
+            right_width,
+        );
+        Handle::from_rgba(width, height, pixels.into_raw())
+    }
+}
