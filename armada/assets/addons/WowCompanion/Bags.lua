@@ -4666,6 +4666,7 @@ function WC._bagsArmadaTap(col)
     if col >= 7 and col <= 9 then
         if heldNow() then
             if col ~= 7 then ACT.armadaDestroy(col)
+            elseif ctl.mode == "menu" then ACT.menuPick("bind")
             elseif ctl.mode ~= "destroy" and ctl.mode ~= "barmenu" and ctl.mode ~= "bulk" then onPress("PAD1") end
         end
         return true

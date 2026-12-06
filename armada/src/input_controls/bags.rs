@@ -370,22 +370,21 @@ fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<
             {
                 return None;
             }
-            if word == RightClick::Equip && grid && on_item(item) && bags["ctx"].is_null() {
-                if combat
-                    && word == RightClick::Equip
+            let needs_picker =
+                word == RightClick::Equip || (word == RightClick::Use && row["kit"] == true);
+            if bags["ctx"].is_null() && needs_picker {
+                let bag_in_combat = combat
                     && matches!(
                         row["equip"].as_str(),
                         Some("INVTYPE_BAG" | "INVTYPE_QUIVER")
-                    )
-                {
-                    return None;
-                }
-                touch(22)
-            } else if word == RightClick::Equip && bags["ctx"].is_null() {
-                None
-            } else {
-                Some(vec![Cell::bag(item.slot)])
+                    );
+                return if grid && !bag_in_combat {
+                    touch(22)
+                } else {
+                    None
+                };
             }
+            Some(vec![Cell::bag(item.slot)])
         }
         Action::More(item) if grid && !carrying && on_item(item) => touch(32),
         Action::Pick(item) if grid && !carrying && on_item(item) => accept(),
@@ -395,7 +394,7 @@ fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<
         Action::Drop if grid && carrying => touch(39),
         Action::Menu(menu) if mode == Some(Mode::Menu) && menu.enabled(ctl) => match menu {
             Menu::Split => touch(19),
-            Menu::Bind if !combat && ctl["menu"] == "bind" => accept(),
+            Menu::Bind if !combat => accept(),
             Menu::Destroy if !combat => touch(21),
             Menu::Compare => utility(),
             _ => None,

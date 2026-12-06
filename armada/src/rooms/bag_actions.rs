@@ -203,7 +203,7 @@ impl<'a> BagActions<'a> {
                         menu = menu.push(self.button(choice.word(), Action::Menu(choice)));
                     }
                 }
-                menu.push(directions(true)).push(back())
+                menu.push(back())
             }
             Mode::DestroyPicker => {
                 let picker = &self.ctl["dpick"];

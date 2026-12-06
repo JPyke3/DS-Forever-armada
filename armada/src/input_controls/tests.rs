@@ -1303,6 +1303,15 @@ fn bag_secure_action_targets_the_current_slot_and_checks_the_publish_state() {
     assert_eq!(taps.len(), 1);
     assert_eq!(coordinates(&taps[0]), (378., 16., 384., 18.));
 
+    let mut kit = bags.clone();
+    kit["items"][0]["kit"] = json!(true);
+    let taps = fixture
+        .controls
+        .bag_taps(intent, &kit, fixture.now)
+        .unwrap();
+    assert_eq!(taps.len(), 1);
+    assert_eq!(coordinates(&taps[0]), (492., 18., 498., 20.));
+
     let select = Intent::new(&ctl, Action::Select(Slot { bag: 2, slot: 5 }));
     let taps = fixture
         .controls
@@ -1348,6 +1357,30 @@ fn bag_secure_action_targets_the_current_slot_and_checks_the_publish_state() {
             .bag_taps(intent, &bags, fixture.now)
             .is_err()
     );
+}
+
+#[test]
+fn bag_bind_can_be_chosen_while_split_is_highlighted() {
+    use bags::{Action, Intent, Menu};
+
+    let mut fixture = Fixture::new();
+    fixture.observe(bag_test_hub());
+    let bags = bag_test_items();
+    let mut ctl = bag_ctl(1, "menu");
+    ctl["menu"] = json!("split");
+    ctl["menus"] = json!(["split", "bind", "compare", "destroy"]);
+    ctl["usable"] = json!([true, true, false, true]);
+    fixture.observe(json!({"type": "bagsctl", "ctl": ctl}));
+    let taps = fixture
+        .controls
+        .bag_taps(
+            Intent::new(&ctl, Action::Menu(Menu::Bind)),
+            &bags,
+            fixture.now,
+        )
+        .unwrap();
+    assert_eq!(taps.len(), 1);
+    assert_eq!(coordinates(&taps[0]), (402., 20., 408., 22.));
 }
 
 #[test]
