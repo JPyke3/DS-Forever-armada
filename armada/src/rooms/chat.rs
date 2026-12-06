@@ -14,6 +14,10 @@ use super::{
     word,
 };
 
+const THOR_ANDROID_SP_TO_PX: f32 = 369.0 / 160.0;
+const CHAT_LINE_SIZE: f32 = 15.0 * THOR_ANDROID_SP_TO_PX;
+const CHAT_DRAFT_SIZE: f32 = 16.0 * THOR_ANDROID_SP_TO_PX;
+
 const CHANNELS: &[(&str, &[&str])] = &[
     ("All", &[]),
     ("Say", &["say"]),
@@ -48,7 +52,11 @@ fn feed<'a>(doc: &Value, selected: usize) -> Pane<'a> {
             } else {
                 message
             };
-            text(line).color(color(chat_color(&channel))).into()
+            text(line)
+                .font(skin::body_font())
+                .size(CHAT_LINE_SIZE)
+                .color(color(chat_color(&channel)))
+                .into()
         }))
         .spacing(6)
     };
@@ -291,6 +299,7 @@ impl State {
                     TextEditor::new(&self.draft)
                         .placeholder("Write a chat draft")
                         .font(skin::body_font())
+                        .size(CHAT_DRAFT_SIZE)
                         .height(62)
                         .on_action(|edit| RoomMessage::Chat(Message::Edit(edit))),
                     tools,
