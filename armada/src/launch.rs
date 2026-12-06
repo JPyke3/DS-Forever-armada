@@ -21,6 +21,7 @@ use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize};
 
 mod addons;
+mod game_config;
 mod login;
 #[cfg(test)]
 mod tests;
@@ -236,48 +237,56 @@ fn edit_profile<T>(path: &Path, edit: impl FnOnce(&mut Profile) -> io::Result<T>
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Performance {
+pub(crate) struct LaunchPreferences {
     pub frame_limit: Option<u32>,
     pub video_memory_limit: Option<u32>,
+    pub low_memory_graphics: bool,
+    pub ask_game_account: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PerformanceChoice {
+pub(crate) enum LaunchChoice {
     FrameLimit(Option<u32>),
     VideoMemoryLimit(Option<u32>),
+    LowMemoryGraphics(bool),
+    AskGameAccount(bool),
 }
 
 const FRAME_LIMITS: [u32; 4] = [30, 40, 60, 0];
 const VIDEO_MEMORY_LIMITS: [u32; 3] = [2048, 3072, 4096];
 
-impl Performance {
+impl LaunchPreferences {
     pub fn read(path: &Path, root: &Path) -> Option<Self> {
         let profile = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
         Self::from_profile(&profile, root)
     }
 
-    pub fn update(path: &Path, root: &Path, choice: PerformanceChoice) -> Result<Self, String> {
-        let (key, value, allowed) = match choice {
-            PerformanceChoice::FrameLimit(value) => ("frame_limit", value, &FRAME_LIMITS[..]),
-            PerformanceChoice::VideoMemoryLimit(value) => {
-                ("video_memory_limit", value, &VIDEO_MEMORY_LIMITS[..])
+    pub fn update(path: &Path, root: &Path, choice: LaunchChoice) -> Result<Self, String> {
+        let limit = |value: Option<u32>, allowed: &[u32]| {
+            if value.is_some_and(|value| !allowed.contains(&value)) {
+                Err("Choose an available performance setting.".to_owned())
+            } else {
+                Ok(serde_json::Value::from(value))
             }
         };
-        if value.is_some_and(|value| !allowed.contains(&value)) {
-            return Err("Choose an available performance setting.".into());
-        }
-        edit_profile(path, |profile| {
-            let mut preferences = Self::from_profile(profile, root).ok_or_else(|| {
-                io::Error::other("Set up this game in the Armada launcher first.")
-            })?;
-            profile.insert(key.into(), value.into());
-            match choice {
-                PerformanceChoice::FrameLimit(_) => preferences.frame_limit = value,
-                PerformanceChoice::VideoMemoryLimit(_) => preferences.video_memory_limit = value,
+        let (key, value) = match choice {
+            LaunchChoice::FrameLimit(value) => ("frame_limit", limit(value, &FRAME_LIMITS)?),
+            LaunchChoice::VideoMemoryLimit(value) => {
+                ("video_memory_limit", limit(value, &VIDEO_MEMORY_LIMITS)?)
             }
-            Ok(preferences)
+            LaunchChoice::LowMemoryGraphics(enabled) => ("low_memory_graphics", enabled.into()),
+            LaunchChoice::AskGameAccount(enabled) => ("ask_game_account", enabled.into()),
+        };
+        edit_profile(path, |profile| {
+            if Self::from_profile(profile, root).is_none() {
+                return Err(io::Error::other(
+                    "Set up this game in the Armada launcher first.",
+                ));
+            }
+            profile.insert(key.into(), value);
+            Ok(Self::from_profile(profile, root).expect("launch options preserve the game root"))
         })
-        .map_err(|error| format!("Could not save performance settings. {error}"))
+        .map_err(|error| format!("Could not save game launch settings. {error}"))
     }
 
     fn configure(self, command: &mut Command, game: &Game) {
@@ -309,6 +318,14 @@ impl Performance {
         Some(Self {
             frame_limit: limit("frame_limit", &FRAME_LIMITS),
             video_memory_limit: limit("video_memory_limit", &VIDEO_MEMORY_LIMITS),
+            low_memory_graphics: profile
+                .get("low_memory_graphics")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true),
+            ask_game_account: profile
+                .get("ask_game_account")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true),
         })
     }
 }
@@ -394,10 +411,10 @@ pub fn spawn_game(
     game: &Game,
     prefix: &Path,
     log: &Path,
-    performance: Performance,
+    preferences: LaunchPreferences,
 ) -> Result<Child, String> {
     check_manual_login(game)?;
-    spawn_proton(runtime, game, prefix, log, performance)
+    spawn_proton(runtime, game, prefix, log, preferences)
 }
 
 fn spawn_proton(
@@ -405,11 +422,11 @@ fn spawn_proton(
     game: &Game,
     prefix: &Path,
     log: &Path,
-    performance: Performance,
+    preferences: LaunchPreferences,
 ) -> Result<Child, String> {
     let launch = || -> io::Result<Child> {
         let mut command = proton_command(runtime, game, prefix)?;
-        performance.configure(&mut command, game);
+        preferences.configure(&mut command, game);
         let output = OpenOptions::new()
             .write(true)
             .create(true)

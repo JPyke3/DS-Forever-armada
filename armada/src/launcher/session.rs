@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use crate::launch::{self, Game, LoginCredentials, Performance, Settings};
+use crate::launch::{self, Game, LaunchPreferences, LoginCredentials, Settings};
 use crate::platform;
 
 pub(super) struct Paths {
@@ -222,6 +222,7 @@ pub(super) fn setup(
     send(Event::Stage(Step::Runtime));
     progress("Checking Armada’s ARM64 Proton…");
     let runtime = launch::runtime_at(&paths.home)?;
+    let preferences = LaunchPreferences::read(&paths.settings(), &game.root).unwrap_or_default();
     if request.play {
         send(Event::Stage(Step::Addons));
         progress("Installing the DS Forever add-ons…");
@@ -229,6 +230,7 @@ pub(super) fn setup(
             &paths.assets.join("assets"),
             &game,
             &settings.region,
+            preferences,
         )?;
         if game.product == "wowf" {
             if let Err(error) = crate::dependencies::install_dependencies(
@@ -265,6 +267,7 @@ pub(super) fn setup(
         credentials,
         monitor_count,
         pack.as_deref(),
+        preferences,
         || send(Event::Hide),
     )?;
     Ok(Outcome::Played(game.root))
@@ -277,20 +280,20 @@ fn play_game(
     credentials: Option<&LoginCredentials>,
     monitor_count: u32,
     pack: Option<&Path>,
+    preferences: LaunchPreferences,
     hide: impl FnOnce(),
 ) -> Result<(), String> {
     let steam = launch::launched_by_steam();
     let _gamepad = (!steam).then(platform::desktop_gamepad).flatten();
     let prefix = paths.data.join("compatdata");
     let log = paths.state.join("session.log");
-    let performance = Performance::read(&paths.settings(), &game.root).unwrap_or_default();
     let mut login = credentials
         .map(|credentials| launch::stage_login(game, credentials))
         .transpose()?;
     let mut game_process = if let Some(login) = &mut login {
-        login.spawn_game(runtime, game, &prefix, &log, performance)?
+        login.spawn_game(runtime, game, &prefix, &log, preferences)?
     } else {
-        launch::spawn_game(runtime, game, &prefix, &log, performance)?
+        launch::spawn_game(runtime, game, &prefix, &log, preferences)?
     };
     let bottom = steam && platform::bottom_display().is_some();
     let show_companion = bottom || !steam || monitor_count > 1;

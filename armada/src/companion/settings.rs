@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{Companion, Display, FrameRequest, Message, Page, focus};
 use crate::input_controls::Action;
-use crate::launch::{Performance, PerformanceChoice, Settings};
+use crate::launch::{LaunchChoice, LaunchPreferences, Settings};
 use crate::skin;
 
 const SCROLL: &str = "settings-scroll";
@@ -73,7 +73,7 @@ pub(super) enum Event {
     Tab(Tab),
     Scroll(bool),
     Preference(Preference),
-    Performance(PerformanceChoice),
+    Launch(LaunchChoice),
     ConfirmReset(bool),
     SaveReport,
     Support,
@@ -181,7 +181,7 @@ pub(super) struct State {
     pub(super) prefs: Preferences,
     path: PathBuf,
     addons: [bool; ADDONS.len()],
-    performance: Option<Performance>,
+    launch_preferences: Option<LaunchPreferences>,
     reset_confirmation: bool,
     feedback: String,
 }
@@ -201,7 +201,7 @@ impl State {
             prefs,
             path,
             addons: [false; ADDONS.len()],
-            performance: None,
+            launch_preferences: None,
             reset_confirmation: false,
             feedback,
         }
@@ -219,9 +219,9 @@ impl State {
                 folder.join(format!("{}.toc", addon.folder)).is_file()
             });
         }
-        if tab == Tab::Performance {
-            self.performance =
-                game_root(log_path).and_then(|root| Performance::read(&Settings::path(), &root));
+        if matches!(tab, Tab::General | Tab::Performance) {
+            self.launch_preferences = game_root(log_path)
+                .and_then(|root| LaunchPreferences::read(&Settings::path(), &root));
         }
         Task::batch([
             scrollable::snap_to(
@@ -297,13 +297,13 @@ impl Companion {
                     placement
                 };
             }
-            Event::Performance(choice) => {
+            Event::Launch(choice) => {
                 let result = game_root(&self.log_path)
                     .ok_or_else(|| "Set up this game in the Armada launcher first.".to_owned())
-                    .and_then(|root| Performance::update(&Settings::path(), &root, choice));
+                    .and_then(|root| LaunchPreferences::update(&Settings::path(), &root, choice));
                 match result {
-                    Ok(performance) => {
-                        self.settings.performance = Some(performance);
+                    Ok(preferences) => {
+                        self.settings.launch_preferences = Some(preferences);
                         self.settings.feedback.clear();
                     }
                     Err(error) => self.settings.feedback = error,
@@ -478,7 +478,31 @@ impl Companion {
             ]),
             section("Account"),
             tiles([
-                unavailable("Game account", "Manage your game account in WoW."),
+                if let Some(launch) = self.settings.launch_preferences {
+                    tile(
+                        "Game account",
+                        column![
+                            choices([
+                                (
+                                    "Remembered",
+                                    !launch.ask_game_account,
+                                    LaunchChoice::AskGameAccount(false)
+                                ),
+                                (
+                                    "Ask each time",
+                                    launch.ask_game_account,
+                                    LaunchChoice::AskGameAccount(true)
+                                ),
+                            ]),
+                            note("Applies on the next game start."),
+                        ],
+                    )
+                } else {
+                    unavailable(
+                        "Game account",
+                        "Choose this game in the Armada launcher to change account preferences.",
+                    )
+                },
                 Space::with_width(Fill).into(),
                 Space::with_width(Fill).into(),
             ]),
@@ -648,7 +672,7 @@ impl Companion {
     }
 
     fn performance_settings(&self) -> Column<'_, Message> {
-        let game = if let Some(performance) = self.settings.performance {
+        let game = if let Some(performance) = self.settings.launch_preferences {
             tiles([
                 tile(
                     "Frame limit",
@@ -664,7 +688,7 @@ impl Companion {
                             .map(|(label, value)| (
                                 label,
                                 performance.frame_limit == value,
-                                PerformanceChoice::FrameLimit(value),
+                                LaunchChoice::FrameLimit(value),
                             ))
                         ),
                         note("Applies on the next game start."),
@@ -683,7 +707,7 @@ impl Companion {
                             .map(|(label, value)| (
                                 label,
                                 performance.video_memory_limit == value,
-                                PerformanceChoice::VideoMemoryLimit(value),
+                                LaunchChoice::VideoMemoryLimit(value),
                             ))
                         ),
                         note("Sets the memory WoW sees through DXVK on the next game start."),
@@ -718,7 +742,17 @@ impl Companion {
                         note(
                             "Lighter mode pauses terrain rendering on Home. The full Map remains available."
                         ),
-                    ],
+                        ].push_maybe(self.settings.launch_preferences.map(|launch| {
+                            column![
+                                text("Low-memory graphics").size(15),
+                                choices([
+                                    ("Off", !launch.low_memory_graphics, LaunchChoice::LowMemoryGraphics(false)),
+                                    ("On", launch.low_memory_graphics, LaunchChoice::LowMemoryGraphics(true)),
+                                ]),
+                                note("Reduces the game's texture settings on the next start."),
+                            ]
+                            .spacing(7)
+                        })),
                 ),
                 Space::with_width(Fill).into(),
             ]),
@@ -833,9 +867,9 @@ impl From<Preference> for Message {
     }
 }
 
-impl From<PerformanceChoice> for Message {
-    fn from(choice: PerformanceChoice) -> Self {
-        Self::Settings(Event::Performance(choice))
+impl From<LaunchChoice> for Message {
+    fn from(choice: LaunchChoice) -> Self {
+        Self::Settings(Event::Launch(choice))
     }
 }
 

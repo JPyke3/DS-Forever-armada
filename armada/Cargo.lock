@@ -872,6 +872,7 @@ dependencies = [
  "gdk-pixbuf",
  "gio",
  "glib",
+ "hex",
  "iced",
  "image",
  "libc",

@@ -10,21 +10,28 @@ use std::{
 use glib::{ChecksumType, compute_checksum_for_data};
 use regex::bytes::{Captures, Regex};
 
-use super::{Game, atomic_write};
+use super::{Game, LaunchPreferences, atomic_write, game_config};
 
 const CONFIG: &str = "WTF/Config.wtf";
+const TEXTURE_JOURNAL: &str = "WTF/.armada-low-memory-graphics.json";
 const ADDONS: &str = "Interface/AddOns";
 
 pub fn install_bundled_addons_for_region(
     assets: &Path,
     game: &Game,
     region: &str,
+    preferences: LaunchPreferences,
 ) -> Result<(), String> {
-    prepare(assets, game, region)
+    prepare(assets, game, region, preferences)
         .map_err(|error| format!("Could not prepare the bundled add-ons. {error}"))
 }
 
-fn prepare(assets: &Path, game: &Game, region: &str) -> io::Result<()> {
+fn prepare(
+    assets: &Path,
+    game: &Game,
+    region: &str,
+    preferences: LaunchPreferences,
+) -> io::Result<()> {
     let files = bundled_files(assets)?;
     let mut changes = Vec::new();
     let mut managed = BTreeSet::new();
@@ -44,7 +51,21 @@ fn prepare(assets: &Path, game: &Game, region: &str) -> io::Result<()> {
     let config_path = PathBuf::from(CONFIG);
     let current = read_existing(game.flavor(), &config_path)?;
     let updated = configure(current.as_ref().map_or(&[], |(data, _)| data), game, region);
-    push_change(&mut changes, config_path, current, updated);
+    let recovery = PathBuf::from(TEXTURE_JOURNAL);
+    let saved = read_existing(game.flavor(), &recovery)?;
+    let update = game_config::prepare(
+        &updated,
+        saved.as_ref().map(|(data, _)| data.as_slice()),
+        preferences,
+    )?;
+    let saved_mode = saved.as_ref().map(|(_, mode)| *mode);
+    if let Some(record) = update.journal_before {
+        changes.push((recovery.clone(), record, saved_mode));
+    }
+    push_change(&mut changes, config_path, current, update.bytes);
+    if let Some(record) = update.journal_after {
+        changes.push((recovery.clone(), record, saved_mode));
+    }
 
     let flavor_info = PathBuf::from(".flavor.info");
     if read_existing(game.flavor(), &flavor_info)?.is_none() {
@@ -70,6 +91,9 @@ fn prepare(assets: &Path, game: &Game, region: &str) -> io::Result<()> {
         let path = game.flavor().join(relative);
         fs::create_dir_all(path.parent().unwrap())?;
         atomic_write(&path, &data, mode)?;
+    }
+    if saved.is_some() && !preferences.low_memory_graphics {
+        fs::remove_file(game.flavor().join(recovery))?;
     }
     Ok(())
 }
