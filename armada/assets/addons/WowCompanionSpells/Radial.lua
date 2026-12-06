@@ -19,7 +19,7 @@ local WC = _G.WowCompanion
 if type(WC) ~= "table" or type(WC.S) ~= "function" or type(WC.send) ~= "function" then return end
 local S, SN, CALL = WC.S, WC.SN, WC.CALL
 
-local RV = "r31"                -- bump on every change; r31 THE PAUSE WHEEL'S GAME WINDOWS (feat/wheel-game-windows; the owner's ruling 2026-12-02, issue 651: Collections, Clock and Minimap Settings open the game's own windows): the "radial" row has 4 more secure cells after the 24 items (CELLS + 0 / 1 = a click on CollectionsMicroButton / TimeManagerClockButton, + 2 / 3 = a click on their windows' own close buttons; set out of combat, no action while the window shows), the row is built even with no item, and the `gwin` document (below at "r31") says the cells, what the game has and shows, and the minimap tracking button's box (the app presses it as a finger: a menu button opens on the press); the pause row's column 11 "wininfo" (pr4) asks for it fresh; no CVar, binding, macro or Blizzard toggle; r30 THE CHOSEN ICON ON THE BUTTON (spell radials q10, below at "q10 THE CHOSEN ICON"; r29's last-cast pick dropped); r29 THE PICKED SPELL ON THE BUTTON (spell radials q9); r28 THE PET'S HAPPINESS ON HOME (feat/extras-polish; the user, 2026-11-23: "we should add pet happiness to this and remove it from the top screen HUD"): the itemcd doc carries pet = { h } (GetPetHappiness: 1 unhappy, 2 content, 3 happy - a plain read, nothing written) while a pet with happiness is out, re-sent change-only on UNIT_HAPPINESS / UNIT_PET / PET_UI_UPDATE; the HUD's face is gone (Trail prd22); r27 NO PARTIAL CHARACTER KEY (the 11-20 hunter, test build 1513: an empty GetRealmName() put the radial pins and the spell radials under "Name-?"): both whoKey()s are Safety k6's WC.charKey(), nil until the realm is known (SRV q8); r26 RESET TO DEFAULTS (the user, 2026-11-19): the pause row's columns 20-27 are PadMap m175's WC.dsfReset (pr3); nothing else changed; r25 PET RECALL ONLY (the user, 2026-11-18: "I like the pet recall but I think we need to remove the pet smart attack, its obnoxious"): r24's Smart pet casts on the spell radials are gone (sradial q7 = q5's cells: a harmful spell is the plain spell cell again, no /petattack text, no WC.spResync); r23 THE 11-16 TEST BUILD MERGE: fix/party-radials and feat/class-wheel-sticks both tagged r22, both kept (r22p = the party wheels, r22c = the class wheels); r22c CLASS WHEELS AIM WITH BOTH STICKS (feat/class-wheel-sticks; the user 2026-11-16: "one other thing to note on this would be its awkward only working from the right stick. I think that either stick should work those wheels.", pick: "Both sticks aim, no walking"): while the class wheel's guest "pad:class" holds, the stick catch keeps BOTH sticks, Left / Movement too, as the item / spell / pause wheels do -- this REPLACES r15's class-only pass ("On the class radial only the right control stick should be locked"); r22p THE PARTY WHEELS (the user, 2026-11-16: "the control sticks arent working on the party inspect radials, they are still walking and looking around"): the stick catch also shows while a Party mode wheel is open (the party pad's wc-pmenu, read only; or MENU HOLD clicked, until MENU DONE), both sticks kept, at most 60 s; r21 PET SPELLS (#234, the user: "build it"): the spell radials' cells cast a PET spell by its NAME (q5); r20a (review of feat/item-cooldowns; the user 2026-11-13: "honour enable=0 (held potion: dim, no number)", "Persist the hearthstone end time per name-realm"): held only with a length (the game's duration > 0 and enable 0; an item with no cooldown never dims), the itemcd doc says whose it is (`who`, name-realm: the app never keeps one character's Hearthstone under another's name); r20: ITEM COOLDOWNS (feat/item-cooldowns; the user's picks 2026-11-13: "cooldowns on radial slices AND bag slots: dark pie sweep + seconds"; "LEARNED LENGTHS in the style of the existing facecd"; "Counts only on stackable consumables/reagents/ammo/items with charges"): the `itemcd` document (event-driven only, change-only, never collect / pad.retain / buildCells), BAG_UPDATE_COOLDOWN off the radial's rebuild list, the radial doc's items / pins carry `st` (stackable) and no `cd`; r19: SEVERAL SPELL RADIALS back (feat/multi-radial-v2): q3 = 1.0.18's q2 (6 radials x 8, 40 shared cells, the radial buttons 2..6 armed) with r17e's guard (the row rebuilt only on a change) and NO cooldown sweep (r18 / q1b: one sradialcd per cast); r18: the spell radial (q1b) has NO cooldown sweep (no SPELL_UPDATE_COOLDOWN): its cooldowns come once per cast (sradialcd); r17 (1.0.18, reverted): the spell radials (q2); r16: the gamemenu row widened to 40, cols 6-39 Smart buffs' (PadMap m62)
+local RV = "r32"                -- bump on every change; r31 THE PAUSE WHEEL'S GAME WINDOWS (feat/wheel-game-windows; the owner's ruling 2026-12-02, issue 651: Collections, Clock and Minimap Settings open the game's own windows): the "radial" row has 4 more secure cells after the 24 items (CELLS + 0 / 1 = a click on CollectionsMicroButton / TimeManagerClockButton, + 2 / 3 = a click on their windows' own close buttons; set out of combat, no action while the window shows), the row is built even with no item, and the `gwin` document (below at "r31") says the cells, what the game has and shows, and the minimap tracking button's box (the app presses it as a finger: a menu button opens on the press); the pause row's column 11 "wininfo" (pr4) asks for it fresh; no CVar, binding, macro or Blizzard toggle; r30 THE CHOSEN ICON ON THE BUTTON (spell radials q10, below at "q10 THE CHOSEN ICON"; r29's last-cast pick dropped); r29 THE PICKED SPELL ON THE BUTTON (spell radials q9); r28 THE PET'S HAPPINESS ON HOME (feat/extras-polish; the user, 2026-11-23: "we should add pet happiness to this and remove it from the top screen HUD"): the itemcd doc carries pet = { h } (GetPetHappiness: 1 unhappy, 2 content, 3 happy - a plain read, nothing written) while a pet with happiness is out, re-sent change-only on UNIT_HAPPINESS / UNIT_PET / PET_UI_UPDATE; the HUD's face is gone (Trail prd22); r27 NO PARTIAL CHARACTER KEY (the 11-20 hunter, test build 1513: an empty GetRealmName() put the radial pins and the spell radials under "Name-?"): both whoKey()s are Safety k6's WC.charKey(), nil until the realm is known (SRV q8); r26 RESET TO DEFAULTS (the user, 2026-11-19): the pause row's columns 20-27 are PadMap m175's WC.dsfReset (pr3); nothing else changed; r25 PET RECALL ONLY (the user, 2026-11-18: "I like the pet recall but I think we need to remove the pet smart attack, its obnoxious"): r24's Smart pet casts on the spell radials are gone (sradial q7 = q5's cells: a harmful spell is the plain spell cell again, no /petattack text, no WC.spResync); r23 THE 11-16 TEST BUILD MERGE: fix/party-radials and feat/class-wheel-sticks both tagged r22, both kept (r22p = the party wheels, r22c = the class wheels); r22c CLASS WHEELS AIM WITH BOTH STICKS (feat/class-wheel-sticks; the user 2026-11-16: "one other thing to note on this would be its awkward only working from the right stick. I think that either stick should work those wheels.", pick: "Both sticks aim, no walking"): while the class wheel's guest "pad:class" holds, the stick catch keeps BOTH sticks, Left / Movement too, as the item / spell / pause wheels do -- this REPLACES r15's class-only pass ("On the class radial only the right control stick should be locked"); r22p THE PARTY WHEELS (the user, 2026-11-16: "the control sticks arent working on the party inspect radials, they are still walking and looking around"): the stick catch also shows while a Party mode wheel is open (the party pad's wc-pmenu, read only; or MENU HOLD clicked, until MENU DONE), both sticks kept, at most 60 s; r21 PET SPELLS (#234, the user: "build it"): the spell radials' cells cast a PET spell by its NAME (q5); r20a (review of feat/item-cooldowns; the user 2026-11-13: "honour enable=0 (held potion: dim, no number)", "Persist the hearthstone end time per name-realm"): held only with a length (the game's duration > 0 and enable 0; an item with no cooldown never dims), the itemcd doc says whose it is (`who`, name-realm: the app never keeps one character's Hearthstone under another's name); r20: ITEM COOLDOWNS (feat/item-cooldowns; the user's picks 2026-11-13: "cooldowns on radial slices AND bag slots: dark pie sweep + seconds"; "LEARNED LENGTHS in the style of the existing facecd"; "Counts only on stackable consumables/reagents/ammo/items with charges"): the `itemcd` document (event-driven only, change-only, never collect / pad.retain / buildCells), BAG_UPDATE_COOLDOWN off the radial's rebuild list, the radial doc's items / pins carry `st` (stackable) and no `cd`; r19: SEVERAL SPELL RADIALS back (feat/multi-radial-v2): q3 = 1.0.18's q2 (6 radials x 8, 40 shared cells, the radial buttons 2..6 armed) with r17e's guard (the row rebuilt only on a change) and NO cooldown sweep (r18 / q1b: one sradialcd per cast); r18: the spell radial (q1b) has NO cooldown sweep (no SPELL_UPDATE_COOLDOWN): its cooldowns come once per cast (sradialcd); r17 (1.0.18, reverted): the spell radials (q2); r16: the gamemenu row widened to 40, cols 6-39 Smart buffs' (PadMap m62)
 local ROW, CELLS = "radial", 24 -- the secure pad row: 24 cells = 3 pages of 8
 local PLAYER_BAGS = { 0, 1, 2, 3, 4 }
 local QUARANTINE = 30           -- seconds a freed column stays unused (as the pad's own columns)
@@ -787,9 +787,22 @@ catch.n, catch.pass, catch.mode = 0, 0, nil
 -- r22 REPLACES it (the user 2026-11-16: "I think that either stick should work those wheels.", pick: "Both sticks aim, no walking"): the
 -- class wheel aims with either stick (the app reads both), so it keeps both, as the item / spell / pause wheels do: the character does
 -- not walk while a class wheel is open. catch.mode still says "class" (the radialstick doc); `pass` stays 0
+local function armadaSide(stick)
+    if type(stick) ~= "string" then return nil end
+    if stick:find("Left") or stick:find("Move") then return "left" end
+    if stick:find("Right") or stick:find("Camera") or stick:find("Look") then return "right" end
+end
 catch:SetScript("OnGamePadStick", function(_, stick, x, y, len)
     catch.lastStick = stick
     catch.n = catch.n + 1
+    if catch.mode == "armada" then
+        if type(x) ~= "number" or type(y) ~= "number" then return false end
+        local ok, pass = pcall(WC.armadaPad.stick, armadaSide(stick), x, y)
+        if ok then return pass end
+        pcall(WC.armadaPad.abort)
+        catch:Hide()
+        return true
+    end
     return false
 end)
 local function enableSticks()
@@ -808,7 +821,7 @@ local stickSync
 -- r8: the SPELL RADIAL's button (Hub hub8, SpellRadial.lua) arms it too: the same guest "radial" holds both wheels
 -- r11: the PAUSE wheel's button too (Hub hub9, Home's radial pause menu: Start on plain Home): every wheel shares the guest
 -- r17 / r19: the other spell radials' buttons too (Hub hub47, q3: WowCompanionPadSpellRadial2..6)
-local EXTRA_ARM = { "WowCompanionPadSpellRadial", "WowCompanionPadPause", "WowCompanionPadSpellRadial2", "WowCompanionPadSpellRadial3",
+local EXTRA_ARM = { "WowCompanionPadSpellRadial", "WowCompanionPadSpellRadial2", "WowCompanionPadSpellRadial3",
                     "WowCompanionPadSpellRadial4", "WowCompanionPadSpellRadial5", "WowCompanionPadSpellRadial6" }
 local extraHooked = {}
 -- r22 (the user, 2026-11-16: "the control sticks arent working on the party inspect radials, they are still walking and looking around"):
@@ -868,8 +881,9 @@ stickSync = function()
     if partyMenu() then pmenuSince = pmenuSince or now else pmenuSince = nil end
     if partyHeldAt and now - partyHeldAt >= PARTY_MAX then partyHeldAt = nil end
     local party = (pmenuSince ~= nil and now - pmenuSince < PARTY_MAX) or partyHeldAt ~= nil
-    local want = (wheel or party) and stickOn
-    catch.mode = holder == "pad:class" and "class" or nil
+    local armada = WC.armadaPad and WC.armadaPad.sticks()
+    local want = (wheel or party or armada) and stickOn
+    catch.mode = armada and "armada" or holder == "pad:class" and "class" or nil
     local realWheel = (want and wheel) and true or false
     if realWheel and not wheelSent then
         -- r6 (the user, b65: "A sometimes doesn't use it" -- MEASURED: after an app restart every wheel had 0 items, because this doc is
@@ -891,6 +905,22 @@ stickSync = function()
         WC.push()
     end
 end
+WC.armadaStick = {
+    ready = enableSticks,
+    sync = stickSync,
+    sample = function()
+        local left, right = 0, 0
+        pcall(function()
+            local st = C_GamePad.GetDeviceMappedState()
+            for i, axis in ipairs(st.sticks) do
+                local side = armadaSide(C_GamePad.StickIndexToConfigName(i - 1))
+                local m = math.sqrt(axis.x * axis.x + axis.y * axis.y)
+                if side == "left" then left = m elseif side == "right" then right = m end
+            end
+        end)
+        return left, right
+    end,
+}
 pcall(enableSticks)
 if type(C_Timer) == "table" and type(C_Timer.NewTicker) == "function" then
     pcall(C_Timer.NewTicker, 0.1, function() pcall(stickSync) end)
@@ -1339,9 +1369,8 @@ spellRadial()
 -- ==================================================================== THE PAUSE ROW (r11) =====
 -- Home's RADIAL PAUSE MENU (the user's sign-off 2026-10-08; wow-companion-pulse/RADIAL_PAUSE_MENU.md): Start on plain Home opens OUR rebuild of
 -- the game's GamepadRadial (PadMap m37 routes the key). Its one-shot actions ride ONE plain pad row "pause" (the pad owner's count: 46 of 54),
--- fixed columns, fired on the press, fine in fights, each answered at once with { type = "pauseack", col, cmd, ok, why | restricted }:
---    0 sit    the game's ToggleSit (the radial's own D-pad Down). If this client blocks it from add-on code (ADDON_ACTION_BLOCKED), the
---             game's Sit / Stand emotes from then on (remembered), the companion keeping its own sitting flag (moving stands you up)
+-- fixed columns, fired on the press, each answered at once with { type = "pauseack", col, cmd, ok, why | restricted }:
+--    0 sit    the game's Sit / Stand emotes, with a sitting flag reset as soon as the player moves
 --    1 pvp    C_PvP.TogglePVP (the radial's PvP slice); the app confirms first
 --    2-9      the radial's Emotes page, C_ChatInfo.PerformEmote with the game's own tokens (Dance, Point, Wave, Kneel, Train, Chicken,
 --             Angry, Cheer); `restricted` when the game refused it (the call answers false, or throws)
@@ -1357,7 +1386,7 @@ local function pauseRow()
     local PRV = "pr4"   -- pr4: column 11 "wininfo" = the game windows' `gwin` document, fresh (r31; its own answer, never a pauseack); pr3: columns 20-27 = PadMap m175 RESET TO DEFAULTS (WC.dsfReset answers itself: {type = "dsfreset"})
     local EMOTES = { [2] = "Dance", [3] = "Point", [4] = "Wave", [5] = "Kneel", [6] = "Train", [7] = "Chicken", [8] = "Angry", [9] = "Cheer" }
     local CMDS = { [0] = "sit", [1] = "pvp", [10] = "menu", [11] = "wininfo" }
-    local armada = { row = "pause", renew = 18, release = 19 }
+    local armada = { row = "pause", renew = 18, release = 19, room = 36, tool = 37, wheel = 38 }
     local smart = { v = "fs1", row = "pause", off = 28, on = 29 }
     local presets = { v = "fsp1", row = "pause", cols = { ow = {}, city = {} } }
     local byColumn = {}
@@ -1415,17 +1444,26 @@ local function pauseRow()
             if WC.armadaPad then WC.armadaPad.renew() end
         elseif col == armada.release then
             if WC.armadaPad then WC.armadaPad.clear() end
-        elseif col == 0 then
-            -- pr2 (the user, streaming 2026-11-10: "I got a lua error when logging out" = ADDON_ACTION_FORBIDDEN ToggleSit() from this
-            -- cell): this client forbids ToggleSit from add-on code, and a fresh saved file (a new PC, a new character) tried it once
-            -- before falling back. The game's Sit / Stand emotes always; ToggleSit is never called
-            local ok, token = sitEmote()
-            ack(col, { ok = ok, via = token, restricted = (not ok) or nil })
+        elseif col == armada.room or col == armada.tool or col == armada.wheel then
+            if WC.armadaPad then
+                if col == armada.room then WC.armadaPad.room()
+                elseif col == armada.tool then WC.armadaPad.tool()
+                else WC.armadaPad.wheel() end
+            end
+        elseif col == 0 or EMOTES[col] then
+            if inCombat() or type(S(GetCurrentKeyBoardFocus)) == "table"
+                or WC.padMap and not WC.padMap.armadaWorld() then
+                ack(col, { ok = false, why = "input unavailable" })
+            elseif col == 0 then
+                -- This client forbids ToggleSit from add-on code. Use the game's Sit and Stand emotes.
+                local ok, token = sitEmote()
+                ack(col, { ok = ok, via = token, restricted = (not ok) or nil })
+            else
+                local ok = emote(EMOTES[col])
+                ack(col, { ok = ok, restricted = (not ok) or nil })
+            end
         elseif col == 1 then
             guarded(col, function() C_PvP.TogglePVP() end)
-        elseif EMOTES[col] then
-            local ok = emote(EMOTES[col])
-            ack(col, { ok = ok, restricted = (not ok) or nil })
         elseif col == 11 then
             -- pr4 (r31): the pause wheel's Minimap Settings asks where the game's tracking button is now (its own answer: the doc)
             if type(WC.gameWin) == "table" and type(WC.gameWin.doc) == "function" then pcall(WC.gameWin.doc, "info")

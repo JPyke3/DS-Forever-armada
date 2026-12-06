@@ -16,7 +16,7 @@ use crate::platform::touch::{TouchAim, TouchKey, bind_selected_game};
 mod pad;
 mod settings;
 pub(crate) mod spellbook;
-pub(crate) use pad::{PadEvent, PadPress};
+pub(crate) use pad::{PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut};
 use pad::{PadLayout, PadRelay, PadTap};
 use settings::{Attempt, Cell, Feed, Lane, Progress};
 pub(crate) use settings::{Choice, Group, SETTINGS, Setting, SettingView};
@@ -368,6 +368,30 @@ impl InputControls {
         self.state.armada_pad.take()
     }
 
+    pub(crate) fn set_armada_pad_phase(&mut self, phase: PadPhase) {
+        self.state
+            .armada_pad
+            .request(PadTap::Phase(phase), Instant::now());
+    }
+
+    pub(crate) fn pause_action(&mut self, action: PauseAction) -> io::Result<()> {
+        self.pause_action_at(action, Clock::now())
+    }
+
+    fn pause_action_at(&mut self, action: PauseAction, now: Clock) -> io::Result<()> {
+        let hub = self.state.fresh_hub(now).map_err(io::Error::other)?;
+        self.state
+            .settings_ready(hub, now)
+            .map_err(io::Error::other)?;
+        if hub.pad_layout.is_none() {
+            return Err(io::Error::other("WoW did not offer the pause actions."));
+        }
+        self.state
+            .armada_pad
+            .request(PadTap::Action(action), now.steady);
+        Ok(())
+    }
+
     pub(crate) fn release_armada_pad(&mut self) -> bool {
         self.state.armada_pad.request_release(Instant::now());
         self.service_pad_release()
@@ -416,26 +440,39 @@ impl InputControls {
             self.state.armada_pad.invalidate(false);
             return;
         };
-        let Some(layout) = &hub.pad_layout else {
+        if hub.pad_layout.is_none() {
             self.state.armada_pad.invalidate(false);
             return;
-        };
-        if self.state.settings_ready(hub, now).is_err()
+        }
+        if self.state.settled_at.is_some_and(|at| now.steady < at)
             || self.pending.is_some()
             || self.state.setting.is_some()
             || self.state.next.is_some_and(|next| now.steady < next)
         {
             return;
         }
-        let renew_tap = hub.tap(layout.aim(PadTap::Renew), now);
-        let release_tap = hub.tap(layout.aim(PadTap::Release), now);
         let boot = self.state.boot.expect("fresh hub has a boot");
         if let Some(command) = self.state.armada_pad.next_tap(renew, now.steady) {
-            let tap = match command {
-                PadTap::Renew => renew_tap,
-                PadTap::Release => release_tap,
-            };
-            let _ = self.post(tap, PostOrigin::Pad(command, boot), now.steady);
+            let hub = self.state.hub.as_ref().expect("validated hub");
+            if matches!(command, PadTap::Action(_)) && self.state.settings_ready(hub, now).is_err()
+            {
+                return;
+            }
+            let layout = hub.pad_layout.as_ref().expect("validated pause layout");
+            let tap = hub.tap(layout.aim(command), now);
+            if let Err(error) = self.post(tap, PostOrigin::Pad(command, boot), now.steady) {
+                self.pad_post_error(command, error);
+            }
+        }
+    }
+
+    fn pad_post_error(&mut self, command: PadTap, error: io::Error) {
+        match command {
+            PadTap::Action(_) => eprintln!("DS Forever pause action: {error}"),
+            PadTap::Release => {}
+            PadTap::Renew | PadTap::Phase(_) => {
+                self.state.armada_pad.request_release(Instant::now())
+            }
         }
     }
 
@@ -534,11 +571,14 @@ impl InputControls {
                 Some(result.map(|()| action).map_err(|error| error.to_string()));
             return;
         }
-        if let PostOrigin::Pad(PadTap::Release, boot) = origin
-            && self.state.boot == Some(boot)
-            && result.is_ok()
-        {
-            self.state.armada_pad.release_posted();
+        if let PostOrigin::Pad(command, boot) = origin {
+            if self.state.boot == Some(boot) {
+                match result {
+                    Ok(()) => self.state.armada_pad.posted(command),
+                    Err(error) => self.pad_post_error(command, error),
+                }
+            }
+            return;
         }
         if let Err(error) = result {
             match origin {
@@ -735,7 +775,8 @@ impl ControlState {
                     self.attack_seen = 0;
                 }
                 let pad_layout = if hub["combat"].as_bool() == Some(false)
-                    && hub["typing"].as_bool() == Some(false)
+                    && (hub["typing"].as_bool() == Some(false)
+                        || hub["typing"].as_bool() == Some(true) && self.armada_pad.tool())
                 {
                     PadLayout::parse(hub)
                 } else {

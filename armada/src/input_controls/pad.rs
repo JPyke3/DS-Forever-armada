@@ -7,19 +7,100 @@ use crate::platform::PadButton;
 
 use super::{Clock, TapRow, TouchAim, boot_number, integer};
 
-const VERSION: &str = "ap1";
+const VERSION: &str = "ap2";
 const ROW: &str = "pause";
 const RENEW: u32 = 18;
 const RELEASE: u32 = 19;
+const ROOM: u32 = 36;
+const TOOL: u32 = 37;
+const WHEEL: u32 = 38;
 const EVENT_AGE: Duration = Duration::from_secs(2);
 const RENEW_EVERY: Duration = Duration::from_secs(2);
 const MAX_EVENTS: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sector(u32);
+
+impl Sector {
+    pub(crate) fn from_index(index: usize) -> Option<Self> {
+        (index < 8).then_some(Self(index as u32))
+    }
+
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PauseAction {
+    SitStand,
+    Emote(Sector),
+}
+
+impl PauseAction {
+    fn column(self) -> u32 {
+        match self {
+            Self::SitStand => 0,
+            Self::Emote(sector) => sector.0 + 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WheelShortcut {
+    Emotes,
+    SitStand,
+    Trackpad,
+    Keyboard,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PadEvent {
     Acquired,
     Released,
     Press(PadPress),
+    Shortcut(WheelShortcut),
+    Aim(Sector),
+    Center(Sector),
+    StickNeutral,
+}
+
+impl PadEvent {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let event = match (
+            doc.get("event")?.as_str()?,
+            doc.get("key"),
+            doc.get("sector"),
+        ) {
+            ("acquired", None, None) => Self::Acquired,
+            ("released", None, None) => Self::Released,
+            ("neutral", None, None) => Self::StickNeutral,
+            ("aim", None, Some(sector)) => Self::Aim(Sector(integer(sector, 0, 7)?)),
+            ("center", None, Some(sector)) => Self::Center(Sector(integer(sector, 0, 7)?)),
+            ("dpad", Some(key), None) => Self::Shortcut(match key.as_str()? {
+                "PADDUP" => WheelShortcut::Emotes,
+                "PADDDOWN" => WheelShortcut::SitStand,
+                "PADDLEFT" => WheelShortcut::Trackpad,
+                "PADDRIGHT" => WheelShortcut::Keyboard,
+                _ => return None,
+            }),
+            ("press", Some(key), None) => Self::Press(match key.as_str()? {
+                "PAD1" => PadPress::Navigate(PadButton::Accept),
+                "PAD2" => PadPress::Navigate(PadButton::Back),
+                "PADDUP" => PadPress::Navigate(PadButton::Up),
+                "PADDDOWN" => PadPress::Navigate(PadButton::Down),
+                "PADDLEFT" => PadPress::Navigate(PadButton::Left),
+                "PADDRIGHT" => PadPress::Navigate(PadButton::Right),
+                "PADLSHOULDER" => PadPress::PageLeft,
+                "PADRSHOULDER" => PadPress::PageRight,
+                "PADLTRIGGER" => PadPress::TriggerLeft,
+                "PADRTRIGGER" => PadPress::TriggerRight,
+                _ => return None,
+            }),
+            _ => return None,
+        };
+        Some(event)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,18 +108,39 @@ pub(crate) enum PadPress {
     Navigate(PadButton),
     PageLeft,
     PageRight,
+    TriggerLeft,
+    TriggerRight,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PadPhase {
+    Room,
+    Tool,
+    Wheel,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum PadTap {
     Renew,
     Release,
+    Phase(PadPhase),
+    Action(PauseAction),
 }
 
-pub(super) struct PadLayout {
-    renew: TouchAim,
-    release: TouchAim,
+impl PadTap {
+    fn column(self) -> u32 {
+        match self {
+            Self::Renew => RENEW,
+            Self::Release => RELEASE,
+            Self::Phase(PadPhase::Room) => ROOM,
+            Self::Phase(PadPhase::Tool) => TOOL,
+            Self::Phase(PadPhase::Wheel) => WHEEL,
+            Self::Action(action) => action.column(),
+        }
+    }
 }
+
+pub(super) struct PadLayout(TapRow);
 
 impl PadLayout {
     pub(super) fn parse(hub: &Value) -> Option<Self> {
@@ -46,24 +148,28 @@ impl PadLayout {
         let pad = &hub["pad"];
         if marker["v"].as_str() != Some(VERSION)
             || marker["row"].as_str() != Some(ROW)
-            || marker["renew"].as_u64() != Some(u64::from(RENEW))
-            || marker["release"].as_u64() != Some(u64::from(RELEASE))
             || pad["rows"][ROW].as_u64() != Some(10)
+            || [
+                ("renew", RENEW),
+                ("release", RELEASE),
+                ("room", ROOM),
+                ("tool", TOOL),
+                ("wheel", WHEEL),
+            ]
+            .into_iter()
+            .any(|(name, col)| marker[name].as_u64() != Some(u64::from(col)))
         {
             return None;
         }
         let row = TapRow::parse(pad, ROW).ok()?;
-        Some(Self {
-            renew: row.aim(RENEW).ok()?,
-            release: row.aim(RELEASE).ok()?,
-        })
+        if row.columns != 40 || row.aim(WHEEL).is_err() {
+            return None;
+        }
+        Some(Self(row))
     }
 
     pub(super) fn aim(&self, tap: PadTap) -> TouchAim {
-        match tap {
-            PadTap::Renew => self.renew,
-            PadTap::Release => self.release,
-        }
+        self.0.aim(tap.column()).expect("validated pause row")
     }
 }
 
@@ -71,10 +177,13 @@ impl PadLayout {
 pub(super) struct PadRelay {
     events: VecDeque<PadEvent>,
     held: bool,
+    tool: bool,
     seen: u32,
     next_attempt: Option<Instant>,
     lease_reset_posted: bool,
+    renewed: bool,
     release_by: Option<Instant>,
+    intent: Option<(PadTap, Instant)>,
 }
 
 impl PadRelay {
@@ -97,34 +206,26 @@ impl PadRelay {
         let Some(n) = doc.get("n").and_then(|n| integer(n, 1, (1 << 30) - 1)) else {
             return;
         };
-        let event = match (doc.get("event").and_then(Value::as_str), doc.get("key")) {
-            (Some("acquired"), None) => PadEvent::Acquired,
-            (Some("released"), None) => PadEvent::Released,
-            (Some("press"), Some(key)) => PadEvent::Press(match key.as_str() {
-                Some("PAD1") => PadPress::Navigate(PadButton::Accept),
-                Some("PADDUP") => PadPress::Navigate(PadButton::Up),
-                Some("PADDDOWN") => PadPress::Navigate(PadButton::Down),
-                Some("PADDLEFT") => PadPress::Navigate(PadButton::Left),
-                Some("PADDRIGHT") => PadPress::Navigate(PadButton::Right),
-                Some("PADLSHOULDER") => PadPress::PageLeft,
-                Some("PADRSHOULDER") => PadPress::PageRight,
-                _ => return,
-            }),
-            _ => return,
+        let Some(event) = PadEvent::parse(doc) else {
+            return;
         };
         if n <= self.seen {
             return;
         }
         self.seen = n;
         match event {
-            PadEvent::Acquired if !self.held && self.release_by.is_none() => {
+            PadEvent::Acquired if !self.held && !self.releasing(now.steady) => {
                 self.held = true;
                 self.events.push_back(event);
             }
-            PadEvent::Released => self.end(),
-            PadEvent::Press(_) if self.held && self.events.len() < MAX_EVENTS => {
-                self.events.push_back(event);
+            PadEvent::Released => {
+                self.end();
+                self.tool = false;
+                self.intent = None;
             }
+            PadEvent::Acquired => {}
+            _ if self.held && self.events.len() < MAX_EVENTS => self.events.push_back(event),
+            _ if self.held => self.request_release(now.steady),
             _ => {}
         }
     }
@@ -143,9 +244,12 @@ impl PadRelay {
 
     pub(super) fn invalidate(&mut self, new_boot: bool) {
         self.end();
+        self.tool = false;
         self.lease_reset_posted = false;
+        self.renewed = false;
         self.next_attempt = None;
         self.release_by = None;
+        self.intent = None;
         if new_boot {
             self.seen = 0;
         }
@@ -153,9 +257,22 @@ impl PadRelay {
 
     pub(super) fn request_release(&mut self, now: Instant) {
         self.end();
+        self.intent = None;
         self.lease_reset_posted = false;
+        self.renewed = false;
         self.release_by = Some(now + super::POST_TIME);
         self.next_attempt = None;
+    }
+
+    pub(super) fn request(&mut self, tap: PadTap, now: Instant) {
+        if matches!(tap, PadTap::Action(_)) {
+            self.request_release(now);
+        }
+        self.intent = Some((tap, now + EVENT_AGE));
+    }
+
+    pub(super) fn tool(&self) -> bool {
+        self.tool
     }
 
     pub(super) fn releasing(&self, now: Instant) -> bool {
@@ -163,6 +280,17 @@ impl PadRelay {
     }
 
     pub(super) fn next_tap(&mut self, renew: bool, now: Instant) -> Option<PadTap> {
+        if let Some((tap, deadline)) = self.intent.take() {
+            if now >= deadline {
+                if matches!(tap, PadTap::Phase(PadPhase::Room | PadPhase::Tool)) {
+                    self.request_release(now);
+                }
+            } else if matches!(tap, PadTap::Phase(PadPhase::Wheel)) && !self.renewed {
+                self.intent = Some((tap, deadline));
+            } else {
+                return Some(tap);
+            }
+        }
         if (!renew && !self.releasing(now)) || self.next_attempt.is_some_and(|next| now < next) {
             return None;
         }
@@ -174,9 +302,18 @@ impl PadRelay {
         })
     }
 
-    pub(super) fn release_posted(&mut self) {
-        self.lease_reset_posted = true;
-        self.release_by = None;
-        self.next_attempt = None;
+    pub(super) fn posted(&mut self, command: PadTap) {
+        match command {
+            PadTap::Renew => self.renewed = true,
+            PadTap::Release => {
+                self.tool = false;
+                self.renewed = false;
+                self.lease_reset_posted = true;
+                self.release_by = None;
+                self.next_attempt = None;
+            }
+            PadTap::Phase(phase) => self.tool = phase == PadPhase::Tool,
+            PadTap::Action(_) => {}
+        }
     }
 }
