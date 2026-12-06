@@ -1357,6 +1357,16 @@ local function pauseRow()
     local PRV = "pr4"   -- pr4: column 11 "wininfo" = the game windows' `gwin` document, fresh (r31; its own answer, never a pauseack); pr3: columns 20-27 = PadMap m175 RESET TO DEFAULTS (WC.dsfReset answers itself: {type = "dsfreset"})
     local EMOTES = { [2] = "Dance", [3] = "Point", [4] = "Wave", [5] = "Kneel", [6] = "Train", [7] = "Chicken", [8] = "Angry", [9] = "Cheer" }
     local CMDS = { [0] = "sit", [1] = "pvp", [10] = "menu", [11] = "wininfo" }
+    local smart = { v = "fs1", row = "pause", off = 28, on = 29 }
+    local presets = { v = "fsp1", row = "pause", cols = { ow = {}, city = {} } }
+    local byColumn = {}
+    for place, first in pairs({ ow = 12, city = 30 }) do
+        for i, name in ipairs({ "performance", "smooth", "balanced", "sharp", "quality", "native" }) do
+            local col = first + i - 1
+            presets.cols[place][name] = col
+            byColumn[col] = { place = place, name = name }
+        end
+    end
     for c, t in pairs(EMOTES) do CMDS[c] = "emote_" .. t:lower() end
     local function inCombat() local ok, v = pcall(function() return InCombatLockdown() end); return ok and v == true end
     local function db()
@@ -1418,6 +1428,12 @@ local function pauseRow()
         elseif col >= 20 and col <= 27 then
             -- pr3: Settings > General > Reset (PadMap m175); its own answer, never a pauseack
             if type(WC.dsfReset) == "function" then WC.dsfReset(col) else ack(col, { ok = false, why = "no reset" }) end
+        elseif col == smart.off or col == smart.on then
+            local fs = WC.fsg
+            if type(fs) == "table" and type(fs.tap) == "function" then fs.tap(col == smart.on and 1 or 0, col) end
+        elseif byColumn[col] then
+            local fs, preset = WC.fsg, byColumn[col]
+            if type(fs) == "table" and type(fs.presetTap) == "function" then fs.presetTap(preset.place, preset.name, col) end
         elseif col == 10 then
             if inCombat() then ack(col, { ok = false, why = "combat" }) return end
             local pm = WC.padMap
@@ -1428,8 +1444,10 @@ local function pauseRow()
             ack(col, { ok = false, why = "unknown column" })
         end
     end
-    pcall(pad.op, "pause", "pause", function(_, col) if type(col) == "number" then act(col) end end)
-    WC.pauseRow = { version = PRV, act = act, cmds = CMDS }
+    local ok, row = pcall(pad.op, "pause", "pause", function(_, col) if type(col) == "number" then act(col) end end)
+    local registered = ok and type(row) == "number"
+    WC.pauseRow = { version = PRV, act = act, cmds = CMDS,
+                    smart = registered and smart or nil, presets = registered and presets or nil }
 end
 pauseRow()
 -- ==================================================================== end of the pause row =====

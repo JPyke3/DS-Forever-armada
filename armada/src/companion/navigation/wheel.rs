@@ -6,6 +6,7 @@ use iced::widget::{canvas, image};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch};
 
 use super::{bundled_image, draw_glyph, icon_art, kit_art};
+use crate::companion::controller::{Badge, Face, Glyphs};
 use crate::companion::{CALENDAR, CHAT, LEFT_ROOMS, Message, Page, RIGHT_ROOMS, paint};
 use crate::localization::tr;
 use crate::skin::{self, SERIF};
@@ -81,10 +82,12 @@ pub(in crate::companion) struct PauseWheel {
     art: HashMap<&'static str, image::Handle>,
     stone: image::Handle,
     back: Option<image::Handle>,
+    badge: Badge,
 }
 
 impl PauseWheel {
-    pub(in crate::companion) fn new(assets: &Path) -> Self {
+    pub(in crate::companion) fn new(assets: &Path, glyphs: Glyphs) -> Self {
+        let badge = glyphs.badge(Face::B);
         Self {
             page: 1,
             focus: WheelControl::Resume,
@@ -107,8 +110,29 @@ impl PauseWheel {
                 })
                 .collect(),
             stone: bundled_image(include_bytes!("../../../art/home_stone_rough_b.png")),
-            back: kit_art(assets, "pad_rev_b"),
+            back: kit_art(assets, badge.art),
+            badge,
         }
+    }
+
+    pub(in crate::companion) fn set_glyphs(&mut self, assets: &Path, glyphs: Glyphs) {
+        self.badge = glyphs.badge(Face::B);
+        self.back = kit_art(assets, self.badge.art);
+    }
+
+    pub(in crate::companion) fn back_badge(&self) -> (Badge, Option<image::Handle>) {
+        (self.badge, self.back.clone())
+    }
+
+    pub(in crate::companion) fn aim(&mut self, angle: f32) -> bool {
+        let index = (angle / FRAC_PI_4).round() as usize % 8;
+        let selectable = self.destination(index).is_some();
+        self.focus = if selectable {
+            WheelControl::Slice(index)
+        } else {
+            WheelControl::Resume
+        };
+        selectable
     }
 
     pub(in crate::companion) fn open(&mut self) {
@@ -402,7 +426,14 @@ impl canvas::Program<Message> for PauseWheel {
         if self.back.is_none() {
             front.fill(&ring, chrome(Color::from_rgb8(30, 28, 25), colors.raised));
             outline(&mut front, &ring, colors.text, 2.0 * scale);
-            label(&mut front, "B", center, 50.0 * scale, colors.text, SERIF);
+            label(
+                &mut front,
+                self.badge.symbol,
+                center,
+                50.0 * scale,
+                self.badge.ink,
+                SERIF,
+            );
         }
         if focused(WheelControl::Resume) {
             let rim = canvas::Path::circle(center, 41.0 * scale);

@@ -11,7 +11,7 @@ This checkpoint preserves the Linux port of DS Forever 1.0.46 for the next devel
 
 ## Verification boundary
 
-On a physical Thor, the patched compatibility stack reached the official WoW Forever sign-in screen. The companion was replaced without restarting the game. A separate Wine fixture on the Thor received test characters from the input helper. GTK fixtures checked the keyboard controls and waiting-row geometry. None of these checks establishes that the game accepts typed input or that its add-ons run in-world.
+On a physical Thor, the patched compatibility stack reached the official WoW Forever sign-in screen. The companion was replaced without restarting the game. A separate Wine fixture on the Thor received test characters from the input helper. Desktop fixtures checked the keyboard controls and waiting-row geometry. None of these checks establishes that the game accepts typed input or that its add-ons run in-world.
 
 ## Where to resume
 

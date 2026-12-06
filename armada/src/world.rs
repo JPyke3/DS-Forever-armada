@@ -430,6 +430,7 @@ impl World {
             "castbar" if doc.get("e").is_some_and(Value::is_array) => {
                 self.set("castbar", Some(Value::Object(doc)))
             }
+            "itemcd" => self.set("itemcd", Some(Value::Object(doc))),
             "partycfg" => self.set(
                 "partycfg",
                 Some(Value::Object(
@@ -451,6 +452,9 @@ impl World {
             .is_some_and(|calendar| self.update_calendar(calendar)),
             "party" => self.snapshot(&mut doc, "party", "p", |party| party["m"].is_array()),
             "quests" => self.snapshot(&mut doc, "quests", "q", |quests| quests["list"].is_array()),
+            "radial" => self.snapshot(&mut doc, "radial", "r", |radial| {
+                radial["items"].is_array() || radial["pins"].is_object()
+            }),
             "sradial" => {
                 self.snapshot(&mut doc, "sradial", "r", |radial| radial["list"].is_array())
             }

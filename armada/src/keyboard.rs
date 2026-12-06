@@ -37,8 +37,7 @@ pub struct Keyboard {
     helper: PathBuf,
     enabled: bool,
     open: bool,
-    symbols: bool,
-    shift: Shift,
+    board: Board,
     status: &'static str,
 }
 
@@ -51,8 +50,7 @@ impl Keyboard {
             helper: assets.join("touch/post.exe"),
             enabled,
             open: false,
-            symbols: false,
-            shift: Shift::Off,
+            board: Board::default(),
             status: "",
         }
     }
@@ -62,8 +60,7 @@ impl Keyboard {
             return;
         }
         self.open = true;
-        self.symbols = false;
-        self.shift = Shift::Off;
+        self.board = Board::default();
         self.status = if !self.helper.is_file() {
             "This build does not include the WoW keyboard transport."
         } else if !self.enabled {
@@ -98,35 +95,13 @@ impl Keyboard {
         if !self.open {
             return;
         }
-        let key = match message {
-            Message::Close => {
-                self.close();
-                return;
-            }
-            Message::Shift => {
-                self.shift = match self.shift {
-                    Shift::Off => Shift::Once,
-                    Shift::Once => Shift::Locked,
-                    Shift::Locked => Shift::Off,
-                };
-                return;
-            }
-            Message::Symbols => {
-                self.symbols = !self.symbols;
-                return;
-            }
-            Message::Character(ch) => {
-                let sent = self.shifted(ch);
-                if matches!(self.shift, Shift::Once) && ch != ' ' {
-                    self.shift = Shift::Off;
-                }
-                TouchKey::Character(sent)
-            }
-            Message::Backspace => TouchKey::Backspace,
-            Message::Tab => TouchKey::Tab,
-            Message::Enter => TouchKey::Enter,
-        };
-        if let Some(transport) = &self.transport {
+        if matches!(message, Message::Close) {
+            self.close();
+            return;
+        }
+        if let Some(key) = self.board.key(message)
+            && let Some(transport) = &self.transport
+        {
             self.status = match transport.send(key) {
                 Ok(()) => "WoW keyboard",
                 Err(message) => message,
@@ -138,9 +113,67 @@ impl Keyboard {
         &self,
         message: impl Fn(Message) -> M,
     ) -> Option<Element<'_, M>> {
-        if !self.open {
-            return None;
-        }
+        self.open.then(|| {
+            self.board.view(
+                "Keyboard",
+                self.status,
+                Layout::Game {
+                    available: self.helper.is_file(),
+                },
+                message,
+            )
+        })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Board {
+    symbols: bool,
+    shift: Shift,
+}
+
+pub(crate) enum Layout {
+    Game { available: bool },
+    Chat,
+}
+
+impl Board {
+    pub(crate) fn key(&mut self, message: Message) -> Option<TouchKey> {
+        Some(match message {
+            Message::Close => return None,
+            Message::Shift => {
+                self.shift = match self.shift {
+                    Shift::Off => Shift::Once,
+                    Shift::Once => Shift::Locked,
+                    Shift::Locked => Shift::Off,
+                };
+                return None;
+            }
+            Message::Symbols => {
+                self.symbols = !self.symbols;
+                return None;
+            }
+            Message::Character(ch) => {
+                let sent = self.shifted(ch);
+                if matches!(self.shift, Shift::Once) && ch != ' ' {
+                    self.shift = Shift::Off;
+                }
+                TouchKey::Character(sent)
+            }
+            Message::Backspace => TouchKey::Backspace,
+            Message::Tab => TouchKey::Tab,
+            Message::Enter => TouchKey::Enter,
+        })
+    }
+
+    pub(crate) fn view<M: Clone + 'static>(
+        &self,
+        title: &'static str,
+        status: &'static str,
+        layout: Layout,
+        message: impl Fn(Message) -> M,
+    ) -> Element<'_, M> {
+        let chat = matches!(layout, Layout::Chat);
         let key = |label: String, action, share, size| {
             let selected = (matches!(action, Message::Shift) && !matches!(self.shift, Shift::Off))
                 || (matches!(action, Message::Symbols) && self.symbols);
@@ -152,7 +185,7 @@ impl Keyboard {
                     .width(Fill),
             )
             .width(Length::FillPortion(share))
-            .height(56)
+            .height(if chat { 42 } else { 56 })
             .style(move |theme, status| key_style(theme, status, selected));
             focus::button(control, message(action))
         };
@@ -161,9 +194,9 @@ impl Keyboard {
         let header = Row::new()
             .spacing(12)
             .align_y(Alignment::Center)
-            .push(skin::heading(tr("Keyboard"), 24))
+            .push(skin::heading(tr(title), 24))
             .push(
-                text(tr(self.status))
+                text(tr(status))
                     .style(skin::muted_text)
                     .size(15)
                     .width(Fill),
@@ -172,49 +205,59 @@ impl Keyboard {
                 button(text(tr("Close keyboard")).size(16))
                     .style(|theme, status| skin::button_style(theme, skin::Button::Red, status)),
                 message(Message::Close),
-                Some("keyboard-close"),
+                Some(if chat {
+                    "chat-keyboard-close"
+                } else {
+                    "keyboard-close"
+                }),
             ));
         let mut keys = Column::new().spacing(5).push(header).width(Fill);
-        if self.helper.is_file() {
-            let rows = if self.symbols { SYMBOLS } else { LETTERS };
-            for (index, letters) in rows.into_iter().enumerate() {
-                let mut row = Row::new().spacing(4);
-                if index == 2 && !self.symbols {
-                    row = row.push(Space::with_width(Length::FillPortion(1)));
-                }
-                if index == 3 && !self.symbols {
-                    let shift = match self.shift {
-                        Shift::Off => tr("Shift"),
-                        Shift::Once => tr("Shift on"),
-                        Shift::Locked => tr("Caps lock"),
-                    };
-                    row = row.push(key(shift.into(), Message::Shift, 3, 17));
-                }
-                row = row.extend(letters.chars().map(letter));
-                if index == 2 && !self.symbols {
-                    row = row.push(Space::with_width(Length::FillPortion(1)));
-                }
-                if index == 3 {
-                    row = row.push(key(tr("Backspace").into(), Message::Backspace, 3, 15));
-                }
-                keys = keys.push(row);
-            }
-
-            let mode = if self.symbols { "ABC" } else { "?123" };
-            let (left, right) = if self.symbols { ('?', '>') } else { (',', '.') };
-            let mut last = Row::new()
-                .spacing(4)
-                .push(key(mode.into(), Message::Symbols, 3, 17))
-                .push(key(tr("Tab").into(), Message::Tab, 3, 17))
-                .push(letter(left))
-                .push(key(tr("Space").into(), Message::Character(' '), 6, 17))
-                .push(letter(right));
-            if self.symbols {
-                last = last.push(letter('.'));
-            }
-            keys = keys.push(last.push(key(tr("Enter").into(), Message::Enter, 4, 17)));
+        if matches!(layout, Layout::Game { available: false }) {
+            return keys.into();
         }
-        Some(keys.into())
+        let rows = if self.symbols { SYMBOLS } else { LETTERS };
+        for (index, letters) in rows.into_iter().enumerate() {
+            let mut row = Row::new().spacing(4);
+            if index == 2 && !self.symbols {
+                row = row.push(Space::with_width(Length::FillPortion(1)));
+            }
+            if index == 3 && !self.symbols {
+                let shift = match self.shift {
+                    Shift::Off => tr("Shift"),
+                    Shift::Once => tr("Shift on"),
+                    Shift::Locked => tr("Caps lock"),
+                };
+                row = row.push(key(shift.into(), Message::Shift, 3, 17));
+            }
+            row = row.extend(letters.chars().map(letter));
+            if index == 2 && !self.symbols {
+                row = row.push(Space::with_width(Length::FillPortion(1)));
+            }
+            if index == 3 {
+                row = row.push(key(tr("Backspace").into(), Message::Backspace, 3, 15));
+            }
+            keys = keys.push(row);
+        }
+
+        let mode = if self.symbols { "ABC" } else { "?123" };
+        let (left, right) = if self.symbols { ('?', '>') } else { (',', '.') };
+        let mut last = Row::new()
+            .spacing(4)
+            .push(key(mode.into(), Message::Symbols, 3, 17));
+        if !chat {
+            last = last.push(key(tr("Tab").into(), Message::Tab, 3, 17));
+        }
+        last = last
+            .push(letter(left))
+            .push(key(tr("Space").into(), Message::Character(' '), 6, 17))
+            .push(letter(right));
+        if self.symbols {
+            last = last.push(letter('.'));
+        }
+        if !chat {
+            last = last.push(key(tr("Enter").into(), Message::Enter, 4, 17));
+        }
+        keys.push(last).into()
     }
 
     fn shifted(&self, ch: char) -> char {

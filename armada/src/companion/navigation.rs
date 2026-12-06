@@ -8,7 +8,10 @@ use iced::{
     Border, Color, Element, Fill, Font, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
 };
 
-use super::{LEFT_ROOMS, Message, Page, RIGHT_ROOMS, Room, dashboard::Dashboard, focus, paint};
+use super::{
+    LEFT_ROOMS, Message, Page, RIGHT_ROOMS, Room, controller::Badge, dashboard::Dashboard, focus,
+    paint,
+};
 use crate::localization::tr;
 use crate::skin;
 
@@ -46,9 +49,13 @@ impl Navigation {
         dashboard: &'a Dashboard,
         page: Page,
         scale: f32,
+        (badge, badge_art): (Badge, Option<image::Handle>),
+        show_home_xp: bool,
     ) -> Element<'a, Message> {
-        let track = 34.0 * scale;
-        let height = 145.0 * scale;
+        let show_track = page != Page::Home || show_home_xp;
+        let track = if show_track { 34.0 * scale } else { 0.0 };
+        let height = 111.0 * scale + track;
+        let swirl = height.min(140.0 * scale);
         let home_width = 148.0 * scale;
         let (left, right) = self.icons.split_at(LEFT_ROOMS.len());
         let side = |icons: &[NavigationIcon]| {
@@ -60,14 +67,40 @@ impl Navigation {
             .spacing(3.0 * scale)
             .width(Fill)
         };
+        let mut home_face = stack![self.home_art.swirl(page != Page::Home, swirl)];
+        if page != Page::Home {
+            let glyph: Element<'_, Message> = match badge_art {
+                Some(art) => image(art).width(32.0 * scale).height(32.0 * scale).into(),
+                None => container(
+                    text(badge.symbol)
+                        .size(27.0 * scale)
+                        .color(badge.ink)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding([1, 5])
+                .style(skin::panel)
+                .into(),
+            };
+            home_face = home_face.push(
+                container(glyph)
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(iced::alignment::Horizontal::Left)
+                    .align_y(iced::alignment::Vertical::Bottom)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 12.0 * scale,
+                        bottom: 20.0 * scale,
+                        left: 13.0 * scale,
+                    }),
+            );
+        }
         let home = focus::button(
-            button(
-                container(self.home_art.swirl(page != Page::Home, 140.0 * scale)).center_x(Fill),
-            )
-            .padding(0)
-            .width(home_width)
-            .height(140.0 * scale)
-            .style(|_, _| button::Style::default()),
+            button(container(home_face).center_x(Fill))
+                .padding(0)
+                .width(home_width)
+                .height(swirl)
+                .style(|_, _| button::Style::default()),
             Message::Pick(Page::Home),
         );
         let home = tooltip(home, tr("Home"), tooltip::Position::Top);
@@ -79,12 +112,13 @@ impl Navigation {
             .width(Fill)
         };
         let buttons = row![side(left), home, side(right)].padding([0.0, 7.0 * scale]);
-        let track = dashboard.dock_track(track, matches!(page, Page::Room(_) | Page::Settings));
         stack![
-            container(track)
-                .width(Fill)
-                .height(height)
-                .style(|theme| container::Style::default().background(skin::colors(theme).panel)),
+            container(column![].push_maybe(show_track.then(|| {
+                dashboard.dock_track(track, matches!(page, Page::Room(_) | Page::Settings))
+            })))
+            .width(Fill)
+            .height(height)
+            .style(|theme| container::Style::default().background(skin::colors(theme).panel)),
             buttons,
         ]
         .width(Fill)

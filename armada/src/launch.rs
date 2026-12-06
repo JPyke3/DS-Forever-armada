@@ -186,6 +186,12 @@ fn literal_true<'de, D: Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
     Ok(serde_json::Value::deserialize(value)?.as_bool() == Some(true))
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OptionalAddon {
+    Polestar,
+    SmartGraphics,
+}
+
 impl Settings {
     pub(crate) fn config_dir() -> PathBuf {
         env::var_os("XDG_CONFIG_HOME")
@@ -201,6 +207,28 @@ impl Settings {
 
     pub fn read(path: &Path) -> Option<Self> {
         serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+
+    pub(crate) fn remember_addon(
+        game: &Game,
+        addon: OptionalAddon,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let path = Self::path();
+        if !path.is_file() {
+            return Ok(());
+        }
+        let key = match addon {
+            OptionalAddon::Polestar => "polestar",
+            OptionalAddon::SmartGraphics => "smart_graphics",
+        };
+        edit_profile(&path, |profile| {
+            if LaunchPreferences::from_profile(profile, &game.root).is_some() {
+                profile.insert(key.into(), enabled.into());
+            }
+            Ok(())
+        })
+        .map_err(|error| format!("Could not update the launcher’s add-on preference. {error}"))
     }
 
     pub fn write(&self, path: &Path) -> Result<(), String> {
