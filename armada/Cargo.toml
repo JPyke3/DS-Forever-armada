@@ -34,6 +34,7 @@ zip = { version = "2.4", default-features = false, features = ["deflate"] }
 
 [patch.crates-io]
 iced_graphics = { path = "vendor/iced_graphics" }
+softbuffer = { path = "vendor/softbuffer" }
 
 [profile.dev]
 debug = 0
