@@ -1,109 +1,14 @@
 """The companion's read-only quest log."""
 
-from functools import lru_cache
-
 from gi.repository import GLib, Gtk, Pango
+
+if __package__:
+    from .room_style import framed_surface, install_room_style
+else:
+    from room_style import framed_surface, install_room_style
 
 
 QUALITY = ("#aaa59f", "#fff4dc", "#86e25e", "#81bbff", "#d096fa", "#ffb653", "#ead4aa", "#9fe1f1")
-STYLE = b"""
-.armada-quests {
-    background: #100c08;
-    color: #e8dcc0;
-}
-.armada-quests .quest-heading {
-    background: linear-gradient(180deg, #322516, #181008);
-    border-bottom: 1px solid #8c7040;
-    padding: 5px 10px;
-}
-.armada-quests .quest-heading > label {
-    color: #f3cf83;
-    font-family: Georgia, serif;
-    font-size: 20px;
-    font-weight: bold;
-}
-.armada-quests .quest-pane {
-    background: radial-gradient(ellipse at top, #21190f, #0c0906);
-    border: 1px solid #785d37;
-    border-radius: 4px;
-}
-.armada-quests list { background: transparent; }
-.armada-quests .quest-zone {
-    color: #d3b47d;
-    background: #241911;
-    padding: 4px 7px;
-    margin-top: 3px;
-    font-weight: bold;
-}
-.armada-quests row.quest-list-row {
-    margin: 3px 0;
-    border: 1px solid transparent;
-    border-radius: 4px;
-    background: rgba(26, 20, 14, 0.7);
-    outline-offset: -2px;
-}
-.armada-quests row.quest-list-row:hover { background: #2a1e11; }
-.armada-quests row.quest-list-row:selected {
-    background: linear-gradient(180deg, #382718, #2a1c0e);
-    border-color: #e8b955;
-}
-.armada-quests .quest-row-content {
-    padding: 6px 8px;
-    border-left: 3px solid transparent;
-    border-radius: 3px;
-}
-.armada-quests .quest-focused .quest-row-content { border-left-color: #ffd100; }
-.armada-quests .quest-mark { color: #ffd100; font-size: 22px; font-weight: bold; }
-.armada-quests .quest-title, .armada-quests .quest-section { font-family: Georgia, serif; font-weight: bold; }
-.armada-quests .quest-title { font-size: 17px; }
-.armada-quests .quest-detail-title { font-size: 22px; }
-.armada-quests .quest-section { color: #f3cf83; font-size: 17px; }
-.armada-quests .quest-meta { color: #c6b79b; font-size: 12px; }
-.armada-quests .quest-ready { color: #a7dc75; }
-.armada-quests .quest-failed { color: #ff8273; }
-.armada-quests .quest-open { color: #f3cf83; }
-.armada-quests progressbar trough {
-    min-height: 5px;
-    background: #100b07;
-    border: 1px solid #59411e;
-}
-.armada-quests progressbar progress {
-    min-height: 5px;
-    background: linear-gradient(180deg, #e8c255, #9d601e);
-}
-.armada-quests .quest-paper {
-    color: #291a0e;
-    background: linear-gradient(130deg, #f3d9a4, #dec08d 68%, #c8a171);
-    box-shadow: inset 0 0 0 1px #eaca8c;
-    border: 1px solid #9b7545;
-    border-radius: 4px;
-    padding: 9px 10px;
-}
-.armada-quests .quest-paper .quest-section { color: #3f2716; }
-.armada-quests .quest-reward-heading { color: #513620; font-weight: bold; }
-.armada-quests .quest-reward {
-    background: linear-gradient(180deg, #39291e, #241a13);
-    color: #f4e6c9;
-    border: 1px solid #805f3b;
-    border-radius: 3px;
-    padding: 4px 7px;
-}
-.armada-quests .quest-reward-icon {
-    color: #ead092;
-    background: #17110d;
-    border: 1px solid #85694c;
-    border-radius: 3px;
-    min-width: 28px;
-    min-height: 28px;
-}
-"""
-
-
-@lru_cache(maxsize=1)
-def _install_style(display):
-    provider = Gtk.CssProvider()
-    provider.load_from_data(STYLE)
-    Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
 
 
 def _label(value="", *classes, wrap=False):
@@ -157,20 +62,25 @@ def _coin_text(copper):
 class QuestsView(Gtk.Box):
     def __init__(self, texture, on_back):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, vexpand=True)
-        _install_style(self.get_display())
+        install_room_style(self.get_display())
+        self.add_css_class("room-view")
         self.add_css_class("armada-quests")
+        self._paper_art = texture("ui/kit/parchment.png")
         self._log = None
         self._rows = {}
         self._shown = None
 
-        header = Gtk.Box(spacing=10)
-        header.add_css_class("quest-heading")
-        back = Gtk.Button(label="Back to Home", tooltip_text="Back to Home")
-        back.add_css_class("home-rail")
+        header = Gtk.Box(spacing=10, css_classes=["room-header", "quest-header"])
+        tab = Gtk.Box(spacing=12, css_classes=["quest-tab"])
+        tab.append(_label("Quests", "quest-tab-title"))
+        self._count = _label("", "quest-meta")
+        self._count.set_visible(False)
+        tab.append(self._count)
+        header.append(tab)
+        header.append(Gtk.Box(hexpand=True))
+        back = Gtk.Button(label="Back to Home", css_classes=["home-rail", "room-back"], valign=Gtk.Align.CENTER)
         back.connect("clicked", lambda _: on_back())
         header.append(back)
-        self._heading = _label("Quests")
-        header.append(self._heading)
         self.append(header)
 
         panes = Gtk.Grid(column_homogeneous=True, column_spacing=2, vexpand=True)
@@ -183,13 +93,13 @@ class QuestsView(Gtk.Box):
         self._list.set_header_func(self._zone_header)
         self._list.connect("row-selected", self._select)
         self._list.connect("row-activated", lambda box, row: box.select_row(row))
-        left, left_scroll = self._pane(self._list, texture("ui/kit/pane_left.png"))
+        left, left_scroll = self._pane(self._list, texture("ui/kit/pane_left.png"), "room-list-pane")
         self._list.set_adjustment(left_scroll.get_vadjustment())
         panes.attach(left, 0, 0, 4, 1)
 
-        self._detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_start=12, margin_end=12,
-                               margin_top=11, margin_bottom=11)
-        self._right, right_scroll = self._pane(self._detail, texture("ui/kit/pane_right.png"))
+        self._detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=18, margin_end=18,
+                               margin_top=16, margin_bottom=16)
+        self._right, right_scroll = self._pane(self._detail, texture("ui/kit/pane_right.png"), "room-detail-pane")
         self._right_scroll = right_scroll.get_vadjustment()
         self._right.set_visible(False)
         panes.attach(self._right, 4, 0, 3, 1)
@@ -201,21 +111,9 @@ class QuestsView(Gtk.Box):
         row.set_header(_label(zone, "quest-zone") if zone and (previous is None or previous.quest_zone != zone) else None)
 
     @staticmethod
-    def _pane(child, texture):
-        pane = Gtk.Overlay(hexpand=True, vexpand=True, overflow=Gtk.Overflow.HIDDEN)
-        pane.add_css_class("quest-pane")
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        scroll.set_child(child)
-        pane.set_child(scroll)
-        if texture is not None:
-            art = Gtk.Picture.new_for_paintable(texture)
-            art.set_content_fit(Gtk.ContentFit.FILL)
-            art.set_can_target(False)
-            # The scroller sits over the frame art and determines its size.
-            pane.set_child(art)
-            pane.add_overlay(scroll)
-            pane.set_measure_overlay(scroll, True)
-        return pane, scroll
+    def _pane(child, texture, css_class):
+        scroll = Gtk.ScrolledWindow(child=child, hexpand=True, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        return framed_surface(scroll, texture, css_class), scroll
 
     def update(self, frame):
         log = frame.quest_log
@@ -224,7 +122,9 @@ class QuestsView(Gtk.Box):
             return
         self._log = log
         entries = log.entries if log else ()
-        self._heading.set_text(f"Quests  {len(entries)}/{log.capacity}" if log and log.capacity else "Quests")
+        capacity = log.capacity if log else None
+        self._count.set_text(f"{len(entries)} / {capacity}" if capacity else "")
+        self._count.set_visible(bool(capacity))
         self._message.set_text("Your quest log is empty." if log else "Waiting for quests")
         self._right.set_visible(bool(entries))
 
@@ -270,6 +170,7 @@ class QuestsView(Gtk.Box):
         content.add_css_class("quest-row-content")
         mark = _label("?" if _status(quest) == "Ready to turn in" else "!", "quest-mark")
         mark.set_width_chars(1)
+        mark.set_valign(Gtk.Align.CENTER)
         content.append(mark)
         words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True)
         words.append(_colored_label(quest.title, _difficulty(quest, self._log), "quest-title"))
@@ -328,12 +229,11 @@ class QuestsView(Gtk.Box):
         if quest.description:
             paper = self._paper("Description")
             paper.append(_label(quest.description, wrap=True))
-            self._detail.append(paper)
+            self._detail.append(framed_surface(paper, self._paper_art, "room-paper"))
 
     @staticmethod
     def _paper(title):
-        paper = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-        paper.add_css_class("quest-paper")
+        paper = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7, css_classes=["quest-paper-content"])
         paper.append(_label(title, "quest-section"))
         return paper
 
@@ -355,7 +255,7 @@ class QuestsView(Gtk.Box):
             amounts.append(f"Honor {rewards.honor:,}")
         if amounts:
             paper.append(_label(" · ".join(amounts), "quest-reward-heading", wrap=True))
-        return paper
+        return framed_surface(paper, self._paper_art, "room-paper")
 
     @staticmethod
     def _reward_row(reward):
@@ -368,7 +268,7 @@ class QuestsView(Gtk.Box):
         row.add_css_class("quest-reward")
         if reward.icon and (texture := action_icon(reward.icon)) is not None:
             icon = Gtk.Image.new_from_paintable(texture)
-            icon.set_pixel_size(28)
+            icon.set_pixel_size(40)
         else:
             icon = Gtk.Label(label="◇")
         icon.add_css_class("quest-reward-icon")

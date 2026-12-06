@@ -16,25 +16,37 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gsk, Gtk, Pango
 if __package__:
     from .bags_view import BagsView
     from .calendar_view import CalendarView
+    from .character_view import CharacterView
+    from .chat_view import CHAT_COLORS, ChatView
+    from .controller_view import ControllerView
+    from .home_pause import HomePause
     from .hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
     from .hud_strip import HudStrip
     from .loading_scene import LoadingScene
+    from .map_view import MapView
     from .pad import steam_face_swap
     from .quests_view import QuestsView
     from .rendering import SnapshotArea, circle, color, fill, gradient, pixels, point, polygon, rect
     from .rooms import ROOM_KEYS, open_room
+    from .settings_view import SettingsView
     from .touch.controls import Action as TapAction, Refused
     from .touch.session import GameKeys, POST_HELPER
 else:
     from bags_view import BagsView
     from calendar_view import CalendarView
+    from character_view import CharacterView
+    from chat_view import CHAT_COLORS, ChatView
+    from controller_view import ControllerView
+    from home_pause import HomePause
     from hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
     from hud_strip import HudStrip
     from loading_scene import LoadingScene
+    from map_view import MapView
     from pad import steam_face_swap
     from quests_view import QuestsView
     from rendering import SnapshotArea, circle, color, fill, gradient, pixels, point, polygon, rect
     from rooms import ROOM_KEYS, open_room
+    from settings_view import SettingsView
     from touch.controls import Action as TapAction, Refused
     from touch.session import GameKeys, POST_HELPER
 
@@ -61,10 +73,77 @@ XBOX_BUTTONS = tuple(enumerate(("◀", "▲", "▶", "▼", "X", "Y", "B", "A"),
 NINTENDO_BUTTONS = tuple(XBOX_BUTTONS[i] for i in (0, 1, 2, 3, 5, 4, 7, 6))
 TOOLS = {"chat": "chat", "radial": "controller", "map": "map", "home": "home"}
 FIXED = {"interact": "Interact", "inspect": "Inspect", "back": "Back", "jump": "Jump"}
-CHAT_COLORS = {"general": "#ffc0a3", "guild": "#40ff40", "officer": "#40c040", "say": "#fff5e1",
-               "party": "#aaaaff", "raid": "#ff803f", "whisper": "#ff80ff", "loot": "#5cff69",
-               "system": "#ffff38", "yell": "#ff5555", "trade": "#ffc0a3"}
 ROOM_ORDER = tuple(key for _, key, _ in ROOMS if key != "home")
+
+HOME_STYLE = """
+.companion-home .home-dashboard .home-party,
+.companion-home .home-dashboard .home-chat,
+.companion-home .home-dashboard .home-map {
+    background: #17120c;
+    border: 3px solid #75634b;
+    border-radius: 11px;
+    box-shadow: inset 0 0 0 2px #372e22;
+    padding: 0;
+}
+.companion-home .home-dashboard .home-map.home-no-terrain { background: #253b79; }
+.companion-home .home-dashboard .home-party { padding: 8px; }
+.companion-home .home-dashboard .home-party .home-row {
+    background: #100d09;
+    border-left: 5px solid #3db6d1;
+    padding: 6px 12px;
+}
+.companion-home .home-dashboard .home-party label:first-child {
+    color: #48c5e2;
+    font-family: "Friz Quadrata TT", Georgia, serif;
+    font-size: 1.24em;
+}
+.companion-home .home-dashboard .home-map-header { margin: 7px; }
+.companion-home .home-dashboard button.home-zone {
+    color: #ffd100;
+    font-family: "Friz Quadrata TT", Georgia, serif;
+    font-size: 1.6em;
+    text-shadow: 0 2px 2px black;
+    background-color: #0e1427;
+    background-image: none;
+    border: 3px solid #81735f;
+    border-radius: 10px;
+    box-shadow: inset 0 0 0 2px #242833, inset 0 -3px 2px #090806;
+    padding: 3px 10px;
+}
+.companion-home .home-dashboard button.home-zone.hostile { color: #ff7860; }
+.companion-home .home-dashboard button.home-zone.contested { color: #ffcd2e; }
+.companion-home .home-dashboard button.home-calendar {
+    background: #130e09;
+    color: #ffd100;
+    border: 3px solid #81735f;
+    border-radius: 10px;
+    min-width: 42px;
+    padding: 0;
+}
+.companion-home .home-dashboard .home-quest {
+    background: rgba(24, 19, 18, .78);
+    border: 3px solid #594b3e;
+    border-left: 6px solid #ffd100;
+    border-radius: 12px;
+    padding: 12px;
+    box-shadow: inset 0 0 0 2px #3b332f;
+}
+.companion-home .home-dashboard .home-quest-title,
+.companion-home .home-dashboard .home-quest-detail {
+    font-family: "Friz Quadrata TT", Georgia, serif;
+    text-shadow: 0 2px 2px #000;
+}
+.companion-home .home-dashboard .home-quest-title { color: #85cfff; font-size: 1.5em; }
+.companion-home .home-dashboard .home-quest-detail { color: #ddd7d2; font-size: 1.25em; }
+.companion-home .home-dashboard .home-no-terrain .home-location { color: #b6c3e7; }
+.companion-home .home-dashboard button.home-chat-link {
+    border-color: transparent;
+    box-shadow: none;
+    background: transparent;
+    color: #b9a584;
+}
+.companion-home .home-dashboard button.home-chat-link:hover { background: #2e2416; }
+"""
 
 
 def label(value="", *classes, **properties):
@@ -128,10 +207,19 @@ def art_path(relative):
 
 
 def install_home_style(display):
+    style = HOME_STYLE
     if (zone := art_path(KIT + "zone_band.png")).is_file():
-        provider = Gtk.CssProvider()
-        provider.load_from_data(f'.companion-home button.home-zone {{ background-image: url("{zone.resolve().as_uri()}"); background-size: 100% 100%; }}'.encode())
-        Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+        style += f"""
+        .companion-home .home-dashboard button.home-zone {{
+            background-image: url("{zone.resolve().as_uri()}");
+            background-size: 100% 100%;
+            border-color: transparent;
+            box-shadow: none;
+        }}
+        """
+    provider = Gtk.CssProvider()
+    provider.load_from_data(style.encode())
+    Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
 
 
 @lru_cache(maxsize=128)
@@ -200,20 +288,50 @@ def direction_glyph(snapshot, direction, x, y, size, ink):
     snapshot.restore()
 
 
+def bevel(x, y, width, height, cut):
+    right, bottom = x + width, y + height
+    return polygon((x + cut, y), (right - cut, y), (right, y + cut), (right, bottom - cut),
+                   (right - cut, bottom), (x + cut, bottom), (x, bottom - cut), (x, y + cut))
+
+
+def frame_ring(snapshot, x, y, w, h, background, edge, opacity=1.):
+    if min(w, h) <= 0:
+        return
+    cut = min(9, w / 8, h / 8)
+    path = bevel(x, y, w, h, cut)
+    snapshot.append_fill(path, Gsk.FillRule.WINDING, color(background))
+    ring = texture(KIT + "ring_square.png")
+    if ring is None or ring.get_width() <= 28 or ring.get_height() <= 28:
+        snapshot.append_stroke(path, Gsk.Stroke.new(min(3, cut / 2)), color(edge))
+        return
+    corner = min(22, w / 3, h / 3)
+    sw, sh = ring.get_width(), ring.get_height()
+    xs, ys = (0, 14, sw - 14, sw), (0, 14, sh - 14, sh)
+    dx, dy = (x, x + corner, x + w - corner, x + w), (y, y + corner, y + h - corner, y + h)
+    snapshot.push_opacity(opacity)
+    for row in range(3):
+        for col in range(3):
+            if row == col == 1:
+                continue
+            width, height = dx[col + 1] - dx[col], dy[row + 1] - dy[row]
+            sx, sy = width / (xs[col + 1] - xs[col]), height / (ys[row + 1] - ys[row])
+            snapshot.push_clip(rect(dx[col], dy[row], width, height))
+            snapshot.append_texture(ring, rect(dx[col] - sx * xs[col], dy[row] - sy * ys[row], sx * sw, sy * sh))
+            snapshot.pop()
+    snapshot.pop()
+
+
 def metal(snapshot, x, y, width, height, shape, selected=False, live=True):
     if shape == "round":
         path = circle(x + width / 2, y + height / 2, height / 2)
     else:
-        c = min(width, height) * .17
-        right, bottom = x + width, y + height
-        path = polygon((x + c, y), (right - c, y), (right, y + c), (right, bottom - c),
-                       (right - c, bottom), (x + c, bottom), (x, bottom - c), (x, y + c))
-    colors = ("#72532e", "#4f3620", "#21150c") if live else ("#39302a", "#2d251e", "#130f0b")
+        path = bevel(x, y, width, height, min(width, height) * .14)
+    colors = ("#3c2e19", "#272015", "#16120d") if live else ("#2b241b", "#1b1711", "#100d09")
     snapshot.push_fill(path, Gsk.FillRule.WINDING)
     gradient(snapshot, x, y, width, height, [(stop, color(ink)) for stop, ink in zip((0., .3, 1.), colors)])
     snapshot.pop()
-    edge = "#ffd100" if selected else "#9a7949" if live else "#554334"
-    snapshot.append_stroke(path, Gsk.Stroke.new(2), color(edge))
+    edge = "#ffd100" if selected else "#837053" if live else "#554b3c"
+    snapshot.append_stroke(path, Gsk.Stroke.new(2.6), color(edge))
 
 
 def battery():
@@ -234,25 +352,43 @@ def band_height(band, thin):
 def band_back(area, snapshot, height, band, thin):
     if band.combat:
         gradient(snapshot, 0, 0, 1240, height, [(0., color("#5c0e04", .45)), (1., color("#5c0e04", 0.))])
-    for x, key in ((14, "L"), (1108, "R")):
-        metal(snapshot, x, 12, 118, 85, "bevel", live=band.live)
-        glyph(area, snapshot, key, x + 59, 65, 24, "#c8aa6e")
+    for x, key, ink in ((14, "L", "#5bd453"), (1102, "R", "#ef493e")):
+        top, bottom = 7, 106
+        cut = 33
+        points = ((x, top + cut), (x + cut, top), (x + 122, top),
+                  (x + 122, bottom), (x, bottom))
+        if key == "R":
+            points = tuple((2 * x + 122 - px, py) for px, py in points)
+        path = polygon(*points)
+        snapshot.append_fill(path, Gsk.FillRule.WINDING, color("#201911"))
+        snapshot.append_stroke(path, Gsk.Stroke.new(3), color("#746049"))
+        if band.live:
+            snapshot.append_stroke(circle(x + 61, 53, 20), Gsk.Stroke.new(4), color(ink))
+            for dx, dy in ((0, -22), (0, 22), (-22, 0), (22, 0)):
+                snapshot.append_fill(circle(x + 61 + dx, 53 + dy, 3.8), Gsk.FillRule.WINDING, color(ink))
+        badge = x + (91 if key == "L" else -12)
+        frame_ring(snapshot, badge, 89, 42, 17, "#191611", "#a2927c")
+        glyph(area, snapshot, key, badge + 21, 103, 16, "#e8dcc0")
     if not thin or band.fight:
         for x, key in ((73, "ZL"), (1167, "ZR")):
-            metal(snapshot, x - 33, height - 74, 66, 32, "bevel", live=band.live)
-            glyph(area, snapshot, key, x, height - 52, 17, "#c8aa6e")
+            y = min(122, height - 38)
+            snapshot.append_stroke(circle(x, y + 23, 24), Gsk.Stroke.new(2), color("#625749"))
+            fill(snapshot, x - 26, y + 24, 52, 27, "#100d09")
+            fill(snapshot, x - 24, y + 23, 48, 1, "#625749")
+            glyph(area, snapshot, key, x, y + 20, 16, "#a29887")
 
 def cast_draw(area, snapshot, height, band):
+    cast = band.cast
+    if cast is None or (remaining := cast.ends_at - monotonic()) <= 0:
+        return
     groove_y = 10 if band.fight else height - 19
     fill(snapshot, 8, groove_y, 1224, 12 if not band.fight else 23, "#080604")
     fill(snapshot, 8, groove_y, 1224, 1, "#4a3a1c")
-    cast = band.cast
-    if cast and (remaining := cast.ends_at - monotonic()) > 0:
-        elapsed = max(0., min(1., remaining / cast.duration))
-        progress = elapsed if cast.channel else 1 - elapsed
-        fill(snapshot, 8, groove_y + 2, 1224 * progress, 8 if not band.fight else 19,
-             "#6699ca" if cast.channel else "#c19b53")
-        glyph(area, snapshot, cast.name, 620, groove_y - 4 if not band.fight else groove_y + 39, 21, max_width=268)
+    elapsed = max(0., min(1., remaining / cast.duration))
+    progress = elapsed if cast.channel else 1 - elapsed
+    fill(snapshot, 8, groove_y + 2, 1224 * progress, 8 if not band.fight else 19,
+         "#6699ca" if cast.channel else "#c19b53")
+    glyph(area, snapshot, cast.name, 620, groove_y - 4 if not band.fight else groove_y + 39, 21, max_width=268)
 
 
 def band_controls(area, snapshot, height, band, thin, clock, charge, live_icons, buttons):
@@ -282,9 +418,9 @@ def band_controls(area, snapshot, height, band, thin, clock, charge, live_icons,
         ink = "#c8aa6e" if live else "#7a6b58"
         binding = band.toolbar[i] if i < len(band.toolbar) and live and not band.combat else ""
         if tool := TOOLS.get(binding):
-            icon = texture(KIT + f"ricon_{tool}.png") or (texture("home_logo_base.png") if tool == "home" else None)
+            icon = texture(KIT + f"ricon_{tool}.png") or (texture("home_swirl.png") if tool == "home" else None)
             if icon:
-                paint(snapshot, icon, x + size * .18, y + size * .12, size * .64, size * .64)
+                paint(snapshot, icon, x + size * .14, y + size * .14, size * .72, size * .72)
             else:
                 glyph(area, snapshot, binding.title(), x + size / 2, y + size * .49, 16, ink, max_width=size * .76)
         elif action and action.appearance != "empty":
@@ -298,28 +434,47 @@ def band_controls(area, snapshot, height, band, thin, clock, charge, live_icons,
             else:
                 glyph(area, snapshot, cap, x + size / 2, y + size * .49, 17, ink, max_width=size * .76)
         if i < 4:
-            direction_glyph(snapshot, i, x + size / 2, y + size * .72, 12, ink)
+            direction_glyph(snapshot, i, x + size * .8, y + size * .22, size * .14, ink)
         else:
-            glyph(area, snapshot, key, x + size / 2, y + size * .79, 19, ink)
+            px, py = x + size * .82, y + size * .24
+            if badge := texture(KIT + f"pad_rev_{key.lower()}.png"):
+                paint(snapshot, badge, px - size * .23, py - size * .23, size * .46, size * .46)
+            else:
+                snapshot.append_fill(circle(px, py, size * .17), Gsk.FillRule.WINDING, color("#22201b"))
+                snapshot.append_stroke(circle(px, py, size * .17), Gsk.Stroke.new(1.6), color("#87775c"))
+                glyph(area, snapshot, key, px, py + size * .075, size * .235, "#e8dcc0")
     if not band.fight and not thin:
         if band.live:
-            metal(snapshot, 565, 24, 110, 60, "bevel")
-            glyph(area, snapshot, clock, 620, 49, 21, "#ffdb71")
+            glyph(area, snapshot, clock, 620, 59, 31)
             if charge:
-                glyph(area, snapshot, charge, 620, 70, 16)
+                glyph(area, snapshot, charge, 620, 90, 18, "#b3a48a")
             if band.copper is not None:
                 gold, change = divmod(band.copper, 10000)
                 silver, copper = divmod(change, 100)
-                glyph(area, snapshot, f"{gold:,}g  {silver:02d}s  {copper:02d}c", 620, 112, 19, "#d5b06b", 143)
+                denominations = [("gold", gold), ("silver", silver), ("copper", copper)]
+                visible = [(coin, value) for coin, value in denominations if value] or [("copper", 0)]
+                for i, (coin, value) in enumerate(visible):
+                    x = 620 + 49 * (i - (len(visible) - 1) / 2)
+                    glyph(area, snapshot, f"{value:,}", x - 7, 119, 19, "#b3a48a", 35)
+                    if coin_art := texture(KIT + f"coin_{coin}.png"):
+                        paint(snapshot, coin_art, x + 10, 106, 13, 13)
+                    else:
+                        shade = {"gold": "#cea950", "silver": "#afaa9f", "copper": "#ae7154"}[coin]
+                        snapshot.append_fill(circle(x + 16, 113, 5.5), Gsk.FillRule.WINDING, color(shade))
             if band.bag_space:
                 used, maximum = band.bag_space
-                glyph(area, snapshot, f"Bags   {used}/{maximum}", 620, 147, 17, max_width=143)
+                if bag := texture(KIT + "ricon_bags.png") or texture(KIT + "icon_bags.png"):
+                    paint(snapshot, bag, 602, 140, 36, 33)
+                else:
+                    frame_ring(snapshot, 604, 141, 32, 30, "#2b2111", "#76664e")
+                    glyph(area, snapshot, "▣", 620, 164, 24, "#b79a63")
+                glyph(area, snapshot, f"{used}/{maximum}", 620, 194, 18)
         else:
             glyph(area, snapshot, "Waiting for controller", 620, 80, 18,
                   "#9e8a6c", max_width=145)
 
 
-def map_draw(area, snapshot, width, height, place, terrain=None):
+def map_draw(area, snapshot, width, height, place, terrain=None, dashboard=False):
     center_x, center_y = width / 2, height / 2
     if terrain:
         viewport, tiles, markers = terrain
@@ -354,10 +509,15 @@ def map_draw(area, snapshot, width, height, place, terrain=None):
         radius = min(width, height) * .35
         if radius <= 0:
             return
-        for factor in (.35, .67, 1.):
-            ring = circle(center_x, center_y, radius * factor)
-            snapshot.append_stroke(ring, Gsk.Stroke.new(1), color("#2b291b"))
-        glyph(area, snapshot, "N", center_x, center_y - radius - 6, 11, "#9e8a6c")
+        if dashboard:
+            for section in range(1, 4):
+                fill(snapshot, width * section / 4, 0, 1, height, "#304681")
+                fill(snapshot, 0, height * section / 4, width, 1, "#304681")
+        else:
+            for factor in (.35, .67, 1.):
+                ring = circle(center_x, center_y, radius * factor)
+                snapshot.append_stroke(ring, Gsk.Stroke.new(1), color("#2b291b"))
+            glyph(area, snapshot, "N", center_x, center_y - radius - 6, 11, "#9e8a6c")
         if place.position is None:
             glyph(area, snapshot, "Waiting for position", center_x, center_y + 4, 13)
             return
@@ -371,7 +531,8 @@ def map_draw(area, snapshot, width, height, place, terrain=None):
     snapshot.translate(point(center_x, center_y))
     snapshot.rotate(degrees(-place.facing))
     arrow = polygon((0, -12), (7, 8), (0, 4), (-7, 8))
-    snapshot.append_fill(arrow, Gsk.FillRule.WINDING, color("#f7d356"))
+    snapshot.append_stroke(arrow, Gsk.Stroke.new(2.5), color("#0e1016"))
+    snapshot.append_fill(arrow, Gsk.FillRule.WINDING, color("#d7dde4" if dashboard else "#f7d356"))
     snapshot.restore()
 
 
@@ -392,20 +553,20 @@ class HomeView:
         self.keyboard = None
         self.keyboard_route = None
         self.active = "home"
-        self.world_page = "home"
         self.menu_open = False
-        self.layer = "n"
         self.clock = ""
         self.charge = ""
         self.chat_follow = True
         self.thin = False
         self.band_resize = None
         self.band_target = None
-        self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.root = Gtk.Overlay()
         self.root.add_css_class("companion-home")
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.root.set_child(self.content)
 
         self.body = HudPages()
-        self.root.append(self.body)
+        self.content.append(self.body)
         self.waiting = Gtk.Overlay()
         self.waiting.add_css_class("home-waiting")
         self.body.add_named(self.waiting, "waiting")
@@ -430,6 +591,7 @@ class HomeView:
         self.waiting.add_tick_callback(self.resize_waiting)
 
         self.page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.page.add_css_class("home-dashboard")
         self.body.add_named(self.page, "world")
         self.band = SnapshotArea(self.draw_band, content_height=120, hexpand=True)
         self.cast = SnapshotArea(self.draw_cast, can_target=False)
@@ -450,6 +612,10 @@ class HomeView:
         self.columns.append(self.right)
         self.page.append(self.columns)
         self.left.append(self.party)
+        self.belt = SnapshotArea(self.draw_belt, margin_start=8, margin_end=8,
+                                 margin_bottom=8, visible=False)
+        accessible_name(self.belt, "Cast belt")
+        self.page.append(self.belt)
 
         chat = panel("home-chat")
         self.left.append(chat)
@@ -458,13 +624,17 @@ class HomeView:
         self.chat_scroll = scroller(self.chat)
         self.chat_scroll.get_vadjustment().connect("changed", self.scroll_chat)
         chat.append(self.chat_scroll)
-        chat.append(button("Chat", "home-rail", lambda _: self.navigate("chat"), "Open full chat log"))
+        chat_link = button("Chat", "home-rail", lambda _: self.navigate("chat"), "Open full chat log")
+        chat_link.add_css_class("home-chat-link")
+        chat.append(chat_link)
 
-        map_panel = panel("home-map")
+        self.map_panel = panel("home-map")
+        self.map_panel.add_css_class("home-no-terrain")
         self.map_module = Gtk.Overlay()
-        self.map_module.set_child(map_panel)
+        self.map_module.set_child(self.map_panel)
         self.right.append(self.map_module)
-        map_head = Gtk.Box()
+        map_head = Gtk.Box(spacing=8)
+        map_head.add_css_class("home-map-header")
         self.zone = button("Map", "home-zone", lambda _: self.navigate("map"), "Open full map")
         self.zone.set_hexpand(True)
         self.zone.get_child().set_ellipsize(Pango.EllipsizeMode.END)
@@ -474,7 +644,7 @@ class HomeView:
             calendar.set_child(painted_icon(icon, 30))
         accessible_name(calendar, "Calendar")
         map_head.append(calendar)
-        map_panel.append(map_head)
+        self.map_panel.append(map_head)
         self.quest_card = Gtk.Expander(expanded=True)
         self.quest_card.add_css_class("home-quest")
         self.quest_title = label("", "ds-gold", "home-quest-title", xalign=0, ellipsize=Pango.EllipsizeMode.END)
@@ -487,61 +657,55 @@ class HomeView:
         self.quest_card.set_margin_end(8)
         self.quest_card.set_margin_top(76)
         self.map_module.add_overlay(self.quest_card)
-        self.radar = SnapshotArea(lambda area, snap, w, h: map_draw(area, snap, w, h, self.frame.place, self.terrain),
+        self.radar = SnapshotArea(lambda area, snap, w, h: map_draw(
+            area, snap, w, h, self.frame.place, self.terrain, dashboard=True),
                                   hexpand=True, vexpand=True, content_height=48)
-        map_panel.append(self.radar)
+        self.map_panel.append(self.radar)
         self.location = label("", "ds-muted", "home-location", ellipsize=Pango.EllipsizeMode.END)
-        map_panel.append(self.location)
-        self.map_note = label("Position and nearby markers · terrain unavailable", "ds-muted", "home-location",
+        self.map_panel.append(self.location)
+        self.map_note = label("Terrain unavailable", "ds-muted", "home-location",
                               ellipsize=Pango.EllipsizeMode.END)
-        map_panel.append(self.map_note)
+        self.map_panel.append(self.map_note)
 
-        self.lists = {}
         self.aux_rooms = {}
-        self.bags_view = BagsView(texture, lambda fid: self.live_icons.get(fid) or action_icon(fid),
-                                  lambda: self.navigate("home"))
+
+        def open_home():
+            self.navigate("home")
+
+        self.character_view = CharacterView(texture, self.icon_for, open_home)
+        self.controller_view = ControllerView(texture, self.icon_for, open_home,
+                                              face_buttons=self.controller_buttons[4:])
+        self.body.add_named(self.character_view, "character")
+        self.body.add_named(self.controller_view, "controller")
+        self.map_view = MapView(map_draw, open_home)
+        self.body.add_named(self.map_view, "map")
+        self.chat_view = ChatView(open_home)
+        self.body.add_named(self.chat_view, "chat")
+        self.bags_view = BagsView(texture, self.icon_for, open_home)
         self.body.add_named(self.bags_view, "bags")
-        self.quests_view = QuestsView(texture, lambda: self.navigate("home"))
+        self.quests_view = QuestsView(texture, open_home)
         self.body.add_named(self.quests_view, "quests")
         for title, key, _ in ROOMS:
             if key == "calendar":
-                room = CalendarView(texture, lambda: self.navigate("home"))
+                room = CalendarView(texture, open_home)
             elif key in ROOM_KEYS:
-                room = open_room(title, key, icon_lookup=lambda fid: self.live_icons.get(fid) or action_icon(fid))
-                room.prepend(button("Back to Home", "home-rail", lambda _: self.navigate("home")))
+                room = open_room(title, key, icon_lookup=self.icon_for)
+                room.prepend(button("Back to Home", "home-rail", lambda _: open_home()))
             else:
                 continue
             self.body.add_named(room, key)
             self.aux_rooms[key] = room
-        for name in ("Character", "Controller", "Settings"):
-            key = name.lower()
-            room = panel("home-room")
-            room.append(label(name, "ds-title", "home-room-title"))
-            room.append(button("Back to Home", "home-rail", lambda _: self.navigate("home")))
-            if key == "controller":
-                layer_bar = Gtk.Box(halign=Gtk.Align.CENTER, spacing=6)
-                for title, layer in (("Base", "n"), ("ZL", "lt"), ("ZR", "rt"), ("ZL + ZR", "lr")):
-                    layer_bar.append(button(title, "home-rail", lambda _, k=layer: self.preview(k)))
-                room.append(layer_bar)
-                room.append(label("Read-only layer preview. Buttons do not cast in WoW.", "ds-muted"))
-            content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7, margin_top=9, margin_bottom=9,
-                              margin_start=12, margin_end=12)
-            room.append(scroller(content))
-            self.lists[key] = content
-            self.body.add_named(room, key)
-            if key == "settings":
-                self.settings_page = room
-        settings = self.lists["settings"]
-        settings.append(label("Companion display", "ds-gold", xalign=0))
-        settings.append(selector)
+        settings = self.settings_page = SettingsView(open_home)
+        self.body.add_named(settings, "settings")
+        settings.add("general", selector, title="Companion display", icon_name="video-display-symbolic")
         thin_row = Gtk.CheckButton(label="Thin controller row", active=self.thin)
         thin_row.connect("toggled", self.choose_band)
-        settings.append(thin_row)
+        settings.add("controller", thin_row, icon_name="input-gaming-symbolic")
         card_above_chat = Gtk.CheckButton(label="Focused quest above chat")
         card_above_chat.connect("toggled", self.choose_quest_dock)
-        settings.append(card_above_chat)
+        settings.add("bottom", card_above_chat, icon_name="view-list-symbolic")
         self.status = label("", "ds-muted", xalign=0, wrap=True, tooltip_text=str(path))
-        settings.append(self.status)
+        settings.add("general", self.status, title="Game connection")
         if self.controls:
             for title, action in (("Show player frame", TapAction.SHOW_PLAYER),
                                   ("Hide player frame", TapAction.HIDE_PLAYER),
@@ -550,13 +714,19 @@ class HomeView:
                 control = button(title, "home-rail", lambda _, picked=action: self.activate_tap(picked))
                 control.set_sensitive(False)
                 self.control_buttons.append(control)
-                settings.append(control)
+                settings.add("top", control)
             self.tap_status = label("", "ds-muted", xalign=0, wrap=True)
-            settings.append(self.tap_status)
-        settings.append(button("Close companion", "home-rail", lambda control: control.get_root().close()))
+            settings.add("top", self.tap_status)
+        settings.add("general", button("Close companion", "home-rail", lambda control: control.get_root().close()))
 
-        self.strip = HudStrip(STRIP_ROOMS, self.navigate, texture)
-        self.root.append(self.strip)
+        self.strip = HudStrip(STRIP_ROOMS, self.pick_strip, texture)
+        self.content.append(self.strip)
+        self.pause = HomePause(texture, self.navigate, self.close_pause)
+        self.root.add_overlay(self.pause)
+        self.pause_focus = None
+        pause_keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        pause_keys.connect("key-pressed", self.pause_key)
+        self.pause.add_controller(pause_keys)
         self.key_controller = Gtk.EventControllerKey()
         self.key_controller.connect("key-pressed", self.key)
         self.root.add_controller(self.key_controller)
@@ -564,6 +734,7 @@ class HomeView:
         self.navigate("home")
 
     def navigate(self, target):
+        self.close_pause()
         self.close_keyboard()
         self.show_menu(False)
         if target == self.active and target != "home":
@@ -572,15 +743,15 @@ class HomeView:
         if previous == "bags" and target != "bags":
             self.bags_view.dismiss_inspection()
         self.active = target
-        world = target in ("home", "map", "chat")
+        if target == "character":
+            self.character_view.refresh_icons()
+        elif target == "controller":
+            self.controller_view.refresh_icons()
+        world = target == "home"
         self.strip.set_visible(self.frame.in_world)
-        if world:
-            self.world_page = target
-            self.hud.set_visible(target == "home")
-            self.left.set_visible(target != "map")
-            self.right.set_visible(target != "chat")
-            self.party.set_visible(self.frame.party_visible and target == "home")
-        page = ("world" if self.frame.in_world else "waiting") if world else target
+        page = "world" if world else target
+        if not self.frame.in_world and target in ("home", "map", "chat"):
+            page = "waiting"
         direction = (0, 0)
         if self.frame.in_world and self.body.current_name == "world" and not world:
             direction = (0, 1)
@@ -596,6 +767,25 @@ class HomeView:
         duration = (MODULE_CLOSE_MS if target == "home" else MODULE_OPEN_MS) if direction != (0, 0) else 0
         self.body.show_page(page, direction, duration)
         self.strip.update(self.frame, target)
+        self.update_belt()
+
+    def pick_strip(self, target):
+        if target == "home" and self.active == "home" and self.frame.in_world:
+            window = self.root.get_root()
+            self.pause_focus = window.get_focus() if window else None
+            self.content.set_sensitive(False)
+            self.pause.open()
+        else:
+            self.navigate(target)
+
+    def close_pause(self):
+        if not self.pause.get_visible():
+            return
+        self.pause.set_visible(False)
+        self.content.set_sensitive(True)
+        previous, self.pause_focus = self.pause_focus, None
+        if previous is not None and previous.get_mapped():
+            previous.grab_focus()
 
     def show_menu(self, open_):
         if self.menu_open == open_:
@@ -607,12 +797,26 @@ class HomeView:
             self.menu_slot.append(self.settings_page)
         else:
             self.menu_slot.remove(self.settings_page)
+            self.settings_page.set_size_request(-1, -1)
             self.body.add_named(self.settings_page, "settings")
         self.menu_slot.set_visible(open_)
         menu.set_label("X" if open_ else "Menu")
         menu.set_tooltip_text("Close Menu" if open_ else "Menu")
         self.waiting_size = None
         self.resize_waiting(self.waiting, None)
+
+    def pause_key(self, _controller, key, _code, state):
+        if key in (Gdk.KEY_Escape, Gdk.KEY_BackSpace):
+            self.close_pause()
+            return True
+        if key in (Gdk.KEY_Page_Up, Gdk.KEY_Page_Down):
+            self.pause.turn(-1 if key == Gdk.KEY_Page_Up else 1)
+            return True
+        if key in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_Left, Gdk.KEY_Right, Gdk.KEY_Up, Gdk.KEY_Down):
+            self.pause.move(bool(state & Gdk.ModifierType.SHIFT_MASK)
+                            or key in (Gdk.KEY_ISO_Left_Tab, Gdk.KEY_Left, Gdk.KEY_Up))
+            return True
+        return False
 
     def key(self, _controller, key, _code, state):
         if self.keyboard is not None:
@@ -632,6 +836,9 @@ class HomeView:
         return False
 
     def back(self):
+        if self.pause.get_visible():
+            self.close_pause()
+            return True
         if self.active == "home" and not self.menu_open:
             return False
         if self.active == "bags" and self.bags_view.dismiss_inspection():
@@ -666,7 +873,7 @@ class HomeView:
             self.band_resize = self.band_target = None
             return GLib.SOURCE_CONTINUE
 
-        scale = min(self.root.get_width() / 1240, self.root.get_height() / 1080)
+        scale = min(1., self.root.get_width() / 1240, self.root.get_height() / 960)
         band = band_height(self.band_frame, self.thin)
         pad = 10 if self.band_frame.fight else 8
         inset = round(pad * scale)
@@ -693,7 +900,50 @@ class HomeView:
             self.hud.set_margin_top(inset)
         if height != self.band.get_content_height():
             self.band.set_content_height(height)
+        belt_height = max(1, round(132 * scale))
+        if belt_height != self.belt.get_content_height():
+            self.belt.set_content_height(belt_height)
+        party_height = max(1, round(88 * scale))
+        if party_height != self.party.get_size_request()[1]:
+            self.party.set_size_request(-1, party_height)
         return GLib.SOURCE_CONTINUE
+
+    def update_belt(self):
+        shown = self.active == "home" and self.frame.in_world and bool(self.frame.cast_slots)
+        if self.belt.get_visible() != shown:
+            self.belt.set_visible(shown)
+            self.columns.set_margin_bottom(0 if shown else 8)
+        if self.frame.cast_slots != self.previous.get("cast_slots"):
+            self.previous["cast_slots"] = self.frame.cast_slots
+            occupied = ", ".join(f"{index + 1}. {slot.name}" for index, slot in enumerate(self.frame.cast_slots) if slot)
+            self.belt.set_tooltip_text(f"Read-only cast belt · {occupied}" if occupied else "Cast belt · Empty")
+            self.belt.queue_draw()
+
+    def draw_belt(self, area, snapshot, width, height):
+        slots = self.frame.cast_slots
+        if not slots or min(width, height) < 4:
+            return
+        inset = height * .075
+        pitch = (width - 2 * inset) / len(slots)
+        side = min(height - 2 * inset, pitch * .9)
+        frame_ring(snapshot, 2, 2, width - 4, height - 4, "#17120c", "#76664e")
+        for index, slot in enumerate(slots):
+            x = inset + (index + .5) * pitch - side / 2
+            y = (height - side) / 2
+            frame_ring(snapshot, x, y, side, side, "#100d09", "#65553e" if slot else "#44392c", 1. if slot else .55)
+            if not slot:
+                continue
+            icon = (self.live_icons.get(slot.icon) or action_icon(slot.icon)) if slot.icon else None
+            snapshot.push_opacity(.5 if slot.dimmed else 1.)
+            if icon:
+                pad = side * .075
+                paint(snapshot, icon, x + pad, y + pad, side - 2 * pad, side - 2 * pad)
+            else:
+                glyph(area, snapshot, slot.name, x + side / 2, y + .56 * side,
+                      min(23, .23 * side), max_width=side * .85)
+            if slot.count is not None:
+                glyph(area, snapshot, str(slot.count), x + side * .8, y + side * .88, min(22, side * .22))
+            snapshot.pop()
 
     def draw_band(self, area, snapshot, width, height):
         reference = band_height(self.band_frame, self.thin)
@@ -738,18 +988,6 @@ class HomeView:
                                  wrap_mode=Pango.WrapMode.WORD_CHAR))
             box.append(row)
 
-    def preview(self, layer):
-        self.layer = layer
-        self.update_preview()
-
-    def update_preview(self):
-        actions = dict(self.frame.layers).get(self.layer, ())
-        values = {action.slot: action for action in actions if action.appearance != "empty"}
-        records = tuple((key, action.name or FIXED.get(action.kind, action.kind.title())) if (action := values.get(i))
-                        else (key, "Unassigned" if self.frame.hud_live else "Waiting for controller data")
-                        for i, key in self.controller_buttons)
-        self.set_rows("controller", self.lists["controller"], records)
-
     def resize_waiting(self, area, _clock):
         size = area.get_width(), area.get_height()
         if size != self.waiting_size and min(size) > 0:
@@ -763,6 +1001,8 @@ class HomeView:
             self.waiting_strip.set_size_request(-1, height)
             self.menu_slot.set_size_request(round(1000 * scale), -1)
             self.menu_slot.set_margin_bottom(height + inset + gap)
+            if self.menu_open:
+                self.settings_page.set_size_request(-1, round(460 * scale))
             for control in self.waiting_buttons:
                 control.set_size_request(width, height)
                 child = control.get_child()
@@ -830,6 +1070,17 @@ class HomeView:
             if action in KEYBOARD_PAD:
                 self.keyboard.press(KEYBOARD_PAD[action])
             return
+        if self.pause.get_visible():
+            if action == "back":
+                self.close_pause()
+            elif action in ("left", "right"):
+                self.pause.turn(-1 if action == "left" else 1)
+            elif action in ("up", "down"):
+                window.set_focus_visible(True)
+                self.pause.move(action == "up")
+            elif action == "accept" and (focused := window.get_focus()):
+                focused.activate()
+            return
         if action == "back":
             self.back()
         elif action in ("up", "left", "down", "right"):
@@ -842,7 +1093,15 @@ class HomeView:
     def set_icon(self, fid, rgba):
         self.live_icons[fid] = pixels(rgba, 48, 48)
         self.band_controls.queue_draw()
+        self.belt.queue_draw()
+        if self.active == "controller":
+            self.controller_view.refresh_icons()
+        if self.active == "character":
+            self.character_view.refresh_icons()
         return GLib.SOURCE_REMOVE
+
+    def icon_for(self, fid):
+        return self.live_icons.get(fid) or action_icon(fid)
 
     def set_terrain(self, map_id, frame):
         place = self.frame.place
@@ -860,12 +1119,21 @@ class HomeView:
                 self.terrain_textures.move_to_end(tile.fid)
                 textures.append(texture)
             self.terrain = frame.viewport, textures, frame.markers
-            self.map_note.set_label("Local game terrain")
         else:
             self.terrain = None
-            self.map_note.set_label("Position and nearby markers · terrain unavailable")
+        self.update_terrain_style()
         self.radar.queue_draw()
+        self.map_view.update(place, self.terrain)
         return GLib.SOURCE_REMOVE
+
+    def update_terrain_style(self):
+        if self.terrain:
+            self.map_panel.remove_css_class("home-no-terrain")
+            note = "Local game terrain"
+        else:
+            self.map_panel.add_css_class("home-no-terrain")
+            note = "Terrain unavailable"
+        self.map_note.set_label(note)
 
     def activate_tap(self, action):
         if not self.controls or not self.frame.in_world:
@@ -894,7 +1162,8 @@ class HomeView:
             if self.terrain:
                 self.terrain = None
                 self.radar.queue_draw()
-                self.map_note.set_label("Position and nearby markers · terrain unavailable")
+                self.update_terrain_style()
+        self.map_view.update(frame.place if frame.in_world else None, self.terrain)
         if previous.in_world != frame.in_world or previous.combat != frame.combat:
             for control in self.control_buttons:
                 control.set_sensitive(frame.in_world and not frame.combat)
@@ -937,6 +1206,7 @@ class HomeView:
             if self.cast_tick is None and band.cast:
                 self.cast_tick = self.cast.add_tick_callback(self.tick_cast)
         self.strip.update(frame, self.active)
+        self.update_belt()
         if previous.place != frame.place or "map" not in self.previous:
             self.previous["map"] = frame.place
             self.zone.set_label(frame.place.zone or "Waiting for map data")
@@ -949,13 +1219,18 @@ class HomeView:
         self.quest_card.set_visible(frame.focused_quest is not None)
         if frame.focused_quest and frame.focused_quest != self.previous.get("focused"):
             title, detail = frame.focused_quest
-            self.quest_title.set_text(f"!   {title}")
+            quest = next((quest for quest in frame.quest_log.entries if quest.focused), None) if frame.quest_log else None
+            if quest and quest.objectives:
+                objectives = (f"•  {line}" for obj in quest.objectives[:3] if (line := obj.line))
+                detail = "\n".join(filter(None, (quest.status, *objectives)))
+            self.quest_title.set_markup(f'<span foreground="#ffd100">!   </span>{GLib.markup_escape_text(title)}')
             self.quest_detail.set_text(detail)
             if not self.previous.get("focused") or self.previous["focused"][0] != title:
                 self.quest_card.set_expanded(True)
         self.previous["focused"] = frame.focused_quest
-        self.party.set_visible(frame.party_visible and self.world_page == "home")
+        self.party.set_visible(frame.party_visible)
         self.set_rows("party", self.party, frame.party, frame.party_selection)
+        self.chat_view.update(frame)
         if self.previous.get("chat") != frame.chat:
             adjust = self.chat_scroll.get_vadjustment()
             self.chat_follow = adjust.get_value() + adjust.get_page_size() >= adjust.get_upper() - 4
@@ -970,5 +1245,6 @@ class HomeView:
                 self.chat.append(label("Waiting for chat", "ds-muted", xalign=0))
         self.bags_view.update(frame)
         self.quests_view.update(frame)
-        self.set_rows("character", self.lists["character"], frame.character)
-        self.update_preview()
+        if frame != previous:
+            self.character_view.update(frame)
+            self.controller_view.update(frame)

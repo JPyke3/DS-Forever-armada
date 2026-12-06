@@ -431,10 +431,14 @@ class HudStrip(Gtk.Overlay):
         span = width - x * 2
         remaining = _clamp((cast.ends_at - now) / cast.duration)
         progress = remaining if cast.channel else 1 - remaining
+        bounds = Gsk.RoundedRect()
+        bounds.init_from_rect(rect(x, y, span, height), height / 2)
+        snapshot.push_rounded_clip(bounds)
         fill(snapshot, x, y, span, height, (8, 6, 4))
         fill(snapshot, x + 2, y + 2, (span - 4) * progress, height - 4,
              (102, 153, 202) if cast.channel else (193, 155, 83))
-        _border(snapshot, x, y, span, height, BRONZE, 1.5)
+        snapshot.append_border(bounds, [1.5] * 4, [color(BRONZE)] * 4)
+        snapshot.pop()
         name_left, name_right = 22, width / 2 - GAP_HALF - 14
         if name_right - name_left > height:
             snapshot.push_clip(rect(name_left, y, name_right - name_left, height))
@@ -461,15 +465,17 @@ class HudStrip(Gtk.Overlay):
 
         _ends(snapshot, ground, width, y, height)
         if track:
-            reach = track.rested if track.rested > track.fill else 0.
-            for fraction, image in (
-                (reach, self._kit("track_reach") if reach else None),
-                (track.fill, self._kit(f"track_{kind}") or self._kit("track_green")),
-            ):
-                if image and fraction > 0:
-                    snapshot.push_clip(rect(0, y, at(fraction), height))
-                    _ends(snapshot, image, width, y, height)
+            if track.rested > track.fill and (prediction := self._kit("track_reach")):
+                snapshot.push_clip(rect(0, y, at(track.rested), height))
+                _ends(snapshot, prediction, width, y, height)
+                snapshot.pop()
+            if track.fill > 0:
+                if ribbon := self._kit(f"track_{kind}") or self._kit("track_green"):
+                    snapshot.push_clip(rect(0, y, at(track.fill), height))
+                    _ends(snapshot, ribbon, width, y, height)
                     snapshot.pop()
+                else:
+                    fill(snapshot, 0, y + 2, at(track.fill), height - 4, TRACK_COLORS[kind])
         if self._kit("track_pip"):
             for segment in (1, 2, 3, 4, 6, 7, 8, 9):
                 x = at(segment / 10) - 5
@@ -478,6 +484,8 @@ class HudStrip(Gtk.Overlay):
                     fill(snapshot, edge, y + 3, 1.5, height - 6, BRONZE)
         if frame := self._kit("track_frame"):
             _ends(snapshot, frame, width, y, height)
+        else:
+            _border(snapshot, 0, y, width, height, EDGE, 1.5)
         if track and track.rested > track.fill:
             x = at(track.rested)
             marker = polygon((x - 7, y - 2), (x + 7, y - 2), (x, y + 9))

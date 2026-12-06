@@ -410,6 +410,69 @@ class Track:
 
 
 @dataclass(frozen=True)
+class CastSlot:
+    name: str
+    icon: int | None
+    count: int | None
+    dimmed: bool
+
+
+EMPTY_CAST_BELT = (None,) * 8
+
+
+@dataclass(frozen=True)
+class CastBelt:
+    base: tuple[CastSlot | None, ...] | None = None
+    combat: tuple[CastSlot | None, ...] | None = None
+    party: tuple[CastSlot | None, ...] | None = None
+    show_combat: bool = False
+    show_party: bool = False
+
+    @staticmethod
+    def slots(entries):
+        slots = list(EMPTY_CAST_BELT)
+        for entry in rows(entries, 32):
+            slot = entry.get("s")
+            if type(slot) is not int or not 1 <= slot <= len(slots):
+                continue
+            kind = text(entry.get("k"), 16)
+            name = text(entry.get("n"), 80)
+            if kind == "command":
+                key = text(entry.get("key"), 48)
+                if not key:
+                    continue
+                name = name or key
+            elif kind == "macro":
+                if not name:
+                    continue
+            else:
+                item_id = entry.get("id")
+                if type(item_id) is not int or item_id <= 0:
+                    continue
+                name = name or ("Item" if kind == "item" else "Mount" if kind == "mount" else "Spell")
+            fid = entry.get("i")
+            icon = fid if type(fid) is int and 0 < fid < 2**32 else None
+            quantity = entry.get("ct")
+            item_count = quantity if kind == "item" and type(quantity) is int and quantity >= 0 else None
+            dimmed = entry.get("q") == 1 or entry.get("miss") == 1 or item_count == 0
+            if item_count == 1 and entry.get("cons") != 1:
+                item_count = None
+            slots[slot - 1] = CastSlot(name, icon, item_count, dimmed)
+        return tuple(slots)
+
+    def visible_slots(self, fight, party_mode):
+        party_enabled = party_mode and self.show_party
+        if fight and not (self.show_combat or party_enabled):
+            return ()
+        base = self.base or EMPTY_CAST_BELT
+        combat = self.combat if fight and self.show_combat else None
+        party = self.party if party_enabled else None
+        return tuple(party_slot or combat_slot or base_slot
+                     for party_slot, combat_slot, base_slot in zip(party or EMPTY_CAST_BELT,
+                                                                  combat or EMPTY_CAST_BELT, base))
+
+
+@dataclass(frozen=True)
 class BagItem:
     id: int | None
     name: str
@@ -495,6 +558,204 @@ def decode_bags(document, entries):
 
 
 @dataclass(frozen=True)
+class Assignment:
+    name: str
+    icon: int | None = None
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class ControllerSlot:
+    position: int
+    press: Assignment | None
+    hold: Assignment | None = None
+
+
+@dataclass(frozen=True)
+class SpellRadial:
+    number: int
+    icon: int | None
+    spells: tuple[Assignment, ...]
+
+
+@dataclass(frozen=True)
+class EquipmentSlot:
+    position: int
+    label: str
+    item: str
+    icon: int | None
+    quality: int | None
+    details: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Equipment:
+    slots: tuple[EquipmentSlot, ...]
+    item_level: str
+    ranged: bool
+    relic: bool
+    ammo: bool
+
+
+@dataclass(frozen=True)
+class CharacterRow:
+    label: str
+    value: str = ""
+    detail: str = ""
+    icon: int | None = None
+    heading: bool = False
+    depth: int = 0
+    fill: float | None = None
+
+
+def _file_id(value):
+    return bag_int(value, 1, 2**32 - 1)
+
+
+def _assignment(entry, fallback=""):
+    name = text(entry.get("n")) or text(entry.get("key")) or fallback
+    icon = _file_id(entry.get("i"))
+    if not name and (item_id := count(entry.get("id"))):
+        name = f"Game ID {item_id}"
+    return Assignment(name or "Unknown assignment", icon,
+                      "Not learned" if entry.get("k") is False else "") if name or icon else None
+
+
+def _controller_sets(padmap, *, combat=False):
+    result = {}
+    for row in rows(padmap.get("sets"), 4):
+        layer = bag_int(row.get("set"), 1, 4)
+        if layer is None or not isinstance(row.get("slots"), list):
+            continue
+        slots = []
+        for slot in rows(row["slots"], 8):
+            position = bag_int(slot.get("pos"), 1, 8)
+            if position is None:
+                continue
+            kind = slot.get("kind")
+            if combat:
+                shown = object_at(slot, "cf") if kind == "fixed" else object_at(slot, "c")
+            else:
+                shown = object_at(slot, "o") if kind == "combat" else slot
+            press = None if kind == "none" else _assignment(shown)
+            hold = _assignment(object_at(slot, "hc" if combat else "h"))
+            slots.append(ControllerSlot(position, press, hold))
+        result[("n", "lt", "rt", "lr")[layer - 1]] = tuple(slots)
+    return tuple(result.items())
+
+
+def _party_assignments(cfg):
+    if not isinstance(cfg.get("slots"), (dict, list)):
+        return ()
+    slots = object_at(cfg, "slots")
+    result = []
+    for layer, prefix in (("n", ""), ("lt", "zl"), ("rt", "zr")):
+        buttons = [(5, slots.get(prefix + "x")), (8, slots.get(prefix + "a"))]
+        buttons.append((6, slots.get(prefix + "y") if prefix else cfg.get("yc")))
+        result.append((layer, tuple(ControllerSlot(position, _assignment(entry or {}))
+                                    for position, entry in buttons if entry is None or isinstance(entry, dict))))
+    return tuple(result)
+
+
+def _spell_radials(document):
+    radials = []
+    for row in rows(document, 12):
+        radial = bag_int(row.get("u"), 1, 12)
+        if radial is not None and isinstance(row.get("items"), list):
+            spells = tuple(spell for item in rows(row["items"], 12) if (spell := _assignment(item)))
+            radials.append(SpellRadial(radial, _file_id(row.get("ic")), spells))
+    return tuple(radials)
+
+
+def _equipment(document):
+    def slot(entry, position):
+        name = text(entry.get("item")) or ("Unknown item" if _file_id(entry.get("id")) else "")
+        item_level = count(entry.get("ilvl"))
+        durability = count(entry.get("dur"))
+        quantity = count(entry.get("count"))
+        detail = (f"Item level {item_level}" if item_level else "",
+                  f"Durability {durability}%" if durability else "",
+                  f"Quantity {quantity}" if quantity else "")
+        tips = (join(text(row.get("t")), text(row.get("r"))) for row in rows(entry.get("tip"), 30))
+        return EquipmentSlot(position, text(entry.get("name")), name, _file_id(entry.get("icon")),
+                             bag_int(entry.get("quality"), 0, 8), tuple(filter(None, (*detail, *tips))))
+
+    if not isinstance(document.get("slots"), list):
+        return None
+    slots = [slot(entry, position) for entry in rows(document["slots"], 19)
+             if (position := bag_int(entry.get("slot"), 1, 19)) is not None]
+    if document.get("ammoNeeded") is True:
+        slots.append(slot(object_at(document, "ammo"), 0))
+    item_level = number(document.get("ilvl"))
+    return Equipment(tuple(slots), f"{item_level:g}" if item_level is not None else "",
+                     document.get("rangedShown") is not False, document.get("relic") is True,
+                     document.get("ammoNeeded") is True)
+
+
+def _character_value(value):
+    return text(value) or (str(value) if number(value) is not None else "")
+
+
+def _stat_rows(document):
+    for section in rows(document, 36):
+        if heading := text(section.get("h")):
+            yield CharacterRow(heading, heading=True)
+        for stat in rows(section.get("r"), 120):
+            label = text(stat.get("l")) or text(stat.get("k"))
+            tips = stat.get("t")
+            detail = "\n".join(filter(None, (text(tip, 1000) for tip in tips[:8]))) if isinstance(tips, list) else ""
+            if label:
+                yield CharacterRow(label, _character_value(stat.get("v")) or "?", detail)
+
+
+def _character_entry(part, entry):
+    label = text(entry.get("n"))
+    if not label:
+        return None
+    value, fill = "", None
+    details = [text(entry.get("desc"), 1000), text(entry.get("note"))]
+    if part == "rep":
+        bar = object_at(entry, "bar")
+        value = join(text(bar.get("st")), text(bar.get("p")))
+        fill = ratio(bar.get("cur"), bar.get("max"))
+    elif part == "sk":
+        value = text(entry.get("bt"))
+        fill = ratio(entry.get("rank"), entry.get("max"))
+    elif part == "cur":
+        value = text(entry.get("qt")) or count(entry.get("q"))
+    elif part == "sets":
+        value = join("Equipped" if entry.get("eq") is True else "",
+                     f"{entry['lost']} missing" if count(entry.get("lost")) and entry["lost"] else "")
+    else:
+        value = _character_value(entry.get("v"))
+    details.extend(join(text(row.get("l")), _character_value(row.get("v")))
+                   for row in rows(entry.get("w" if part == "sk" else "rows"), 25))
+    if entry.get("fold") is True:
+        details.append("Collapsed in WoW")
+    return CharacterRow(label, value, "\n".join(filter(None, details)), _file_id(entry.get("icon")),
+                        entry.get("h") is True and entry.get("hb") is not True,
+                        bag_int(entry.get("d"), 0, 6) or int(entry.get("ch") is True), fill)
+
+
+def _pvp_rows(document):
+    rank, honor = object_at(document, "rank"), object_at(document, "honor")
+    lines = object_at(rank, "lines")
+    if rank.get("ok") is True:
+        yield CharacterRow(text(lines.get("rank")) or text(rank.get("title")) or "Rank",
+                           text(lines.get("progress")) or count(rank.get("level")),
+                           "\n".join(filter(None, (text(lines.get(key)) for key in ("season", "seasonProgress", "desc")))),
+                           fill=ratio(rank.get("earned"), rank.get("threshold")))
+    elif unavailable := text(rank.get("unavailable")):
+        yield CharacterRow(unavailable)
+    currency = object_at(honor, "currency")
+    if value := count(currency.get("have")) or count(honor.get("unitHonor")):
+        yield CharacterRow(text(currency.get("name")) or "Honor", value, icon=_file_id(currency.get("icon")))
+    for key, label in (("hkToday", "Honorable kills today"), ("hkLife", "Lifetime honorable kills")):
+        if value := count(honor.get(key)):
+            yield CharacterRow(label, value)
+
+
+@dataclass(frozen=True)
 class ControllerBand:
     fight: bool
     combat: bool
@@ -531,12 +792,27 @@ class HomeFrame:
     rooms: tuple = ()
     bag_inventory: tuple[Bag, ...] | None = None
     active_layer: str = "n"
+    cast_belt: CastBelt = CastBelt()
+    party_mode: bool = False
+    normal_assignments: tuple[tuple[str, tuple[ControllerSlot, ...]], ...] = ()
+    combat_assignments: tuple[tuple[str, tuple[ControllerSlot, ...]], ...] = ()
+    party_assignments: tuple[tuple[str, tuple[ControllerSlot, ...]], ...] = ()
+    spell_radials: tuple[SpellRadial, ...] | None = None
+    equipment: Equipment | None = None
+    character_class: str = ""
+    character_faction: str = ""
+    character_icons: tuple[tuple[str, int], ...] = ()
+    character_tabs: tuple[tuple[str, tuple[CharacterRow, ...] | None], ...] = ()
+
+    @property
+    def cast_slots(self):
+        return self.cast_belt.visible_slots(self.fight, self.party_mode)
 
     def controller_band(self, now):
         actions = next((actions for layer, actions in self.layers if layer == self.active_layer), ())
         toolbar = self.toolbar if self.active_layer == "n" else ()
         cast = self.cast if self.cast and self.cast.ends_at > now else None
-        return ControllerBand(self.fight, self.combat, self.hud_live, actions,
+        return ControllerBand(self.fight and not self.party_mode, self.combat, self.hud_live, actions,
                               toolbar, cast, self.copper, self.bag_space)
 
 
@@ -573,10 +849,17 @@ class Companion:
         self.active_layer = "n"
         self.toolbar = ()
         self.cast = None
+        self.cast_belt = CastBelt()
         self.xp = self.watch = None
         self.copper = self.bag_space = None
         self.bags = WAITING
         self.bag_inventory = None
+        self.equipment = None
+        self.normal_assignments = self.combat_assignments = self.party_assignments = ()
+        self.spell_radials = None
+        self.character_class = self.character_faction = ""
+        self.character_icons = ()
+        self.character_tabs = {}
 
     def _map(self, place):
         if not place:
@@ -672,6 +955,8 @@ class Companion:
         self.chat = dict(sorted(self.chat.items())[-160:])
 
     def _bags(self, bag):
+        if "equipped" in bag:
+            self.equipment = _equipment(object_at(bag, "equipped"))
         if count(bag.get("money")):
             self.copper = bag["money"]
         free, total = count(bag.get("free")), count(bag.get("total"))
@@ -702,13 +987,34 @@ class Companion:
             self._actionbar(object_at(doc, "actionbar"))
             self._bags(object_at(doc, "bags"))
             self.in_world |= bool(self.place.zone) or self.hud.get("ok") is True
+        elif kind == "castbar" and isinstance(doc.get("e"), list):
+            self.cast_belt = CastBelt(
+                CastBelt.slots(doc["e"]),
+                CastBelt.slots(doc["f"]) if isinstance(doc.get("f"), list) else None,
+                CastBelt.slots(doc["p"]) if isinstance(doc.get("p"), list) else None,
+                show_combat=doc.get("show") == 1,
+                show_party=doc.get("ps") == 1,
+            )
         elif kind == "chat":
             self._chat(object_at(doc, "chat"))
         elif kind == "padmap":
-            dpad = object_at(object_at(doc, "m"), "dpad")
+            padmap = object_at(doc, "m")
+            if isinstance(padmap.get("sets"), list):
+                self.normal_assignments = _controller_sets(padmap)
+                self.combat_assignments = _controller_sets(padmap, combat=True)
+            dpad = object_at(padmap, "dpad")
             if dpad:
                 directions = object_at(dpad, "d")
                 self.toolbar = tuple(text(directions.get(str(i)), 24) for i in range(1, 5)) if dpad.get("on") is True else ()
+        elif kind == "partycfg":
+            self.party_assignments = _party_assignments(object_at(doc, "c"))
+        elif kind == "sradial":
+            radial = object_at(doc, "r")
+            if isinstance(radial.get("list"), list):
+                self.spell_radials = _spell_radials(radial["list"])
+        elif kind == "pvp":
+            if pvp := object_at(doc, "pvp"):
+                self.character_tabs["pvp"] = tuple(_pvp_rows(pvp))
         elif kind == "party":
             party = object_at(doc, "p")
             if isinstance(party.get("m"), list):
@@ -730,10 +1036,35 @@ class Companion:
                                            if quest.focused), None)
         elif kind == "character":
             character = object_at(doc, "c")
+            if "who" in character:
+                who = object_at(character, "who")
+                self.character_class = text(who.get("clsFile"), 24)
+                self.character_faction = text(who.get("faction"), 24)
             if who := object_at(character, "who"):
                 self.in_world |= bool(text(who.get("name")))
                 detail = text(who.get("line")) or join(level(who.get("lvl")), text(who.get("race")), text(who.get("cls")))
                 self.who = (text(who.get("name")), detail)
+            if "tabs" in character:
+                self.character_icons = tuple((key, icon) for key, value in object_at(character, "tabs").items()
+                                             if (icon := _file_id(value)) is not None)
+            for part in ("st", "pet", "sets", "rep", "sk", "cur", "sx"):
+                if part not in character:
+                    continue
+                data = character[part]
+                if not isinstance(data, list):
+                    self.character_tabs[part] = None
+                elif part in ("st", "pet"):
+                    self.character_tabs[part] = tuple(_stat_rows(data))
+                else:
+                    self.character_tabs[part] = tuple(entry for row in rows(data, 1000)
+                                                      if (entry := _character_entry(part, row)))
+            if "petinfo" in character:
+                pet = object_at(character, "petinfo")
+                self.character_tabs["petinfo"] = (CharacterRow(
+                    text(pet.get("name")) or "Pet", text(pet.get("line")),
+                    "\n".join(filter(None, (text(pet.get(key)) for key in ("xpText", "happyText", "loyalty", "diet")))),
+                    _file_id(pet.get("icon")),
+                ),) if pet else None
             if xp := object_at(character, "xp"):
                 cur, maximum = count(xp.get("cur")), count(xp.get("max"))
                 if xp.get("show") is False:
@@ -783,7 +1114,7 @@ class Companion:
                 status += f" · Sequence gaps: {self.wcb.gaps}"
         state = self.hud_state
         combat = state.get("c") is True
-        fight = combat and (state.get("aa") is True or state.get("ar") is True) and not self.party_mode
+        fight = combat and (state.get("aa") is True or state.get("ar") is True)
         return status, HomeFrame(
             in_world=self.in_world, character=self._character(), party=self.party, quests=self.quests, chat=tuple(self.chat.values()),
             place=self.place, focused_quest=self.focused_quest, quest_log=self.quest_log,
@@ -795,6 +1126,12 @@ class Companion:
             rooms=tuple(self.rooms.snapshot().items()),
             bag_inventory=self.bag_inventory,
             active_layer=self.active_layer,
+            cast_belt=self.cast_belt, party_mode=self.party_mode,
+            normal_assignments=self.normal_assignments, combat_assignments=self.combat_assignments,
+            party_assignments=self.party_assignments,
+            spell_radials=self.spell_radials, equipment=self.equipment, character_class=self.character_class,
+            character_faction=self.character_faction, character_icons=self.character_icons,
+            character_tabs=tuple(self.character_tabs.items()),
         )
 
 
@@ -897,13 +1234,19 @@ def create_application(path, display, enable_controls=False):
                 lower_visible = (selector.get_selected() == choices.index("lower") and (gaming_mode or monitors.get_n_items() > 1)
                                  and view.band.get_mapped() and fullscreen and not window.is_suspended())
                 controls.sync_hud(bool(lower_visible and frame.in_world and frame.hud_live and frame.layers))
-            if terrain and frame.in_world and view.radar.get_mapped():
-                terrain.request_frame(frame.place, view.radar.get_width(), view.radar.get_height())
+            if terrain and frame.in_world:
+                canvas = view.map_view.canvas if view.active == "map" else view.radar
+                if canvas.get_mapped():
+                    terrain.request_frame(frame.place, canvas.get_width(), canvas.get_height())
             if icons and frame.in_world:
-                icons.request(frame.layers)
+                icons.request(action.icon for _, layer in frame.layers for action in layer)
+                icons.request(slot.icon for slot in frame.cast_slots if slot is not None)
                 if view.active == "bags" and frame.bag_inventory:
-                    bag_art = (entry for bag in frame.bag_inventory for entry in (bag, *bag.slots) if entry is not None)
-                    icons.request((("bags", bag_art),))
+                    icons.request(entry.icon for bag in frame.bag_inventory for entry in (bag, *bag.slots) if entry)
+                elif view.active == "character":
+                    icons.request(view.character_view.icon_ids())
+                elif view.active == "controller":
+                    icons.request(view.controller_view.icon_ids())
             return GLib.SOURCE_CONTINUE
 
         monitors = gdk_display.get_monitors()

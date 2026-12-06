@@ -1,78 +1,21 @@
 """Read-only inventory room based on DS Forever's Android BagsView."""
 
-from functools import lru_cache
-
 from gi.repository import Gtk, Pango
 
 if __package__:
     from .rendering import SnapshotArea, rect
+    from .room_style import install_room_style
 else:
     from rendering import SnapshotArea, rect
+    from room_style import install_room_style
 
 
 COLS = 10
-GAP = 6
-MARGIN = 16
+GAP = 8
+MARGIN = 24
+SELECTOR_SIZE = 68
 QUALITY = ("#9d9d9d", "#ffffff", "#1eff00", "#0070dd", "#a335ee",
            "#ff8000", "#e6cc80", "#00ccff", "#00ccff")
-
-
-@lru_cache(maxsize=1)
-def install_style(display):
-    css = """
-    .armada-bags { background: #100d09; color: #e8dcc0; }
-    .armada-bags .bags-header { background: #21180f; padding: 8px 12px; }
-    .armada-bags .bags-title { color: #e5bc67; font: bold 26px Georgia; }
-    .armada-bags .bags-bar { padding: 6px 16px; }
-    .armada-bags .bags-bar entry {
-        background: #1c1610;
-        color: #e8dcc0;
-        border: 1px solid #655037;
-    }
-    .armada-bags .bags-bar entry placeholder { color: #aa987b; }
-    .armada-bags .bags-rule { background: #705739; min-height: 1px; }
-    .armada-bags .bags-ground { background: radial-gradient(ellipse at top, #241a11, #100d09 75%); }
-    .armada-bags .bags-slot {
-        background: #16110d;
-        border: 1px solid #514232;
-        border-radius: 4px;
-        padding: 1px;
-    }
-    .armada-bags button.bags-button {
-        background: none;
-        border: 0;
-        box-shadow: none;
-        padding: 0;
-        min-width: 0;
-        min-height: 0;
-    }
-    .armada-bags button.bags-button:checked .bags-slot,
-    .armada-bags button.bags-button:focus-visible .bags-slot,
-    .armada-bags button.bags-inspected .bags-slot,
-    .armada-bags button.bags-button:hover .bags-slot {
-        box-shadow: inset 0 0 0 2px #e4bd6c;
-    }
-    .armada-bags .bags-badge {
-        color: white;
-        font-weight: bold;
-        text-shadow: 1px 1px black, -1px -1px black, 1px -1px black, -1px 1px black;
-        padding: 1px 4px;
-    }
-    .armada-bags .bags-item { background: #302319; color: #f0e3cb; }
-    .armada-bags .bags-name { color: #f0e3cb; font-size: 11px; padding: 2px; }
-    .bags-inspection contents {
-        background: #14100c;
-        color: #f0e3cb;
-        border: 1px solid #9e7942;
-    }
-    .bags-inspection label { color: #f0e3cb; }
-    """
-    css += "".join(f".armada-bags .bags-quality-{q} {{ border-color: {color}; }}\n"
-                   for q, color in enumerate(QUALITY) if q >= 2)
-    css += ".armada-bags .bags-quest { border-color: #e1bb57; }"
-    provider = Gtk.CssProvider()
-    provider.load_from_data(css.encode())
-    Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
 
 def picture(texture=None, size=None):
@@ -87,8 +30,9 @@ def picture(texture=None, size=None):
 class BagsView(Gtk.Box):
     def __init__(self, texture, icon_lookup, on_back):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.add_css_class("room-view")
         self.add_css_class("armada-bags")
-        install_style(self.get_display())
+        install_room_style(self.get_display())
         self.icon_lookup = icon_lookup
         self.backpack_art = texture("ui/button-backpack-up.png") or texture("ui/kit/icon_bags.png")
         self.empty_bag = texture("ui/ui-paperdoll-slot-bag.png")
@@ -103,13 +47,13 @@ class BagsView(Gtk.Box):
         self.inspection = None
         self.tile_size = 56
 
-        header = Gtk.Box(spacing=12, css_classes=["bags-header"])
-        header.append(Gtk.Label(label="Bags", css_classes=["bags-title"]))
-        self.space = Gtk.Label(label="0 free of 0", xalign=0, hexpand=True, css_classes=["ds-muted"])
+        header = Gtk.Box(spacing=18, css_classes=["room-header", "bags-header"])
+        header.append(Gtk.Label(label="Bags", css_classes=["room-title"]))
+        self.space = Gtk.Label(xalign=0, hexpand=True, css_classes=["bags-space"])
         header.append(self.space)
         self.coins = []
         for coin in ("gold", "silver", "copper"):
-            amount = Gtk.Label()
+            amount = Gtk.Label(css_classes=["bags-coin"])
             art = texture(f"ui/ui-{coin}icon.png")
             pair = Gtk.Box(spacing=3, visible=False, valign=Gtk.Align.CENTER)
             pair.append(amount)
@@ -117,11 +61,10 @@ class BagsView(Gtk.Box):
                 pair.append(picture(art, 15))
             header.append(pair)
             self.coins.append((coin, amount, pair, art is not None))
-        back = Gtk.Button(label="Back to Home", css_classes=["home-rail"], valign=Gtk.Align.CENTER)
+        back = Gtk.Button(label="Back to Home", css_classes=["home-rail", "room-back"], valign=Gtk.Align.CENTER)
         back.connect("clicked", lambda _: on_back())
         header.append(back)
         self.append(header)
-        self.append(Gtk.Separator(css_classes=["bags-rule"]))
 
         bar = Gtk.Box(spacing=14, css_classes=["bags-bar"])
         self.selectors = Gtk.Box(spacing=GAP)
@@ -134,8 +77,6 @@ class BagsView(Gtk.Box):
             self.search.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "system-search-symbolic")
         self.search.connect("changed", lambda _: self._filter())
         bar.append(self.search)
-        self.append(bar)
-        self.append(Gtk.Separator(css_classes=["bags-rule"]))
 
         rock = texture("ui/kit/ground_rock.png")
 
@@ -150,12 +91,14 @@ class BagsView(Gtk.Box):
             snapshot.pop()
             snapshot.pop()
 
-        ground = SnapshotArea(draw_rock, can_target=False, css_classes=["bags-ground"])
+        ground = SnapshotArea(draw_rock, can_target=False, css_classes=["room-stone"])
         ground.connect("resize", self._resize_grid)
         page = Gtk.Overlay(vexpand=True)
         page.set_child(ground)
         scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         page.add_overlay(scroll)
+        self.append(bar)
+        self.append(Gtk.Separator(css_classes=["bags-rule"]))
         self.append(page)
 
         self.grid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
@@ -170,7 +113,7 @@ class BagsView(Gtk.Box):
         if self.summary != summary:
             self.summary = summary
             used, total = frame.bag_space or (0, 0)
-            self.space.set_label(f"{total - used} free of {total}")
+            self.space.set_label(f"{total - used} free of {total}" if frame.bag_space else "")
             gold, remainder = divmod(frame.copper or 0, 10000)
             silver, copper = divmod(remainder, 100)
             visible = (gold > 0, gold > 0 or silver > 0, frame.copper is not None)
@@ -224,16 +167,16 @@ class BagsView(Gtk.Box):
         for bag_id in sorted(set(range(5)) | bags.keys()):
             bag = bags.get(bag_id)
             if bag is None:
-                tile = self._tile(self.empty_bag)
-                tile.set_size_request(46, 46)
+                tile = self._tile(self.empty_bag, fallback=self._bag_symbol() if self.empty_bag is None else None)
+                tile.add_css_class("bags-empty-bag")
+                tile.set_size_request(SELECTOR_SIZE, SELECTOR_SIZE)
                 self.selectors.append(tile)
                 continue
             art = self.backpack_art if bag_id == 0 else self.empty_bag
-            fallback = Gtk.Image(icon_name="folder-symbolic", can_target=False, pixel_size=21,
-                                 halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER) if not art else None
+            fallback = self._bag_symbol() if art is None else None
             tile = self._tile(art, fid=bag.icon, fallback=fallback, badge=bag.free, pending=self.bag_art)
             tile.add_css_class("bags-item")
-            tile.set_size_request(46, 46)
+            tile.set_size_request(SELECTOR_SIZE, SELECTOR_SIZE)
             name = bag.name if bag.free is None else f"{bag.name}, {bag.free} free"
             selector = Gtk.ToggleButton(active=bag_id not in self.closed_bags,
                                         child=tile, tooltip_text=name, css_classes=["bags-button"])
@@ -257,6 +200,11 @@ class BagsView(Gtk.Box):
                 grid.attach(Gtk.Box(hexpand=True), index, 0, 1, 1)
         self._show_open_bags()
         self._filter()
+
+    @staticmethod
+    def _bag_symbol():
+        return Gtk.Image(icon_name="folder-symbolic", can_target=False, pixel_size=28,
+                         halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
 
     def _item_slot(self, item):
         count = item.count if item.count is not None and item.count > 1 else None
@@ -321,7 +269,7 @@ class BagsView(Gtk.Box):
         popover = Gtk.Popover(position=position, css_classes=["bags-inspection"])
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, margin_top=7, margin_bottom=7,
                        margin_start=7, margin_end=7)
-        title = Gtk.Label(wrap=True, max_width_chars=30, xalign=0)
+        title = Gtk.Label(wrap=True, max_width_chars=30, xalign=0, css_classes=["bags-inspection-title"])
         title.set_text(item.name)
         if item.quality is not None:
             attrs = Pango.AttrList()

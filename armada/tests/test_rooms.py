@@ -23,7 +23,7 @@ class RoomTests(unittest.TestCase):
         doc = {"type": "spells", "v": "s18", "s": {
             "lvl": 12, "pas": True, "ranks": False,
             "lines": [{"k": 1, "n": "General"}, {"k": 2, "n": "Hidden", "hide": True},
-                      {"k": 3, "n": "Arcane"}, {"k": 100, "n": "Professions", "prof": True}],
+                      {"k": 3, "n": "Arcane", "i": 135932}, {"k": 100, "n": "Professions", "prof": True}],
             "items": [{"n": "Arcane Shot", "ln": 3, "t": 1, "i": 134400, "sub": "Rank 2",
                        "d": "|cffffffffDeal damage.|r"},
                       {"n": "Arcane Shot", "ln": 3, "t": 1, "low": True},
@@ -45,6 +45,7 @@ class RoomTests(unittest.TestCase):
         sections = self.sections("spellbook")
         self.assertEqual(list(sections), ["line:1", "line:3", "line:100", "pet"])
         self.assertFalse(sections["line:1"].rows)
+        self.assertEqual(sections["line:3"].icon, 135932)
         self.assertEqual(self.titles("spellbook", "line:3"),
                          ["Arcane Shot", "Aspect of the Hawk", "Training", "Later spell"])
         shot, _, training, later = sections["line:3"].rows
@@ -62,10 +63,15 @@ class RoomTests(unittest.TestCase):
                 "groups": [{"id": 1310, "n": "Holy"}, {"id": 1320, "n": "Protection"}],
                 "pool": {"have": 0, "spent": 3},
                 "nodes": [{"id": 100, "g": 2, "c": 0, "r": 1, "n": "Shield", "st": "locked", "rk": 0, "max": 3},
-                          {"id": 99, "g": 2, "c": 2, "r": 0, "n": "Toughness", "pend": "+", "rk": 1, "max": 3}]}
+                          {"id": 99, "g": 2, "c": 2, "r": 0, "n": "Toughness", "pend": "+", "rk": 1, "max": 3,
+                           "to": [100, False, "not a node"]}]}
         self.store.accept({"type": "talents", "t": tree})
         self.assertEqual(self.titles("talents", "school:2"), ["Toughness", "Shield"])
         self.assertIn("Unspent points: 0", self.room("talents").message)
+        self.assertEqual(self.sections("talents")["school:1"].message, "No talents in this school.")
+        self.assertFalse(self.sections("talents")["school:2"].message)
+        toughness, shield = self.sections("talents")["school:2"].rows
+        self.assertEqual((toughness.position, toughness.links, shield.position), ((0, 2), ("100",), (1, 0)))
         detail = {"id": 100, "d": "Current rank", "dn": "Next", "req": [{"t": "Requires level 20"}]}
         self.store.accept({"type": "talentsel", "sch": 1, "sel": detail})
         self.assertFalse(self.sections("talents")["school:2"].rows[1].highlighted)
@@ -80,10 +86,11 @@ class RoomTests(unittest.TestCase):
         self.assertFalse(self.sections("talents")["school:2"].rows[1].detail)
         self.store.accept({"type": "talents", "t": {"kind": "class", "use": False, "unlock": 9}})
         self.assertEqual(self.room("talents").message, "Talents unlock at level 9.")
+        self.assertTrue(self.room("talents").locked)
         self.assertFalse(self.room("talents").sections)
 
     def test_professions_join_recipe_first_only_to_matching_open_book(self):
-        overview = {"who": "Jules-Realm", "list": [{"id": 164, "name": "Blacksmithing", "rank": 85, "max": 150}],
+        overview = {"who": "Jules-Realm", "list": [{"id": 164, "name": "Blacksmithing", "rank": 85, "max": 150, "pos": 2}],
                     "open": 164, "sel": 9}
         book = {"who": "Jules-Realm", "id": 164, "name": "Blacksmithing", "cats": [{"id": 1, "name": "Armor"}],
                 "r": [{"id": 9, "cat": 1, "name": "Copper Bracers", "n": 0,
@@ -91,6 +98,7 @@ class RoomTests(unittest.TestCase):
         self.store.accept({"type": "profrec", "p": book})
         self.assertFalse(self.room("professions").sections)
         self.store.accept({"type": "prof", "p": overview})
+        self.assertEqual(self.sections("professions")["overview"].rows[0].slot, 2)
         row = self.sections("professions")["recipes"].rows[0]
         self.assertEqual(row.title, "Copper Bracers")
         self.assertEqual(row.subtitle, "Armor · Craftable: 0")
@@ -124,6 +132,24 @@ class RoomTests(unittest.TestCase):
         self.store.accept({"type": "gf", "g": {"on": False, "search": {"res": []}, "who": {"none": True}}})
         self.assertFalse(self.sections("groupfinder")["browse"].rows)
         self.assertIn("disabled", self.room("groupfinder").message)
+        self.assertTrue(self.sections("groupfinder")["browse"].locked)
+        self.assertTrue(self.sections("groupfinder")["listing"].locked)
+        self.assertFalse(self.sections("groupfinder")["who"].locked)
+
+    def test_waiting_and_no_data_are_distinct_from_game_locks(self):
+        self.store.accept({"type": "gfcat", "c": {"cats": []}})
+        self.assertFalse(self.sections("groupfinder")["listing"].locked)
+        self.assertFalse(self.room("talents").locked)
+        self.assertFalse(self.room("macros").locked)
+        self.store.accept({"type": "gf", "g": {"can": False, "cannot": "LEVEL_TOO_LOW"}})
+        self.assertTrue(self.sections("groupfinder")["listing"].locked)
+        self.store.accept({"type": "gf", "g": {"on": True}})
+        self.assertFalse(self.sections("groupfinder")["listing"].locked)
+        self.assertEqual(self.sections("groupfinder")["who"].message, "WoW has not sent the Who list.")
+        self.store.accept({"type": "macros", "m": {"ready": False}})
+        self.assertFalse(self.room("macros").locked)
+        self.store.accept({"type": "macros", "m": {"off": True}})
+        self.assertTrue(self.room("macros").locked)
 
     def test_social_refreshes_parts_independently_and_clears_hidden_roster(self):
         self.store.accept({"type": "social", "k": "friends", "s": {
@@ -135,7 +161,8 @@ class RoomTests(unittest.TestCase):
         }})
         self.store.accept({"type": "social", "k": "group", "s": {"kind": "none"}})
         self.assertEqual(self.titles("social", "friends"), ["Sora#1234", "Tess"])
-        self.assertEqual(self.sections("social")["friends"].rows[1].subtitle, "Offline")
+        offline = self.sections("social")["friends"].rows[1]
+        self.assertEqual((offline.subtitle, offline.status), ("Offline", "Offline"))
         self.assertEqual(self.titles("social", "guild"), ["Val"])
         self.store.accept({"type": "social", "k": "guild", "s": {"inGuild": True, "hidden": True}})
         self.assertFalse(self.sections("social")["guild"].rows)
@@ -157,7 +184,9 @@ class RoomTests(unittest.TestCase):
         self.assertIn("has not sent", sections["g"].message)
         self.assertEqual(sections["c"].title, "Chloé")
         self.assertIn("WoW page 2 of 3", sections["c"].message)
+        self.assertEqual((sections["g"].new_slot, sections["c"].new_slot, sections["c"].page), (None, 2, 2))
         first, second = sections["c"].rows
+        self.assertEqual((first.slot, second.slot), (0, 1))
         self.assertFalse(first.detail)
         self.assertTrue(second.highlighted)
         self.assertEqual(second.subtitle, "Locked")
@@ -218,8 +247,9 @@ class GtkRoomTests(unittest.TestCase):
                 yield from descendants(child)
                 child = child.get_next_sibling()
 
-        def labels(widget):
-            return {label.get_text() for label in descendants(widget) if isinstance(label, Gtk.Label)}
+        def labels(widget, *, mapped=False):
+            return {label.get_text() for label in descendants(widget)
+                    if isinstance(label, Gtk.Label) and (not mapped or label.get_mapped())}
 
         stack = Gtk.Stack()
         window = Gtk.Window(child=stack)
@@ -234,15 +264,27 @@ class GtkRoomTests(unittest.TestCase):
                 stack.set_visible_child_name(key)
                 self.assertIn(expected, labels(widgets[key]))
             notebook = next(w for w in descendants(widgets["spellbook"]) if isinstance(w, Gtk.Notebook))
+            stack.set_visible_child_name("spellbook")
             notebook.set_current_page(1)
+            self.assertIn("Teleport forward.", labels(widgets["spellbook"], mapped=True))
             store.accept({"type": "spells", "s": {"lines": [{"k": 1, "n": "General"}, {"k": 2, "n": "Arcane"}],
-                                                   "items": [{"ln": 2, "n": "Teleport", "t": 1, "d": "Travel."}]}})
+                                                   "items": [{"ln": 2, "n": "Teleport", "t": 1, "d": "Travel."},
+                                                             {"ln": 2, "n": "Conjure Food", "t": 1, "d": "Create food."}]}})
             widgets["spellbook"].update(store.snapshot())
             self.assertEqual(notebook.get_current_page(), 1)
             self.assertNotIn("Blink", labels(widgets["spellbook"]))
-            expander = next(w for w in descendants(notebook.get_nth_page(1)) if isinstance(w, Gtk.Expander))
-            expander.set_expanded(True)
-            self.assertIn("Travel.", labels(expander))
+            button = next(w for w in descendants(notebook.get_nth_page(1))
+                          if isinstance(w, Gtk.Button) and w.get_tooltip_text() == "Conjure Food")
+            button.grab_focus()
+            button.emit("clicked")
+            self.assertTrue(button.get_active())
+            self.assertIn("Create food.", labels(widgets["spellbook"], mapped=True))
+            store.accept({"type": "spells", "s": {"lines": [{"k": 1, "n": "General"}, {"k": 2, "n": "Arcane"}],
+                                                   "items": [{"ln": 2, "n": "Teleport", "t": 1, "d": "Travel."},
+                                                             {"ln": 2, "n": "Conjure Food", "t": 1, "d": "New food."}]}})
+            widgets["spellbook"].update(store.snapshot())
+            self.assertEqual(window.get_focus().get_tooltip_text(), "Conjure Food")
+            self.assertIn("New food.", labels(widgets["spellbook"], mapped=True))
             context = GLib.MainContext.default()
             for _ in range(100):
                 if not context.iteration(False):

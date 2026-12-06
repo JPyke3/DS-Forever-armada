@@ -1,0 +1,93 @@
+.settings-view,
+.chat-view {
+    background: #110d09;
+    color: #e8dcc0;
+}
+
+.settings-view .ds-title { font-size: 38px; }
+
+.ds-room-tabs { border: none; }
+.ds-room-tabs > header {
+    background: #110d09;
+    border-bottom: none;
+    box-shadow: inset 0 -1px #5c4728;
+    padding: 0 12px;
+}
+.ds-room-tabs > header > tabs { box-shadow: none; }
+.ds-room-tabs > header > tabs > tab {
+    background: linear-gradient(180deg, #2e281f, #1b1814);
+    border: 1px solid #756044;
+    border-bottom: 0;
+    border-radius: 5px 5px 0 0;
+    box-shadow: inset 0 1px #4c3e2a;
+    color: #ffd66d;
+    font-family: "Friz Quadrata TT", Georgia, serif;
+    font-size: 19px;
+    min-height: 42px;
+    margin: 0 3px;
+    padding: 0 11px;
+}
+.ds-room-tabs > header > tabs > tab:hover {
+    background: #3c3020;
+}
+.ds-room-tabs > header > tabs > tab:checked {
+    background: linear-gradient(180deg, #8d631c, #392b1b);
+    border-color: #ffcf48;
+    box-shadow: inset 0 0 0 1px #b08338;
+    color: #fff5de;
+}
+.ds-room-tabs > header > tabs > tab:focus-visible {
+    outline: 2px solid #ffdf73;
+    outline-offset: -3px;
+}
+.ds-room-tabs > stack { background: #1c1813; }
+.settings-view .ds-room-tabs > header > tabs > tab { padding: 0 17px; }
+
+.settings-tiles > flowboxchild { padding: 0; }
+.settings-tile {
+    background: linear-gradient(180deg, #2a2117, #1a140e);
+    border: 1px solid #806747;
+    border-radius: 6px;
+    box-shadow: inset 0 0 0 1px #403221;
+    min-width: 175px;
+    padding: 10px;
+}
+.settings-tile-icon {
+    background: radial-gradient(ellipse at center, #27302b, #141513);
+    border: 1px solid #0e0c09;
+    border-radius: 4px;
+    color: #dfbc72;
+    padding: 14px;
+}
+.settings-tile checkbutton label { margin: 5px 0; }
+.settings-tile checkbutton check {
+    background: #17120d;
+    border: 1px solid #a1804d;
+    color: #ffdc6d;
+}
+.settings-tile checkbutton check:checked { background: #63481d; }
+.settings-tile checkbutton:focus-visible {
+    outline: 2px solid #ffdf73;
+    outline-offset: 2px;
+}
+
+.chat-view .ds-room-tabs > header {
+    padding-top: 0;
+    padding-bottom: 10px;
+}
+.chat-view .ds-room-tabs > header > tabs > tab {
+    border-bottom: 1px solid #756044;
+    border-top: 0;
+    border-radius: 0 0 5px 5px;
+    box-shadow: inset 0 -1px #4c3e2a;
+}
+.chat-view .ds-room-tabs > header > tabs > tab:checked {
+    background: linear-gradient(180deg, #252018 53%, #71541e);
+    border-color: #ffcf48;
+    box-shadow: inset 0 0 0 1px #b08338;
+}
+.chat-view .ds-room-tabs > stack {
+    background: radial-gradient(ellipse at 50% 35%, #24190f, #0c0805 85%);
+    border-bottom: 1px solid #5c4728;
+}
+.chat-log { font-size: 17px; }

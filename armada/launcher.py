@@ -2,6 +2,7 @@ import argparse
 from dataclasses import dataclass, replace
 from enum import Enum, IntEnum
 import fcntl
+import math
 import os
 import re
 import subprocess
@@ -12,6 +13,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from zipfile import BadZipFile
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -45,7 +47,19 @@ class Step(IntEnum):
     GAME = 5
 
 
-CHECKS = ("Game folder", "Client build", "Game art", "ARM64 Proton", "Add-ons", "Start World of Warcraft")
+CHECKS = {
+    Step.FOLDER: "Game folder",
+    Step.ART: "Game art",
+    Step.ADDONS: "Add-ons",
+    Step.BUILD: "Client build",
+    Step.RUNTIME: "ARM64 Proton",
+    Step.GAME: "Start World of Warcraft",
+}
+
+
+class MenuPage(Enum):
+    OPTIONS = "Menu"
+    GRAPHICS = "Graphics"
 
 
 class Operation(Enum):
@@ -94,7 +108,8 @@ class Launcher(Gtk.Application):
         self.saved_login_marker = self.config / "use-saved-login"
         self.window = None
         self.top = None
-        self.checks = []
+        self.focus_indicator = None
+        self.checks = {}
         self.stage = Step.FOLDER
         self.art_ready = False
         self.progress_amount = None
@@ -107,7 +122,7 @@ class Launcher(Gtk.Application):
         self.busy = False
         self.launching = False
         self.ready = False
-        self.options_open = False
+        self.menu_page = None
         self.message = ""
         self.cancelled = threading.Event()
 
@@ -183,14 +198,13 @@ class Launcher(Gtk.Application):
         page = Gtk.Overlay()
         page.set_child(self.scene.widget("bottom" if self.displays else "single"))
         self.window.set_child(page)
-        main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER,
-                       valign=Gtk.Align.END)
-        for side in ("top", "bottom", "start", "end"):
-            getattr(main, f"set_margin_{side}")(24)
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-        scroll.set_child(main)
-        page.add_overlay(scroll)
+        shell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+        shell.add_css_class("launcher-shell")
+        page.add_overlay(shell)
 
+        # The footer stays visible while the checks or controls scroll on small displays.
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        shell.append(scroll)
         if self.displays:
             self.top = Gtk.ApplicationWindow(application=self, title="DS Forever startup checks", decorated=False)
             self.top.add_css_class("ds-screen")
@@ -199,40 +213,64 @@ class Launcher(Gtk.Application):
             splash = Gtk.Overlay()
             splash.set_child(self.scene.widget("top"))
             self.top.set_child(splash)
-            splash.add_overlay(self.build_checks(self.displays[0].get_geometry()))
-            width = round(self.displays[1].get_geometry().width * 980 / 1240)
+            upper = self.displays[0].get_geometry()
+            if upper.height < 800:
+                self.top.add_css_class("launcher-compact")
+            upper_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            upper_scroll.set_child(self.build_checks(round(min(upper.width * .72, upper.height * .93))))
+            splash.add_overlay(upper_scroll)
         else:
+            self.window.add_css_class("launcher-single")
+        lower = self.displays[1] if self.displays else self.window.get_display().get_monitors().get_item(0)
+        width = lower.get_geometry().width if lower else 800
+        wide_single = not self.displays and width >= 820
+        if width < 1000:
+            self.window.add_css_class("launcher-compact")
+        main = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL if wide_single else Gtk.Orientation.VERTICAL,
+                       homogeneous=wide_single, spacing=24)
+        scroll.set_child(main)
+        if not self.displays:
             main.append(self.build_checks())
-            width = 580
-        self.apply_setup_theme()
 
-        self.card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24, vexpand=True)
+        main.append(self.content)
+        self.heading = text("", "ds-title", "launcher-title", wrap=True, justify=Gtk.Justification.CENTER)
+        self.content.append(self.heading)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
+        self.content.append(body)
+        self.card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, valign=Gtk.Align.CENTER,
+                            vexpand=True)
         self.card.add_css_class("ds-panel")
         self.card.add_css_class("ds-setup-prompt")
-        self.card.set_size_request(min(width, 700), -1)
-        main.append(self.card)
-        self.heading = text("Checking WoW Forever", "ds-heading", wrap=True, justify=Gtk.Justification.CENTER)
-        self.card.append(self.heading)
-        self.detail = text("", "ds-body", wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
-                           max_width_chars=48, justify=Gtk.Justification.CENTER)
+        self.card.add_css_class("launcher-panel")
+        body.append(self.card)
+        self.detail = text("", "ds-body", "launcher-detail", wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                           max_width_chars=52, justify=Gtk.Justification.CENTER)
         self.card.append(self.detail)
 
         self.preferences = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         self.card.append(self.preferences)
-        region_row = Gtk.Box(spacing=10, halign=Gtk.Align.CENTER)
-        region_row.append(text("Game region", "ds-muted"))
+        self.region_row = Gtk.Box(spacing=14, halign=Gtk.Align.CENTER)
+        region_label = text("Game _region", "ds-body", use_underline=True)
+        self.region_row.append(region_label)
         self.region = Gtk.DropDown.new_from_strings(["US", "EU", "Korea", "Taiwan"])
         if self.options.region:
             self.region.set_selected(REGIONS.index(self.options.region))
-        region_row.append(self.region)
-        self.preferences.append(region_row)
+        region_label.set_mnemonic_widget(self.region)
+        self.region_row.append(self.region)
+        self.preferences.append(self.region_row)
         self.polestar = Gtk.CheckButton(label="Install the Polestar quest guide", halign=Gtk.Align.CENTER)
         self.preferences.append(self.polestar)
         self.smart_graphics = Gtk.CheckButton(label="Install Forever Smart Graphics", halign=Gtk.Align.CENTER)
         self.preferences.append(self.smart_graphics)
 
-        actions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
-        self.card.append(actions)
+        self.graphics = self.setup_choice("Graphics")
+        self.graphics.connect("clicked", lambda _: self.show_menu_page(MenuPage.GRAPHICS))
+        self.preferences.append(self.graphics)
+
+        self.actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL if self.displays else Gtk.Orientation.VERTICAL,
+                               spacing=14, homogeneous=True)
+        self.card.append(self.actions)
         self.install = self.setup_choice("Install directly")
         self.install.connect("clicked", lambda _: self.start(self.data / "game", True))
         self.choose = self.setup_choice("Choose folder")
@@ -248,61 +286,150 @@ class Launcher(Gtk.Application):
         self.cancel = self.setup_choice("Cancel")
         self.cancel.connect("clicked", lambda _: self.close_requested(self.window))
         for button in (self.install, self.choose, self.login_button, self.skip_login, self.update_button, self.retry, self.cancel):
-            button.set_visible(False)
-            actions.append(button)
-        self.actions = actions
+            self.actions.append(button)
 
-        self.play_button = self.setup_choice("Play")
-        self.play_button.add_css_class("ds-setup-play")
-        self.play_button.set_halign(Gtk.Align.CENTER)
-        self.play_button.set_visible(False)
-        self.play_button.connect("clicked", lambda _: self.start(self.saved_root, play=True))
-        main.append(self.play_button)
+        self.play_button = self.build_play_card()
+        if self.displays:
+            self.play_button.set_halign(Gtk.Align.CENTER)
+            self.play_button.set_size_request(min(round(width * .53), 700), -1)
+        body.append(self.play_button)
+
+        footer = Gtk.Box(spacing=18)
+        shell.append(footer)
         self.menu = self.setup_choice("Menu")
-        self.menu.add_css_class("ds-setup-menu")
-        self.menu.set_halign(Gtk.Align.CENTER)
-        self.menu.set_visible(False)
+        self.menu.add_css_class("launcher-menu-button")
         self.menu.connect("clicked", self.show_menu)
-        main.append(self.menu)
-        self.status = text("Loading…", "ds-setup-status", "ds-body", width_chars=24,
-                           wrap=True, max_width_chars=60, justify=Gtk.Justification.CENTER)
-        main.append(self.status)
+        footer.append(self.menu)
+        self.status = text("", "ds-body", "launcher-status", hexpand=True, wrap=True,
+                           wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=60,
+                           justify=Gtk.Justification.CENTER)
+        footer.append(self.status)
+        self.apply_setup_theme()
+        provider = Gtk.CssProvider()
+        provider.load_from_path(str(HERE / "launcher.css"))
+        for display in {window.get_display() for window in (self.window, self.top) if window}:
+            Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.window.connect("notify::focus-widget", self.sync_focus_indicator)
+        self.window.connect("notify::focus-visible", self.sync_focus_indicator)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.key_pressed)
+        self.window.add_controller(keys)
         self.render_status()
         timer = GLib.timeout_add(90, self.tick)
         self.connect("shutdown", lambda _app: GLib.source_remove(timer))
 
-    def build_checks(self, geometry=None):
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
-                        halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+    def build_play_card(self):
+        button = Gtk.Button(vexpand=True)
+        button.add_css_class("launcher-play")
+        button.update_property([Gtk.AccessibleProperty.LABEL, Gtk.AccessibleProperty.DESCRIPTION],
+                               ["Play", "WoW Forever runs on this device."])
+        button.connect("clicked", lambda _: self.start(self.saved_root, play=True))
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.append(text("Local", "ds-title", "launcher-local-title"))
+        illustration = Gtk.DrawingArea(content_height=110, vexpand=True)
+        illustration.set_draw_func(self.draw_local_device)
+        card.append(illustration)
+        card.append(text("WoW Forever runs on this device.", "ds-body", "launcher-detail",
+                         wrap=True, justify=Gtk.Justification.CENTER))
+        card.append(text("Play", "ds-heading"))
+
+        overlay = Gtk.Overlay(child=card)
+        self.play_glyph = text("A", "launcher-accept", visible=False, can_target=False,
+                               halign=Gtk.Align.START, valign=Gtk.Align.START)
+        overlay.add_overlay(self.play_glyph)
+        button.set_child(overlay)
+        return button
+
+    @staticmethod
+    def draw_local_device(_area, cr, width, height):
+        scale = min(width / 116, height / 164, 1.8)
+        cr.translate(width / 2 - 52 * scale, height / 2 - 78 * scale)
+        cr.scale(scale, scale)
+        cr.set_line_width(4)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        gold = (1, .82, 0)
+        for y in (2, 83):
+            for x, corner_y, quadrant in ((94, y + 8, -1), (94, y + 64, 0),
+                                           (10, y + 64, 1), (10, y + 8, 2)):
+                angle = quadrant * math.pi / 2
+                cr.arc(x, corner_y, 8, angle, angle + math.pi / 2)
+            cr.close_path()
+            cr.set_source_rgba(*gold, .26)
+            cr.fill_preserve()
+            cr.set_source_rgb(*gold)
+            cr.stroke()
+        cr.move_to(12, 119)
+        cr.line_to(38, 119)
+        cr.move_to(25, 106)
+        cr.line_to(25, 132)
+        cr.stroke()
+        for x, y in ((72, 125), (85, 112)):
+            cr.arc(x, y, 4.3, 0, math.tau)
+            cr.fill()
+
+    def build_checks(self, width=-1):
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER)
         panel.add_css_class("ds-panel")
         panel.add_css_class("ds-setup-checks")
-        panel.set_size_request(round(min(geometry.width * .86, geometry.height * 1000 / 1080)) if geometry else 580, -1)
-        panel.append(text("World of Warcraft: Forever", "ds-title"))
+        panel.add_css_class("launcher-checks")
+        if self.displays:
+            panel.set_halign(Gtk.Align.CENTER)
+            panel.set_size_request(width, -1)
+        panel.append(text("World of Warcraft: Forever", "ds-title", wrap=True, justify=Gtk.Justification.CENTER))
         divider = Gtk.Separator()
         divider.add_css_class("ds-divider")
         panel.append(divider)
-        for check in CHECKS:
-            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-            label = text(f"◆   {check}", "ds-check", "ds-body", xalign=0)
-            row.append(label)
-            self.checks.append((row, label))
-            panel.append(row)
+        self.check_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        panel.append(self.check_rows)
+        for step, title in CHECKS.items():
+            self.checks[step] = self.append_check(title)
+            if step is Step.FOLDER:
+                _, self.login_mark, self.login_check = self.append_check("Battle.net login")
         self.progress_bar = Gtk.ProgressBar(visible=False, margin_start=35, margin_end=12)
-        self.check_line = text("Loading…", "ds-setup-status", "ds-body", wrap=True,
-                               max_width_chars=53, justify=Gtk.Justification.CENTER)
-        panel.append(self.check_line)
+        if self.displays:
+            self.check_line = text("", "ds-setup-status", "ds-body", wrap=True,
+                                   max_width_chars=53, justify=Gtk.Justification.CENTER)
+            panel.append(self.check_line)
         return panel
 
+    def append_check(self, title):
+        row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        entry = Gtk.Box(spacing=14)
+        mark = text("◆", "launcher-mark", width_chars=2)
+        label = text(title, "ds-check", "ds-body", xalign=0, wrap=True)
+        entry.append(mark)
+        entry.append(label)
+        row.append(entry)
+        self.check_rows.append(row)
+        return row, mark, label
+
     def prompt(self, title, detail, buttons=(), *, preferences=False, play=False, menu=False, focus=None):
-        self.card.set_visible(bool(title))
+        self.heading.set_visible(bool(title))
         self.heading.set_text(title)
+        self.card.set_visible(bool(title) and not play)
         self.detail.set_text(detail)
         self.detail.set_visible(bool(detail))
+        separate_menu = self.displays and self.menu_page
+        self.content.set_valign(Gtk.Align.FILL if play or separate_menu else Gtk.Align.CENTER)
+        self.card.set_valign(Gtk.Align.START if separate_menu else Gtk.Align.CENTER)
         self.preferences.set_visible(preferences)
+        graphics = self.menu_page is MenuPage.GRAPHICS
+        self.region_row.set_visible(not graphics)
+        self.polestar.set_visible(not graphics)
+        self.smart_graphics.set_visible(self.menu_page is not MenuPage.OPTIONS)
+        self.graphics.set_visible(self.menu_page is MenuPage.OPTIONS)
+        self.card.reorder_child_after(self.preferences, self.actions if self.menu_page else self.detail)
+        previous = None
+        for button in buttons:
+            self.actions.reorder_child_after(button, previous)
+            previous = button
         for button in self.actions:
             button.set_visible(button in buttons)
+        self.actions.set_visible(bool(buttons))
         self.play_button.set_visible(play)
         self.menu.set_visible(menu)
+        self.menu.set_label("Back" if self.menu_page else "Menu")
         if focus is None:
             focus = buttons[0] if buttons else self.play_button if play else None
         if focus is not None:
@@ -318,13 +445,15 @@ class Launcher(Gtk.Application):
 
     def show_ready(self):
         self.ready = True
-        self.options_open = False
+        self.menu_page = None
         self.show("Ready")
+        self.render_login_check()
+        self.login_button.set_label("Enter login")
         if self.credentials is None and not self.login_skipped:
             self.prompt("Your Battle.net login", "Use your login once, or sign in directly in the game.",
                         (self.login_button, self.skip_login), menu=True)
         else:
-            self.prompt("", "", play=True, menu=True)
+            self.prompt("Play WoW Forever", "", play=True, menu=True)
 
     def use_game_login(self, _button):
         self.credentials = None
@@ -332,30 +461,57 @@ class Launcher(Gtk.Application):
         self.show_ready()
 
     def show_menu(self, _button):
-        if self.options_open:
+        if not self.back_from_menu():
+            self.show_menu_page(MenuPage.OPTIONS)
+
+    def show_menu_page(self, page, *, focus=None):
+        self.menu_page = page
+        if page is MenuPage.GRAPHICS:
+            self.prompt(page.value, "Armada applies this add-on option the next time you play.",
+                        preferences=True, menu=True, focus=self.smart_graphics)
+        else:
+            self.login_button.set_label("Change login")
+            buttons = [self.choose, self.login_button]
+            if (self.saved_root / ".ds-streamed").is_file():
+                buttons.append(self.update_button)
+            self.prompt(page.value, "", buttons, preferences=True, menu=True, focus=focus)
+
+    def back_from_menu(self):
+        if self.menu_page is MenuPage.GRAPHICS:
+            self.show_menu_page(MenuPage.OPTIONS, focus=self.graphics)
+        elif self.menu_page is MenuPage.OPTIONS:
             self.show_ready()
-            return
-        self.options_open = True
-        buttons = [self.choose, self.login_button]
-        if (self.saved_root / ".ds-streamed").is_file():
-            buttons.append(self.update_button)
-        self.update_button.set_label("Update")
-        self.prompt("Setup options", "", buttons, preferences=True, menu=True)
+        else:
+            return False
+        return True
 
     def update_game(self, _button):
         self.start(self.saved_root, update=True)
 
     @staticmethod
     def setup_choice(title):
-        button = Gtk.Button()
+        button = Gtk.Button(label=title)
         button.add_css_class("ds-action")
-        button.add_css_class("ds-setup-card")
-        button.set_child(text(title, "ds-heading"))
+        button.add_css_class("launcher-action")
         return button
+
+    def key_pressed(self, _controller, key, _code, _modifiers):
+        return key == Gdk.KEY_Escape and self.back_from_menu()
+
+    def sync_focus_indicator(self, window, _property):
+        focus = window.get_focus() if window.get_focus_visible() else None
+        if focus is self.focus_indicator:
+            return
+        if self.focus_indicator is not None:
+            self.focus_indicator.remove_css_class("launcher-focused")
+        self.focus_indicator = focus
+        if focus is not None:
+            focus.add_css_class("launcher-focused")
+        self.play_glyph.set_visible(focus is self.play_button)
 
     def pad_pressed(self, action):
         if action in ("up", "left", "down", "right"):
-            direction = Gtk.DirectionType.TAB_BACKWARD if action in ("up", "left") else Gtk.DirectionType.TAB_FORWARD
+            direction = getattr(Gtk.DirectionType, action.upper())
             self.window.child_focus(direction)
             self.window.set_focus_visible(True)
         elif action == "accept" and (focused := self.window.get_focus()):
@@ -363,8 +519,8 @@ class Launcher(Gtk.Application):
         elif action == "back":
             if self.busy and self.cancel.get_visible():
                 self.close_requested(self.window)
-            elif self.options_open and self.menu.get_visible():
-                self.show_ready()
+            else:
+                self.back_from_menu()
 
     def configure_login(self, _):
         prompt = Gtk.Dialog(title="Configure Login", transient_for=self.window, modal=True)
@@ -470,40 +626,57 @@ class Launcher(Gtk.Application):
         if pack != self.art:
             self.art = pack
             self.scene.set_art(pack)
-            if pack:
-                self.apply_setup_theme()
+            self.apply_setup_theme()
         return GLib.SOURCE_REMOVE
 
     def set_stage(self, step, *, failed=False, working=True):
         self.stage = step
         if parent := self.progress_bar.get_parent():
             parent.remove(self.progress_bar)
-        for index, (row, label) in enumerate(self.checks):
+        self.render_login_check()
+        for check, (row, mark, label) in self.checks.items():
             state, glyph = "waiting", "◆"
-            title = CHECKS[index]
-            if index < step and (index != Step.ART or self.art_ready):
+            title = CHECKS[check]
+            if check < step and (check != Step.ART or self.art_ready):
                 state, glyph = "done", "✓"
-            elif index == Step.ART and index < step:
+            elif check == Step.ART and check < step:
                 title = "Game art (waiting for local files)"
-            elif index == step:
+            elif check == step:
                 if failed:
                     state, glyph = "failed", "●"
                 elif working:
-                    state, glyph = "current", "◆"
+                    state = "current"
                     row.append(self.progress_bar)
+                elif check == Step.ADDONS:
+                    title = "Add-ons (installed when you play)"
             label.set_css_classes(["ds-check", "ds-body", state])
-            label.set_label(f"{glyph}   {title}")
+            label.set_label(title)
+            mark.set_css_classes(["launcher-mark", state])
+            mark.set_label(glyph)
         self.progress_bar.set_visible(working and not failed)
         self.progress_bar.set_fraction(0)
         self.progress_amount = None
         self.render_status()
         return GLib.SOURCE_REMOVE
 
+    def render_login_check(self):
+        if self.credentials is not None:
+            detail = "Battle.net login (use once)"
+        elif self.login_skipped:
+            detail = "Battle.net login (in game)"
+        else:
+            detail = "Battle.net login"
+        chosen = self.credentials is not None or self.login_skipped
+        state = "done" if chosen else "waiting"
+        self.login_check.set_css_classes(["ds-check", "ds-body", state])
+        self.login_check.set_label(detail)
+        self.login_mark.set_css_classes(["launcher-mark", state])
+        self.login_mark.set_label("✓" if chosen else "◆")
+
     def launch_wait(self):
         self.launching = True
         self.prompt("", "")
-        for row, _label in self.checks:
-            row.hide()
+        self.check_rows.set_visible(False)
         return self.show("Opening the game")
 
     def hide_setup(self):
@@ -526,10 +699,10 @@ class Launcher(Gtk.Application):
             return GLib.SOURCE_CONTINUE
         dots = "." * (1 + GLib.get_monotonic_time() // 500_000 % 3)
         line = f"{self.message or 'Loading'}{dots}" if self.launching or not self.message else self.message
-        if self.check_line.get_text() != line:
-            self.check_line.set_text(line)
+        if self.status.get_text() != line:
             self.status.set_text(line)
-        self.status.set_visible(self.top is not None and (not self.busy or self.launching))
+            if self.top:
+                self.check_line.set_text(line)
         return GLib.SOURCE_CONTINUE
 
     def show(self, message):
@@ -543,9 +716,6 @@ class Launcher(Gtk.Application):
         self.progress_amount = work_fraction(message)
         if self.progress_amount is not None:
             self.progress_bar.set_fraction(self.progress_amount)
-        if not self.launching:
-            self.detail.set_text(message)
-            self.detail.show()
         return self.show(message)
 
     def progress(self, message):
@@ -580,7 +750,7 @@ class Launcher(Gtk.Application):
         self.request = request
         self.busy = True
         self.ready = False
-        self.options_open = False
+        self.menu_page = None
         self.art_ready = False
         self.cancelled.clear()
         self.cancel.set_sensitive(True)
@@ -723,8 +893,7 @@ class Launcher(Gtk.Application):
     def finished(self, request, game, launched, error):
         self.busy = False
         self.launching = False
-        for row, _label in self.checks:
-            row.show()
+        self.check_rows.set_visible(True)
         if launched:
             self.credentials = None
         if self.cancelled.is_set() and not launched:
@@ -736,7 +905,6 @@ class Launcher(Gtk.Application):
             self.show("Setup needs attention")
             if isinstance(error, UpdateRequired):
                 self.saved_root = game.root
-                self.update_button.set_label("Update")
                 self.prompt("The game needs an update", message, (self.update_button, self.choose))
             else:
                 self.prompt("WoW Forever couldn’t start", message, (self.retry, self.choose))

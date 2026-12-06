@@ -6,12 +6,14 @@ import gi
 
 gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("PangoCairo", "1.0")
-from gi.repository import GdkPixbuf, Gtk, PangoCairo
+gi.require_version("PangoFc", "1.0")
+from gi.repository import GdkPixbuf, Gtk, PangoCairo, PangoFc
 
 
 UI_ROOT = Path(__file__).resolve().parent
 ART = UI_ROOT / "art"
 GAME_FONTS = ("morpheus.ttf", "frizqt__.ttf", "arialn.ttf")
+_registered_fonts = set()
 
 
 def install_fonts(pack):
@@ -25,35 +27,58 @@ def install_fonts(pack):
     added = False
     for name in GAME_FONTS:
         font = pack / "fonts" / name
-        if font.is_file() and add_font(None, os.fsencode(font)):
+        if font not in _registered_fonts and font.is_file() and add_font(None, os.fsencode(font)):
+            _registered_fonts.add(font)
             added = True
     if added:
-        PangoCairo.FontMap.get_default().changed()
+        PangoFc.FontMap.config_changed(PangoCairo.FontMap.get_default())
     return added
+
+
+def _art_style(pack):
+    kit = pack / "ui/kit"
+    rules = []
+    stone = kit / "ground_rock.png"
+    if stone.is_file():
+        rules.append(f"""
+            .ds-setup-prompt, .companion-home .ds-panel.home-room {{
+                background-image: radial-gradient(ellipse at top, rgba(14, 11, 8, 0.4), rgba(14, 11, 8, 0.77)),
+                                  url("{stone.resolve().as_uri()}");
+                background-repeat: no-repeat, repeat;
+            }}""")
+
+    for state, selector in (("up", ":not(:active):not(:disabled)"),
+                            ("down", ":active:not(:disabled)"), ("disabled", ":disabled")):
+        art = [kit / f"button_{state}_{piece}.png" for piece in ("left", "right", "center")]
+        if all(path.is_file() for path in art):
+            urls = ", ".join(f'url("{path.resolve().as_uri()}")' for path in art)
+            rules.append(f"""
+                .ds-screen button.ds-action{selector} {{
+                    background-image: {urls};
+                    background-size: auto 100%, auto 100%, calc(100% - 16px) 100%;
+                    background-position: left, right, center;
+                    background-repeat: no-repeat;
+                    background-origin: border-box;
+                    border-color: transparent;
+                }}""")
+    return "\n".join(rules)
 
 
 def install_theme(display, pack=None):
     if pack is None and (override := os.environ.get("DSF_ART_DIR")):
-        pack = Path(override)
-    if pack:
+        pack = Path(override).expanduser()
+    if pack is not None:
         install_fonts(pack)
-    provider = Gtk.CssProvider()
-    provider.load_from_path(str(UI_ROOT / "theme.css"))
-    Gtk.StyleContext.add_provider_for_display(display, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    if pack:
-        kit = pack / "ui/kit"
-        rules = []
-        for state, selector in (("up", ""), ("down", ":active"), ("disabled", ":disabled")):
-            art = [kit / f"button_{state}_{piece}.png" for piece in ("left", "right", "center")]
-            if all(path.is_file() for path in art):
-                urls = ", ".join(f'url("{path.resolve().as_uri()}")' for path in art)
-                rules.append(f".ds-screen button.ds-action{selector} {{ background-image: {urls}; "
-                             "background-size: 18px 100%, 18px 100%, 100% 100%; "
-                             "background-position: left, right, center; background-repeat: no-repeat; }")
-        if rules:
-            skins = Gtk.CssProvider()
-            skins.load_from_string("\n".join(rules))
-            Gtk.StyleContext.add_provider_for_display(display, skins, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+
+    priority = Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    art = getattr(display, "_ds_art_style", None)
+    if art is None:
+        base = Gtk.CssProvider()
+        base.load_from_path(str(UI_ROOT / "theme.css"))
+        Gtk.StyleContext.add_provider_for_display(display, base, priority)
+        art = display._ds_art_style = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(display, art, priority + 1)
+    art.load_from_string(_art_style(pack) if pack is not None else "")
 
 
 def setup_monitors(display):

@@ -19,6 +19,10 @@ class RoomRow:
     detail: str = ""
     icon: int | None = None
     highlighted: bool = False
+    slot: int | None = None
+    position: tuple[int, int] | None = None
+    links: tuple[str, ...] = ()
+    status: str = ""
 
 
 @dataclass(frozen=True)
@@ -27,6 +31,16 @@ class RoomSection:
     title: str
     rows: tuple[RoomRow, ...] = ()
     message: str = ""
+    icon: int | None = None
+    locked: bool = False
+    new_slot: int | None = None
+    page: int | None = None
+
+
+@dataclass(frozen=True)
+class TalentSpec:
+    active: int | None
+    count: int | None
 
 
 @dataclass(frozen=True)
@@ -34,6 +48,8 @@ class RoomState:
     sections: tuple[RoomSection, ...] = ()
     message: str = ""
     initial_section: str = ""
+    locked: bool = False
+    spec: TalentSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -195,7 +211,8 @@ def _spellbook(book):
         seen.add(index)
         tab_items = sorted(by_line.get(index, ()), key=lambda item: bool(_text(item.get("pf"))))
         tabs.append(RoomSection(f"line:{index}", _text(line.get("n")) or f"Skill line {index}",
-                                tuple(_spell_rows(tab_items, book)), "No spells on this tab."))
+                                tuple(_spell_rows(tab_items, book)), "No spells on this tab.",
+                                icon=_number(line.get("i"), 1)))
     pet = _object(book.get("pet"))
     if pet.get("book") is True and _list(pet.get("items"), 40):
         tabs.append(RoomSection("pet", _text(pet.get("n")) or "Pet",
@@ -205,11 +222,13 @@ def _spellbook(book):
 
 
 def _talents(tree):
+    spec = TalentSpec(_number(tree.get("g"), 1, 2), _number(tree.get("ng"), 1, 2))
     if tree.get("use") is False:
         unlock = _number(tree.get("unlock"), 1)
-        return RoomState(message=_text(tree.get("lockw")) or
-                         (f"Talents unlock at level {unlock}." if unlock else "Talents are locked."))
-    schools = [RoomSection(f"school:{index}", _text(school.get("n")) or f"School {index}")
+        message = _text(tree.get("lockw")) or (f"Talents unlock at level {unlock}." if unlock else "Talents are locked.")
+        return RoomState(message=message, locked=True, spec=spec)
+    schools = [RoomSection(f"school:{index}", _text(school.get("n")) or f"School {index}",
+                           icon=_number(school.get("i"), 1))
                for index, school in enumerate(_list(tree.get("groups"), 8), 1) if isinstance(school, dict)]
     names = {section.key for section in schools}
     grouped = {}
@@ -223,18 +242,25 @@ def _talents(tree):
         pending = _text(node.get("pend"))
         subtitle = _join(f"Rank {rank}" if rank else "", states.get(_text(node.get("st")), ""),
                          {"+": "Staged addition", "-": "Staged removal"}.get(pending, ""))
-        row = RoomRow(str(node_id), _text(node.get("n")) or f"Talent {node_id}", subtitle,
-                      icon=_number(node.get("i"), 1))
         r, c = _number(node.get("r")), _number(node.get("c"))
+        links = tuple(str(link) for entry in _list(node.get("to"), 32)
+                      if (link := _number(entry, 1)) is not None)
+        row = RoomRow(str(node_id), _text(node.get("n")) or f"Talent {node_id}", subtitle,
+                      icon=_number(node.get("i"), 1),
+                      position=(r, c) if r is not None and c is not None and r < 16 and c < 16 else None,
+                      links=links, status=_text(node.get("st")))
         grouped.setdefault(school, []).append(((r if r is not None else 99, c if c is not None else 99), row))
     if "other" in grouped:
         schools.append(RoomSection("other", "Other talents"))
-    sections = tuple(replace(s, rows=tuple(row for _, row in sorted(grouped.get(s.key, ()), key=lambda entry: entry[0])),
-                             message="No talents in this school.") for s in schools)
+    sections = []
+    for school in schools:
+        rows = tuple(row for _, row in sorted(grouped.get(school.key, ()), key=lambda entry: entry[0]))
+        message = "" if rows else "No talents in this school."
+        sections.append(replace(school, rows=rows, message=message))
     pool = _object(tree.get("pool"))
     message = _join(_stat("Unspent points:", pool.get("have")), _stat("Spent:", pool.get("spent")),
                     "Staged changes" if tree.get("staged") is True else "")
-    return RoomState(sections, message or ("No talent tree was reported." if not sections else ""))
+    return RoomState(tuple(sections), message or ("No talent tree was reported." if not sections else ""), spec=spec)
 
 
 def _talent_detail(doc):
@@ -289,7 +315,8 @@ def _profession_overview(doc):
                 tracking = _number(button.get("trk"), 0, 1)
                 buttons.append(name if tracking is None else f"{name} ({'on' if tracking else 'off'})")
         rows.append(RoomRow(str(key), _text(item.get("name")) or f"Profession {key}", _skill(item),
-                            _lines(*buttons), _number(item.get("icon"), 1), key == active))
+                            _lines(*buttons), _number(item.get("icon"), 1), key == active,
+                            slot=_number(item.get("pos"), 1, 7)))
     selected = _number(doc.get("sel"), 1)
     return _ProfessionOverview(_text(doc.get("who")), active, doc.get("foreign") is True,
                                str(selected) if selected is not None else "", _text(doc.get("openName")),
@@ -377,7 +404,7 @@ def _people(items, limit):
                          "You" if person.get("me") is True else "")
         detail = _lines(_join(_text(person.get("guild")), _text(person.get("rank"))),
                         _text(person.get("note")), _text(person.get("onote")))
-        yield RoomRow(f"{tag or name}:{index}", tag or name, subtitle, detail)
+        yield RoomRow(f"{tag or name}:{index}", tag or name, subtitle, detail, status=status)
 
 
 @dataclass(frozen=True)
@@ -410,7 +437,8 @@ def _group_finder(doc):
     why = _text(search.get("why"))
     total = _number(search.get("total"))
     summary = f"Showing {len(results)} of {total} results." if total is not None and total > len(results) else ""
-    browse = RoomSection("browse", "Browse", message=_join(search_status, why, summary))
+    browse_message = _join(search_status, why, summary) if search else "WoW has not sent any group listings."
+    browse = RoomSection("browse", "Browse", message=browse_message)
     who_message = "Use Who in WoW to request results." if who.get("none") is True else ""
     who_total = _number(who.get("total"))
     who_rows = tuple(_people(who.get("list"), 50))
@@ -420,9 +448,13 @@ def _group_finder(doc):
         message = "Group Finder is disabled in WoW."
     elif doc.get("prem") is False or doc.get("can") is False:
         message = _text(doc.get("cannot")) or "Premade Group Finder is unavailable."
+        if message == "LEVEL_TOO_LOW":
+            message = "Group Finder unlocks at a higher level."
     else:
         message = ""
     on = listing.get("on")
+    if not who:
+        who_message = "WoW has not sent the Who list."
     return _GroupFinder(browse, tuple(results), RoomSection("who", "Who", who_rows, who_message),
                         on if type(on) is bool else None, _activity_ids(listing.get("acts")),
                         _activity_ids(draft.get("acts")), message)
@@ -453,7 +485,7 @@ def _social(part, doc):
 
 def _macros(doc):
     if doc.get("off") is True:
-        return RoomState(message="Macros are disabled in WoW.")
+        return RoomState(message="Macros are disabled in WoW.", locked=True)
     if doc.get("ready") is not True:
         return RoomState(message="WoW has not loaded the macros yet.")
     active = "c" if doc.get("tab") == "c" else "g"
@@ -464,15 +496,20 @@ def _macros(doc):
     body = "\n".join(_text(line, 255, code=True) for line in _list(macro.get("lines"), 256) if isinstance(line, str))
     macros = []
     attached = False
+    new_slot = None
     for index, cell in enumerate(_list(doc.get("cells"), 24)):
         cell = _object(cell)
-        if cell.get("plus") is True or not (title := _text(cell.get("n"))):
+        if cell.get("plus") is True:
+            new_slot = index
+            continue
+        if not (title := _text(cell.get("n"))):
             continue
         selected = selection == index
         preview = bool(selected and title == name)
         attached |= preview
         macros.append(RoomRow(str(index), title, "Locked" if cell.get("lk") is True else "",
-                              (body or "Empty macro") if preview else "", _number(cell.get("i"), 1), selected))
+                              (body or "Empty macro") if preview else "", _number(cell.get("i"), 1), selected,
+                              slot=index))
     if name and not attached:
         macros.append(RoomRow("preview", name, _join("Selected in WoW", "Locked" if macro.get("lk") is True else ""),
                               body or "Empty macro", _number(macro.get("i"), 1), True))
@@ -485,9 +522,10 @@ def _macros(doc):
         note = _join(slots, f"WoW page {page} of {pages}" if key == active and page and pages else "")
         if key != active:
             note = _join(note, "WoW has not sent this tab's macros.")
-        elif not macros:
+        elif not macros and new_slot is None:
             note = _join(note, "No macros were reported for this view.")
-        sections.append(RoomSection(key, title, tuple(macros) if key == active else (), note))
+        sections.append(RoomSection(key, title, tuple(macros) if key == active else (), note,
+                                    new_slot=new_slot if key == active else None, page=page if key == active else None))
     return RoomState(tuple(sections), initial_section=active)
 
 
@@ -793,7 +831,8 @@ class RoomStore:
             self._catalogue = _catalogue(catalogue)
             self._update_finder()
         elif kind == "gf" and (finder := _object(doc.get("g"))):
-            if any(isinstance(finder.get(k), dict) for k in ("search", "me", "who")) or type(finder.get("on")) is bool:
+            if (any(isinstance(finder.get(k), dict) for k in ("search", "me", "who"))
+                    or any(type(finder.get(k)) is bool for k in ("on", "prem", "can"))):
                 self._finder = _group_finder(finder)
                 self._update_finder()
         elif kind == "social" and (part := _text(doc.get("k"))) and (data := _object(doc.get("s"))):
@@ -859,7 +898,9 @@ class RoomStore:
                    "No active listing." if finder.listed is False else "")
         listing = _lines(listing, activities(finder.listing_activities),
                          f"Draft: {draft}" if (draft := activities(finder.draft_activities)) else "")
-        sections = (RoomSection("listing", "Listing", catalogue.categories if catalogue else (), listing), browse, finder.who)
+        listing_section = RoomSection("listing", "Listing", catalogue.categories if catalogue else (), listing,
+                                      locked=bool(finder.message))
+        sections = (listing_section, replace(browse, locked=bool(finder.message)), finder.who)
         self._views["groupfinder"] = RoomState(sections, finder.message)
 
     def _update_social(self, part, data):
@@ -892,83 +933,8 @@ def open_room(title, key, *, icon_lookup=None):
             from calendar_view import CalendarView
         return CalendarView(None, None)
 
-    import gi
-    gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk, Pango
-
-    def label(text="", css=None):
-        widget = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
-        if css:
-            widget.add_css_class(css)
-        return widget
-
-    def content(section):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        if section.message or not section.rows:
-            box.append(label(section.message or "No entries were reported.", "home-location"))
-        for row in section.rows:
-            tile = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            tile.add_css_class("home-row")
-            if row.highlighted:
-                tile.add_css_class("home-picked")
-            if icon_lookup and row.icon and (icon := icon_lookup(row.icon)) is not None:
-                image = Gtk.Image.new_from_paintable(icon)
-                image.set_pixel_size(28)
-                tile.append(image)
-            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-            text.append(label(row.title))
-            if row.subtitle:
-                text.append(label(row.subtitle, "dim-label"))
-            if row.detail:
-                detail = label(row.detail)
-                detail.set_selectable(True)
-                expander = Gtk.Expander(label="Details", child=detail)
-                text.append(expander)
-            tile.append(text)
-            box.append(tile)
-        return box
-
-    class RoomView(Gtk.Box):
-        def __init__(self):
-            super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True)
-            self.add_css_class("ds-panel")
-            self.add_css_class("home-room")
-            self.append(label(title, "home-room-title"))
-            self.append(label("Read only · Use WoW for game actions.", "dim-label"))
-            self.message = label()
-            self.append(self.message)
-            self.tabs = Gtk.Notebook(scrollable=True, vexpand=True)
-            self.append(self.tabs)
-            self.state = None
-            self.update({})
-
-        def update(self, snapshot):
-            state = snapshot.get(key, _WAITING)
-            if state == self.state:
-                return
-            self.message.set_text(state.message)
-            self.message.set_visible(bool(state.message))
-            self.tabs.set_visible(bool(state.sections))
-            previous = self.state.sections if self.state else ()
-            current = self.tabs.get_current_page()
-            if tuple(s.key for s in previous) == tuple(s.key for s in state.sections):
-                for index, (old, section) in enumerate(zip(previous, state.sections)):
-                    if section != old:
-                        scroll = self.tabs.get_nth_page(index)
-                        self.tabs.get_tab_label(scroll).set_text(section.title)
-                        scroll.set_child(content(section))
-            else:
-                current_key = previous[current].key if 0 <= current < len(previous) else state.initial_section
-                while self.tabs.get_n_pages():
-                    self.tabs.remove_page(-1)
-                for section in state.sections:
-                    scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-                    scroll.set_child(content(section))
-                    self.tabs.append_page(scroll, Gtk.Label(label=section.title))
-                for index, section in enumerate(state.sections):
-                    if section.key == current_key:
-                        self.tabs.set_current_page(index)
-                        break
-            self.state = state
-
-    return RoomView()
+    if __package__:
+        from .room_view import RoomView
+    else:
+        from room_view import RoomView
+    return RoomView(title, key, icon_lookup)

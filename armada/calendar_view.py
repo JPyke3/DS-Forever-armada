@@ -11,8 +11,10 @@ from gi.repository import Gtk, Pango
 
 if __package__:
     from .rooms import CalendarState
+    from .room_style import framed_surface, install_room_style
 else:
     from rooms import CalendarState
+    from room_style import framed_surface, install_room_style
 
 
 @dataclass(frozen=True)
@@ -39,69 +41,76 @@ def _button(label, callback, *, css="home-rail", name=None):
     return widget
 
 
-def _game_action(label="", tooltip=None):
-    widget = Gtk.Button(label=label, sensitive=False, opacity=.52, tooltip_text=tooltip)
-    widget.add_css_class("home-rail")
-    return widget
-
-
 class CalendarView(Gtk.Box):
     """Host with CalendarView(texture, on_back) and update(RoomStore.snapshot())."""
 
     def __init__(self, texture, on_back):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4, vexpand=True)
-        self.add_css_class("ds-panel")
-        self.add_css_class("home-room")
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, vexpand=True,
+                         css_classes=["room-view", "armada-calendar"])
+        install_room_style(self.get_display())
         self.texture = texture
         self.state = CalendarState()
         self.selection = _Selection()
         self.cells = ()
         self.rendered_day = None
 
-        header = Gtk.Box(spacing=8)
-        title = _label("Calendar", "home-room-title")
+        header = Gtk.Box(spacing=8, css_classes=["room-header", "calendar-header"])
+        title = _label("Calendar", "room-title")
+        title.set_valign(Gtk.Align.CENTER)
         title.set_hexpand(True)
         header.append(title)
         if on_back is not None:
             back = _button("Back to Home", lambda _: on_back())
+            back.add_css_class("room-back")
             back.set_valign(Gtk.Align.CENTER)
             header.append(back)
         self.append(header)
 
-        self.status = _label("", "home-location", wrap=True)
+        self.status = _label("", "calendar-status", wrap=True)
         self.append(self.status)
-        self.body = Gtk.Box(spacing=10, vexpand=True)
+        self.body = Gtk.Grid(column_homogeneous=True, vexpand=True)
         self.append(self.body)
 
-        months = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
-        month_header = Gtk.Box(spacing=4)
-        self.prev = _button("‹", lambda _: self._turn(-1), name="Previous month")
-        self.next = _button("›", lambda _: self._turn(1), name="Next month")
-        self.month_name = Gtk.Label(hexpand=True, ellipsize=Pango.EllipsizeMode.END)
-        self.month_name.add_css_class("ds-gold")
+        months = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
+        month_header = Gtk.Box(spacing=4, css_classes=["calendar-month-bar"])
+        self.prev = _button("◀", lambda _: self._turn(-1), css="calendar-arrow", name="Previous month")
+        self.next = _button("▶", lambda _: self._turn(1), css="calendar-arrow", name="Next month")
+        self.month_name = Gtk.Label(hexpand=True, ellipsize=Pango.EllipsizeMode.END,
+                                    css_classes=["room-title", "calendar-month-name"])
         for widget in (self.prev, self.month_name, self.next):
             month_header.append(widget)
         months.append(month_header)
 
-        grid = Gtk.Grid(column_homogeneous=True, row_spacing=2, column_spacing=2)
-        self.weekdays = [Gtk.Label(ellipsize=Pango.EllipsizeMode.END) for _ in range(7)]
+        grid = Gtk.Grid(column_homogeneous=True, row_spacing=2, column_spacing=2, vexpand=True)
+        self.weekdays = [Gtk.Label(ellipsize=Pango.EllipsizeMode.END, css_classes=["calendar-weekday"])
+                         for _ in range(7)]
         for index, name in enumerate(self.weekdays):
             grid.attach(name, index, 0, 1, 1)
         self.days = []
         for i in range(42):
-            control = _button("", lambda _, index=i: self._pick_cell(index), css="home-calendar")
+            control = _button("", lambda _, index=i: self._pick_cell(index), css="calendar-day")
+            control.add_css_class("room-paper")
+            control.set_vexpand(True)
             grid.attach(control, i % 7, i // 7 + 1, 1, 1)
             self.days.append(control)
         months.append(grid)
-        self.body.append(months)
+        self.body.attach(framed_surface(months, self._texture("pane_left"), "room-list-pane"), 0, 0, 8, 1)
 
-        details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
-        self.filters = _game_action(tooltip="Change Calendar filters in WoW")
+        details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, hexpand=True, vexpand=True,
+                          css_classes=["calendar-details"])
+        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        self.scheduled = Gtk.CheckButton(label="Scheduled events", active=True)
+        self.ongoing = Gtk.CheckButton(label="Ongoing events", active=True)
+        for choice in (self.scheduled, self.ongoing):
+            choice.connect("toggled", lambda _: self._render())
+            choices.append(choice)
+        self.filters = Gtk.MenuButton(popover=Gtk.Popover(child=choices), always_show_arrow=True,
+                                      tooltip_text="Filter events shown for the selected day",
+                                      css_classes=["calendar-filter"])
         details.append(self.filters)
-        self.scroll = Gtk.ScrolledWindow(vexpand=True, min_content_width=240,
-                                         hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         details.append(self.scroll)
-        self.body.append(details)
+        self.body.attach(framed_surface(details, self._texture("pane_right"), "room-detail-pane"), 8, 0, 5, 1)
         self._render()
 
     def update(self, rooms):
@@ -125,11 +134,19 @@ class CalendarView(Gtk.Box):
         months = tuple(m.start for m in self.state.months)
         index = months.index(self.selection.month) + step
         if 0 <= index < len(months):
+            control, other = (self.prev, self.next) if step < 0 else (self.next, self.prev)
+            had_focus = control.has_focus()
             self._select_month(months[index])
+            if had_focus and not control.get_sensitive():
+                other.grab_focus()
 
     def _pick_cell(self, index):
         day = self.cells[index]
-        self._select_month(day.replace(day=1), day)
+        month = day.replace(day=1)
+        move_focus = month != self.selection.month and self.days[index].has_focus()
+        self._select_month(month, day)
+        if move_focus:
+            self.days[self.cells.index(day)].grab_focus()
 
     def dismiss_event(self):
         if self.selection.event is None:
@@ -143,8 +160,11 @@ class CalendarView(Gtk.Box):
         month = next(m for m in self.state.months if m.start == self.selection.month)
         self._render_day(month, focus_key)
 
+    def _texture(self, name):
+        return self.texture(f"ui/kit/{name}.png") if self.texture else None
+
     def _icon(self, icon, size):
-        if icon and self.texture and (texture := self.texture(f"ui/kit/fid_{icon}.png")) is not None:
+        if icon and (texture := self._texture(f"fid_{icon}")) is not None:
             image = Gtk.Image.new_from_paintable(texture)
             image.set_pixel_size(size)
             return image
@@ -179,30 +199,35 @@ class CalendarView(Gtk.Box):
         self._render_day(month)
 
     def _render_cell(self, control, day, info, current):
-        face = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
-        number = Gtk.Label(label=str(day.day))
+        face = Gtk.Overlay(overflow=Gtk.Overflow.HIDDEN)
+        face.set_child(Gtk.Box())
+        if current and info and info.banner and (art := self._texture(f"fid_{info.banner}")) is not None:
+            face.add_overlay(Gtk.Picture(paintable=art, content_fit=Gtk.ContentFit.COVER, can_target=False))
+        number = Gtk.Label(label=str(day.day), halign=Gtk.Align.START, valign=Gtk.Align.START,
+                           css_classes=["calendar-day-number"])
         name = self.state.full_date(day)
-        if day == self.state.today:
-            number.add_css_class("ds-gold")
+        today = day == self.state.today
+        selected = day == self.selection.day
+        if today:
             name += " · Today"
-        if day == self.selection.day:
-            face.add_css_class("home-picked")
+        if selected:
             name += " · Selected"
-        if not current:
-            number.add_css_class("dim-label")
-        face.append(number)
-        marks = Gtk.Box(spacing=1, halign=Gtk.Align.CENTER)
+        for css, active in (("calendar-today", today), ("calendar-selected", selected),
+                            ("calendar-other", not current)):
+            (control.add_css_class if active else control.remove_css_class)(css)
+        face.add_overlay(number)
+        marks = Gtk.Box(spacing=3, halign=Gtk.Align.END, valign=Gtk.Align.END, margin_end=4, margin_bottom=3)
         if info and current:
-            if image := self._icon(info.banner, 13):
-                marks.append(image)
             for icon in info.marks:
-                marks.append(self._icon(icon, 10) or Gtk.Label(label="·"))
+                marks.append(self._icon(icon, 16) or _label("●", "calendar-marker"))
+            if info.ongoing and not info.marks:
+                marks.append(_label("●", "calendar-marker"))
+            if count := len(info.entries) + len(info.ongoing):
+                name += f" · {count} event" + ("s" if count != 1 else "")
             if info.invited:
-                marks.append(_label("!", "ds-gold"))
+                marks.append(_label("!", "calendar-marker"))
                 name += " · Pending invitation"
-        if marks.get_first_child() is None:
-            marks.append(Gtk.Label(label=" "))
-        face.append(marks)
+        face.add_overlay(marks)
         control.set_child(face)
         control.set_sensitive(info is not None)
         control.set_tooltip_text(name)
@@ -213,18 +238,20 @@ class CalendarView(Gtk.Box):
         info = month.days[day.day - 1] if day and day.day <= len(month.days) else None
         full_date = self.state.full_date(day) if info else ""
         ongoing_label = self.state.word("CALENDAR_TOOLTIP_ONGOING", "Ongoing")
-        visible = self.selection, info, full_date, ongoing_label
+        scheduled = info.entries if info and self.scheduled.get_active() else ()
+        ongoing = info.ongoing if info and self.ongoing.get_active() else ()
+        visible = self.selection, info, full_date, ongoing_label, scheduled, ongoing
         if visible == self.rendered_day:
             return
         self.rendered_day = visible
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.scroll.set_child(content)
         self.scroll.get_vadjustment().set_value(0)
         if info is None:
-            content.append(_label("Choose a day.", "home-location"))
+            content.append(_label("Choose a day.", "calendar-muted"))
             return
-        content.append(_label(full_date, "ds-gold", wrap=True))
-        entries = info.entries + info.ongoing
+        content.append(_label(full_date, "calendar-date", wrap=True))
+        entries = scheduled + ongoing
         if self.selection.event is not None:
             key = self.selection.event
             open_event = next((entry.event for entry in entries if entry.event.key == key), None)
@@ -233,24 +260,25 @@ class CalendarView(Gtk.Box):
                 return
             self.selection = _Selection(month.start, day)
         if not entries:
-            content.append(_label("Nothing on this day.", "home-location"))
+            message = "No events match these filters." if info.entries or info.ongoing else "Nothing on this day."
+            content.append(_label(message, "calendar-muted", wrap=True))
             return
-        for entry in info.entries:
+        for entry in scheduled:
             self._append_entry(content, entry, focus_key)
-        if info.ongoing:
-            content.append(_label(ongoing_label, "ds-gold"))
-            for entry in info.ongoing:
+        if ongoing:
+            content.append(_label(ongoing_label, "calendar-date"))
+            for entry in ongoing:
                 self._append_entry(content, entry, focus_key)
 
     def _append_entry(self, content, entry, focus_key):
-        control = _button("", lambda _: self._open_event(entry.event.key), css="home-row", name=entry.title)
-        row = Gtk.Box(spacing=5)
-        if image := self._icon(entry.icon, 28):
+        control = _button("", lambda _: self._open_event(entry.event.key), css="calendar-event", name=entry.title)
+        row = Gtk.Box(spacing=8)
+        if image := self._icon(entry.icon, 36):
             row.append(image)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-        text.append(_label(entry.title, wrap=True))
+        text.append(_label(entry.title, "calendar-event-title", wrap=True))
         if entry.subtitle:
-            text.append(_label(entry.subtitle, "home-location", wrap=True))
+            text.append(_label(entry.subtitle, "calendar-muted", wrap=True))
         row.append(text)
         control.set_child(row)
         content.append(control)
@@ -259,20 +287,16 @@ class CalendarView(Gtk.Box):
 
     def _render_event(self, content, event, focus_back):
         back = _button("Back to day", lambda _: self._open_event(None))
+        back.add_css_class("room-back")
         content.append(back)
         header = Gtk.Box(spacing=6)
         if image := self._icon(event.icon, 36):
             header.append(image)
-        header.append(_label(event.title, "ds-gold", wrap=True))
+        header.append(_label(event.title, "calendar-event-title", wrap=True))
         content.append(header)
         for line in event.details:
             content.append(_label(line, wrap=True))
         if event.actions:
-            content.append(_label("Respond to invitations in WoW.", "home-location", wrap=True))
-            actions = Gtk.FlowBox(column_spacing=4, row_spacing=4, selection_mode=Gtk.SelectionMode.NONE,
-                                  homogeneous=True, max_children_per_line=3)
-            for action in event.actions:
-                actions.append(_game_action(action))
-            content.append(actions)
+            content.append(_label("Respond to invitations in WoW.", "calendar-muted", wrap=True))
         if focus_back:
             back.grab_focus()
