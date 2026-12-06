@@ -227,8 +227,14 @@ fn bundled_assets_keep_existing_ui_scale_settings() {
         "SET useUiScale \"1\"\nSET uiScale \"0.85\"",
     ] {
         fs::write(&config, existing).unwrap();
-        install_bundled_addons_for_region(&assets, &game, "us", LaunchPreferences::default())
-            .unwrap();
+        install_bundled_addons_for_region(
+            &assets,
+            &game,
+            "us",
+            false,
+            LaunchPreferences::default(),
+        )
+        .unwrap();
         let prepared = fs::read_to_string(&config).unwrap();
         let scale_lines: Vec<_> = prepared
             .lines()
