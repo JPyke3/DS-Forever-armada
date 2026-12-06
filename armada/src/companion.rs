@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
@@ -169,6 +169,7 @@ enum Message {
     QuestExpand,
     TouchCast(TouchCast),
     Room(rooms::Message),
+    PortraitLoaded(SystemTime, Option<iced::widget::image::Handle>),
     DashboardMap(terrain_view::Message),
 }
 
@@ -226,6 +227,7 @@ struct Companion {
     ui_scale: f32,
     assets: PathBuf,
     log_path: PathBuf,
+    screenshots: PathBuf,
     log: WorldLog,
     loading: LoadingScene,
     button_art: skin::ButtonArt,
@@ -274,6 +276,7 @@ impl Companion {
             ..window::Settings::default()
         });
         let log_path = flavor.join("Logs/General.log");
+        let screenshots = flavor.join("Screenshots");
         let mut loading = LoadingScene::new(&assets);
         let game_root = flavor.parent().unwrap_or(&flavor);
         let pack = std::env::var_os("DSF_ART_DIR")
@@ -321,6 +324,7 @@ impl Companion {
                 assets,
                 log: WorldLog::new(log_path.clone()),
                 log_path,
+                screenshots,
                 loading,
                 button_art,
                 page: Page::Home,
@@ -504,6 +508,26 @@ impl Companion {
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
                     match message {
+                        rooms::Message::CapturePortrait
+                            if room.key == "character" && self.log.world.in_world =>
+                        {
+                            let portrait = &mut self.rooms.portrait;
+                            if !portrait.busy() {
+                                let result = self
+                                    .controls
+                                    .as_mut()
+                                    .ok_or_else(|| {
+                                        std::io::Error::other(tr(
+                                            "Start WoW with Armada to capture a character preview.",
+                                        ))
+                                    })
+                                    .and_then(InputControls::capture_portrait);
+                                match result {
+                                    Ok(requested) => portrait.begin(requested),
+                                    Err(error) => portrait.fail(error.to_string()),
+                                }
+                            }
+                        }
                         rooms::Message::Spell(action)
                             if room.key == "spellbook" && self.log.world.in_world =>
                         {
@@ -530,6 +554,10 @@ impl Companion {
                 }
                 Task::none()
             }
+            Message::PortraitLoaded(requested, image) => {
+                self.rooms.portrait.finish(requested, image);
+                Task::none()
+            }
             Message::DashboardMap(message) => {
                 let step = match message {
                     terrain_view::Message::ZoomIn => -1,
@@ -546,10 +574,20 @@ impl Companion {
     fn refresh(&mut self) -> Task<Message> {
         let was_in_world = self.log.world.in_world;
         let changed = if let Some(controls) = &mut self.controls {
+            let portrait = &mut self.rooms.portrait;
             self.log.poll_with(|event| match event {
-                LogObservation::Restart => controls.reset_log(),
-                LogObservation::Invalidated => controls.invalidate_log(),
-                LogObservation::Document(doc, line) => controls.observe(doc, line),
+                LogObservation::Restart => {
+                    controls.reset_log();
+                    *portrait = Default::default();
+                }
+                LogObservation::Invalidated => {
+                    controls.invalidate_log();
+                    portrait.interrupt();
+                }
+                LogObservation::Document(doc, line) => {
+                    controls.observe(doc, line);
+                    portrait.observe(doc, line);
+                }
             })
         } else {
             self.log.poll()
@@ -619,6 +657,9 @@ impl Companion {
         if let Some(controls) = &mut self.controls {
             controls.tick(in_world);
             self.rooms.spell_status = controls.spell_status().into();
+            if let Some((requested, error)) = controls.take_portrait_error() {
+                self.rooms.portrait.transport_failed(requested, error);
+            }
         }
         let hud = if self.controls.is_some() && self.secondary_display() {
             let display = self.display;
@@ -651,7 +692,12 @@ impl Companion {
                 self.navigate_pad(press)
             })
         };
-        Task::batch([page_focus, navigation, hud])
+        let portrait = self
+            .rooms
+            .portrait
+            .read(&self.screenshots)
+            .map(|(requested, image)| Message::PortraitLoaded(requested, image));
+        Task::batch([page_focus, navigation, hud, portrait])
     }
 
     fn game_has_spellbook_pad(&self) -> bool {

@@ -106,6 +106,7 @@ enum PostOrigin {
     Attack,
     Hud,
     Cast,
+    Portrait(SystemTime),
     Pad(PadTap, u32),
     Spell,
 }
@@ -115,6 +116,7 @@ pub(crate) struct InputControls {
     requests: SyncSender<Dispatch>,
     replies: Receiver<io::Result<()>>,
     pending: Option<PostOrigin>,
+    portrait_error: Option<(SystemTime, String)>,
 }
 
 impl InputControls {
@@ -176,6 +178,7 @@ impl InputControls {
             requests,
             replies,
             pending: None,
+            portrait_error: None,
         })
     }
 
@@ -345,6 +348,47 @@ impl InputControls {
 
     pub(crate) fn touch_cast(&mut self, cell: TouchCast) -> io::Result<()> {
         self.touch_cast_at(cell, Clock::now())
+    }
+
+    pub(crate) fn capture_portrait(&mut self) -> io::Result<SystemTime> {
+        self.capture_portrait_at(Clock::now())
+    }
+
+    fn capture_portrait_at(&mut self, now: Clock) -> io::Result<SystemTime> {
+        self.collect_reply();
+        if self.pending.is_some() || self.state.setting.is_some() || self.spell_request_pending() {
+            return Err(io::Error::other("Waiting for the previous game request."));
+        }
+        let hub = self.state.fresh_hub(now).map_err(io::Error::other)?;
+        self.state
+            .settings_ready(hub, now)
+            .map_err(io::Error::other)?;
+        let pad = &hub.data["pad"];
+        let row = TapRow::parse(pad, "auracancel").map_err(io::Error::other)?;
+        let (_, column) = self
+            .state
+            .portrait_cell
+            .filter(|(stamp, _)| {
+                *stamp >= hub.first_published
+                    && now
+                        .wall
+                        .duration_since(*stamp)
+                        .is_ok_and(|age| age < FRESH_TIME)
+                    && pad["rows"]["auracancel"] == 43
+                    && row.columns == 40
+            })
+            .ok_or_else(|| io::Error::other("Waiting for WoW's character preview control."))?;
+        let aim = row.aim(column).map_err(io::Error::other)?;
+        self.post(
+            hub.tap(aim, now),
+            PostOrigin::Portrait(now.wall),
+            now.steady,
+        )?;
+        Ok(now.wall)
+    }
+
+    pub(crate) fn take_portrait_error(&mut self) -> Option<(SystemTime, String)> {
+        self.portrait_error.take()
     }
 
     fn touch_cast_at(&mut self, cell: TouchCast, now: Clock) -> io::Result<()> {
@@ -555,6 +599,9 @@ impl InputControls {
                     self.state.spells.status = error.to_string();
                 }
                 PostOrigin::Cast => eprintln!("DS Forever touch cast: {error}"),
+                PostOrigin::Portrait(requested) => {
+                    self.portrait_error = Some((requested, error.to_string()));
+                }
                 PostOrigin::GameMenu(_) | PostOrigin::Pad(..) => {}
             }
         }
@@ -607,6 +654,7 @@ struct ControlState {
     hub_first: Option<SystemTime>,
     feed: Feed,
     spells: spellbook::SpellFeed,
+    portrait_cell: Option<(SystemTime, u32)>,
     setting: Option<Attempt>,
     setting_error: Option<(&'static Setting, String)>,
     menu_feedback: Option<Result<GameMenuAction, String>>,
@@ -629,6 +677,7 @@ impl ControlState {
             hub_first: None,
             feed: Feed::default(),
             spells: Default::default(),
+            portrait_cell: None,
             setting: None,
             setting_error: None,
             menu_feedback: None,
@@ -652,6 +701,7 @@ impl ControlState {
     fn invalidate_log(&mut self) {
         self.hub = None;
         self.spells = Default::default();
+        self.portrait_cell = None;
         self.live_cast_hud = false;
         self.feed = Feed::default();
         self.armada_pad.invalidate(false);
@@ -688,6 +738,7 @@ impl ControlState {
                     self.hub = None;
                     self.live_cast_hud = false;
                     self.spells = Default::default();
+                    self.portrait_cell = None;
                     self.feed.clear_loading();
                     self.armada_pad.invalidate(false);
                     self.clear_requests();
@@ -724,6 +775,7 @@ impl ControlState {
                 if boot != self.boot {
                     if self.boot.is_some() {
                         self.spells = Default::default();
+                        self.portrait_cell = None;
                         self.feed = Feed::default();
                         self.live_cast_hud = false;
                         self.clear_requests();
@@ -799,6 +851,12 @@ impl ControlState {
                 }) {
                     self.spells.observe(doc, stamp);
                     self.feed.observe(doc, stamp, now);
+                    if doc.get("type").and_then(Value::as_str) == Some("character")
+                        && let Some(grid) = doc.get("c").and_then(|character| character.get("grid"))
+                    {
+                        self.portrait_cell =
+                            integer(&grid["portrait"], 3, 39).map(|column| (stamp, column));
+                    }
                 }
             }
             _ => {}
@@ -1161,7 +1219,7 @@ fn number(value: &Value, first: f64, last: f64) -> Option<f64> {
     (first..=last).contains(&number).then_some(number)
 }
 
-fn publication_time(line: &[u8], now: SystemTime) -> Option<SystemTime> {
+pub(crate) fn publication_time(line: &[u8], now: SystemTime) -> Option<SystemTime> {
     let fields = LOG_TIME.captures(line)?;
     let parse = |index: usize| {
         std::str::from_utf8(fields.get(index)?.as_bytes())
