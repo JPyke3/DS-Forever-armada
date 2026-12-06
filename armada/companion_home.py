@@ -16,6 +16,7 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gsk, Gtk, Pango
 if __package__:
     from .bags_view import BagsView
     from .calendar_view import CalendarView
+    from .chat_view import CHAT_COLORS, ChatView
     from .hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
     from .hud_strip import HudStrip
     from .loading_scene import LoadingScene
@@ -24,11 +25,13 @@ if __package__:
     from .quests_view import QuestsView
     from .rendering import SnapshotArea, circle, color, fill, gradient, pixels, point, polygon, rect
     from .rooms import ROOM_KEYS, open_room
+    from .settings_view import SettingsView
     from .touch.controls import Action as TapAction, Refused
     from .touch.session import GameKeys, POST_HELPER
 else:
     from bags_view import BagsView
     from calendar_view import CalendarView
+    from chat_view import CHAT_COLORS, ChatView
     from hud_pages import HudPages, MODULE_CLOSE_MS, MODULE_OPEN_MS, module_ease
     from hud_strip import HudStrip
     from loading_scene import LoadingScene
@@ -37,6 +40,7 @@ else:
     from quests_view import QuestsView
     from rendering import SnapshotArea, circle, color, fill, gradient, pixels, point, polygon, rect
     from rooms import ROOM_KEYS, open_room
+    from settings_view import SettingsView
     from touch.controls import Action as TapAction, Refused
     from touch.session import GameKeys, POST_HELPER
 
@@ -63,9 +67,6 @@ XBOX_BUTTONS = tuple(enumerate(("◀", "▲", "▶", "▼", "X", "Y", "B", "A"),
 NINTENDO_BUTTONS = tuple(XBOX_BUTTONS[i] for i in (0, 1, 2, 3, 5, 4, 7, 6))
 TOOLS = {"chat": "chat", "radial": "controller", "map": "map", "home": "home"}
 FIXED = {"interact": "Interact", "inspect": "Inspect", "back": "Back", "jump": "Jump"}
-CHAT_COLORS = {"general": "#ffc0a3", "guild": "#40ff40", "officer": "#40c040", "say": "#fff5e1",
-               "party": "#aaaaff", "raid": "#ff803f", "whisper": "#ff80ff", "loot": "#5cff69",
-               "system": "#ffff38", "yell": "#ff5555", "trade": "#ffc0a3"}
 ROOM_ORDER = tuple(key for _, key, _ in ROOMS if key != "home")
 
 
@@ -394,7 +395,6 @@ class HomeView:
         self.keyboard = None
         self.keyboard_route = None
         self.active = "home"
-        self.world_page = "home"
         self.menu_open = False
         self.layer = "n"
         self.clock = ""
@@ -502,6 +502,8 @@ class HomeView:
         self.aux_rooms = {}
         self.map_view = MapView(map_draw, lambda: self.navigate("home"))
         self.body.add_named(self.map_view, "map")
+        self.chat_view = ChatView(lambda: self.navigate("home"))
+        self.body.add_named(self.chat_view, "chat")
         self.bags_view = BagsView(texture, lambda fid: self.live_icons.get(fid) or action_icon(fid),
                                   lambda: self.navigate("home"))
         self.body.add_named(self.bags_view, "bags")
@@ -517,7 +519,7 @@ class HomeView:
                 continue
             self.body.add_named(room, key)
             self.aux_rooms[key] = room
-        for name in ("Character", "Controller", "Settings"):
+        for name in ("Character", "Controller"):
             key = name.lower()
             room = panel("home-room")
             room.append(label(name, "ds-title", "home-room-title"))
@@ -533,19 +535,17 @@ class HomeView:
             room.append(scroller(content))
             self.lists[key] = content
             self.body.add_named(room, key)
-            if key == "settings":
-                self.settings_page = room
-        settings = self.lists["settings"]
-        settings.append(label("Companion display", "ds-gold", xalign=0))
-        settings.append(selector)
+        settings = self.settings_page = SettingsView(lambda: self.navigate("home"))
+        self.body.add_named(settings, "settings")
+        settings.add("general", selector, title="Companion display", icon_name="video-display-symbolic")
         thin_row = Gtk.CheckButton(label="Thin controller row", active=self.thin)
         thin_row.connect("toggled", self.choose_band)
-        settings.append(thin_row)
+        settings.add("controller", thin_row, icon_name="input-gaming-symbolic")
         card_above_chat = Gtk.CheckButton(label="Focused quest above chat")
         card_above_chat.connect("toggled", self.choose_quest_dock)
-        settings.append(card_above_chat)
+        settings.add("bottom", card_above_chat, icon_name="view-list-symbolic")
         self.status = label("", "ds-muted", xalign=0, wrap=True, tooltip_text=str(path))
-        settings.append(self.status)
+        settings.add("general", self.status, title="Game connection")
         if self.controls:
             for title, action in (("Show player frame", TapAction.SHOW_PLAYER),
                                   ("Hide player frame", TapAction.HIDE_PLAYER),
@@ -554,10 +554,10 @@ class HomeView:
                 control = button(title, "home-rail", lambda _, picked=action: self.activate_tap(picked))
                 control.set_sensitive(False)
                 self.control_buttons.append(control)
-                settings.append(control)
+                settings.add("top", control)
             self.tap_status = label("", "ds-muted", xalign=0, wrap=True)
-            settings.append(self.tap_status)
-        settings.append(button("Close companion", "home-rail", lambda control: control.get_root().close()))
+            settings.add("top", self.tap_status)
+        settings.add("general", button("Close companion", "home-rail", lambda control: control.get_root().close()))
 
         self.strip = HudStrip(STRIP_ROOMS, self.navigate, texture)
         self.root.append(self.strip)
@@ -576,15 +576,10 @@ class HomeView:
         if previous == "bags" and target != "bags":
             self.bags_view.dismiss_inspection()
         self.active = target
-        world = target in ("home", "chat")
+        world = target == "home"
         self.strip.set_visible(self.frame.in_world)
-        if world:
-            self.world_page = target
-            self.hud.set_visible(target == "home")
-            self.right.set_visible(target != "chat")
-            self.party.set_visible(self.frame.party_visible and target == "home")
         page = "world" if world else target
-        if not self.frame.in_world and (world or target == "map"):
+        if not self.frame.in_world and target in ("home", "map", "chat"):
             page = "waiting"
         direction = (0, 0)
         if self.frame.in_world and self.body.current_name == "world" and not world:
@@ -612,6 +607,7 @@ class HomeView:
             self.menu_slot.append(self.settings_page)
         else:
             self.menu_slot.remove(self.settings_page)
+            self.settings_page.set_size_request(-1, -1)
             self.body.add_named(self.settings_page, "settings")
         self.menu_slot.set_visible(open_)
         menu.set_label("X" if open_ else "Menu")
@@ -768,6 +764,8 @@ class HomeView:
             self.waiting_strip.set_size_request(-1, height)
             self.menu_slot.set_size_request(round(1000 * scale), -1)
             self.menu_slot.set_margin_bottom(height + inset + gap)
+            if self.menu_open:
+                self.settings_page.set_size_request(-1, round(460 * scale))
             for control in self.waiting_buttons:
                 control.set_size_request(width, height)
                 child = control.get_child()
@@ -961,8 +959,9 @@ class HomeView:
             if not self.previous.get("focused") or self.previous["focused"][0] != title:
                 self.quest_card.set_expanded(True)
         self.previous["focused"] = frame.focused_quest
-        self.party.set_visible(frame.party_visible and self.world_page == "home")
+        self.party.set_visible(frame.party_visible)
         self.set_rows("party", self.party, frame.party, frame.party_selection)
+        self.chat_view.update(frame)
         if self.previous.get("chat") != frame.chat:
             adjust = self.chat_scroll.get_vadjustment()
             self.chat_follow = adjust.get_value() + adjust.get_page_size() >= adjust.get_upper() - 4
