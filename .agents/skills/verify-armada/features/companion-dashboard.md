@@ -14,7 +14,7 @@ The companion shows a waiting screen before game data arrives. The dashboard and
 - Open the companion with the launcher during play or use the AppImage's `--companion-only GAME_FLAVOR` mode.
 - Select **Menu** before entering the world. In-world, use **Settings** in the bottom strip.
 - Open **Map** from its strip icon or the zone button. Open **Calendar** beside the zone button and **Chat** from its dashboard button. Use `Alt+Right` for Map, `Alt+Left` for Chat, and `Alt+Down` for Home.
-- Use **Back to Home**, **Home**, or `Esc` to return. Selecting the active room icon also returns home. In a bag inspection or a Calendar event, the first `Esc` closes the detail view. On the dashboard, **Home** opens the radial room menu.
+- Use **Back to Home**, **Home**, or `Esc` to return. Selecting the active room icon also returns home. In a bag inspection or a Calendar event, the first `Esc` closes the detail view. On the dashboard, **Home** opens the pause wheel. Its pages and corner actions are covered in [input](input.md).
 
 ## Replay the game log
 
@@ -26,8 +26,8 @@ The companion shows a waiting screen before game data arrives. The dashboard and
    cp .agents/skills/verify-armada/fixtures/world.log "$log"
    ```
 
-3. Capture the dashboard with Raven Hill, Trailkeeper, the chat message, and **Deliver the Letter**. Open **Map** and **Chat** and check the fixture location and chat message in their rooms.
-4. Open **Character** and check for Proofrunner. Open **Bags** and inspect Linen Cloth. Open **Quests** and check **Deliver the Letter**. Open **Calendar** using the button beside the zone and select **Patrol briefing**. Capture the room and detail states before returning home.
+3. Capture the dashboard with Raven Hill, Trailkeeper, **Meet at the inn**, and **! Deliver the Letter**. The minimap shows **+** and **−** while the fixture has a position, and **Terrain unavailable** without client map tiles. Open **Map** and **Chat** and check the fixture location and chat message in their rooms.
+4. Open **Character** and check for Proofrunner, level 22, Priest. **Capture preview** reports **Start WoW with Armada to capture a character preview.** when this session did not launch WoW. Open **Bags** and inspect Linen Cloth; the detail shows **Stack of 7**. Open **Quests** and check **Deliver the Letter**. Open **Calendar** using the button beside the zone and select **Patrol briefing**. Capture the room and detail states before returning home.
 5. Append the logout record.
 
    ```bash
@@ -35,11 +35,12 @@ The companion shows a waiting screen before game data arrives. The dashboard and
    cp "$log" "$ARMADA_EVIDENCE/General.log"
    ```
 
-6. Capture **Waiting for the world.** Open **Menu**, check the logged-out status, then select **Close companion** and check that the process exits.
+6. Capture **Waiting for the world.** Open **Menu**, check **Game connection** for **Logged out. Waiting for a character.**, then select **Close companion** and check that the process exits.
 
 To check other rooms, replay records for the room and capture the populated rows. Use **Back to Home** after each room.
 
 ## Gotchas
 
-- The fixture has no Blizzard terrain art or spell, talent, profession, group finder, social, or macro records. A populated room journey needs those input records. A room title or empty state alone does not prove it renders data.
+- The fixture has no Blizzard terrain art or spell, talent, profession, group finder, social, or macro records. Those rooms show **Waiting for this room's data from WoW.** A populated room journey needs those input records. A room title or empty state alone does not prove it renders data.
+- Lists scroll from the keyboard in this session. Finger drag and fling are covered by `cargo test --locked --manifest-path armada/Cargo.toml --test touch_scroll` and still need a touch screen to see.
 - The Xvfb run exercises the real log parser and Iced views with synthetic records. Real add-on output, timing, and art from the installed client need a live run.

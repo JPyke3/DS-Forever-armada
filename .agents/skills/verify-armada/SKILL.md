@@ -26,6 +26,8 @@ Set `ARMADA_BINARY` to an executable built at a different path. To check a packa
 
 Xvfb runs without a window manager. If fullscreen setup stays clipped, size the launcher window before capturing it.
 
+Doctor can pass while `armada-ui snapshot` saves a black window. If `app.log` says EGL could not get a DRI3 device, Vulkan did not draw into Xvfb. Stop that session and relaunch it with `ICED_BACKEND=tiny-skia`, then run Doctor again before driving.
+
 ```sh
 window=$(armada-ui window)
 xdotool windowsize "$window" 1240 1080

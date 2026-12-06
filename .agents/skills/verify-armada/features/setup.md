@@ -13,12 +13,12 @@ Choose a region and use an existing Windows ARM64 client or let Armada download 
 ## How to get to it (user POV)
 
 - Open the AppImage with an empty profile. Choose **Install directly** or **Choose folder** on **Where is WoW Forever?**
-- With a configured client, select **Play** after the startup checks. Open **Menu** for folder, region, and login options. Open **Graphics** there to change the Forever Smart Graphics option. A managed client also has an **Update** action.
+- With a configured client, select **Play** after the startup checks. Open **Menu** for folder, region, and login options. Open **Graphics** there for **Install Forever Smart Graphics**, plus frame limit, video memory cap, and low-memory graphics. A managed client also has an **Update** action.
 - Use `--game-root` for a specific existing client, `--download` to install at the default path, or `--update` for a managed client. Each requests a game launch after preparation. Use `--choose` for interactive setup or `--region eu` to select EU.
 
 ## Verify setup
 
-Use the [window driver](../SKILL.md#drive). In `session launcher`, run `armada-ui doctor` and capture **Where is WoW Forever?**. Check the region buttons and both add-on options. Select **Choose folder** to open the path form. Select **Use folder** with the path empty and capture the missing-path error. Choose **Cancel** and check that the form closes and `settings.json` is absent. Use the path field for an existing client. **Browse…** needs a desktop file chooser portal, which the private session does not start.
+Use the [window driver](../SKILL.md#drive). In `session launcher`, run `armada-ui doctor` and capture **Where is WoW Forever?**. On one display the startup checks are in that same window. Check the region buttons and both add-on options. Select **Choose folder** to open **Select WoW Forever folder**. Select **Use folder** with the path empty and capture **Enter the path to the folder containing .build.info and Data.** Choose **Cancel** and check that the form closes and `settings.json` is absent. Use the path field for an existing client. **Browse…** needs a desktop file chooser portal, which the private session does not start.
 
 In `session launcher-ready`, wait for **Play WoW Forever** and confirm **Play** is focused. Open **Menu** and check **Setup options** and **Battle.net login**. Select **Back**, then **Play**. Capture the status 125 error. Run Doctor again before **Try again**.
 
@@ -30,5 +30,5 @@ In `session launcher-ready`, wait for **Play WoW Forever** and confirm **Play** 
 ## Gotchas
 
 - The private sessions cover setup, Ready, and failure recovery with a stub. Use Thor and a usable runtime to verify a full install and launch.
-- On X11 with two distinct outputs and in Thor Gaming Mode, the main controls open on the upper display. The lower display shows startup checks and touch shortcuts. Wayland desktop startup uses one window.
+- On one display, including a single Xvfb screen, startup checks sit beside the setup form. On X11 with two distinct outputs and in Thor Gaming Mode, the main controls open on the upper display. The lower display shows startup checks and touch shortcuts. Wayland desktop startup uses one window.
 - **Update** requires a configured root with `.ds-streamed`. An update proof also needs a different remote build.
