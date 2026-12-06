@@ -110,15 +110,41 @@ fn section_view(section: Section, prompt: &str, art: &Art, name: &str) -> gtk::W
     let mut occupied = BTreeSet::new();
     let mut initial = None;
     for entry in section.entries {
-        let control = styled(gtk::Button::new(), &["reader-entry", "reader-list-row"]);
-        let face = entry_face(&entry, art, 36);
+        let position = entry.position.filter(|position| occupied.insert(*position));
+        let talent_node = name == "talents" && position.is_some();
+        let control = styled(
+            gtk::Button::new(),
+            &[
+                "reader-entry",
+                if talent_node {
+                    "reader-node"
+                } else {
+                    "reader-list-row"
+                },
+            ],
+        );
+        let face = if talent_node {
+            control.set_valign(gtk::Align::Center);
+            let face = column(3, &[]);
+            if let Some(texture) = art.icon(entry.icon) {
+                face.append(&image(&texture, 42));
+            }
+            let title = label(&entry.title, &["reader-entry-title"]);
+            title.set_xalign(0.5);
+            title.set_lines(2);
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            face.append(&title);
+            face
+        } else {
+            entry_face(&entry, art, 36)
+        };
         control.set_child(Some(&face));
         accessible(&control, &entry.title);
         control.set_tooltip_text(Some(&entry.title));
         if entry.highlighted && initial.is_none() {
             initial = Some(control.clone());
         }
-        if let Some((x, y)) = entry.position.filter(|position| occupied.insert(*position)) {
+        if let Some((x, y)) = position {
             grid.attach(&control, x, y, 1, 1);
         } else {
             entries.append(&control);
@@ -233,6 +259,7 @@ fn talent_grid(
     });
     let tree = gtk::Overlay::new();
     tree.add_css_class("reader-tree");
+    tree.set_vexpand(false);
     tree.set_child(Some(&lines));
     tree.add_overlay(grid);
     tree.set_measure_overlay(grid, true);
