@@ -10,14 +10,17 @@ use std::time::Duration;
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::text_input;
-use iced::{Settings as IcedSettings, Subscription, Task, event, time, window};
+use iced::{Settings as IcedSettings, Size, Subscription, Task, event, time, window};
 use regex::Regex;
 
 use crate::launch::{self, LoginCredentials, Settings};
 use crate::loading::LoadingScene;
 use crate::platform::{self, PadButton, PadInput};
+use crate::skin;
 
 use session::{Event, Operation, Outcome, Paths, Request, SetupError, Step};
+
+const WINDOW_SIZE: Size = Size::new(960.0, 720.0);
 
 pub struct LauncherOptions {
     pub game_root: Option<PathBuf>,
@@ -28,7 +31,7 @@ pub struct LauncherOptions {
 }
 
 pub fn run(options: LauncherOptions, assets: PathBuf) -> Result<(), String> {
-    let theme = crate::skin::theme();
+    let theme = skin::theme();
     iced::daemon(Launcher::title, Launcher::update, view::render)
         .settings(IcedSettings {
             id: Some("io.github.JPyke3.DSForeverArmada".into()),
@@ -134,6 +137,7 @@ enum Message {
     LoginForgotten(Result<(), String>),
     Key(window::Id, PadButton),
     WindowOpened(window::Id),
+    WindowResized(window::Id, Size),
     WindowFocused(window::Id, bool),
     CloseRequested,
     Tick,
@@ -199,6 +203,8 @@ struct Launcher {
     scene: LoadingScene,
     main_window: Option<window::Id>,
     checks_window: Option<window::Id>,
+    main_size: Size,
+    checks_size: Size,
     split: bool,
     monitor_count: u32,
     quit_after_play: bool,
@@ -244,6 +250,8 @@ impl Launcher {
             scene,
             main_window: None,
             checks_window: None,
+            main_size: WINDOW_SIZE,
+            checks_size: WINDOW_SIZE,
             split: platform::can_split_setup(),
             monitor_count: platform::monitor_count(),
             quit_after_play: steam
@@ -320,7 +328,7 @@ impl Launcher {
 
     fn open_windows(&mut self) -> Task<Message> {
         let settings = window::Settings {
-            size: iced::Size::new(960.0, 720.0),
+            size: WINDOW_SIZE,
             decorations: !self.split && !launch::launched_by_steam(),
             exit_on_close_request: false,
             platform_specific: window::settings::PlatformSpecific {
@@ -354,6 +362,9 @@ impl Launcher {
     fn subscription(&self) -> Subscription<Message> {
         let input = event::listen_with(|event, status, id| match event {
             iced::Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
+            iced::Event::Window(window::Event::Resized(size)) => {
+                Some(Message::WindowResized(id, size))
+            }
             iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(id, true)),
             iced::Event::Window(window::Event::Unfocused) => {
                 Some(Message::WindowFocused(id, false))
@@ -407,6 +418,14 @@ impl Launcher {
                 }
             }
             Message::WindowOpened(_) => Task::none(),
+            Message::WindowResized(id, size) => {
+                if self.main_window == Some(id) {
+                    self.main_size = size;
+                } else if self.checks_window == Some(id) {
+                    self.checks_size = size;
+                }
+                Task::none()
+            }
             Message::WindowFocused(id, focused) => {
                 if self.main_window == Some(id) {
                     self.input.set_active(focused);
