@@ -884,12 +884,21 @@ impl Launcher {
 
     fn finish(&mut self, result: Result<Outcome, SetupError>) -> Task<Message> {
         let cancelled = self.cancelled();
-        self.active = None;
+        let active = self.active.take();
         let opened = matches!(self.page, Page::Opening);
         if (cancelled && !opened)
             || (self.quit_after_play && matches!(result, Ok(Outcome::Played(_))))
         {
             return iced::exit();
+        }
+        if opened
+            && let Some(active) = active
+            && let Ok(root) = active.request.root.canonicalize()
+            && let Some(settings) = Settings::read(&self.paths.settings())
+            && settings.root == root
+        {
+            self.polestar = settings.polestar;
+            self.smart_graphics = settings.smart_graphics;
         }
         self.checks.progress = None;
         match result {

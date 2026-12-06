@@ -653,8 +653,10 @@ impl Companion {
     }
 
     fn back(&mut self) -> Task<Message> {
-        if self.page == Page::Settings && self.settings.cancel_reset() {
-            return focus::set("settings-restore");
+        if self.page == Page::Settings
+            && let Some(task) = self.settings.cancel_prompt()
+        {
+            return task;
         }
         if self.keyboard.close() {
             return self.focus_page();
