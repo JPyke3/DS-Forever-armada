@@ -8,6 +8,7 @@ use unicode_casefold::UnicodeCaseFold;
 
 use super::{Companion, Message, Page, focus, settings};
 use crate::skin;
+use crate::terrain::MinimapZoom;
 
 mod store;
 use store::{Edit, Store, decode_field};
@@ -76,39 +77,13 @@ record!(Preferences {
     bags: bool = true,
     ammo: bool = true,
     pet: bool = true,
-    outdoors: Zoom = Zoom(80),
-    indoors: Zoom = Zoom(60),
+    outdoors: MinimapZoom = MinimapZoom::OUTDOORS,
+    indoors: MinimapZoom = MinimapZoom::INDOORS,
 });
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(try_from = "u16")]
-pub(super) struct Zoom(u16);
-
-impl Zoom {
-    const STEPS: [u16; 12] = [20, 30, 40, 60, 80, 120, 160, 250, 400, 600, 1000, 1600];
-
-    pub(super) fn yards(self) -> u16 {
-        self.0
-    }
-
-    fn step(self, offset: isize) -> Option<Self> {
-        let index = Self::STEPS.binary_search(&self.0).ok()?;
-        Self::STEPS
-            .get(index.checked_add_signed(offset)?)
-            .copied()
-            .map(Self)
-    }
-}
-
-impl TryFrom<u16> for Zoom {
-    type Error = &'static str;
-
-    fn try_from(yards: u16) -> Result<Self, Self::Error> {
-        if Self::STEPS.contains(&yards) {
-            Ok(Self(yards))
-        } else {
-            Err("Unknown minimap range")
-        }
+impl Preferences {
+    pub(super) fn minimap_zoom(self, indoors: bool) -> MinimapZoom {
+        if indoors { self.indoors } else { self.outdoors }
     }
 }
 
@@ -194,8 +169,8 @@ changes!(Setting for Preferences {
     Bags(bool) => bags,
     Ammo(bool) => ammo,
     Pet(bool) => pet,
-    Outdoors(Zoom) => outdoors,
-    Indoors(Zoom) => indoors,
+    Outdoors(MinimapZoom) => outdoors,
+    Indoors(MinimapZoom) => indoors,
 });
 
 impl Setting {
@@ -280,6 +255,17 @@ impl State {
 
     pub(super) fn preferences(&self) -> Preferences {
         self.store.preferences()
+    }
+
+    pub(super) fn step_minimap_zoom(&mut self, indoors: bool, step: isize) {
+        if let Some(zoom) = self.preferences().minimap_zoom(indoors).step(step) {
+            let setting = if indoors {
+                Setting::Indoors(zoom)
+            } else {
+                Setting::Outdoors(zoom)
+            };
+            self.apply(Edit::Setting(setting));
+        }
     }
 
     pub(super) fn character_changed(&mut self, fields: &Value) -> bool {
@@ -685,8 +671,8 @@ fn toggle(
 fn stepper(
     art: &skin::ButtonArt,
     label: &'static str,
-    zoom: Zoom,
-    setting: fn(Zoom) -> Setting,
+    zoom: MinimapZoom,
+    setting: fn(MinimapZoom) -> Setting,
 ) -> Column<'static, Message> {
     let step = |offset| zoom.step(offset).map(|zoom| Event::Setting(setting(zoom)));
     let buttons = Row::new()
