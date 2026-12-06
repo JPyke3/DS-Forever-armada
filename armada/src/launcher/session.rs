@@ -1,6 +1,7 @@
 use std::fs::{DirBuilder, OpenOptions, TryLockError};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -125,6 +126,7 @@ pub(super) enum Outcome {
     Missing,
     Ready(Game, Option<PathBuf>),
     Played(Game),
+    PowerOff,
 }
 
 pub(super) enum SetupError {
@@ -300,7 +302,7 @@ pub(super) fn setup(
     if !matches!(opening.recv(), Ok(true)) {
         return Err("Setup cancelled.".into());
     }
-    play_game(
+    let power_off = play_game(
         paths,
         &game,
         &runtime,
@@ -310,7 +312,11 @@ pub(super) fn setup(
         preferences,
         || send(Event::Hide),
     )?;
-    Ok(Outcome::Played(game))
+    Ok(if power_off {
+        Outcome::PowerOff
+    } else {
+        Outcome::Played(game)
+    })
 }
 
 fn play_game(
@@ -322,7 +328,7 @@ fn play_game(
     pack: Option<&Path>,
     preferences: LaunchPreferences,
     hide: impl FnOnce(),
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let steam = launch::launched_by_steam();
     let _gamepad = (!steam).then(platform::desktop_gamepad).flatten();
     let prefix = paths.data.join("compatdata");
@@ -355,9 +361,10 @@ fn play_game(
         hide();
     }
     let result = game_process.wait();
-    if let Some(companion) = &mut companion {
-        stop_companion(companion);
-    }
+    let game_exited = result.as_ref().is_ok_and(ExitStatus::success);
+    let companion_status = companion
+        .as_mut()
+        .and_then(|child| stop_companion(child, game_exited));
     let status = result
         .map_err(|error| tr_format("Could not wait for Proton: {error}", &[("error", &error)]))?;
     if !status.success() {
@@ -369,22 +376,27 @@ fn play_game(
             &[("code", &code), ("path", &log.display())],
         ));
     }
-    Ok(())
+    Ok(companion_status.and_then(|status| status.code()) == Some(launch::COMPANION_POWER_EXIT))
 }
 
-fn stop_companion(child: &mut std::process::Child) {
-    if !matches!(child.try_wait(), Ok(None)) {
-        return;
+fn stop_companion(child: &mut std::process::Child, game_exited: bool) -> Option<ExitStatus> {
+    if let Some(status) = child.try_wait().ok()? {
+        return Some(status);
     }
     // The launcher owns this unreaped child, so its PID cannot be reused here.
-    let _ = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let signal = if game_exited {
+        libc::SIGUSR1
+    } else {
+        libc::SIGTERM
+    };
+    let _ = unsafe { libc::kill(child.id() as libc::pid_t, signal) };
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
+        if let Some(status) = child.try_wait().ok()? {
+            return Some(status);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     let _ = child.kill();
-    let _ = child.wait();
+    child.wait().ok()
 }

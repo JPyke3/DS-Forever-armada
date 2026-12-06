@@ -128,7 +128,10 @@ fn run(options: Options) -> Result<(), String> {
             _ => return Err("Choose a single game folder for the companion".into()),
         };
         let display = options.display.map(|display| display.name().to_owned());
-        return companion::run(flavor, display, assets, options.game_controls);
+        if companion::run(flavor, display, assets, options.game_controls)? {
+            std::process::exit(launch::COMPANION_POWER_EXIT);
+        }
+        return Ok(());
     }
 
     let options = launcher::LauncherOptions {

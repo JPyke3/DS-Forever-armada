@@ -102,6 +102,7 @@ impl PadRelay {
             (Some("released"), None) => PadEvent::Released,
             (Some("press"), Some(key)) => PadEvent::Press(match key.as_str() {
                 Some("PAD1") => PadPress::Navigate(PadButton::Accept),
+                Some("PAD2") => PadPress::Navigate(PadButton::Back),
                 Some("PADDUP") => PadPress::Navigate(PadButton::Up),
                 Some("PADDDOWN") => PadPress::Navigate(PadButton::Down),
                 Some("PADDLEFT") => PadPress::Navigate(PadButton::Left),

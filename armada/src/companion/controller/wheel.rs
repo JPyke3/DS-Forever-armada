@@ -417,6 +417,19 @@ impl Companion {
     ) -> Task<Message> {
         use crate::companion::{CHAT, MAP};
 
+        if self.power != super::super::Power::Idle {
+            use super::super::PowerAction;
+            return match key {
+                Named::Escape | Named::Backspace if pressed => {
+                    self.update_power(PowerAction::Cancel)
+                }
+                Named::Enter | Named::Space if pressed && modifiers.is_empty() => {
+                    self.update_power(PowerAction::Close)
+                }
+                _ => Task::none(),
+            };
+        }
+
         if let Some(kind) = Kind::from_key(key) {
             if pressed {
                 if !modifiers.is_empty() || !self.wheel_keys.insert(kind) {

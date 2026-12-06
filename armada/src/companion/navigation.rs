@@ -17,7 +17,7 @@ use crate::skin;
 
 mod wheel;
 
-pub(super) use wheel::{PauseWheel, WheelControl};
+pub(super) use wheel::{PauseWheel, Screens, WheelControl};
 
 pub(super) struct Navigation {
     icons: Vec<NavigationIcon>,
