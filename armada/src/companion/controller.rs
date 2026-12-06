@@ -375,28 +375,11 @@ impl State {
     pub(super) fn rules(&self, kind: Kind) -> Rules {
         self.prefs.rules(kind)
     }
-}
 
-impl Companion {
-    pub(super) fn update_controller(&mut self, change: Change) -> Task<Message> {
-        match Preferences::update(&self.controller.path, change) {
-            Ok(prefs) => {
-                self.controller.prefs = prefs;
-                self.pause
-                    .set_glyphs(&self.assets, self.controller.display().glyphs);
-                self.settings.feedback.clear();
-            }
-            Err(error) => {
-                self.settings.feedback = format!("Could not save controller settings. {error}");
-            }
-        }
-        Task::none()
-    }
-
-    pub(super) fn controller_settings(&self) -> Column<'static, Message> {
+    pub(super) fn view(&self) -> Column<'static, Message> {
         use settings::{control, note, tile, tiles};
 
-        let prefs = &self.controller.prefs;
+        let prefs = &self.prefs;
         column![
             tiles([
                 tile(
@@ -450,6 +433,23 @@ impl Companion {
                 Message::Settings(settings::Event::Controller(Change::Defaults))
             ),
         ]
+    }
+}
+
+impl Companion {
+    pub(super) fn update_controller(&mut self, change: Change) -> Task<Message> {
+        match Preferences::update(&self.controller.path, change) {
+            Ok(prefs) => {
+                self.controller.prefs = prefs;
+                self.pause
+                    .set_glyphs(&self.assets, self.controller.display().glyphs);
+                self.settings.feedback.clear();
+            }
+            Err(error) => {
+                self.settings.feedback = format!("Could not save controller settings. {error}");
+            }
+        }
+        Task::none()
     }
 }
 

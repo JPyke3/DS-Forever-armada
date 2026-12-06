@@ -400,7 +400,8 @@ impl Companion {
             Tab::Bottom => self.bottom_settings(),
             Tab::Top => self.top_settings(),
             Tab::Controller => self
-                .controller_settings()
+                .controller
+                .view()
                 .push(tiles([
                     unavailable("Pet", "Pet recall requires the game controller router."),
                     unavailable(
