@@ -13,7 +13,7 @@ use super::{Companion, Display, Message, Page, bottom, controller, focus};
 use crate::input_controls::{Choice, Group};
 use crate::launch::{LaunchChoice, LaunchPreferences, Settings};
 use crate::localization::{Choice as LanguageChoice, tr, tr_format};
-use crate::skin;
+use crate::skin::{self, ButtonArt};
 
 const SCROLL: &str = "settings-scroll";
 mod game_settings;
@@ -401,7 +401,7 @@ impl Companion {
             Tab::Top => self.top_settings(),
             Tab::Controller => self
                 .controller
-                .view()
+                .view(&self.button_art)
                 .push(tiles([
                     unavailable("Pet", "Pet recall requires the game controller router."),
                     unavailable(
@@ -410,7 +410,7 @@ impl Companion {
                     ),
                 ]))
                 .push(self.game_group("Combat helpers", Group::Combat)),
-            Tab::Addons => self.settings.addons.view(),
+            Tab::Addons => self.settings.addons.view(&self.button_art),
             Tab::Performance => self.performance_settings(),
         };
         let content = scrollable(content.spacing(14).padding(16).width(Fill))
@@ -421,7 +421,7 @@ impl Companion {
             column![
                 row![
                     skin::heading(tr("Settings"), 28).width(Fill),
-                    control("Back to Home", Message::Show(Page::Home)),
+                    control(&self.button_art, "Back to Home", Message::Show(Page::Home)),
                 ]
                 .align_y(Alignment::Center)
                 .padding([12, 16]),
@@ -447,6 +447,7 @@ impl Companion {
     }
 
     fn general_settings(&self) -> Column<'_, Message> {
+        let art = &self.button_art;
         let display = if self.display == Display::GamingMode {
             column![
                 text(tr("Gaming Mode")).size(15),
@@ -491,16 +492,18 @@ impl Companion {
                 )),
                 row![
                     named_control(
+                        art,
                         "Cancel",
                         Message::Settings(Event::ConfirmReset(false)),
                         Some("settings-cancel-reset"),
                     ),
-                    control("Reset settings", Preference::Defaults.into()),
+                    control(art, "Reset settings", Preference::Defaults.into()),
                 ]
                 .spacing(8),
             ]
         } else {
             column![named_control(
+                art,
                 "Restore defaults",
                 Message::Settings(Event::ConfirmReset(true)),
                 Some("settings-restore"),
@@ -555,6 +558,7 @@ impl Companion {
                 tile(
                     "Problem report",
                     column![control(
+                        art,
                         "Save problem report",
                         Message::Settings(Event::SaveReport)
                     )]
@@ -567,8 +571,12 @@ impl Companion {
             ]),
             section("Support"),
             tiles([
-                control("Support the Project", Message::Settings(Event::Support)),
-                control("Close companion", Message::Close),
+                control(
+                    art,
+                    "Support the Project",
+                    Message::Settings(Event::Support)
+                ),
+                control(art, "Close companion", Message::Close),
                 Space::with_width(Fill).into(),
             ]),
         ]
@@ -707,19 +715,24 @@ fn unavailable(title: &'static str, detail: &'static str) -> Element<'static, Me
     tile(title, column![note(tr(detail))])
 }
 
-pub(super) fn control(label: &'static str, message: Message) -> Element<'static, Message> {
-    named_control(label, message, None)
+pub(super) fn control(
+    art: &ButtonArt,
+    label: &'static str,
+    message: Message,
+) -> Element<'static, Message> {
+    named_control(art, label, message, None)
 }
 
 pub(super) fn named_control(
+    art: &ButtonArt,
     label: &'static str,
     message: Message,
     id: Option<&'static str>,
 ) -> Element<'static, Message> {
     focus::button_with_id(
-        button(text(tr(label)).size(15))
-            .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status))
-            .padding([6, 9]),
+        art.button(text(tr(label)).size(15), [6, 9], |theme, status| {
+            skin::button_style(theme, skin::Button::Bronze, status)
+        }),
         message,
         id,
     )

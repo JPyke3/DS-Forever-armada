@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::{Companion, Message, settings};
 use crate::launch::Settings;
+use crate::skin::ButtonArt;
 
 pub(super) mod wheel;
 
@@ -376,7 +377,7 @@ impl State {
         self.prefs.rules(kind)
     }
 
-    pub(super) fn view(&self) -> Column<'static, Message> {
+    pub(super) fn view(&self, art: &ButtonArt) -> Column<'static, Message> {
         use settings::{control, note, tile, tiles};
 
         let prefs = &self.prefs;
@@ -429,6 +430,7 @@ impl State {
             ]),
             note("Item, spell, and class radial picks show details from WoW."),
             control(
+                art,
                 "Restore controller defaults",
                 Message::Settings(settings::Event::Controller(Change::Defaults))
             ),

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use iced::widget::{Column, Row, button, column, container, row, scrollable, text};
+use iced::widget::{Column, Row, column, container, row, scrollable, text};
 use iced::{Element, Fill, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -395,6 +395,7 @@ impl Companion {
 
     pub(super) fn bottom_settings(&self) -> Column<'_, Message> {
         let bottom = &self.settings.bottom;
+        let art = &self.button_art;
         let prefs = bottom.preferences();
         let layout = bottom.layout();
         let global = |value| Event::Setting(value).into();
@@ -404,17 +405,19 @@ impl Companion {
                 settings::note(action.prompt()),
                 row![
                     settings::named_control(
+                        art,
                         "Cancel",
                         Event::Dismiss.into(),
                         Some("home-reset-cancel")
                     ),
-                    settings::control("Apply", Event::Apply.into()),
+                    settings::control(art, "Apply", Event::Apply.into()),
                 ]
                 .spacing(6),
             ]
         } else {
             column![
                 action_button(
+                    art,
                     "Reset Home to Classic",
                     bottom
                         .character
@@ -423,6 +426,7 @@ impl Companion {
                     Some("home-reset")
                 ),
                 action_button(
+                    art,
                     "Use this Home for all characters",
                     bottom
                         .character
@@ -455,6 +459,7 @@ impl Companion {
                     "Home",
                     column![
                         action_button(
+                            art,
                             "Edit Home",
                             self.log.world.in_world.then_some(Event::EditHome),
                             Some("edit-home")
@@ -484,8 +489,13 @@ impl Companion {
                 settings::tile(
                     "Map",
                     column![
-                        stepper("Minimap zoom outdoors", prefs.outdoors, Setting::Outdoors),
-                        stepper("Minimap zoom indoors", prefs.indoors, Setting::Indoors),
+                        stepper(
+                            art,
+                            "Minimap zoom outdoors",
+                            prefs.outdoors,
+                            Setting::Outdoors
+                        ),
+                        stepper(art, "Minimap zoom indoors", prefs.indoors, Setting::Indoors),
                     ]
                 ),
             ]),
@@ -588,11 +598,12 @@ impl Companion {
                 row![
                     skin::heading("Edit Home", 26).width(Fill),
                     settings::named_control(
+                        &self.button_art,
                         "Cancel",
                         Event::Cancel.into(),
                         Some("edit-home-cancel")
                     ),
-                    settings::control("Save", Event::Save.into()),
+                    settings::control(&self.button_art, "Save", Event::Save.into()),
                 ]
                 .spacing(8),
                 row![
@@ -635,15 +646,17 @@ impl Companion {
 }
 
 fn action_button(
+    art: &skin::ButtonArt,
     label: &'static str,
     event: Option<Event>,
     id: Option<&'static str>,
 ) -> Element<'static, Message> {
     match event {
-        Some(event) => settings::named_control(label, event.into(), id),
-        None => button(text(label).size(15))
-            .padding([6, 9])
-            .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status))
+        Some(event) => settings::named_control(art, label, event.into(), id),
+        None => art
+            .button(text(label).size(15), [6, 9], |theme, status| {
+                skin::button_style(theme, skin::Button::Bronze, status)
+            })
             .into(),
     }
 }
@@ -670,15 +683,16 @@ fn toggle(
 }
 
 fn stepper(
+    art: &skin::ButtonArt,
     label: &'static str,
     zoom: Zoom,
     setting: fn(Zoom) -> Setting,
 ) -> Column<'static, Message> {
     let step = |offset| zoom.step(offset).map(|zoom| Event::Setting(setting(zoom)));
     let buttons = Row::new()
-        .push(action_button("−", step(-1), None))
+        .push(action_button(art, "−", step(-1), None))
         .push(text(format!("{} yd", zoom.yards())).width(Fill).center())
-        .push(action_button("+", step(1), None))
+        .push(action_button(art, "+", step(1), None))
         .align_y(iced::Alignment::Center)
         .spacing(8);
     column![text(label).size(15), buttons].spacing(4)

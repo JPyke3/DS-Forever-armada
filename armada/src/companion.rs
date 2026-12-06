@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    Space, button, canvas, column, container, focus_next, focus_previous, opaque, row, stack, text,
-    tooltip,
+    Space, canvas, column, container, focus_next, focus_previous, opaque, row, stack, text, tooltip,
 };
 use iced::{Border, Color, Element, Fill, Font, Size, Subscription, Task, event, window};
 use serde::{Deserialize, Serialize};
@@ -223,6 +222,7 @@ struct Companion {
     log_path: PathBuf,
     log: WorldLog,
     loading: LoadingScene,
+    button_art: skin::ButtonArt,
     page: Page,
     settings: settings::State,
     dashboard: Dashboard,
@@ -259,8 +259,12 @@ impl Companion {
         });
         let log_path = flavor.join("Logs/General.log");
         let mut loading = LoadingScene::new(&assets);
-        let pack = std::env::var_os("DSF_ART_DIR").map(PathBuf::from);
+        let game_root = flavor.parent().unwrap_or(&flavor);
+        let pack = std::env::var_os("DSF_ART_DIR")
+            .map(PathBuf::from)
+            .or_else(|| crate::art::cached_art(game_root));
         loading.set_art(pack.as_deref());
+        let button_art = skin::ButtonArt::load(pack.as_deref());
         let fonts = crate::skin::load_fonts(pack.as_deref());
         let mut controls_status = String::new();
         let controls = if game_controls {
@@ -281,7 +285,7 @@ impl Companion {
         let terrain = assets
             .join("harvest/dsf-casc-read")
             .is_file()
-            .then(|| TerrainWorker::start(flavor.parent().unwrap_or(&flavor), &assets).ok())
+            .then(|| TerrainWorker::start(game_root, &assets).ok())
             .flatten();
         let icons = Rc::new(icons::LiveIcons::new(terrain.is_some()));
         let dashboard = Dashboard::new(&assets, Rc::clone(&icons));
@@ -300,6 +304,7 @@ impl Companion {
                 log: WorldLog::new(log_path.clone()),
                 log_path,
                 loading,
+                button_art,
                 page: Page::Home,
                 settings,
                 dashboard,
@@ -725,7 +730,7 @@ impl Companion {
             Page::Settings => self.settings_view(),
             Page::Room(room) => container(
                 column![
-                    red_action(
+                    self.red_action(
                         "Back to Home",
                         Message::Show(Page::Home),
                         Some("room-back"),
@@ -813,7 +818,7 @@ impl Companion {
             tooltip::Position::Top,
         );
         let strip = row![
-            red_action(
+            self.red_action(
                 "Menu",
                 Message::Pick(Page::Settings),
                 Some("waiting-menu"),
@@ -822,7 +827,7 @@ impl Companion {
                 32.0 * scale,
             ),
             status,
-            red_action(
+            self.red_action(
                 "Keyboard",
                 Message::KeyboardToggle,
                 None,
@@ -848,23 +853,26 @@ impl Companion {
         .height(Fill)
         .into()
     }
-}
-
-fn red_action(
-    label: &'static str,
-    message: Message,
-    id: Option<&'static str>,
-    width: f32,
-    height: f32,
-    size: f32,
-) -> Element<'static, Message> {
-    focus::button_with_id(
-        button(text(tr(label)).size(size).center().width(Fill).height(Fill))
-            .padding(1)
-            .width(width)
-            .height(height)
-            .style(|theme, status| skin::button_style(theme, skin::Button::Red, status)),
-        message,
-        id,
-    )
+    fn red_action(
+        &self,
+        label: &'static str,
+        message: Message,
+        id: Option<&'static str>,
+        width: f32,
+        height: f32,
+        size: f32,
+    ) -> Element<'static, Message> {
+        focus::button_with_id(
+            self.button_art
+                .button(
+                    text(tr(label)).size(size).center().width(Fill).height(Fill),
+                    1,
+                    |theme, status| skin::button_style(theme, skin::Button::Red, status),
+                )
+                .width(width)
+                .height(height),
+            message,
+            id,
+        )
+    }
 }
