@@ -559,9 +559,14 @@ end
 -- "bagsort". Refused in combat, as the game refuses it. The reordering itself comes back as
 -- ordinary BAG_UPDATE_DELAYED traffic.
 if WC.pad and WC.pad.op then
-    -- bags-onerow1: 40 columns now; column >= 10 (MV.BASE) names the bag of the next "bmv" tap (WC._bagsNameTap, below), never a sort
-    pcall(WC.pad.op, "bagsort", "bagsort", function(_, col)
+    -- Reserve 17–39 for Hub's absolute game-window controls when every player bag fits below them.
+    local firstWindowCol = 17
+    local ok, row = pcall(WC.pad.op, "bagsort", "bagsort", function(_, col)
         col = col or 0
+        if col >= firstWindowCol and WC.bagsWindowLane and WC.hub and WC.hub.windowTap then
+            WC.hub.windowTap(col)
+            return
+        end
         if col >= 10 then if WC._bagsNameTap then WC._bagsNameTap(col) end; return end
         if col ~= 0 then return end
         if InCombatLockdown() then
@@ -573,6 +578,7 @@ if WC.pad and WC.pad.op then
         if not ok then ok = CALL(function() return SortBags() end) end
         WC.emit({ type = "cap", bagsSort = { ok = ok and true or false } })
     end)
+    WC.bagsWindowLane = ok and row == 36 and (REAGENT_BAG == nil or 10 + REAGENT_BAG < firstWindowCol)
 end
 
 -- ---------------------------------------------------------------- drag & drop on the tap pad
