@@ -36,7 +36,7 @@ use controller::{Kind as WheelKind, wheel};
 use dashboard::{Dashboard, Mode as DashboardMode};
 use navigation::{Navigation, PauseWheel, WheelControl};
 
-const INITIAL_SIZE: Size = Size::new(760.0, 662.0);
+const REFERENCE_LAYOUT_SIZE: Size = Size::new(760.0, 662.0);
 const TITLE: &str = "DS Forever Companion";
 const WAITING_MESSAGE: &str = "Waiting for the world.";
 
@@ -203,6 +203,7 @@ pub fn run(
     .theme(|companion: &Companion, _: window::Id| {
         companion.settings.theme.presentation.theme.clone()
     })
+    .scale_factor(|companion, _| f64::from(companion.ui_scale))
     .subscription(Companion::subscription)
     .run_with(move || {
         Companion::new(
@@ -223,6 +224,7 @@ struct Companion {
     initial_display: Display,
     monitor_count: u32,
     viewport: Size,
+    ui_scale: f32,
     assets: PathBuf,
     log_path: PathBuf,
     screenshots: PathBuf,
@@ -261,10 +263,13 @@ impl Companion {
         mut settings: settings::State,
     ) -> (Self, Task<Message>) {
         let size = if display == Display::GamingMode {
-            platform::wayland_output_size().unwrap_or(INITIAL_SIZE)
+            platform::wayland_output_size().unwrap_or(REFERENCE_LAYOUT_SIZE)
         } else {
-            INITIAL_SIZE
+            REFERENCE_LAYOUT_SIZE
         };
+        let ui_scale = (size.width / REFERENCE_LAYOUT_SIZE.width)
+            .min(size.height / REFERENCE_LAYOUT_SIZE.height)
+            .max(1.0);
         let (window, opened) = window::open(window::Settings {
             size,
             exit_on_close_request: false,
@@ -279,7 +284,7 @@ impl Companion {
             .or_else(|| crate::art::cached_art(game_root));
         loading.set_art(pack.as_deref());
         settings.load_ground(pack.as_deref());
-        let button_art = skin::ButtonArt::load(pack.as_deref());
+        let button_art = skin::ButtonArt::load(pack.as_deref(), ui_scale);
         let fonts = crate::skin::load_fonts(pack.as_deref());
         let mut controls_status = String::new();
         let controls = if game_controls {
@@ -303,7 +308,7 @@ impl Companion {
             .then(|| TerrainWorker::start(game_root, &assets).ok())
             .flatten();
         let icons = Rc::new(icons::LiveIcons::new(terrain.is_some()));
-        let dashboard = Dashboard::new(&assets, pack.as_deref(), Rc::clone(&icons));
+        let dashboard = Dashboard::new(&assets, pack.as_deref(), Rc::clone(&icons), ui_scale);
         let navigation = Navigation::new(&assets);
         let controller = controller::State::new();
         let pause = PauseWheel::new(&assets, controller.display().glyphs);
@@ -314,7 +319,8 @@ impl Companion {
                 display,
                 initial_display,
                 monitor_count: platform::monitor_count(),
-                viewport: size,
+                viewport: size * ui_scale.recip(),
+                ui_scale,
                 assets,
                 log: WorldLog::new(log_path.clone()),
                 log_path,
@@ -328,8 +334,8 @@ impl Companion {
                 rooms: rooms::RoomState::new(Rc::clone(&icons)),
                 terrain,
                 icons,
-                dashboard_map: TerrainView::default(),
-                room_map: TerrainView::default(),
+                dashboard_map: TerrainView::new(ui_scale),
+                room_map: TerrainView::new(ui_scale),
                 controls,
                 controls_status,
                 closing_at: None,
@@ -390,11 +396,15 @@ impl Companion {
             return Task::none();
         }
         match message {
-            Message::Opened(id) if id == self.window => Task::batch([
-                platform::place(self.window, self.display.name()).discard(),
-                self.focus_page(),
-                window::get_size(id).map(Message::Resized),
-            ]),
+            Message::Opened(id) if id == self.window => {
+                let ui_scale = self.ui_scale;
+                Task::batch([
+                    platform::place(self.window, self.display.name()).discard(),
+                    self.focus_page(),
+                    // get_size returns the OS logical size. Resize events already use Iced units.
+                    window::get_size(id).map(move |size| Message::Resized(size * ui_scale.recip())),
+                ])
+            }
             Message::Closed(id) if id == self.window => self.begin_close(),
             Message::Opened(_) | Message::Closed(_) => Task::none(),
             Message::Focused(focused) => {
@@ -439,7 +449,7 @@ impl Companion {
                 window::get_scale_factor(self.window).map(Message::ScaleFactor)
             }
             Message::ScaleFactor(scale) => {
-                self.dashboard_map.set_pixel_scale(scale);
+                self.dashboard_map.set_pixel_scale(scale * self.ui_scale);
                 Task::none()
             }
             Message::Pause(control) if self.page == Page::HomeMenu => self.select_pause(control),
@@ -602,6 +612,7 @@ impl Companion {
         } else if was_in_world != in_world {
             self.keyboard.close();
             self.wheel = None;
+            self.settings.game_exit_confirmation = false;
             if self.page == Page::Settings {
                 Task::none()
             } else if self.page == Page::Home {
@@ -831,6 +842,7 @@ impl Companion {
         self.wheel = None;
         if self.page == Page::Settings {
             self.settings.bottom.dismiss_confirmation();
+            self.settings.game_exit_confirmation = false;
         }
         if self.page == Page::EditHome {
             self.settings.bottom.close_editor();
@@ -950,6 +962,7 @@ impl Companion {
                         &self.rooms,
                         &self.room_map,
                         self.controller.display(),
+                        self.ui_scale,
                     )
                     .map(Message::Room),
                 ]

@@ -113,6 +113,10 @@ int main(void) {
     assert(key(&k) == 0 && sent_count == 2 && sent[0].state == 0xd83d && sent[1].state == 0xde00);
     r = request(); k.kind = 1; k.value = 8;
     assert(key(&k) == 0 && sent_count == 2 && sent[0].msg == WM_KEYDOWN && sent[1].msg == WM_KEYUP);
+    r = request(); k.value = 27;
+    assert(key(&k) == 0 && sent_count == 2);
+    assert(sent[0].msg == WM_KEYDOWN && sent[0].state == 27 && sent[0].point == 0x00010001);
+    assert(sent[1].msg == WM_KEYUP && sent[1].state == 27 && sent[1].point == 0xc0010001);
     r = request(); have_duplicate = 1;
     assert(key(&k) == 3 && sent_count == 0);
     r = request(); now = k.deadline;

@@ -43,6 +43,7 @@ pub(crate) enum TouchKey {
     Backspace,
     Tab,
     Enter,
+    Escape,
 }
 
 const KEYBOARD_BUSY: &str = "WoW’s keyboard is busy. Reopen it before typing again.";
@@ -490,6 +491,7 @@ impl TouchKeyboard<'_> {
             TouchKey::Backspace => (1, 8),
             TouchKey::Tab => (1, 9),
             TouchKey::Enter => (1, 13),
+            TouchKey::Escape => (1, 27),
         };
         let mut packet = make_packet(pressed, expires, &self.owner.process.game_path)?;
         packet[16..20].copy_from_slice(&0x4453_4b42_u32.to_le_bytes());
