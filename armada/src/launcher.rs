@@ -1,3 +1,4 @@
+mod chooser;
 mod session;
 mod view;
 
@@ -22,6 +23,8 @@ use crate::platform::{self, PadButton, PadInput};
 use session::{Event, Operation, Outcome, Paths, Request, SetupError, Step};
 
 const WINDOW_SIZE: Size = Size::new(960.0, 720.0);
+
+pub(crate) use chooser::{LOWER_CHOOSER_ARG, run_lower_chooser};
 
 pub struct LauncherOptions {
     pub game_root: Option<PathBuf>,
@@ -108,6 +111,7 @@ impl fmt::Debug for Edit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
+    Local,
     Install,
     Choose,
     ConfigureLogin,
@@ -145,6 +149,10 @@ enum Message {
 }
 
 enum Page {
+    ChooseMode {
+        local: Request,
+        lower: Option<chooser::LowerWindow>,
+    },
     Folder(String),
     Working,
     Opening,
@@ -317,7 +325,7 @@ impl Launcher {
         } else {
             Operation::Check
         };
-        let setup = launcher.begin(Request {
+        let request = Request {
             root: if options.download {
                 launcher.paths.game()
             } else {
@@ -326,7 +334,20 @@ impl Launcher {
             operation,
             play,
             missing_ok: configured.is_none(),
-        });
+        };
+        if !options.choose && !options.download && !options.update && options.game_root.is_none() {
+            let lower = if steam && !launcher.split {
+                chooser::LowerWindow::open(art.as_deref())
+            } else {
+                None
+            };
+            launcher.show(Page::ChooseMode {
+                local: request,
+                lower,
+            });
+            return (launcher, windows);
+        }
+        let setup = launcher.begin(request);
         (launcher, Task::batch([windows, setup]))
     }
 
@@ -484,6 +505,15 @@ impl Launcher {
                 Task::none()
             }
             Message::Tick => {
+                if let Page::ChooseMode { lower, .. } = &mut self.page
+                    && let Some(result) = lower.as_mut().and_then(chooser::LowerWindow::poll)
+                {
+                    match result {
+                        chooser::Selection::Local => return self.activate(Action::Local),
+                        chooser::Selection::Closed => return self.close(),
+                        chooser::Selection::Unavailable => *lower = None,
+                    }
+                }
                 let mut task = self.poll_worker();
                 while let Some(button) = self.input.take() {
                     task = task.chain(self.navigate(button));
@@ -527,6 +557,12 @@ impl Launcher {
             return Task::none();
         }
         match action {
+            Action::Local => {
+                let Page::ChooseMode { local, .. } = &self.page else {
+                    return Task::none();
+                };
+                self.begin(local.clone())
+            }
             Action::Install => self.begin(Request::new(self.paths.game(), Operation::Install)),
             Action::Choose => {
                 self.overlay = Some(Overlay::Folder {
@@ -719,7 +755,7 @@ impl Launcher {
                     self.focus = Some(Action::Graphics);
                 }
                 Page::Menu => self.show(Page::Ready),
-                Page::Working => return self.close(),
+                Page::ChooseMode { .. } | Page::Working => return self.close(),
                 _ => {}
             }
         }

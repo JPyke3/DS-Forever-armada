@@ -24,9 +24,9 @@ Choose a region and use an existing Windows ARM64 client or let Armada download 
 
 ## Iced fixture
 
-Use the [Iced driver](../SKILL.md#iced-with-xdotool). In `session launcher`, check the region buttons and both add-on options. Select **Choose folder** to open the path form. Select **Use folder** with the path empty and capture the missing-path error. Choose **Cancel** and check that the form closes and `settings.json` is absent. Use the path field for an existing client. **Browse…** needs a desktop file chooser portal, which the private session does not start.
+Use the [Iced driver](../SKILL.md#iced-with-xdotool). Capture **How do you want to play?** in `session launcher`. Click **Remote** and confirm the chooser stays open. Select **Local** and check the region buttons and both add-on options. Select **Choose folder** to open the path form. Select **Use folder** with the path empty and capture the missing-path error. Choose **Cancel** and check that the form closes and `settings.json` is absent. Use the path field for an existing client. **Browse…** needs a desktop file chooser portal, which the private session does not start.
 
-In `session launcher-ready`, select **Play without** and open **Menu**. Check **Setup options** and **Change login**. Select **Back**, then **Play**. Capture the status 125 error. Run Doctor again before **Try again**.
+In `session launcher-ready`, select **Local**, then **Play without** and open **Menu**. Check **Setup options** and **Change login**. Select **Back**, then **Play**. Capture the status 125 error. Run Doctor again before **Try again**.
 
 ## Installation and updates on Thor
 

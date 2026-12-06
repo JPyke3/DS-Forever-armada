@@ -58,7 +58,9 @@ APPIMAGE_CASC_HELPER=dist/dsf-casc-read APPIMAGE_TOUCH_HELPER=dist/post.exe \
 
 The Rust preview runs the launcher, installer, and companion in one native executable. Iced draws the interface with the tiny-skia software renderer. The AppImage uses the existing game folder, XDG profile, and Proton prefix. It needs Wayland or X11, GLib, GdkPixbuf, and curl at runtime.
 
-On Wayland desktop, the compositor chooses the companion's fullscreen output. In Gaming Mode on Thor, the companion uses the dedicated Gamescope bottom-screen socket.
+On launch, select **Local** under **How do you want to play?** to continue to the game setup or start your configured Steam game. **Remote** is disabled.
+
+On Wayland desktop, the compositor chooses the companion's fullscreen output. In Gaming Mode on Thor, the play-mode chooser and the companion use the dedicated Gamescope bottom-screen socket.
 
 Install Rust 1.89 or later and the GLib, GdkPixbuf, fontconfig, and xkbcommon development files. Build the CASC and touch helpers above before packaging the preview.
 

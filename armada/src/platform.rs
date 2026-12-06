@@ -4,7 +4,9 @@ mod display;
 mod gamepad;
 pub(crate) mod touch;
 
-pub(crate) use display::{can_split_setup, fullscreen, lower_fullscreen, monitor_count, place};
+pub(crate) use display::{
+    can_split_setup, fullscreen, lower_fullscreen, monitor_count, place, wayland_output_size,
+};
 pub(crate) use gamepad::{PadButton, PadInput, desktop_gamepad, steam_face_swap};
 
 use iced::{Subscription, futures::stream};

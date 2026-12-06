@@ -99,8 +99,13 @@ fn main() {
         std::process::exit(launch::login_guardian(env::args_os().skip(2)));
     }
 
-    let options = Options::parse();
-    match run(options) {
+    let result = if env::args_os().nth(1).as_deref() == Some(launcher::LOWER_CHOOSER_ARG.as_ref()) {
+        localization::init();
+        assets_dir().and_then(launcher::run_lower_chooser)
+    } else {
+        run(Options::parse())
+    };
+    match result {
         Ok(()) => {}
         Err(message) => {
             eprintln!("DS Forever Armada: {message}");
