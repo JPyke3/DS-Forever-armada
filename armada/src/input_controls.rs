@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::platform::touch::{TouchAim, TouchKey, bind_selected_game};
 
+pub(crate) mod bags;
 mod pad;
 mod quit;
 use quit::Quit;
@@ -111,6 +112,7 @@ enum PostOrigin {
     Portrait(SystemTime),
     Pad(PadTap, u32),
     Spell,
+    Bag,
 }
 
 pub(crate) struct InputControls {
@@ -650,6 +652,7 @@ impl InputControls {
                     self.cancel_spell_request();
                     self.state.spells.status = error.to_string();
                 }
+                PostOrigin::Bag => self.state.bags.status = error.to_string(),
                 PostOrigin::Cast => eprintln!("DS Forever touch cast: {error}"),
                 PostOrigin::Portrait(requested) => {
                     self.portrait_error = Some((requested, error.to_string()));
@@ -706,6 +709,7 @@ struct ControlState {
     hub_first: Option<SystemTime>,
     feed: Feed,
     spells: spellbook::SpellFeed,
+    bags: bags::BagFeed,
     portrait_cell: Option<(SystemTime, u32)>,
     setting: Option<Attempt>,
     setting_error: Option<(&'static Setting, String)>,
@@ -730,6 +734,7 @@ impl ControlState {
             hub_first: None,
             feed: Feed::default(),
             spells: Default::default(),
+            bags: Default::default(),
             portrait_cell: None,
             setting: None,
             setting_error: None,
@@ -755,6 +760,7 @@ impl ControlState {
     fn invalidate_log(&mut self) {
         self.hub = None;
         self.spells = Default::default();
+        self.bags.reset_reports();
         self.portrait_cell = None;
         self.live_cast_hud = false;
         self.feed = Feed::default();
@@ -773,6 +779,12 @@ impl ControlState {
         let started = self.started;
         let stamp =
             || publication_time(line, now.wall).filter(|at| started <= *at && *at <= now.wall);
+        if self.phase == WorldPhase::Ready
+            && bags::controller(doc).is_some()
+            && let Some(at) = bags::live_publication(line, started, now.wall)
+        {
+            self.bags.observe(doc, at);
+        }
         match doc.get("type").and_then(Value::as_str) {
             Some("hello") => {
                 self.interrupt_quit();
@@ -793,6 +805,7 @@ impl ControlState {
                     self.hub = None;
                     self.live_cast_hud = false;
                     self.spells = Default::default();
+                    self.bags.reset_reports();
                     self.portrait_cell = None;
                     self.feed.clear_loading();
                     self.armada_pad.invalidate(false);
@@ -831,6 +844,7 @@ impl ControlState {
                     if self.boot.is_some() {
                         self.interrupt_quit();
                         self.spells = Default::default();
+                        self.bags.reset_reports();
                         self.portrait_cell = None;
                         self.feed = Feed::default();
                         self.live_cast_hud = false;
@@ -1347,6 +1361,11 @@ fn local_time(at: SystemTime) -> Option<libc::tm> {
         return None;
     }
     Some(unsafe { local.assume_init() })
+}
+
+#[cfg(test)]
+pub(crate) fn test_timestamp(at: SystemTime) -> String {
+    tests::prefix(at)
 }
 
 #[cfg(test)]

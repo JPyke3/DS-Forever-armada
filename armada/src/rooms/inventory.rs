@@ -1,10 +1,11 @@
+use crate::input_controls::{InputControls, bags::Action};
 use crate::localization::{tr, tr_format};
 
 use super::{
     Art, EDGE, Entry, GOLD, INK, MUTED, Message, Pane, RoomState, SERIF, Surface, action, add_text,
-    clean, color, count, entry_detail, flag, heading, hint, icon_id, image_at, joined, list,
-    location, note, number, or, pane_scroll, panel, portrait, press, ratio, rows, skin, stat,
-    surface, surface_art, tab, tabs, word,
+    bag_actions::BagActions, clean, color, count, entry_detail, flag, heading, hint, icon_id,
+    image_at, joined, list, location, note, number, or, pane_scroll, panel, portrait, press, ratio,
+    rows, skin, stat, surface, surface_art, tab, tabs, word,
 };
 use iced::widget::{
     Column, Space, column, container, image, progress_bar, row, stack, text, text_input,
@@ -19,6 +20,7 @@ const QUALITY: [&str; 9] = [
     "#00ccff",
 ];
 const MAX_SLOTS: u64 = 240;
+const BAG_COLUMNS: usize = 6;
 
 #[derive(Default)]
 struct Bag<'a> {
@@ -98,9 +100,22 @@ pub(super) struct BagState {
     pub query: String,
     pub closed: BTreeSet<u64>,
     pub item: Option<(u64, usize)>,
+    pub grouped: bool,
+    pub hide_cursor: bool,
 }
 
-pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
+pub(super) fn bags<'a>(
+    fields: &'a Value,
+    art: &Art,
+    state: &BagState,
+    controls: Option<&'a InputControls>,
+) -> Pane<'a> {
+    let actions = BagActions::new(fields, controls);
+    let doc = actions.doc;
+    let live_cursor = actions
+        .cursor()
+        .map(|slot| (u64::from(slot.bag), slot.slot as usize));
+    let selected = state.item.or(live_cursor.filter(|_| !state.hide_cursor));
     let mut header = row![heading(tr("Bags"))]
         .spacing(12)
         .align_y(iced::Alignment::Center);
@@ -196,9 +211,9 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
         if show_bag_names {
             body = body.push(heading(name).size(16));
         }
-        for start in (1..=bag.slots).step_by(10) {
+        for start in (1..=bag.slots).step_by(BAG_COLUMNS) {
             let mut line = row![].spacing(4).width(Fill);
-            for slot in start..start + 10 {
+            for slot in start..start + BAG_COLUMNS {
                 let tile: Pane<'a> = if slot > bag.slots {
                     Space::with_width(Fill).into()
                 } else if let Some(item) = bag
@@ -237,8 +252,8 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
                     if is_quest {
                         face = face.push(container(heading("!").size(18)).padding(4));
                     }
-                    let selected = state.item == Some((id, slot));
-                    if selected {
+                    let selected = selected == Some((id, slot));
+                    if selected && !state.grouped && !actions.modal() {
                         let details = [
                             joined([word(&item["itype"]), word(&item["isub"])]),
                             if is_quest {
@@ -253,12 +268,8 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
                                 .map(|n| tr_format("Stack of {n}", &[("n", &n)]))
                                 .unwrap_or_default(),
                         ];
-                        inspection = Some(inspect(
-                            name.clone(),
-                            details,
-                            quality,
-                            Message::BagItem(None),
-                        ));
+                        let card = inspect(name.clone(), details, quality, Message::BagItem(None));
+                        inspection = Some(actions.inspect(card, item));
                     }
                     hint(
                         press(
@@ -266,6 +277,7 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
                                 .width(Fill)
                                 .height(88)
                                 .padding(3)
+                                .clip(true)
                                 .style(move |theme, status| {
                                     let kind = if selected {
                                         skin::Button::Selected
@@ -284,7 +296,9 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
                                     }
                                     style
                                 }),
-                            Message::BagItem(Some((id, slot))),
+                            actions
+                                .select(id, slot)
+                                .unwrap_or(Message::BagItem(Some((id, slot)))),
                         ),
                         name,
                     )
@@ -294,15 +308,30 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
                     } else {
                         container(Space::new(0, 0))
                     };
-                    tile.style(|theme| {
-                        let mut style = skin::panel(theme);
-                        style.border.color = color("#655b4a");
-                        style
-                    })
-                    .padding(3)
-                    .center_x(Fill)
-                    .center_y(88)
-                    .into()
+                    let tile = tile
+                        .style(|theme| {
+                            let mut style = skin::panel(theme);
+                            style.border.color = color("#655b4a");
+                            style
+                        })
+                        .padding(3)
+                        .center_x(Fill)
+                        .center_y(88);
+                    if query.is_empty()
+                        && !state.grouped
+                        && actions.carrying()
+                        && let Some(message) = actions.select(id, slot)
+                    {
+                        press(
+                            action(tile, selected == Some((id, slot)))
+                                .width(Fill)
+                                .padding(0),
+                            message,
+                        )
+                        .into()
+                    } else {
+                        tile.into()
+                    }
                 };
                 line = line.push(tile);
             }
@@ -310,7 +339,9 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
         }
     }
     let page = column![header].spacing(8).height(Fill);
-    let body = if !visible_bags {
+    let body = if state.grouped && visible_bags {
+        grouped(doc, art, state, &query)
+    } else if !visible_bags {
         column![note(if !doc["items"].is_array() {
             tr("Waiting for your bags")
         } else if buttons.is_empty() {
@@ -323,6 +354,13 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
     } else {
         body
     };
+    let inspection = actions.dialog().or_else(|| {
+        if !state.grouped && actions.carrying() {
+            actions.move_card(actions.cursor().filter(|_| selected == live_cursor))
+        } else {
+            inspection
+        }
+    });
     let list = surface_art(pane_scroll(body), Surface::Stone, art.kit("ground_rock"))
         .width(Length::FillPortion(3));
     let content = if let Some(inspection) = inspection {
@@ -336,14 +374,64 @@ pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
     };
     page.push(
         panel(
-            row![row(buttons).spacing(4).wrap(), search]
-                .spacing(10)
-                .align_y(iced::Alignment::Center),
+            row![
+                row(buttons).spacing(4).wrap(),
+                search,
+                press(
+                    action(
+                        text(tr(if state.grouped { "Slots" } else { "Grouped" })).size(14),
+                        state.grouped
+                    ),
+                    Message::BagGrouped
+                ),
+                actions.button("Sort", Action::Sort),
+            ]
+            .push_maybe(
+                doc["de"]
+                    .is_object()
+                    .then(|| actions.button("Disenchant", Action::Disenchant)),
+            )
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
         )
         .padding([5, 8]),
     )
+    .push_maybe(actions.status().map(note))
     .push(content.height(Fill))
     .into()
+}
+
+fn grouped<'a>(doc: &Value, art: &Art, state: &BagState, query: &str) -> Column<'a, Message> {
+    let mut groups = BTreeMap::<(String, Option<u64>), (u64, Option<u32>)>::new();
+    for item in rows(&doc["items"], MAX_SLOTS as usize) {
+        let name = word(&item["name"]);
+        if name.is_empty()
+            || !name.to_lowercase().contains(query)
+            || item["bag"]
+                .as_u64()
+                .is_some_and(|bag| state.closed.contains(&bag))
+        {
+            continue;
+        }
+        let key = (name, item["id"].as_u64());
+        let total = groups.entry(key).or_insert((0, icon_id(&item["icon"])));
+        total.0 = total.0.saturating_add(count(&item["count"]).unwrap_or(1));
+    }
+    if groups.is_empty() {
+        return column![note(tr("No items match your search."))];
+    }
+    let mut list = column![].spacing(6);
+    for ((name, _), (quantity, icon)) in groups {
+        let mut line = row![].spacing(8).align_y(iced::Alignment::Center);
+        if let Some(icon) = art.icon(icon) {
+            line = line.push(image_at(icon, 28));
+        }
+        list = list.push(
+            line.push(text(name).width(Fill))
+                .push(note(quantity.to_string())),
+        );
+    }
+    list
 }
 
 fn inspect<'a>(

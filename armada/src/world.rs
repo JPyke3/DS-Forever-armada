@@ -346,6 +346,7 @@ pub struct World {
     pub in_world: bool,
     session: Session,
     pending_recipes: Option<Value>,
+    pub(crate) live_bags: bool,
 }
 
 impl Default for World {
@@ -355,6 +356,7 @@ impl Default for World {
             in_world: false,
             session: Session::Waiting,
             pending_recipes: None,
+            live_bags: false,
         }
     }
 }
@@ -388,21 +390,61 @@ impl World {
         }
     }
 
-    fn accept(&mut self, mut doc: Map<String, Value>) -> bool {
-        let Some(kind) = doc.get("type").and_then(Value::as_str) else {
+    fn clear_bag_controls(&mut self) -> bool {
+        let changed = std::mem::take(&mut self.live_bags);
+        self.set("bagsctl", None) || changed
+    }
+
+    fn set_bag_controls(&mut self, ctl: Value) -> bool {
+        if !ctl["on"].is_boolean() {
             return false;
-        };
-        match kind {
-            "hello" => return self.reset(Session::Connected),
-            "bye" => return self.reset(Session::LoggedOut),
+        }
+        let prior = &self.fields["bagsctl"];
+        if ctl["sid"] == prior["sid"]
+            && let (Some(new), Some(previous)) = (ctl["seq"].as_u64(), prior["seq"].as_u64())
+            && new < previous
+        {
+            return false;
+        }
+        self.set("bagsctl", Some(ctl))
+    }
+
+    fn accept(&mut self, mut doc: Map<String, Value>, live: bool) -> bool {
+        match doc.get("type").and_then(Value::as_str) {
+            Some("hello") => return self.reset(Session::Connected),
+            Some("bye") => return self.reset(Session::LoggedOut),
+            None => return false,
             _ if matches!(self.session, Session::LoggedOut) => return false,
             _ => self.session = Session::Connected,
         }
 
         let was_in_world = self.in_world;
-        let changed = match kind {
+        let mut changed = false;
+        if doc.get("type").is_some_and(|kind| kind == "load") {
+            changed |= self.clear_bag_controls();
+        }
+        if matches!(
+            doc.get("type").and_then(Value::as_str),
+            Some("full" | "pos")
+        ) && let Some(bags) = doc.get_mut("bags").and_then(Value::as_object_mut)
+        {
+            let ctl = bags.remove("ctl");
+            if live {
+                if bags.get("items").is_some_and(Value::is_array) {
+                    changed |= !std::mem::replace(&mut self.live_bags, true);
+                }
+                if let Some(ctl) = ctl.filter(Value::is_object) {
+                    changed |= self.set_bag_controls(ctl);
+                }
+            }
+        }
+        changed |= match doc.get("type").and_then(Value::as_str).unwrap_or_default() {
             "full" => self.update_full(doc, true),
             "pos" => self.update_full(doc, false),
+            "bagsctl" if live => doc
+                .remove("ctl")
+                .filter(Value::is_object)
+                .is_some_and(|ctl| self.set_bag_controls(ctl)),
             "chat" => take_object(&mut doc, "chat").is_some_and(|chat| self.update_chat(chat)),
             "character" => take_object(&mut doc, "c").is_some_and(|character| {
                 self.in_world |= has_name(character.get("who").and_then(|who| who.get("name")));
@@ -911,6 +953,7 @@ fn talent_in_tree(tree: &Value, detail: &Value) -> bool {
 pub struct WorldLog {
     tail: LogTail,
     assembler: WcbAssembler,
+    started: std::time::SystemTime,
     pub world: World,
     pub status: String,
 }
@@ -920,6 +963,7 @@ impl WorldLog {
         Self {
             tail: LogTail::new(path),
             assembler: WcbAssembler::default(),
+            started: std::time::SystemTime::now(),
             world: World::default(),
             status: String::new(),
         }
@@ -944,17 +988,36 @@ impl WorldLog {
         }
         if read.status.is_some() {
             observer.borrow_mut()(LogObservation::Invalidated);
+            changed |= self.world.clear_bag_controls();
         }
+        let gap = std::cell::Cell::new(false);
+        let now = std::time::SystemTime::now();
         self.assembler.feed(
             &read.chunk,
             |doc, line| {
                 if read.status.is_none() {
                     observer.borrow_mut()(LogObservation::Document(&doc, line));
                 }
-                changed |= self.world.accept(doc);
+                if gap.replace(false) {
+                    changed |= self.world.clear_bag_controls();
+                }
+                let live = read.status.is_none()
+                    && matches!(
+                        doc.get("type").and_then(Value::as_str),
+                        Some("full" | "pos" | "bagsctl")
+                    )
+                    && crate::input_controls::bags::live_publication(line, self.started, now)
+                        .is_some();
+                changed |= self.world.accept(doc, live);
             },
-            || observer.borrow_mut()(LogObservation::Invalidated),
+            || {
+                gap.set(true);
+                observer.borrow_mut()(LogObservation::Invalidated);
+            },
         );
+        if gap.get() {
+            changed |= self.world.clear_bag_controls();
+        }
         let status = read.status.unwrap_or_else(|| {
             let status = self.world.session.status();
             if self.assembler.gaps == 0 {
@@ -1076,6 +1139,56 @@ mod tests {
             "Patrol briefing"
         );
         assert!(!reader.poll());
+    }
+
+    #[test]
+    fn bag_controller_modes_follow_the_current_log_without_replacing_inventory() {
+        use std::time::SystemTime;
+
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        let now = SystemTime::now() - Duration::from_secs(1);
+        reader.started = now - Duration::from_secs(2);
+        let local = crate::input_controls::test_timestamp(now);
+        let send = |seq, doc: Value| {
+            log.append(format!("{local}WCB1|{seq}|1/1|{doc}\r\n").as_bytes());
+        };
+        log.send(
+            1,
+            json!({"type":"full","player":{"name":"Player"},"bags":{
+            "items":[{"bag":0,"slot":1,"id":10,"name":"Cloth"}],
+            "ctl":{"on":true,"mode":"destroy","seq":1,"sid":2}}}),
+        );
+        reader.poll();
+        assert!(reader.world.fields["bagsctl"].is_null());
+        assert!(!reader.world.live_bags);
+        assert_eq!(reader.world.fields["bags"]["items"][0]["id"], 10);
+
+        send(
+            2,
+            json!({"type":"full","bags":{"items":[{"bag":0,"slot":1,"id":20}],
+            "ctl":{"on":true,"mode":"grid","seq":2,"sid":2}}}),
+        );
+        send(
+            3,
+            json!({"type":"bagsctl","ctl":{"on":true,"mode":"destroy","seq":3,"sid":2,
+            "dest":{"bag":0,"slot":1},"itemId":20}}),
+        );
+        send(
+            4,
+            json!({"type":"full","bags":{"money":5,"ctl":{"on":true,"mode":"grid","sid":2,"seq":2}}}),
+        );
+        reader.poll();
+        assert!(reader.world.live_bags);
+        assert_eq!(reader.world.fields["bagsctl"]["mode"], "destroy");
+        assert_eq!(reader.world.fields["bagsctl"]["itemId"], 20);
+        assert_eq!(reader.world.fields["bags"]["items"][0]["id"], 20);
+
+        send(5, json!({"type":"load","on":true}));
+        reader.poll();
+        assert!(reader.world.fields["bagsctl"].is_null());
+        assert!(!reader.world.live_bags);
+        assert_eq!(reader.world.fields["bags"]["items"][0]["id"], 20);
     }
 
     #[test]
