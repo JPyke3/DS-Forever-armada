@@ -12,7 +12,7 @@ The launcher starts the game through ARM64 Proton and places the companion on th
 ## How to get to it (user POV)
 
 - Open the executable AppImage in Thor Desktop Mode. Choose a game folder on first launch. Once the checks finish, choose how to sign in and select **Play**.
-- Add the AppImage as a non-Steam game, then open it from Big Picture. Follow the [Steam shortcut setup](../../../../README.md#play-from-steam-big-picture).
+- Add the AppImage as a non-Steam game, then open it from Big Picture. Follow the [Steam shortcut setup](../../../../README.md#play-from-steam-gaming-mode).
 - Open **Menu** before entering the world or **Settings** in-world. Use **Companion display** to pick **Upper display**, **Lower display**, or **Windowed** when a second monitor is present.
 - Start just the companion with `--companion-only GAME_FLAVOR --display lower`, `--display upper`, or `--display windowed`.
 

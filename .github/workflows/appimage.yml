@@ -13,17 +13,14 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools zlib1g-dev python3-pil clang llvm lld luajit \
-            meson libgtk-4-dev libwayland-dev wayland-protocols libgirepository1.0-dev \
-            libxkbcommon-dev libgdk-pixbuf-2.0-dev libfontconfig1-dev
+          sudo apt-get install -y squashfs-tools zlib1g-dev python3-pil clang llvm lld \
+            libglib2.0-dev libxkbcommon-dev libgdk-pixbuf-2.0-dev libfontconfig1-dev
       - name: Test
         run: |
-          /usr/bin/python3 -m unittest discover -s armada/tests -v
           /usr/bin/python3 -m unittest discover -s armada/harvest -p 'test_*.py' -v
-          /usr/bin/python3 -m unittest discover -s armada/touch -p 'test_*.py' -v
           clang -std=c11 -Wall -Wextra -Werror armada/touch/test_post.c -o "$RUNNER_TEMP/test-post"
           "$RUNNER_TEMP/test-post"
-      - name: Test and build the Rust preview
+      - name: Test and build Armada
         run: |
           rustup toolchain install stable --profile minimal
           rustup override set stable
@@ -33,17 +30,12 @@ jobs:
         run: |
           armada/build-casc.sh "$RUNNER_TEMP/dsf-casc-read"
           bash armada/touch/build-post.sh "$RUNNER_TEMP/post.exe"
-          bash armada/build-layer-shell.sh "$RUNNER_TEMP/layer-shell"
           APPIMAGE_CASC_HELPER="$RUNNER_TEMP/dsf-casc-read" APPIMAGE_TOUCH_HELPER="$RUNNER_TEMP/post.exe" \
-            APPIMAGE_LAYER_SHELL="$RUNNER_TEMP/layer-shell" \
             armada/build.sh dist/DS-Forever-Armada-aarch64.AppImage
-          APPIMAGE_CASC_HELPER="$RUNNER_TEMP/dsf-casc-read" APPIMAGE_TOUCH_HELPER="$RUNNER_TEMP/post.exe" \
-            APPIMAGE_RUST_BINARY=armada/target/release/ds-forever-armada \
-            armada/build.sh dist/DS-Forever-Armada-rust-preview-aarch64.AppImage
-          APPIMAGE_EXTRACT_AND_RUN=1 dist/DS-Forever-Armada-rust-preview-aarch64.AppImage --version
+          APPIMAGE_EXTRACT_AND_RUN=1 dist/DS-Forever-Armada-aarch64.AppImage --version
           armada/runtime-source.sh dist/AppImage-runtime-source.tar.gz
           cd dist
-          sha256sum DS-Forever-Armada-aarch64.AppImage DS-Forever-Armada-rust-preview-aarch64.AppImage \
+          sha256sum DS-Forever-Armada-aarch64.AppImage \
             AppImage-runtime-source.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
