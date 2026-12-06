@@ -10,6 +10,7 @@ mod launcher;
 mod loading;
 mod platform;
 mod rooms;
+mod skin;
 mod terrain;
 mod terrain_view;
 mod world;

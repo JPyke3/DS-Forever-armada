@@ -1,11 +1,11 @@
 use super::{
-    Art, Entry, GOLD, INK, MUTED, Pane, action, add_text, clean, entry_detail, flag, heading, hint,
-    icon_id, image_at, joined, list, note, number, or, pane_scroll, panel, press, rows, tab, tabs,
-    word,
+    Art, Entry, GOLD, INK, MUTED, Pane, SERIF, Surface, action, add_text, clean, color,
+    entry_detail, flag, heading, hint, icon_id, image_at, joined, list, note, number, or,
+    pane_scroll, panel, press, rows, surface, surface_art, tab, word,
 };
 use chrono::{Datelike, Days, NaiveDate, NaiveDateTime, Timelike};
-use iced::widget::{Column, Space, column, container, row, text};
-use iced::{Fill, Length};
+use iced::widget::{Column, Space, button, column, container, image, row, stack, text};
+use iced::{ContentFit, Fill, Length};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -81,6 +81,7 @@ impl DayEvent {
 pub enum Message {
     Day(NaiveDate),
     Event(NaiveDate, Option<EventKey>),
+    Filters,
     Scheduled(bool),
     Ongoing(bool),
 }
@@ -88,6 +89,7 @@ pub enum Message {
 pub struct State {
     date: Option<NaiveDate>,
     event: Option<EventKey>,
+    filters_open: bool,
     scheduled: bool,
     ongoing: bool,
 }
@@ -97,6 +99,7 @@ impl Default for State {
         Self {
             date: None,
             event: None,
+            filters_open: false,
             scheduled: true,
             ongoing: true,
         }
@@ -114,6 +117,7 @@ impl State {
                 self.date = Some(day);
                 self.event = event;
             }
+            Message::Filters => self.filters_open = !self.filters_open,
             Message::Scheduled(shown) => {
                 self.scheduled = shown;
                 self.event = None;
@@ -448,19 +452,25 @@ fn long_date(date: &NaiveDateTime, strings: &Value) -> String {
 }
 
 pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
-    let mut page = column![].spacing(8).height(Fill);
+    let mut page = column![heading("Calendar")].spacing(4).height(Fill);
     let words = Words {
         strings: &doc["str"],
         military: flag(&doc["mil"]),
     };
     if flag(&doc["off"]) {
-        return panel(note("The calendar is switched off on this realm."))
-            .height(Fill)
+        return page
+            .push(surface(
+                note("The calendar is switched off on this realm."),
+                Surface::Detail,
+            ))
             .into();
     }
     if doc["api"].as_bool() == Some(false) {
-        return panel(note("The calendar is unavailable in this WoW client."))
-            .height(Fill)
+        return page
+            .push(surface(
+                note("The calendar is unavailable in this WoW client."),
+                Surface::Detail,
+            ))
             .into();
     }
 
@@ -496,19 +506,29 @@ pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
     let same_day = |month: &Month| {
         month.start + Days::new(u64::from(selected.day()).min(month.days.len() as u64) - 1)
     };
-    let go = |caption, target: Option<&Month>| {
-        let control = action(text(caption).size(14), false);
-        match target {
-            Some(month) => press(
-                control,
-                super::Message::Calendar(Message::Day(same_day(month))),
-            ),
-            None => control.into(),
-        }
+    let go = |caption, description, target: Option<&Month>| {
+        let control = action(
+            text(caption).font(SERIF).size(23).center().width(Fill),
+            false,
+        )
+        .width(42)
+        .height(37)
+        .padding(0);
+        hint(
+            match target {
+                Some(month) => press(
+                    control,
+                    super::Message::Calendar(Message::Day(same_day(month))),
+                ),
+                None => control.into(),
+            },
+            description,
+        )
     };
     let bar = row![
         go(
-            "‹ Previous",
+            "‹",
+            "Previous month",
             index.checked_sub(1).and_then(|i| months.get(i))
         ),
         heading(format!(
@@ -518,19 +538,22 @@ pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
         ))
         .width(Fill)
         .align_x(iced::alignment::Horizontal::Center),
-        go("Next ›", months.get(index + 1)),
+        go("›", "Next month", months.get(index + 1)),
     ]
     .spacing(4)
     .align_y(iced::Alignment::Center);
     let first_weekday = number(&doc["first"], 1, 7).unwrap_or(1) as i32 - 1;
     let weekday_labels = row((0..7).map(|i| {
         let name = weekday_name(words.strings, ((first_weekday + i) % 7) as usize);
-        let short: String = name.chars().take(3).collect();
-        hint(container(note(short)).center_x(Fill), name)
+        container(text(name).font(SERIF).size(15).color(INK))
+            .center_x(Fill)
+            .padding([4, 0])
+            .style(|_| container::Style::default().background(color("#754017")))
+            .into()
     }))
-    .spacing(3);
+    .spacing(1);
     let lead = (month.first_weekday - first_weekday).rem_euclid(7);
-    let mut grid = column![bar, weekday_labels].spacing(4);
+    let mut grid = column![bar, weekday_labels].spacing(2).height(Fill);
     for week in 0..6 {
         let days = row((0..7).map(|weekday| {
             let offset = week * 7 + weekday - lead;
@@ -561,10 +584,11 @@ pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
                 (first_weekday + weekday) as usize % 7,
             )
         }))
-        .spacing(3);
+        .spacing(1)
+        .height(Fill);
         grid = grid.push(days);
     }
-    let filters = tabs([
+    let filters = column![
         tab(
             "Scheduled events",
             state.scheduled,
@@ -575,7 +599,8 @@ pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
             state.ongoing,
             super::Message::Calendar(Message::Ongoing(!state.ongoing)),
         ),
-    ]);
+    ]
+    .spacing(4);
     let day = selected.day0() as usize;
     let date = format!(
         "{}, {} {} {}",
@@ -589,15 +614,37 @@ pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
         .as_ref()
         .filter(|_| state.date == Some(selected));
     let detail = day_details(&month.days[day], selected, event, state, &words, art);
-    let sidebar = column![heading(date).size(16), filters, pane_scroll(detail),]
-        .spacing(8)
-        .height(Fill);
+    let filter_label = if state.filters_open {
+        "Filters  ▴"
+    } else {
+        "Filters  ▾"
+    };
+    let sidebar = column![press(
+        action(
+            text(filter_label)
+                .font(SERIF)
+                .shaping(text::Shaping::Advanced)
+                .size(16),
+            state.filters_open
+        )
+        .width(Fill),
+        super::Message::Calendar(Message::Filters),
+    )]
+    .push_maybe(state.filters_open.then_some(filters))
+    .push(heading(date).size(20).color(INK))
+    .push(pane_scroll(detail))
+    .spacing(8)
+    .height(Fill);
     page.push(
         row![
-            panel(pane_scroll(grid)).width(Length::FillPortion(8)),
-            panel(sidebar).width(Length::FillPortion(5)),
+            panel(grid)
+                .padding(3)
+                .height(Fill)
+                .width(Length::FillPortion(8)),
+            surface_art(sidebar, Surface::Detail, art.kit("pane_right"))
+                .width(Length::FillPortion(5)),
         ]
-        .spacing(8)
+        .spacing(3)
         .height(Fill),
     )
     .into()
@@ -613,16 +660,15 @@ fn calendar_day<'a>(
     words: &Words<'_>,
     weekday: usize,
 ) -> Pane<'a> {
-    let numeric = text(day.day().to_string())
-        .size(15)
-        .color(if today == Some(day) {
-            GOLD
-        } else if target.is_some() {
-            INK
-        } else {
-            MUTED
-        });
-    let mut face = column![numeric].spacing(3);
+    let numeric = container(
+        text(day.day().to_string())
+            .font(SERIF)
+            .size(18)
+            .color(if today == Some(day) { GOLD } else { INK }),
+    )
+    .padding([1, 5])
+    .style(|_| container::Style::default().background(color("#38281a")));
+    let mut face = column![numeric].height(Fill).spacing(3);
     let mut description = format!(
         "{}, {} {} {}",
         weekday_name(words.strings, weekday),
@@ -640,27 +686,68 @@ fn calendar_day<'a>(
         if invitation {
             description.push_str(" · Pending invitation");
         }
-        let mut marks = row![].spacing(2);
+        let mut marks = row![].spacing(3);
         for event in events.iter().take(3) {
-            let marker = art.icon(event.banner.or(event.icon));
+            let marker = art.icon(event.icon);
             marks = if let Some(marker) = marker {
-                marks.push(image_at(marker, 11))
+                marks.push(image_at(marker, 22))
             } else {
-                marks.push(text("•").size(11).color(GOLD))
+                marks.push(text("●").size(13).color(GOLD))
             };
         }
         if invitation {
             marks = marks.push(text("!").size(11).color(GOLD));
         }
-        face = face.push(marks);
+        face = face.push(
+            container(marks)
+                .align_right(Fill)
+                .align_bottom(Fill)
+                .padding(4),
+        );
     }
     if today == Some(day) {
         description.push_str(" · Today");
     }
+    let banner = events.iter().find_map(|event| art.icon(event.banner));
+    let face: Pane<'a> = if let Some(banner) = banner {
+        stack![
+            image(banner)
+                .width(Fill)
+                .height(Fill)
+                .content_fit(ContentFit::Cover),
+            face,
+        ]
+        .width(Fill)
+        .height(Fill)
+        .into()
+    } else {
+        face.into()
+    };
     let control = action(face, day == selected)
         .width(Fill)
-        .height(52)
-        .padding([4, 5]);
+        .height(Fill)
+        .padding(1)
+        .style(move |theme, status| {
+            let material = if target.is_some() {
+                Surface::Paper
+            } else {
+                Surface::Detail
+            };
+            let surface = material.style(theme);
+            let active = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: surface.background,
+                border: iced::border::rounded(2)
+                    .width(1)
+                    .color(if day == selected || active {
+                        GOLD
+                    } else {
+                        color("#785b36")
+                    }),
+                text_color: INK,
+                ..button::Style::default()
+            }
+        });
     let control = if target.is_some() {
         press(control, super::Message::Calendar(Message::Day(day)))
     } else {
@@ -706,7 +793,7 @@ fn day_details<'a>(
         if let Some(icon) = art.icon(event.icon) {
             face = face.push(image_at(icon, 26));
         }
-        let mut words = column![text(event.title.clone())].spacing(3);
+        let mut words = column![heading(event.title.clone()).size(18)].spacing(3);
         add_text(&mut words, event.subtitle.clone(), MUTED);
         face = face.push(words);
         detail = detail.push(press(

@@ -49,7 +49,7 @@ fn reads_python_settings_and_round_trips_flags() {
     let path = fixture.path().join("settings.json");
     fs::write(
         &path,
-        br#"{"game_root":"/WoW Forever","region":"eu","polestar":1}"#,
+        br#"{"game_root":"/WoW Forever","region":"eu","polestar":1,"frame_limit":40,"ask_game_account":true}"#,
     )
     .unwrap();
     let mut settings = Settings::read(&path).unwrap();
@@ -61,6 +61,8 @@ fn reads_python_settings_and_round_trips_flags() {
     let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(document["game_root"], "/WoW Forever");
     assert_eq!(document["smart_graphics"], true);
+    assert_eq!(document["frame_limit"], 40);
+    assert_eq!(document["ask_game_account"], true);
 }
 
 #[test]
@@ -90,7 +92,45 @@ fn selects_arm64_executable_and_preserves_steam_runtime_order() {
         experimental,
     );
     let prefix = fixture.path().join("Private Prefix");
-    let command = proton_command(&runtime, &game, &prefix).unwrap();
+    let profile = fixture.path().join("settings.json");
+    Settings {
+        root: game.root.clone(),
+        region: "us".into(),
+        region_selected: false,
+        polestar: false,
+        smart_graphics: false,
+    }
+    .write(&profile)
+    .unwrap();
+    LaunchPreferences::update(&profile, &game.root, LaunchChoice::FrameLimit(Some(0))).unwrap();
+    LaunchPreferences::update(
+        &profile,
+        &game.root,
+        LaunchChoice::VideoMemoryLimit(Some(3072)),
+    )
+    .unwrap();
+    assert!(
+        LaunchPreferences::update(
+            &profile,
+            Path::new("/other game"),
+            LaunchChoice::FrameLimit(Some(60)),
+        )
+        .is_err()
+    );
+    let performance = LaunchPreferences::read(&profile, &game.root).unwrap();
+    let mut command = proton_command(&runtime, &game, &prefix).unwrap();
+    performance.configure(&mut command, &game);
+    let environment: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+    assert_eq!(
+        environment.get(OsStr::new("DXVK_FRAME_RATE")),
+        Some(&Some(OsStr::new("0")))
+    );
+    let config = environment[OsStr::new("DXVK_CONFIG")]
+        .unwrap()
+        .to_string_lossy();
+    assert!(
+        config.ends_with("[WOW-ARM64.EXE];dxgi.maxDeviceMemory=3072;dxgi.maxSharedMemory=3072")
+    );
     assert_eq!(command.get_program(), runner.as_os_str());
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
@@ -144,7 +184,8 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
     .unwrap();
 
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    install_bundled_addons_for_region(&assets, &game, "tw").unwrap();
+    install_bundled_addons_for_region(&assets, &game, "tw", false, LaunchPreferences::default())
+        .unwrap();
     let prepared = fs::read(&config).unwrap();
     assert!(prepared.starts_with(b"\xef\xbb\xbfSET developerLog \"1\"\r\nSET gxApi \"D3D12\"\r\n"));
     assert!(String::from_utf8_lossy(&prepared).contains("SET portal \"kr\"\r\n"));
@@ -160,8 +201,16 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
         fs::read_to_string(game.flavor().join(".flavor.info")).unwrap(),
         "Product Flavor!STRING:0\nwowf\n"
     );
-    install_bundled_addons_for_region(&assets, &game, "tw").unwrap();
-    assert_eq!(fs::read(config).unwrap(), prepared);
+    install_bundled_addons_for_region(&assets, &game, "tw", false, LaunchPreferences::default())
+        .unwrap();
+    assert_eq!(fs::read(&config).unwrap(), prepared);
+    install_bundled_addons_for_region(&assets, &game, "eu", true, LaunchPreferences::default())
+        .unwrap();
+    assert!(
+        fs::read_to_string(config)
+            .unwrap()
+            .contains("SET portal \"eu\"\r\n")
+    );
 }
 
 #[test]
@@ -178,7 +227,14 @@ fn bundled_assets_keep_existing_ui_scale_settings() {
         "SET useUiScale \"1\"\nSET uiScale \"0.85\"",
     ] {
         fs::write(&config, existing).unwrap();
-        install_bundled_addons_for_region(&assets, &game, "us").unwrap();
+        install_bundled_addons_for_region(
+            &assets,
+            &game,
+            "us",
+            false,
+            LaunchPreferences::default(),
+        )
+        .unwrap();
         let prepared = fs::read_to_string(&config).unwrap();
         let scale_lines: Vec<_> = prepared
             .lines()
@@ -186,6 +242,47 @@ fn bundled_assets_keep_existing_ui_scale_settings() {
             .collect();
         assert_eq!(scale_lines, existing.lines().collect::<Vec<_>>());
     }
+}
+
+#[test]
+fn launch_config_preserves_selected_account_identity_and_restores_managed_textures() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let wtf = game.flavor().join("WTF");
+    fs::create_dir_all(&wtf).unwrap();
+    let config = wtf.join("Config.wtf");
+    let journal = wtf.join(".armada-low-memory-graphics.json");
+    fs::write(
+        &config,
+        "\u{feff}SET accountName \"fixture@example.invalid\"\r\nSET accountList \"First|!Second\"\r\nSET worldBaseMip \"0\"\r\n",
+    )
+    .unwrap();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let launch = LaunchPreferences {
+        ask_game_account: true,
+        low_memory_graphics: true,
+        ..LaunchPreferences::default()
+    };
+    install_bundled_addons_for_region(&assets, &game, "us", false, launch).unwrap();
+    let reduced = fs::read_to_string(&config).unwrap();
+    assert!(reduced.starts_with("\u{feff}SET accountName \"fixture@example.invalid\"\r\n"));
+    assert!(!reduced.contains("accountList"));
+    assert!(reduced.contains("SET worldBaseMip \"2\""));
+    assert!(reduced.contains("SET RAIDworldBaseMip \"2\""));
+    assert!(journal.is_file());
+
+    // A manual edit to the raid group survives, while the untouched group is restored.
+    fs::write(
+        &config,
+        reduced.replace("SET RAIDworldBaseMip \"2\"", "SET RAIDworldBaseMip \"1\""),
+    )
+    .unwrap();
+    install_bundled_addons_for_region(&assets, &game, "us", false, LaunchPreferences::default())
+        .unwrap();
+    let restored = fs::read_to_string(&config).unwrap();
+    assert!(restored.contains("SET worldBaseMip \"0\"\r\n"));
+    assert!(restored.contains("SET RAIDworldBaseMip \"1\""));
+    assert!(!journal.exists());
 }
 
 #[test]

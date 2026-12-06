@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Game, Runtime, spawn_proton};
+use super::{Game, LaunchPreferences, Runtime, spawn_proton};
 
 const FILE_NAME: &str = "login.txt";
 const LIFETIME: Duration = Duration::from_secs(300);
@@ -206,6 +206,7 @@ impl LoginFile {
         game: &Game,
         prefix: &Path,
         log: &Path,
+        preferences: LaunchPreferences,
     ) -> Result<Child, String> {
         if self.used {
             return Err("This temporary login has already been used.".into());
@@ -217,7 +218,7 @@ impl LoginFile {
         }
         check_executable(game, &self.directory)?;
         self.used = true;
-        spawn_proton(runtime, game, prefix, log)
+        spawn_proton(runtime, game, prefix, log, preferences)
     }
 
     fn verify(&mut self) -> Result<(), String> {

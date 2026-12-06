@@ -1,9 +1,9 @@
 use iced::widget::image::Handle;
 use iced::widget::{
     Button, Column, Row, Scrollable, Text, button, column, container, image, progress_bar, row,
-    scrollable, text, tooltip,
+    scrollable, stack, text, tooltip,
 };
-use iced::{Color, Element, Fill, Length};
+use iced::{Color, ContentFit, Element, Fill, Length, Theme};
 use serde_json::Value;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use crate::companion::focus::button as press;
+use crate::skin::{self, EDGE, GOLD, MUTED, SERIF, TEXT as INK};
 use crate::terrain_view::TerrainView;
 
 mod calendar;
@@ -119,7 +120,7 @@ pub fn view<'a>(
         name => records::view(name, fields, &art, &state.records),
     };
     container(contents)
-        .padding(10)
+        .padding([0, 4])
         .width(Fill)
         .height(Fill)
         .into()
@@ -211,11 +212,7 @@ fn ratio(current: &Value, max: &Value) -> Option<f64> {
     Some((current.as_f64()? / max).clamp(0., 1.))
 }
 
-const INK: Color = Color::from_rgb(0.94, 0.90, 0.81);
-const MUTED: Color = Color::from_rgb(0.77, 0.72, 0.63);
-const GOLD: Color = Color::from_rgb(0.97, 0.82, 0.52);
-const PANEL: Color = Color::from_rgb(0.13, 0.11, 0.09);
-const EDGE: Color = Color::from_rgb(0.35, 0.28, 0.20);
+const PAPER_INK: Color = Color::from_rgb(0.20, 0.11, 0.05);
 
 fn color(hex: &str) -> Color {
     let rgb = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0xeee5cf);
@@ -223,11 +220,11 @@ fn color(hex: &str) -> Color {
 }
 
 fn heading<'a>(title: impl Into<String>) -> Text<'a> {
-    text(title.into()).size(20).color(GOLD)
+    skin::heading(title.into(), 26).shaping(text::Shaping::Advanced)
 }
 
 fn note<'a>(value: impl Into<String>) -> Text<'a> {
-    text(value.into()).size(14).color(MUTED)
+    text(value.into()).size(15).color(MUTED)
 }
 
 fn add_text<'a>(pane: &mut Column<'a, Message>, value: impl Into<String>, tint: Color) {
@@ -237,17 +234,118 @@ fn add_text<'a>(pane: &mut Column<'a, Message>, value: impl Into<String>, tint: 
     }
 }
 
-fn panel_style(_: &iced::Theme) -> container::Style {
-    container::Style::default()
-        .background(PANEL)
-        .border(iced::border::rounded(6).width(1).color(EDGE))
-}
-
 fn panel<'a>(content: impl Into<Pane<'a>>) -> container::Container<'a, Message> {
     container(content)
         .padding(10)
         .width(Fill)
-        .style(panel_style)
+        .style(skin::panel)
+}
+
+#[derive(Clone, Copy)]
+enum Surface {
+    Stone,
+    List,
+    Detail,
+    Paper,
+    BookLeft,
+    BookRight,
+}
+
+impl Surface {
+    fn style(self, theme: &Theme) -> container::Style {
+        let stops: &[(f32, &str)] = match self {
+            Self::Stone => &[(0.0, "#302b25"), (1.0, "#211e1b")],
+            Self::List => &[(0.0, "#302418"), (1.0, "#100c08")],
+            Self::Detail => &[(0.0, "#412b1d"), (1.0, "#100c08")],
+            Self::Paper => &[(0.0, "#efce97"), (1.0, "#cb9f66")],
+            Self::BookLeft => &[
+                (0.0, "#b58654"),
+                (0.13, "#efce97"),
+                (0.88, "#efcb92"),
+                (1.0, "#a57243"),
+            ],
+            Self::BookRight => &[
+                (0.0, "#8a5a32"),
+                (0.17, "#efcb92"),
+                (0.88, "#efce97"),
+                (1.0, "#bc8a55"),
+            ],
+        };
+        let angle = if matches!(self, Self::BookLeft | Self::BookRight) {
+            std::f32::consts::FRAC_PI_2
+        } else {
+            std::f32::consts::PI
+        };
+        let mut style = skin::panel(theme);
+        style.background = Some(
+            iced::gradient::Linear::new(iced::Radians(angle))
+                .add_stops(
+                    stops
+                        .iter()
+                        .map(|&(offset, tint)| iced::gradient::ColorStop {
+                            offset,
+                            color: color(tint),
+                        }),
+                )
+                .into(),
+        );
+        style.text_color = Some(self.text_color());
+        style
+    }
+
+    fn text_color(self) -> Color {
+        match self {
+            Self::Paper | Self::BookLeft | Self::BookRight => PAPER_INK,
+            _ => INK,
+        }
+    }
+}
+
+fn surface<'a>(
+    content: impl Into<Pane<'a>>,
+    material: Surface,
+) -> container::Container<'a, Message> {
+    surface_art(content, material, None)
+}
+
+fn surface_art<'a>(
+    content: impl Into<Pane<'a>>,
+    material: Surface,
+    artwork: Option<Handle>,
+) -> container::Container<'a, Message> {
+    static GRAIN: LazyLock<Handle> =
+        LazyLock::new(|| Handle::from_bytes(include_bytes!("../art/room_grain.png").as_slice()));
+
+    let (handle, opacity): (_, f32) = match artwork {
+        Some(handle) => (handle, 1.0),
+        None => (
+            GRAIN.clone(),
+            if matches!(material, Surface::Stone) {
+                0.14
+            } else {
+                0.06
+            },
+        ),
+    };
+    let background = image(handle)
+        .content_fit(ContentFit::Fill)
+        .width(Fill)
+        .height(Fill)
+        .opacity(opacity);
+    container(stack![
+        container(background)
+            .width(Fill)
+            .height(Fill)
+            .style(move |theme| material.style(theme)),
+        container(content)
+            .width(Fill)
+            .height(Fill)
+            .padding(10)
+            .style(move |_| container::Style::default().color(material.text_color())),
+    ])
+    .width(Fill)
+    .height(Fill)
+    .clip(true)
 }
 
 fn pane_scroll<'a>(content: impl Into<Pane<'a>>) -> Scrollable<'a, Message> {
@@ -260,32 +358,20 @@ fn pane_scroll<'a>(content: impl Into<Pane<'a>>) -> Scrollable<'a, Message> {
 }
 
 fn action<'a>(content: impl Into<Pane<'a>>, selected: bool) -> Button<'a, Message> {
-    button(content).padding([5, 8]).style(move |_, status| {
-        let background = match status {
-            button::Status::Disabled => PANEL,
-            button::Status::Hovered | button::Status::Pressed => color("#4a3923"),
-            _ if selected => color("#47341c"),
-            _ => color("#262017"),
-        };
-        button::Style {
-            background: Some(background.into()),
-            border: iced::border::rounded(4)
-                .width(1)
-                .color(if selected { GOLD } else { EDGE }),
-            text_color: if status == button::Status::Disabled {
-                MUTED
-            } else {
-                INK
-            },
-            ..button::Style::default()
-        }
-    })
+    let kind = if selected {
+        skin::Button::Selected
+    } else {
+        skin::Button::Bronze
+    };
+    button(content)
+        .padding([6, 10])
+        .style(move |_, status| skin::button_style(kind, status))
 }
 
 fn hint<'a>(content: impl Into<Pane<'a>>, description: impl Into<String>) -> Pane<'a> {
     tooltip(
         content,
-        container(note(description)).padding(6).style(panel_style),
+        container(note(description)).padding(6).style(skin::panel),
         tooltip::Position::Top,
     )
     .gap(3)
@@ -297,7 +383,10 @@ fn tabs<'a>(controls: impl IntoIterator<Item = Pane<'a>>) -> Pane<'a> {
 }
 
 fn tab<'a>(caption: impl Into<String>, selected: bool, message: Message) -> Pane<'a> {
-    press(action(text(caption.into()).size(14), selected), message)
+    press(
+        action(text(caption.into()).font(SERIF).size(16), selected),
+        message,
+    )
 }
 
 fn image_at<'a>(handle: Handle, size: u16) -> image::Image<Handle> {
@@ -438,15 +527,17 @@ fn entry_face<'a>(entry: &Entry, art: &Art, size: u16) -> Row<'a, Message> {
     if let Some(icon) = art.icon(entry.icon) {
         content = content.push(image_at(icon, size));
     }
-    let mut words = column![text(entry.title.clone()).color(INK)].spacing(3);
-    add_text(&mut words, entry.subtitle.clone(), MUTED);
+    let mut words = column![text(entry.title.clone()).font(SERIF).size(18)].spacing(3);
+    if !entry.subtitle.is_empty() {
+        words = words.push(text(entry.subtitle.clone()).size(14));
+    }
     content.push(words)
 }
 
 fn entry_detail<'a>(entry: &Entry, art: &Art, code: bool) -> Column<'a, Message> {
     let mut detail = column![entry_face(entry, art, 42)].spacing(7);
     for line in entry.details.iter().filter(|text| !text.is_empty()) {
-        let text = text(line.clone()).color(INK);
+        let text = text(line.clone());
         detail = detail.push(if code {
             text.font(iced::Font::MONOSPACE)
         } else {
@@ -591,10 +682,17 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
             }
         })
         .collect();
-    let mut page = column![].spacing(7);
-    if let Some(total) = count(&doc["maxQ"]).filter(|n| *n > 0) {
-        page = page.push(note(format!("{} / {total}", quests.len())));
-    }
+    let total = count(&doc["maxQ"])
+        .filter(|n| *n > 0)
+        .map(|total| format!("{} / {total}", quests.len()));
+    let page = column![
+        row![heading("Quests").size(22)]
+            .push_maybe(total.map(note))
+            .spacing(9)
+            .align_y(iced::Alignment::Center),
+    ]
+    .spacing(5)
+    .height(Fill);
     let selected_index = selected
         .and_then(|key| {
             quests.iter().position(|quest| match key.id {
@@ -606,11 +704,14 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
         .unwrap_or(0);
     let Some(selected) = quests.get(selected_index) else {
         return page
-            .push(note(if doc["list"].is_array() {
-                "Your quest log is empty."
-            } else {
-                "Waiting for quests"
-            }))
+            .push(surface(
+                note(if doc["list"].is_array() {
+                    "Your quest log is empty."
+                } else {
+                    "Waiting for quests"
+                }),
+                Surface::List,
+            ))
             .into();
     };
 
@@ -621,9 +722,13 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
             list = list.push(note(quest.zone.clone()));
         }
         previous_zone = &quest.zone;
-        let mut face =
-            column![text(quest.key.title.clone()).color(color(quest_color(quest.source, doc)))]
-                .spacing(4);
+        let mut face = column![
+            heading(quest.key.title.clone())
+                .size(21)
+                .color(color(quest_color(quest.source, doc)))
+        ]
+        .spacing(4)
+        .width(Fill);
         let pending: Vec<_> = quest.objectives.iter().filter(|obj| !obj.done).collect();
         let summary = if !quest.status.is_empty() {
             quest.status.into()
@@ -648,18 +753,34 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
                 })
                 .sum();
             let need: u64 = quest.objectives.iter().map(|obj| obj.need.max(1)).sum();
-            face = face.push(progress_bar(0.0..=1.0, (have as f64 / need as f64) as f32).height(4));
+            face = face.push(
+                progress_bar(0.0..=1.0, (have as f64 / need as f64) as f32)
+                    .height(4)
+                    .style(|_| progress_bar::Style {
+                        background: skin::INK.into(),
+                        bar: GOLD.into(),
+                        border: iced::Border::default(),
+                    }),
+            );
         }
         list = list.push(press(
-            action(face, index == selected_index).width(Fill),
+            action(
+                row![heading("!").size(24), face]
+                    .spacing(10)
+                    .align_y(iced::Alignment::Center),
+                index == selected_index,
+            )
+            .width(Fill),
             Message::Quest(quest.key.clone()),
         ));
     }
     let detail = quest_detail(selected, doc, art);
     page.push(
         row![
-            panel(pane_scroll(list)).width(Length::FillPortion(4)),
-            panel(pane_scroll(detail)).width(Length::FillPortion(5))
+            surface_art(pane_scroll(list), Surface::List, art.kit("pane_left"))
+                .width(Length::FillPortion(7)),
+            surface_art(pane_scroll(detail), Surface::Detail, art.kit("pane_right"))
+                .width(Length::FillPortion(5))
         ]
         .spacing(8)
         .height(Fill),
@@ -708,7 +829,7 @@ fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Mes
         }
     }
     if let Some(rewards) = quest_rewards(&quest.source["rw"], art) {
-        detail = detail.push(panel(rewards));
+        detail = detail.push(panel(rewards).style(|theme| Surface::Paper.style(theme)));
     }
     let description = clean(&quest.source["desc"], 4000, false);
     if !description.is_empty() {
@@ -724,7 +845,7 @@ fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Mes
 }
 
 fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> {
-    let mut paper = column![heading("Rewards").size(16)].spacing(6);
+    let mut paper = column![heading("Rewards").size(21).color(PAPER_INK)].spacing(6);
     let mut has_rewards = false;
     for (key, name, limit) in [
         ("ch", "Choose one", 10),
@@ -752,7 +873,7 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
                 title = "…".into();
             }
             if !header {
-                paper = paper.push(note(name));
+                paper = paper.push(note(name).color(PAPER_INK));
                 header = true;
                 has_rewards = true;
             }
@@ -774,7 +895,7 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
             if let Some(quantity) = count(&reward["c"]).filter(|n| *n > 1) {
                 reward_row = reward_row.push(note(format!("×{quantity}")));
             }
-            paper = paper.push(reward_row);
+            paper = paper.push(panel(reward_row).padding([5, 8]));
         }
     }
     let amount = |key, name| {
@@ -789,7 +910,7 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
         amount("hon", "Honor"),
     ]);
     has_rewards |= !summary.is_empty();
-    add_text(&mut paper, summary, MUTED);
+    add_text(&mut paper, summary, PAPER_INK);
     has_rewards.then_some(paper)
 }
 
@@ -832,14 +953,27 @@ fn chat<'a>(doc: &Value, selected: usize) -> Pane<'a> {
         .spacing(6)
     };
     column![
-        tabs(CHANNELS.iter().enumerate().map(|(index, (name, _))| tab(
-            *name,
-            index == selected,
-            Message::Chat(index)
-        ))),
-        panel(pane_scroll(lines).anchor_bottom()),
+        row(CHANNELS.iter().enumerate().map(|(index, (name, keys))| {
+            let mut label = text(*name).font(SERIF).size(16).center().width(Fill);
+            if let Some(channel) = keys.first() {
+                label = label.color(color(chat_color(channel)));
+            }
+            press(
+                action(label, index == selected).width(Fill).height(34),
+                Message::Chat(index),
+            )
+        }))
+        .spacing(4)
+        .width(Fill),
+        surface(
+            container(pane_scroll(lines).height(Length::Shrink).anchor_bottom())
+                .width(Fill)
+                .align_bottom(Fill),
+            Surface::List,
+        ),
     ]
-    .spacing(8)
+    .spacing(4)
+    .height(Fill)
     .into()
 }
 
@@ -848,11 +982,11 @@ fn map_room<'a>(place: &Value, map: &'a TerrainView) -> Pane<'a> {
         return panel(note("Waiting for map data")).height(Fill).into();
     }
     let title = or(word(&place["subzone"]), || word(&place["zone"]));
-    let mut page = column![].spacing(8);
+    let mut page = column![].spacing(4);
     if !title.is_empty() {
         page = page.push(heading(title));
     }
-    page = page.push(map.view().map(Message::Map));
+    page = page.push(panel(map.view().map(Message::Map)).padding(0).height(Fill));
     let current = location(place);
     if !current.is_empty() {
         page = page.push(note(current));
