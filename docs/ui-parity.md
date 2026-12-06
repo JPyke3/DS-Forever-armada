@@ -35,7 +35,7 @@ The matched Android screenshot set has not been captured for this port. Public u
 
 The candidate reached the official WoW Forever sign-in form on the upper display with its illustrated companion on the lower display. The test used the cached game install and the [Proton 11.0-2e compatibility build](https://github.com/aanze/wow-arm64-armada/releases/tag/proton-11.0-2e-arm64-fix-1), pure ARM64 DXVK and vkd3d from Steam’s Proton Experimental, and the [patched Turnip driver](https://github.com/aanze/wow-arm64-armada/releases/tag/turnip-e54926ad1a-1). The test kept this stack in a private directory and did not change system Proton or Mesa. Steam’s stock ARM64 Experimental build hit a Windows exception after Direct3D initialized and did not reach sign-in.
 
-Install the test runtime and driver separately using the linked project’s instructions. Apply its pure ARM64 graphics DLL step to the patched Proton directory. In Desktop Mode, point `DSF_PROTON` to that directory. Point both `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` to the same patched Turnip JSON file before launching the AppImage. The preview does not install this compatibility stack for you.
+Install the runtime separately using the linked project’s instructions. Apply its pure ARM64 graphics DLL step to the patched Proton directory. The launcher prefers `proton-11.0-2e-arm64-fix` when it is installed in Steam’s `compatibilitytools.d` directory. If you install the runtime elsewhere, set `DSF_PROTON` to its directory. To reproduce the tested graphics setup, point both `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` to the patched Turnip JSON file before launching the AppImage.
 
 ## Input and layout gates
 
