@@ -101,9 +101,6 @@ impl Terrain {
         request: MapRequest,
         read: &mut impl FnMut(u32) -> Result<Option<Vec<u8>>, String>,
     ) -> FrameResult {
-        if !request.offset.0.is_finite() || !request.offset.1.is_finite() {
-            return Err("Invalid terrain pan".into());
-        }
         let Some(projection) = request.projection()? else {
             return Ok(None);
         };
@@ -220,6 +217,7 @@ fn maid(mut wdt: &[u8]) -> Result<Vec<u32>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terrain::MinimapZoom;
     use serde_json::json;
 
     #[test]
@@ -233,35 +231,37 @@ mod tests {
         };
         let place = json!({
             "mapID":27,"x":0.5,"y":0.5,
-            "rect":{"c":0,"t":100,"b":-100,"l":100,"r":-100}
+            "rect":{"c":0,"t":1000,"b":-1000,"l":1000,"r":-1000}
         });
-        let request = MapRequest::from_map(&place, 300, 200).unwrap();
         for yards in [20, 30, 40, 60, 80, 120, 160, 250, 400, 600, 1000, 1600] {
+            let zoom = MinimapZoom::try_from(yards).unwrap();
             let frame = terrain
-                .render(request.with_minimap_range(yards), &mut |_| {
-                    panic!("test seeded terrain")
-                })
+                .render(
+                    MapRequest::minimap(&place, 900, 600, zoom).unwrap(),
+                    &mut |_| panic!("test seeded terrain"),
+                )
                 .unwrap()
                 .unwrap();
             assert!(matches!(
                 frame.image.handle(),
                 iced::widget::image::Handle::Rgba {
-                    width: 300,
-                    height: 200,
+                    width: 900,
+                    height: 600,
                     ..
                 }
             ));
-            assert_eq!(frame.projection.width / 300.0, f64::from(yards) / 300.0);
-            let (x, y) = frame.projection.marker(0.51, 0.5).unwrap();
-            assert!((x * 300.0 - (150.0 + 600.0 / f64::from(yards))).abs() < 0.001);
+            assert_eq!(frame.projection.width, f64::from(yards));
+            let (x, y) = frame.projection.marker(0.501, 0.5).unwrap();
+            assert!((x * 900.0 - (450.0 + 1800.0 / f64::from(yards))).abs() < 0.001);
             assert_eq!(y, 0.5);
         }
         let room = terrain
-            .render(request.with_view(1.0, 0.0, 0.0), &mut |_| {
-                panic!("test seeded terrain")
-            })
+            .render(
+                MapRequest::room(&place, 300, 200, 1.0, (0.0, 0.0)).unwrap(),
+                &mut |_| panic!("test seeded terrain"),
+            )
             .unwrap()
             .unwrap();
-        assert_eq!(room.projection.width / 300.0, 400.0 / 300.0);
+        assert_eq!(room.projection.width, 400.0);
     }
 }

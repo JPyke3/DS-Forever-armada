@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::f32::consts::TAU;
 
-use iced::widget::{Space, Stack, button, canvas, column, container, image, row, text};
+use iced::widget::{Space, Stack, button, canvas, column, container, image, text};
 use iced::{
     Color, ContentFit, Element, Length::Fill, Point, Radians, Rectangle, Renderer, Size, Theme,
     Vector,
@@ -10,7 +10,7 @@ use iced::{mouse, touch};
 use serde_json::Value;
 
 use crate::localization::tr;
-use crate::terrain::{MapFrame, MapRequest, MapView, TerrainWorker, map_dimensions};
+use crate::terrain::{MapFrame, MapRequest, MapView, MinimapZoom, TerrainWorker, map_dimensions};
 
 const GRID_YARDS: f64 = 50.0;
 
@@ -58,7 +58,8 @@ pub(crate) struct TerrainView {
     current: Option<MapFrame>,
     viewport: Viewport,
     canvas_size: Cell<Size>,
-    range: Option<u16>,
+    minimap_zoom: Option<MinimapZoom>,
+    pixel_scale: Option<f32>,
 }
 
 impl TerrainView {
@@ -70,9 +71,13 @@ impl TerrainView {
         &mut self,
         worker: Option<&TerrainWorker>,
         place: &Value,
-        yards: u16,
+        zoom: MinimapZoom,
     ) {
-        self.refresh_view(worker, MapView::Dashboard, place, Some(yards));
+        self.refresh_view(worker, MapView::Dashboard, place, Some(zoom));
+    }
+
+    pub(crate) fn set_pixel_scale(&mut self, scale: f32) {
+        self.pixel_scale = Some(scale);
     }
 
     fn refresh_view(
@@ -80,10 +85,10 @@ impl TerrainView {
         worker: Option<&TerrainWorker>,
         view: MapView,
         place: &Value,
-        range: Option<u16>,
+        minimap_zoom: Option<MinimapZoom>,
     ) {
         let map_changed = self.mode != Some(view)
-            || self.range != range
+            || self.minimap_zoom != minimap_zoom
             || ["mapID", "cont", "indoors", "rect"]
                 .iter()
                 .any(|&key| self.place[key] != place[key]);
@@ -96,7 +101,7 @@ impl TerrainView {
             self.viewport = Viewport::default();
         }
         self.mode = Some(view);
-        self.range = range;
+        self.minimap_zoom = minimap_zoom;
         if self.place != *place {
             self.place.clone_from(place);
         }
@@ -120,14 +125,23 @@ impl TerrainView {
     }
 
     fn request(&self, size: Size) -> Option<MapRequest> {
-        let (x, y) = self.viewport.offset;
-        MapRequest::from_map(&self.place, size.width as i32, size.height as i32).map(|request| {
-            let request = match self.range {
-                Some(yards) => request.with_minimap_range(yards),
-                None => request,
-            };
-            request.with_view(self.viewport.zoom, x, y)
-        })
+        if let Some(zoom) = self.minimap_zoom {
+            let scale = self.pixel_scale.unwrap_or(1.0);
+            MapRequest::minimap(
+                &self.place,
+                (size.width * scale).round() as i32,
+                (size.height * scale).round() as i32,
+                zoom,
+            )
+        } else {
+            MapRequest::room(
+                &self.place,
+                size.width as i32,
+                size.height as i32,
+                self.viewport.zoom,
+                self.viewport.offset,
+            )
+        }
     }
 
     fn position(&self) -> Option<(f64, f64)> {
@@ -176,10 +190,12 @@ impl TerrainView {
             .width(Fill)
             .height(Fill);
         if has_position {
-            let zoom_in =
-                button("+").on_press_maybe((self.viewport.zoom < 4.0).then_some(Message::ZoomIn));
-            let zoom_out =
-                button("−").on_press_maybe((self.viewport.zoom > 1.0).then_some(Message::ZoomOut));
+            let (can_zoom_in, can_zoom_out) = self.minimap_zoom.map_or(
+                (self.viewport.zoom < 4.0, self.viewport.zoom > 1.0),
+                |zoom| (zoom.step(-1).is_some(), zoom.step(1).is_some()),
+            );
+            let zoom_in = button("+").on_press_maybe(can_zoom_in.then_some(Message::ZoomIn));
+            let zoom_out = button("−").on_press_maybe(can_zoom_out.then_some(Message::ZoomOut));
             map = if room {
                 let center = button(tr("Center")).on_press_maybe(
                     (self.viewport.offset != (0.0, 0.0)).then_some(Message::Center),
@@ -192,7 +208,7 @@ impl TerrainView {
                 )
             } else {
                 map.push(
-                    container(row![zoom_out, zoom_in].spacing(4))
+                    container(column![zoom_in, zoom_out].spacing(4))
                         .align_right(Fill)
                         .align_bottom(Fill)
                         .padding(8),
@@ -210,7 +226,7 @@ impl TerrainView {
     }
 
     pub(crate) fn update(&mut self, message: Message) {
-        if !self.has_position() {
+        if self.mode != Some(MapView::Room) || !self.has_position() {
             return;
         }
         match message {
@@ -382,7 +398,7 @@ impl TerrainView {
                     }
                 })
             });
-        let range = f64::from(self.range.unwrap_or(80)) / self.viewport.zoom;
+        let range = f64::from(self.minimap_zoom.unwrap_or(MinimapZoom::OUTDOORS).yards());
         let marker_scale = map_dimensions(&self.place).map_or_else(
             || {
                 let scale = f64::from(radius) * 8.0 * 80.0 / range;
@@ -411,13 +427,15 @@ impl TerrainView {
             } else {
                 Color::from_rgb(0.22, 0.31, 0.46)
             };
-            draw_grid(
-                layer,
-                size,
-                projection.grid_origin(GRID_YARDS),
-                projection.scale(GRID_YARDS),
-                grid_color,
-            );
+            if room || self.current.is_none() {
+                draw_grid(
+                    layer,
+                    size,
+                    projection.grid_origin(GRID_YARDS),
+                    projection.scale(GRID_YARDS),
+                    grid_color,
+                );
+            }
             if let Some(yards) = self.place["viewRadius"]
                 .as_f64()
                 .filter(|&yards| yards > 0.0)

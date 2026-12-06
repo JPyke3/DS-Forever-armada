@@ -151,6 +151,7 @@ enum Message {
     HudFullscreen(Display, bool),
     Monitors(u32),
     Resized(Size),
+    ScaleFactor(f32),
     Pause(WheelControl),
     Wheel(wheel::Action),
     Key(Named, keyboard::Modifiers, bool),
@@ -405,6 +406,10 @@ impl Companion {
             }
             Message::Resized(size) => {
                 self.viewport = size;
+                window::get_scale_factor(self.window).map(Message::ScaleFactor)
+            }
+            Message::ScaleFactor(scale) => {
+                self.dashboard_map.set_pixel_scale(scale);
                 Task::none()
             }
             Message::Pause(control) if self.page == Page::HomeMenu => self.select_pause(control),
@@ -465,7 +470,13 @@ impl Companion {
                 Task::none()
             }
             Message::DashboardMap(message) => {
-                self.dashboard_map.update(message);
+                let step = match message {
+                    terrain_view::Message::ZoomIn => -1,
+                    terrain_view::Message::ZoomOut => 1,
+                    _ => return Task::none(),
+                };
+                let indoors = self.log.world.fields["map"]["indoors"].as_bool() == Some(true);
+                self.settings.bottom.step_minimap_zoom(indoors, step);
                 Task::none()
             }
         }
@@ -514,12 +525,11 @@ impl Companion {
         };
         let map = &self.log.world.fields["map"];
         let room_open = self.page == Page::Room(MAP);
-        let prefs = self.settings.bottom.preferences();
-        let range = if map["indoors"].as_bool() == Some(true) {
-            prefs.indoors
-        } else {
-            prefs.outdoors
-        };
+        let zoom = self
+            .settings
+            .bottom
+            .preferences()
+            .minimap_zoom(map["indoors"].as_bool() == Some(true));
         self.dashboard_map.refresh_minimap(
             self.terrain.as_ref(),
             if in_world && !matches!(self.page, Page::Room(_)) && !self.settings.prefs.lighter {
@@ -527,7 +537,7 @@ impl Companion {
             } else {
                 &Value::Null
             },
-            range.yards(),
+            zoom,
         );
         self.room_map.refresh(
             self.terrain.as_ref(),

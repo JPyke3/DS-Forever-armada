@@ -1,8 +1,8 @@
 //! Local CASC terrain for the dashboard and Map room.
 //!
-//! Share one [TerrainWorker] per game install. Call [MapRequest::from_map] with
-//! the live map object and the canvas dimensions, then submit to its [MapView].
-//! Submit `None` when the view closes or loses the player's outdoor position.
+//! Share one [TerrainWorker] per game install. Build a [MapRequest] from the
+//! live map and canvas dimensions, then submit it to its [MapView].
+//! Submit `None` when the view closes or loses the player's position.
 //! Poll [TerrainWorker::take_frame] on the UI thread. Keep the last image
 //! during movement and clear it when the world or map changes, or when a
 //! completed request returns no terrain. Draw the overlays with the frame's
@@ -19,7 +19,7 @@ use render::Terrain;
 use crate::art::{HarvestControl, casc, pixels};
 use gdk_pixbuf::{InterpType, Pixbuf};
 use iced::widget::image::Handle;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -31,7 +31,8 @@ use std::time::{Duration, Instant};
 
 const MAP_DB2: u32 = 1349477;
 const ROOM_YARDS: f64 = 400.0;
-const MAX_VIEW_PX: f64 = 720.0;
+const ROOM_MAX_PX: f64 = 720.0;
+const MINIMAP_MAX_PX: f64 = 1600.0;
 const MAX_ICON_QUEUE: usize = 32;
 const MAX_ICON_IDS: usize = 512;
 const RETRY: Duration = Duration::from_secs(15);
@@ -113,6 +114,46 @@ fn round(value: f64, digits: f64) -> f64 {
     (value * digits).round() / digits
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "u16")]
+pub(crate) struct MinimapZoom(u16);
+
+impl MinimapZoom {
+    pub(crate) const OUTDOORS: Self = Self(120);
+    pub(crate) const INDOORS: Self = Self(60);
+    const STEPS: [u16; 12] = [20, 30, 40, 60, 80, 120, 160, 250, 400, 600, 1000, 1600];
+
+    pub(crate) fn yards(self) -> u16 {
+        self.0
+    }
+
+    pub(crate) fn step(self, offset: isize) -> Option<Self> {
+        let index = Self::STEPS.binary_search(&self.0).ok()?;
+        Self::STEPS
+            .get(index.checked_add_signed(offset)?)
+            .copied()
+            .map(Self)
+    }
+}
+
+impl TryFrom<u16> for MinimapZoom {
+    type Error = &'static str;
+
+    fn try_from(yards: u16) -> Result<Self, Self::Error> {
+        if Self::STEPS.contains(&yards) {
+            Ok(Self(yards))
+        } else {
+            Err("Unknown minimap range")
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Framing {
+    Minimap(MinimapZoom),
+    Room { zoom: f64, offset: (f64, f64) },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MapRequest {
     map_id: Option<u32>,
@@ -121,8 +162,7 @@ pub(crate) struct MapRequest {
     rect: Option<MapRect>,
     width: i32,
     height: i32,
-    yards_across: f64,
-    offset: (f64, f64),
+    framing: Framing,
 }
 
 impl MapRequest {
@@ -130,12 +170,31 @@ impl MapRequest {
         self.map_id
     }
 
-    pub(crate) fn from_map(place: &Value, width: i32, height: i32) -> Option<Self> {
-        if width < 2
-            || height < 2
-            || place["ok"].as_bool() == Some(false)
-            || place["indoors"].as_bool() == Some(true)
-        {
+    pub(crate) fn minimap(
+        place: &Value,
+        width: i32,
+        height: i32,
+        zoom: MinimapZoom,
+    ) -> Option<Self> {
+        Self::from_map(place, width, height, Framing::Minimap(zoom))
+    }
+
+    /// The offset moves the image right and down by a fraction of the viewport.
+    pub(crate) fn room(
+        place: &Value,
+        width: i32,
+        height: i32,
+        zoom: f64,
+        offset: (f64, f64),
+    ) -> Option<Self> {
+        if place["indoors"].as_bool() == Some(true) {
+            return None;
+        }
+        Self::from_map(place, width, height, Framing::Room { zoom, offset })
+    }
+
+    fn from_map(place: &Value, width: i32, height: i32, framing: Framing) -> Option<Self> {
+        if width < 2 || height < 2 || place["ok"].as_bool() == Some(false) {
             return None;
         }
         let world = match (
@@ -159,7 +218,11 @@ impl MapRequest {
         if world.is_none() && (map_id.is_none() || position.is_none()) {
             return None;
         }
-        let factor = (MAX_VIEW_PX / f64::from(width.max(height))).min(1.0);
+        let max_px = match framing {
+            Framing::Minimap(_) => MINIMAP_MAX_PX,
+            Framing::Room { .. } => ROOM_MAX_PX,
+        };
+        let factor = (max_px / f64::from(width.max(height))).min(1.0);
         Some(Self {
             map_id,
             position,
@@ -167,21 +230,8 @@ impl MapRequest {
             rect: MapRect::from_map(place),
             width: ((f64::from(width) * factor) as i32).max(2),
             height: ((f64::from(height) * factor) as i32).max(2),
-            yards_across: ROOM_YARDS,
-            offset: (0.0, 0.0),
+            framing,
         })
-    }
-
-    /// The offset moves the image right and down by a fraction of the viewport.
-    pub(crate) fn with_view(mut self, zoom: f64, offset_x: f64, offset_y: f64) -> Self {
-        self.yards_across /= zoom;
-        self.offset = (offset_x, offset_y);
-        self
-    }
-
-    pub(crate) fn with_minimap_range(mut self, yards: u16) -> Self {
-        self.yards_across = f64::from(yards);
-        self
     }
 
     pub(crate) fn projection(self) -> Result<Option<MapProjection>, String> {
@@ -198,11 +248,25 @@ impl MapRequest {
         }) else {
             return Ok(None);
         };
-        let width = self.yards_across;
+        let (width, offset) = match self.framing {
+            Framing::Room { zoom, offset } => (ROOM_YARDS / zoom, offset),
+            Framing::Minimap(zoom) => {
+                let yards = f64::from(zoom.yards());
+                let width = rect.map_or(yards, |MapRect(_, _, _, left, right)| {
+                    let zone_width = left - right;
+                    // Android clamps compact mode to between 1/160 and all of the zone.
+                    yards.clamp(zone_width / 160.0, zone_width)
+                });
+                (width, (0.0, 0.0))
+            }
+        };
+        if !offset.0.is_finite() || !offset.1.is_finite() {
+            return Err("Invalid terrain pan".into());
+        }
         let height = width * f64::from(self.height) / f64::from(self.width);
         let center = WorldPoint {
-            west: player.west + self.offset.0 * width,
-            north: player.north + self.offset.1 * height,
+            west: player.west + offset.0 * width,
+            north: player.north + offset.1 * height,
             ..player
         };
         Ok(Some(MapProjection {
