@@ -142,7 +142,7 @@ pub(crate) fn bind_selected_game(
         .ok_or_else(|| {
             io::Error::other("The WoW Forever client no longer matches this companion.")
         })?;
-    let home = gtk::glib::home_dir();
+    let home = glib::home_dir();
     let runtime = crate::launch::runtime_at(&home).map_err(io::Error::other)?;
     let command = crate::launch::proton_command(&runtime, &game, prefix)?;
     WinePost::bind(&command, helper)

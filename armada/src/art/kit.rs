@@ -1,5 +1,5 @@
 use super::{RECIPE, casc, db2, pixels, sha256};
-use gtk::gdk_pixbuf::Pixbuf;
+use gdk_pixbuf::Pixbuf;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

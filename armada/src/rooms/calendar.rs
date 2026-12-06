@@ -1,5 +1,14 @@
-use super::*;
+use super::{
+    Art, Entry, GOLD, INK, MUTED, Pane, action, add_text, clean, entry_detail, flag, heading, hint,
+    icon_id, image_at, joined, list, note, number, or, pane_scroll, panel, press, rows, tab, tabs,
+    word,
+};
+use chrono::{Datelike, Days, NaiveDate, NaiveDateTime, Timelike};
+use iced::widget::{Column, Space, column, container, row, text};
+use iced::{Fill, Length};
+use serde_json::Value;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 const MONTHS: [&str; 12] = [
     "January",
@@ -38,7 +47,7 @@ const STATUS: [&str; 9] = [
 
 #[derive(Clone)]
 struct DayEvent {
-    order: (bool, i32, u64),
+    order: (bool, u32, u64),
     title: String,
     subtitle: String,
     icon: Option<u32>,
@@ -48,34 +57,77 @@ struct DayEvent {
 }
 
 struct Month {
-    start: glib::DateTime,
+    start: NaiveDate,
     days: Vec<Vec<DayEvent>>,
     first_weekday: i32,
 }
 
-#[derive(Clone, Copy)]
-struct Selection {
-    month: usize,
-    day: usize,
-    event: Option<usize>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventKey {
+    order: (bool, u32, u64),
+    title: String,
 }
 
-struct Calendar {
-    months: Vec<Month>,
-    today: Option<glib::DateTime>,
-    first: i32,
-    month_names: [String; 12],
-    weekday_names: [String; 7],
-    ongoing_label: String,
-    selection: Cell<Selection>,
-    show_scheduled: Cell<bool>,
-    show_ongoing: Cell<bool>,
-    art: Art,
-    month_grid: glib::WeakRef<gtk::Grid>,
-    month_name: glib::WeakRef<gtk::Label>,
-    previous: glib::WeakRef<gtk::Button>,
-    next: glib::WeakRef<gtk::Button>,
-    detail: glib::WeakRef<gtk::Box>,
+impl DayEvent {
+    fn key(&self) -> EventKey {
+        EventKey {
+            order: self.order,
+            title: self.title.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    Day(NaiveDate),
+    Event(NaiveDate, Option<EventKey>),
+    Scheduled(bool),
+    Ongoing(bool),
+}
+
+pub struct State {
+    date: Option<NaiveDate>,
+    event: Option<EventKey>,
+    scheduled: bool,
+    ongoing: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            date: None,
+            event: None,
+            scheduled: true,
+            ongoing: true,
+        }
+    }
+}
+
+impl State {
+    pub fn update(&mut self, message: Message) {
+        match message {
+            Message::Day(day) => {
+                self.date = Some(day);
+                self.event = None;
+            }
+            Message::Event(day, event) => {
+                self.date = Some(day);
+                self.event = event;
+            }
+            Message::Scheduled(shown) => {
+                self.scheduled = shown;
+                self.event = None;
+            }
+            Message::Ongoing(shown) => {
+                self.ongoing = shown;
+                self.event = None;
+            }
+        }
+    }
+
+    pub fn dismiss_detail(&mut self) -> bool {
+        self.event.take().is_some()
+    }
 }
 
 struct Words<'a> {
@@ -88,7 +140,7 @@ impl Words<'_> {
         or(clean(&self.strings[key], 512, false), || fallback.into())
     }
 
-    fn clock(&self, time: Option<&glib::DateTime>) -> String {
+    fn clock(&self, time: Option<&NaiveDateTime>) -> String {
         let Some(time) = time else {
             return String::new();
         };
@@ -119,19 +171,19 @@ impl Words<'_> {
     }
 }
 
-fn date(value: &Value, day: u64) -> Option<glib::DateTime> {
-    let y = number(&value["y"], 2, 9998)? as i32;
-    let m = number(&value["m"], 1, 12)? as i32;
-    let hour = number(&value["h"], 0, 23).unwrap_or(0) as i32;
-    let minute = number(&value["mi"], 0, 59).unwrap_or(0) as i32;
-    glib::DateTime::new(&glib::TimeZone::utc(), y, m, day as i32, hour, minute, 0.).ok()
+fn date(value: &Value, day: u64) -> Option<NaiveDateTime> {
+    let year = number(&value["y"], 2, 9998)? as i32;
+    let month = number(&value["m"], 1, 12)? as u32;
+    let hour = number(&value["h"], 0, 23).unwrap_or(0) as u32;
+    let minute = number(&value["mi"], 0, 59).unwrap_or(0) as u32;
+    NaiveDate::from_ymd_opt(year, month, day as u32)?.and_hms_opt(hour, minute, 0)
 }
 
-fn time(value: &Value) -> Option<glib::DateTime> {
+fn time(value: &Value) -> Option<NaiveDateTime> {
     date(value, number(&value["d"], 1, 31)?)
 }
 
-fn text(value: &Value, limit: usize) -> String {
+fn event_text(value: &Value, limit: usize) -> String {
     if let Some(value) = value.as_str().filter(|s| s.contains("|n")) {
         return clean(&Value::String(value.replace("|n", "\n")), limit, false);
     }
@@ -141,16 +193,18 @@ fn text(value: &Value, limit: usize) -> String {
 fn months(doc: &Value, words: &Words<'_>) -> Vec<Month> {
     let mut months = BTreeMap::new();
     for raw in rows(&doc["months"], 4) {
-        let Some(start) = date(raw, 1) else { continue };
+        let Some(start) = date(raw, 1).map(|date| date.date()) else {
+            continue;
+        };
         let Some(size) = number(&raw["n"], 1, 31).filter(|days| date(raw, *days).is_some()) else {
             continue;
         };
         let mut days = vec![Vec::new(); size as usize];
         let first_weekday = number(&raw["wd1"], 1, 7)
             .map(|day| day as i32 - 1)
-            .unwrap_or_else(|| start.day_of_week() % 7);
+            .unwrap_or_else(|| start.weekday().num_days_from_sunday() as i32);
         for raw_event in rows(&raw["ev"], size as usize * 60) {
-            let title = text(&raw_event["t"], 256);
+            let title = event_text(&raw_event["t"], 256);
             let kind = raw_event["ct"].as_str().unwrap_or("");
             if title.is_empty() || kind.is_empty() {
                 continue;
@@ -259,8 +313,8 @@ fn months(doc: &Value, words: &Words<'_>) -> Vec<Month> {
     months.into_values().collect()
 }
 
-fn short_date(time: &glib::DateTime) -> String {
-    format!("{}/{:02}", time.month(), time.day_of_month())
+fn short_date(time: &NaiveDateTime) -> String {
+    format!("{}/{:02}", time.month(), time.day())
 }
 
 fn event(
@@ -270,8 +324,8 @@ fn event(
     title: &str,
     kind: &str,
     byline: &str,
-    start: Option<&glib::DateTime>,
-    end: Option<&glib::DateTime>,
+    start: Option<&NaiveDateTime>,
+    end: Option<&NaiveDateTime>,
 ) -> Entry {
     let mut result = Entry::named(title.into());
     result.icon = icon_id(&raw["icon"]);
@@ -283,7 +337,7 @@ fn event(
         let holiday = &doc["hol"][id.as_str()];
         result.title = or(word(&holiday["name"]), || result.title.clone());
         result.icon = icon_id(&holiday["tex"]).or(result.icon);
-        result.details.push(text(&holiday["desc"], 2000));
+        result.details.push(event_text(&holiday["desc"], 2000));
         for (name, time) in [("Begins:", start), ("Ends:", end)] {
             if let Some(time) = time {
                 result.details.push(format!(
@@ -310,7 +364,7 @@ fn event(
             });
         }
     } else {
-        let key = text(&raw["k"], 256);
+        let key = event_text(&raw["k"], 256);
         let detail = &doc["det"][key.as_str()];
         let dungeon = &detail["dun"];
         result.icon = icon_id(&dungeon["icon"]).or(result.icon);
@@ -340,7 +394,7 @@ fn event(
         result.details.extend([
             byline.into(),
             words.status(&raw["inv"]),
-            text(&detail["desc"], 2000),
+            event_text(&detail["desc"], 2000),
         ]);
         if matches!(kind, "PLAYER" | "GUILD_EVENT" | "COMMUNITY_EVENT") {
             if !detail.is_object() {
@@ -383,405 +437,289 @@ fn weekday_name(strings: &Value, weekday: usize) -> String {
     })
 }
 
-fn long_date(date: &glib::DateTime, strings: &Value) -> String {
+fn long_date(date: &NaiveDateTime, strings: &Value) -> String {
     format!(
         "{}, {} {} {}",
-        weekday_name(strings, date.day_of_week() as usize % 7),
+        weekday_name(strings, date.weekday().num_days_from_sunday() as usize),
         month_name(strings, date.month() as usize - 1),
-        date.day_of_month(),
+        date.day(),
         date.year()
     )
 }
 
-pub(super) fn render(doc: &Value, art: &Art) -> gtk::Widget {
-    let page = column(8, &["armada-calendar"]);
-    page.set_vexpand(true);
+pub(super) fn view<'a>(doc: &Value, art: &Art, state: &State) -> Pane<'a> {
+    let mut page = column![].spacing(8).height(Fill);
     let words = Words {
         strings: &doc["str"],
         military: flag(&doc["mil"]),
     };
-    let disabled = if flag(&doc["off"]) {
-        "The calendar is switched off on this realm."
-    } else if doc["api"].as_bool() == Some(false) {
-        "The calendar is unavailable in this WoW client."
-    } else {
-        ""
-    };
-    if !disabled.is_empty() {
-        add_text(&page, disabled, &["calendar-status"]);
-        return page.upcast();
+    if flag(&doc["off"]) {
+        return panel(note("The calendar is switched off on this realm."))
+            .height(Fill)
+            .into();
     }
+    if doc["api"].as_bool() == Some(false) {
+        return panel(note("The calendar is unavailable in this WoW client."))
+            .height(Fill)
+            .into();
+    }
+
     let months = months(doc, &words);
     if flag(&doc["secret"]) {
-        add_text(
-            &page,
-            if months.is_empty() {
-                "WoW has temporarily hidden the calendar."
-            } else {
-                "WoW has temporarily hidden the calendar. Showing the last available data."
-            },
-            &["calendar-status"],
-        );
+        page = page.push(note(if months.is_empty() {
+            "WoW has temporarily hidden the calendar."
+        } else {
+            "WoW has temporarily hidden the calendar. Showing the last available data."
+        }));
     } else if months.is_empty() {
-        add_text(
-            &page,
-            "Waiting for the calendar from WoW.",
-            &["calendar-status"],
-        );
+        page = page.push(note("Waiting for the calendar from WoW."));
     }
     if months.is_empty() {
-        return page.upcast();
+        return page.into();
     }
 
-    let today = time(&doc["now"]);
-    let current_month = today.as_ref().and_then(|day| {
+    let today = time(&doc["now"]).map(|date| date.date());
+    let month_index = |date: NaiveDate| {
         months.iter().position(|month| {
-            day.year() == month.start.year() && day.month() == month.start.month()
+            date.year() == month.start.year()
+                && date.month() == month.start.month()
+                && date.day() as usize <= month.days.len()
         })
-    });
-    let day = current_month
-        .and(today.as_ref())
-        .map(|day| day.day_of_month() as usize - 1)
-        .unwrap_or(0);
-    let month = current_month.unwrap_or_else(|| if months.len() > 1 { 1 } else { 0 });
-    let day = day.min(months[month].days.len() - 1);
-    let body = gtk::Grid::builder()
-        .column_homogeneous(true)
-        .vexpand(true)
-        .build();
-    let calendar = column(4, &[]);
-    let bar = row(4, &["calendar-month-bar"]);
-    let previous = button("◀", "calendar-arrow");
-    let next = button("▶", "calendar-arrow");
-    accessible(&previous, "Previous month");
-    accessible(&next, "Next month");
-    let month_name_label = label("", &["room-title", "calendar-month-name"]);
-    month_name_label.set_hexpand(true);
-    month_name_label.set_xalign(0.5);
-    bar.append(&previous);
-    bar.append(&month_name_label);
-    bar.append(&next);
-    calendar.append(&bar);
-    let month_grid = gtk::Grid::builder()
-        .column_homogeneous(true)
-        .column_spacing(2)
-        .row_spacing(2)
-        .vexpand(true)
-        .build();
-    calendar.append(&month_grid);
-    body.attach(
-        &framed(&calendar, art.kit("pane_left"), "room-list-pane", 1.),
-        0,
-        0,
-        8,
-        1,
-    );
-
-    let sidebar = column(12, &["calendar-details"]);
-    let choices = column(5, &[]);
-    let scheduled = gtk::CheckButton::with_label("Scheduled events");
-    let ongoing = gtk::CheckButton::with_label("Ongoing events");
-    choices.append(&scheduled);
-    choices.append(&ongoing);
-    scheduled.set_active(true);
-    ongoing.set_active(true);
-    let filter = styled(
-        gtk::MenuButton::builder()
-            .label(words.get("CALENDAR_FILTERS", "Filters"))
-            .build(),
-        &["calendar-filter"],
-    );
-    let popover = gtk::Popover::builder().child(&choices).build();
-    filter.set_popover(Some(&popover));
-    sidebar.append(&filter);
-    let detail = column(8, &[]);
-    sidebar.append(&scroller(&detail));
-    body.attach(
-        &framed(&sidebar, art.kit("pane_right"), "room-detail-pane", 1.),
-        8,
-        0,
-        5,
-        1,
-    );
-    page.append(&body);
-
-    let state = Rc::new(Calendar {
-        months,
-        today,
-        first: number(&doc["first"], 1, 7).unwrap_or(1) as i32 - 1,
-        month_names: std::array::from_fn(|i| month_name(words.strings, i)),
-        weekday_names: std::array::from_fn(|i| weekday_name(words.strings, i)),
-        ongoing_label: words.get("CALENDAR_TOOLTIP_ONGOING", "Ongoing"),
-        selection: Cell::new(Selection {
-            month,
-            day,
-            event: None,
-        }),
-        show_scheduled: Cell::new(true),
-        show_ongoing: Cell::new(true),
-        art: art.clone(),
-        month_grid: month_grid.downgrade(),
-        month_name: month_name_label.downgrade(),
-        previous: previous.downgrade(),
-        next: next.downgrade(),
-        detail: detail.downgrade(),
-    });
-    for (control, step) in [(previous, -1), (next, 1)] {
-        let state = state.clone();
-        control.connect_clicked(move |_| {
-            let current = state.selection.get();
-            let month = current
-                .month
-                .saturating_add_signed(step)
-                .min(state.months.len() - 1);
-            let day = current.day.min(state.months[month].days.len() - 1);
-            state.selection.set(Selection {
-                month,
+    };
+    let selected = state
+        .date
+        .filter(|day| month_index(*day).is_some())
+        .or_else(|| today.filter(|day| month_index(*day).is_some()))
+        .unwrap_or_else(|| months[usize::from(months.len() > 1)].start);
+    let index = month_index(selected).unwrap_or(0);
+    let month = &months[index];
+    let same_day = |month: &Month| {
+        month.start + Days::new(u64::from(selected.day()).min(month.days.len() as u64) - 1)
+    };
+    let go = |caption, target: Option<&Month>| {
+        let control = action(text(caption).size(14), false);
+        match target {
+            Some(month) => press(
+                control,
+                super::Message::Calendar(Message::Day(same_day(month))),
+            ),
+            None => control.into(),
+        }
+    };
+    let bar = row![
+        go(
+            "‹ Previous",
+            index.checked_sub(1).and_then(|i| months.get(i))
+        ),
+        heading(format!(
+            "{} {}",
+            month_name(words.strings, month.start.month0() as usize),
+            month.start.year()
+        ))
+        .width(Fill)
+        .align_x(iced::alignment::Horizontal::Center),
+        go("Next ›", months.get(index + 1)),
+    ]
+    .spacing(4)
+    .align_y(iced::Alignment::Center);
+    let first_weekday = number(&doc["first"], 1, 7).unwrap_or(1) as i32 - 1;
+    let weekday_labels = row((0..7).map(|i| {
+        let name = weekday_name(words.strings, ((first_weekday + i) % 7) as usize);
+        let short: String = name.chars().take(3).collect();
+        hint(container(note(short)).center_x(Fill), name)
+    }))
+    .spacing(3);
+    let lead = (month.first_weekday - first_weekday).rem_euclid(7);
+    let mut grid = column![bar, weekday_labels].spacing(4);
+    for week in 0..6 {
+        let days = row((0..7).map(|weekday| {
+            let offset = week * 7 + weekday - lead;
+            let day = if offset >= 0 {
+                month.start.checked_add_days(Days::new(offset as u64))
+            } else {
+                month
+                    .start
+                    .checked_sub_days(Days::new(offset.unsigned_abs() as u64))
+            };
+            let Some(day) = day else {
+                return Space::with_width(Fill).into();
+            };
+            let target = month_index(day);
+            let events = if target == Some(index) {
+                &month.days[day.day0() as usize][..]
+            } else {
+                &[]
+            };
+            calendar_day(
                 day,
-                event: None,
-            });
-            state.render_month(false);
-        });
+                today,
+                selected,
+                target,
+                events,
+                art,
+                &words,
+                (first_weekday + weekday) as usize % 7,
+            )
+        }))
+        .spacing(3);
+        grid = grid.push(days);
     }
-    for (control, ongoing) in [(scheduled, false), (ongoing, true)] {
-        let state = state.clone();
-        control.connect_toggled(move |control| {
-            if ongoing {
-                state.show_ongoing.set(control.is_active());
-            } else {
-                state.show_scheduled.set(control.is_active());
-            }
-            state.close_event();
-        });
-    }
-    let key = gtk::EventControllerKey::new();
-    key.set_propagation_phase(gtk::PropagationPhase::Capture);
-    {
-        let state = state.clone();
-        key.connect_key_pressed(move |_, key, _, _| {
-            if key == gdk::Key::Escape && state.selection.get().event.is_some() {
-                state.close_event();
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
-            }
-        });
-    }
-    page.add_controller(key);
-    state.render_month(false);
-    page.upcast()
+    let filters = tabs([
+        tab(
+            "Scheduled events",
+            state.scheduled,
+            super::Message::Calendar(Message::Scheduled(!state.scheduled)),
+        ),
+        tab(
+            "Ongoing events",
+            state.ongoing,
+            super::Message::Calendar(Message::Ongoing(!state.ongoing)),
+        ),
+    ]);
+    let day = selected.day0() as usize;
+    let date = format!(
+        "{}, {} {} {}",
+        weekday_name(words.strings, (month.first_weekday as usize + day) % 7),
+        month_name(words.strings, selected.month0() as usize),
+        selected.day(),
+        selected.year(),
+    );
+    let event = state
+        .event
+        .as_ref()
+        .filter(|_| state.date == Some(selected));
+    let detail = day_details(&month.days[day], selected, event, state, &words, art);
+    let sidebar = column![heading(date).size(16), filters, pane_scroll(detail),]
+        .spacing(8)
+        .height(Fill);
+    page.push(
+        row![
+            panel(pane_scroll(grid)).width(Length::FillPortion(8)),
+            panel(sidebar).width(Length::FillPortion(5)),
+        ]
+        .spacing(8)
+        .height(Fill),
+    )
+    .into()
 }
 
-impl Calendar {
-    fn render_month(self: &Rc<Self>, focus_day: bool) {
-        let (Some(grid), Some(name), Some(previous), Some(next)) = (
-            self.month_grid.upgrade(),
-            self.month_name.upgrade(),
-            self.previous.upgrade(),
-            self.next.upgrade(),
-        ) else {
-            return;
-        };
-        while let Some(child) = grid.first_child() {
-            grid.remove(&child);
-        }
-        let selected = self.selection.get();
-        let month = &self.months[selected.month];
-        name.set_label(&format!(
-            "{} {}",
-            self.month_names[month.start.month() as usize - 1],
-            month.start.year()
+fn calendar_day<'a>(
+    day: NaiveDate,
+    today: Option<NaiveDate>,
+    selected: NaiveDate,
+    target: Option<usize>,
+    events: &[DayEvent],
+    art: &Art,
+    words: &Words<'_>,
+    weekday: usize,
+) -> Pane<'a> {
+    let numeric = text(day.day().to_string())
+        .size(15)
+        .color(if today == Some(day) {
+            GOLD
+        } else if target.is_some() {
+            INK
+        } else {
+            MUTED
+        });
+    let mut face = column![numeric].spacing(3);
+    let mut description = format!(
+        "{}, {} {} {}",
+        weekday_name(words.strings, weekday),
+        month_name(words.strings, day.month0() as usize),
+        day.day(),
+        day.year()
+    );
+    if !events.is_empty() {
+        let invitation = events.iter().any(|event| event.invitation);
+        description.push_str(&format!(
+            " · {} {}",
+            events.len(),
+            if events.len() == 1 { "event" } else { "events" }
         ));
-        previous.set_sensitive(selected.month > 0);
-        next.set_sensitive(selected.month + 1 < self.months.len());
-        for i in 0..7 {
-            let text = &self.weekday_names[(self.first + i) as usize % 7];
-            let name = label(text, &["calendar-weekday"]);
-            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            name.set_tooltip_text(Some(text));
-            grid.attach(&name, i, 0, 1, 1);
+        if invitation {
+            description.push_str(" · Pending invitation");
         }
-        let lead = (month.first_weekday - self.first).rem_euclid(7);
-        for i in 0..42 {
-            let Ok(date) = month.start.add_days(i - lead) else {
-                continue;
+        let mut marks = row![].spacing(2);
+        for event in events.iter().take(3) {
+            let marker = art.icon(event.banner.or(event.icon));
+            marks = if let Some(marker) = marker {
+                marks.push(image_at(marker, 11))
+            } else {
+                marks.push(text("•").size(11).color(GOLD))
             };
-            let day = date.day_of_month() as usize - 1;
-            let target = self.months.iter().position(|m| {
-                m.start.year() == date.year()
-                    && m.start.month() == date.month()
-                    && day < m.days.len()
-            });
-            let current = target == Some(selected.month);
-            let events = if current { &month.days[day][..] } else { &[] };
-            let is_selected = current && selected.day == day;
-            let today = self.today.as_ref().is_some_and(|today| {
-                today.year() == date.year() && today.day_of_year() == date.day_of_year()
-            });
-            let title = format!(
-                "{}, {} {} {}",
-                self.weekday_names[(self.first + i % 7) as usize % 7],
-                self.month_names[date.month() as usize - 1],
-                day + 1,
-                date.year()
-            );
-            let mut hint = title;
-            let control = styled(gtk::Button::new(), &["calendar-day", "room-paper"]);
-            control.set_vexpand(true);
-            let details = column(2, &[]);
-            add_text(&details, &(day + 1).to_string(), &["calendar-day-number"]);
-            if !events.is_empty() {
-                hint.push_str(&format!(
-                    " · {} event{}",
-                    events.len(),
-                    if events.len() == 1 { "" } else { "s" }
-                ));
-                let marks = row(2, &[]);
-                for event in events.iter().take(4) {
-                    if let Some(texture) = self.art.icon(event.icon) {
-                        marks.append(&image(&texture, 13));
-                    } else {
-                        add_text(&marks, "●", &["calendar-marker"]);
-                    }
-                }
-                if events.iter().any(|event| event.invitation) {
-                    add_text(&marks, "!", &["calendar-marker"]);
-                    hint.push_str(" · Pending invitation");
-                }
-                details.append(&marks);
-            }
-            if !current {
-                control.add_css_class("calendar-other");
-            }
-            if today {
-                control.add_css_class("calendar-today");
-                hint.push_str(" · Today");
-            }
-            if is_selected {
-                control.add_css_class("calendar-selected");
-                hint.push_str(" · Selected");
-            }
-            accessible(&control, &hint);
-            control.set_tooltip_text(Some(&hint));
-            if let Some(target) = target {
-                let state = self.clone();
-                control.connect_clicked(move |_| {
-                    state.selection.set(Selection {
-                        month: target,
-                        day,
-                        event: None,
-                    });
-                    state.render_month(true);
-                });
-            } else {
-                control.set_sensitive(false);
-            }
-            let banner = events.iter().find_map(|event| event.banner);
-            control.set_child(Some(&framed(
-                &details,
-                self.art.icon(banner),
-                "calendar-day-face",
-                1.,
-            )));
-            grid.attach(&control, i % 7, i / 7 + 1, 1, 1);
-            if focus_day && is_selected {
-                control.grab_focus();
-            }
         }
-        self.render_day(None);
+        if invitation {
+            marks = marks.push(text("!").size(11).color(GOLD));
+        }
+        face = face.push(marks);
     }
+    if today == Some(day) {
+        description.push_str(" · Today");
+    }
+    let control = action(face, day == selected)
+        .width(Fill)
+        .height(52)
+        .padding([4, 5]);
+    let control = if target.is_some() {
+        press(control, super::Message::Calendar(Message::Day(day)))
+    } else {
+        control.into()
+    };
+    hint(control, description)
+}
 
-    fn close_event(self: &Rc<Self>) {
-        let mut selected = self.selection.get();
-        let previous = selected.event.take();
-        self.selection.set(selected);
-        self.render_day(previous);
+fn day_details<'a>(
+    events: &[DayEvent],
+    day: NaiveDate,
+    event: Option<&EventKey>,
+    state: &State,
+    words: &Words<'_>,
+    art: &Art,
+) -> Column<'a, super::Message> {
+    if let Some(event) = event.and_then(|key| events.iter().find(|event| event.key() == *key)) {
+        return column![
+            tab(
+                "Back to day",
+                false,
+                super::Message::Calendar(Message::Event(day, None))
+            ),
+            entry_detail(&event.event, art, false),
+        ]
+        .spacing(9);
     }
-
-    fn render_day(self: &Rc<Self>, restore_focus: Option<usize>) {
-        let Some(detail) = self.detail.upgrade() else {
-            return;
-        };
-        clear(&detail);
-        let selection = self.selection.get();
-        let month = &self.months[selection.month];
-        let events = &month.days[selection.day];
-        let index = (month.first_weekday as usize + selection.day) % 7;
-        let date = format!(
-            "{}, {} {} {}",
-            self.weekday_names[index],
-            self.month_names[month.start.month() as usize - 1],
-            selection.day + 1,
-            month.start.year()
-        );
-        add_text(&detail, &date, &["calendar-date"]);
-        if let Some(event) = selection.event.and_then(|index| events.get(index)) {
-            let back = button("Back to day", "home-rail");
-            let state = self.clone();
-            back.connect_clicked(move |_| state.close_event());
-            detail.append(&back);
-            let head = row(6, &[]);
-            if let Some(icon) = self.art.icon(event.event.icon) {
-                head.append(&image(&icon, 36));
-            }
-            add_text(&head, &event.event.title, &["calendar-event-title"]);
-            detail.append(&head);
-            for line in &event.event.details {
-                add_text(&detail, line, &[]);
-            }
-            back.grab_focus();
-            return;
+    let mut detail = column![].spacing(6);
+    let mut shown_ongoing = false;
+    let mut shown = false;
+    for event in events {
+        let ongoing = event.order.0;
+        if (ongoing && !state.ongoing) || (!ongoing && !state.scheduled) {
+            continue;
         }
-        let mut shown = false;
-        let mut ongoing_header = false;
-        for (index, event) in events.iter().enumerate() {
-            let ongoing = event.order.0;
-            if !(if ongoing {
-                self.show_ongoing.get()
-            } else {
-                self.show_scheduled.get()
-            }) {
-                continue;
-            }
-            if ongoing && !ongoing_header {
-                add_text(&detail, &self.ongoing_label, &["calendar-date"]);
-                ongoing_header = true;
-            }
-            shown = true;
-            let control = styled(gtk::Button::new(), &["calendar-event"]);
-            accessible(&control, &event.title);
-            let face = row(8, &[]);
-            if let Some(texture) = self.art.icon(event.icon) {
-                face.append(&image(&texture, 36));
-            }
-            let content = column(2, &[]);
-            add_text(&content, &event.title, &["calendar-event-title"]);
-            add_text(&content, &event.subtitle, &["calendar-muted"]);
-            face.append(&content);
-            control.set_child(Some(&face));
-            let state = self.clone();
-            control.connect_clicked(move |_| {
-                state.selection.set(Selection {
-                    event: Some(index),
-                    ..selection
-                });
-                state.render_day(None);
-            });
-            detail.append(&control);
-            if restore_focus == Some(index) {
-                control.grab_focus();
-            }
+        if ongoing && !shown_ongoing {
+            detail =
+                detail.push(heading(words.get("CALENDAR_TOOLTIP_ONGOING", "Ongoing")).size(15));
+            shown_ongoing = true;
         }
-        if !shown {
-            add_text(
-                &detail,
-                if events.is_empty() {
-                    "Nothing on this day."
-                } else {
-                    "No events match these filters."
-                },
-                &["calendar-muted"],
-            );
+        shown = true;
+        let mut face = row![].spacing(6).align_y(iced::Alignment::Center);
+        if let Some(icon) = art.icon(event.icon) {
+            face = face.push(image_at(icon, 26));
         }
+        let mut words = column![text(event.title.clone())].spacing(3);
+        add_text(&mut words, event.subtitle.clone(), MUTED);
+        face = face.push(words);
+        detail = detail.push(press(
+            action(face, false).width(Fill),
+            super::Message::Calendar(Message::Event(day, Some(event.key()))),
+        ));
     }
+    if !shown {
+        detail = detail.push(note(if events.is_empty() {
+            "Nothing on this day."
+        } else {
+            "No events match these filters."
+        }));
+    }
+    detail
 }

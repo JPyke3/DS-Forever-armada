@@ -1,5 +1,13 @@
-use super::*;
+use super::{
+    Art, EDGE, Entry, GOLD, INK, MUTED, Message, Pane, RoomState, action, add_text, clean, color,
+    count, entry_detail, flag, heading, hint, icon_id, image_at, joined, list, location, note,
+    number, or, pane_scroll, panel, panel_style, press, ratio, rows, stat, tab, tabs, word,
+};
+use iced::widget::{Column, Space, column, container, image, progress_bar, row, text};
+use iced::{Fill, Length};
+use serde_json::Value;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 const QUALITY: [&str; 9] = [
     "#9d9d9d", "#ffffff", "#1eff00", "#0070dd", "#a335ee", "#ff8000", "#e6cc80", "#00ccff",
@@ -80,16 +88,19 @@ fn inventory(doc: &Value) -> BTreeMap<u64, Bag<'_>> {
     bags
 }
 
-pub(super) fn bags(doc: &Value, art: &Art) -> gtk::Widget {
-    let page = column(0, &["armada-bags"]);
-    page.set_vexpand(true);
-    let header = row(18, &["room-header", "bags-header"]);
-    if let (Some(free), Some(total)) = (count(&doc["free"]), count(&doc["total"])) {
-        if free <= total {
-            let space = label(&format!("{} / {total}", total - free), &["bags-space"]);
-            space.set_hexpand(true);
-            header.append(&space);
-        }
+#[derive(Default)]
+pub(super) struct BagState {
+    pub query: String,
+    pub closed: BTreeSet<u64>,
+    pub item: Option<(u64, usize)>,
+}
+
+pub(super) fn bags<'a>(doc: &Value, art: &Art, state: &BagState) -> Pane<'a> {
+    let mut header = row![].spacing(10).align_y(iced::Alignment::Center);
+    if let (Some(free), Some(total)) = (count(&doc["free"]), count(&doc["total"]))
+        && free <= total
+    {
+        header = header.push(note(format!("{} / {total}", total - free)));
     }
     if let Some(copper) = count(&doc["money"]) {
         for (name, amount, suffix) in [
@@ -97,60 +108,32 @@ pub(super) fn bags(doc: &Value, art: &Art) -> gtk::Widget {
             ("silver", copper / 100 % 100, "s"),
             ("copper", copper % 100, "c"),
         ] {
-            let coin = row(3, &[]);
-            if let Some(texture) = art
+            header = if let Some(icon) = art
                 .texture(&format!("ui/ui-{name}icon.png"))
                 .or_else(|| art.kit(&format!("coin_{name}")))
             {
-                coin.append(&label(&amount.to_string(), &["bags-coin"]));
-                coin.append(&image(&texture, 15));
+                header.push(row![note(amount.to_string()), image_at(icon, 15)].spacing(3))
             } else {
-                coin.append(&label(&format!("{amount}{suffix}"), &["bags-coin"]));
-            }
-            header.append(&coin);
+                header.push(note(format!("{amount}{suffix}")))
+            };
         }
     }
-    if header.first_child().is_some() {
-        page.append(&header);
-    }
-
-    let selectors = row(8, &["bags-bar"]);
-    let search = gtk::Entry::builder()
-        .placeholder_text("Search")
-        .width_chars(8)
-        .hexpand(true)
-        .build();
-    search.set_icon_from_icon_name(
-        gtk::EntryIconPosition::Primary,
-        Some("system-search-symbolic"),
+    header = header.push(Space::with_width(Fill)).push(
+        iced::widget::text_input("Search bags", &state.query)
+            .on_input(Message::BagQuery)
+            .width(210)
+            .padding(6),
     );
-    accessible(&search, "Search bags");
-    page.append(&selectors);
-    page.append(&styled(
-        gtk::Separator::new(gtk::Orientation::Horizontal),
-        &["bags-rule"],
-    ));
-    let body = column(12, &[]);
-    margins(&body, 14);
-
     let inventory = inventory(doc);
-    let display = label(
-        if !doc["items"].is_array() {
-            "Waiting for your bags"
-        } else if inventory.is_empty() {
-            "No bag items"
-        } else {
-            "All bags closed"
-        },
-        &["ds-muted"],
-    );
-    body.append(&display);
-    display.set_visible(inventory.is_empty());
+    let query = state.query.trim().to_lowercase();
+    let mut buttons = Vec::with_capacity(inventory.len());
     let empty_slot = art
         .texture("ui/ui-backpack-emptyslot.png")
         .or_else(|| art.kit("slot"));
-    let mut searchable = Vec::new();
-    let mut toggles = Vec::new();
+    let mut body = column![].spacing(10);
+    let mut visible_bags = false;
+    let mut matching = false;
+    let mut inspection = None;
     for (id, bag) in inventory {
         let info = bag.info.unwrap_or(&Value::Null);
         let name = or(word(&info["name"]), || {
@@ -160,12 +143,12 @@ pub(super) fn bags(doc: &Value, art: &Art) -> gtk::Widget {
                 format!("Bag {id}")
             }
         });
-        let selector = styled(gtk::ToggleButton::new(), &["bags-button"]);
         let caption = number(&info["free"], 0, bag.slots as u64)
             .map(|n| format!("{name}, {n} free"))
-            .unwrap_or(name);
-        let tile = row(4, &["bags-slot", "bags-item"]);
-        if let Some(texture) = art.icon(icon_id(&info["icon"])).or_else(|| {
+            .unwrap_or_else(|| name.clone());
+        let shown = !state.closed.contains(&id);
+        let mut face = row![].spacing(5).align_y(iced::Alignment::Center);
+        if let Some(icon) = art.icon(icon_id(&info["icon"])).or_else(|| {
             if id == 0 {
                 art.texture("ui/button-backpack-up.png")
                     .or_else(|| art.kit("icon_bags"))
@@ -173,188 +156,151 @@ pub(super) fn bags(doc: &Value, art: &Art) -> gtk::Widget {
                 art.texture("ui/ui-paperdoll-slot-bag.png")
             }
         }) {
-            tile.append(&image(&texture, 28));
+            face = face.push(image_at(icon, 24));
         }
-        add_text(&tile, &caption, &["bags-name"]);
-        selector.set_child(Some(&tile));
-        accessible(&selector, &caption);
-        selectors.append(&selector);
-        let grid = gtk::Grid::builder()
-            .column_homogeneous(true)
-            .row_homogeneous(true)
-            .column_spacing(8)
-            .row_spacing(8)
-            .build();
-        body.append(&grid);
-        selector.set_active(true);
-        for slot in 1..=bag.slots {
-            let tile = column(2, &["bags-slot"]);
-            tile.set_size_request(36, 44);
-            let control = if let Some(item) = bag.items.get(&slot) {
-                let name = or(word(&item["name"]), || "Unknown item".into());
-                let quantity = count(&item["count"]).filter(|n| *n > 1);
-                let quality = number(&item["quality"], 0, 8);
-                tile.add_css_class("bags-item");
-                if let Some(quality) = quality.filter(|n| *n >= 2) {
-                    tile.add_css_class(&format!("bags-quality-{quality}"));
-                }
-                if item["cls"].as_u64() == Some(12) || item["itype"] == "Quest" {
-                    tile.add_css_class("bags-quest");
-                }
-                if let Some(texture) = art.icon(icon_id(&item["icon"])) {
-                    tile.append(&image(&texture, 40));
+        face = face.push(text(caption).size(14));
+        buttons.push(press(action(face, shown), Message::BagToggle(id)));
+        if !shown {
+            continue;
+        }
+        visible_bags = true;
+        body = body.push(heading(name).size(16));
+        for start in (1..=bag.slots).step_by(10) {
+            let mut line = row![].spacing(4).width(Fill);
+            for slot in start..start + 10 {
+                let tile: Pane<'a> = if slot > bag.slots {
+                    Space::with_width(Fill).into()
+                } else if let Some(item) = bag
+                    .items
+                    .get(&slot)
+                    .filter(|item| word(&item["name"]).to_lowercase().contains(&query))
+                {
+                    matching = true;
+                    let name = or(word(&item["name"]), || "Unknown item".into());
+                    let quantity = count(&item["count"]).filter(|n| *n > 1);
+                    let quality = number(&item["quality"], 0, 8);
+                    let tint = quality.map_or(INK, |quality| color(QUALITY[quality as usize]));
+                    let is_quest = item["cls"].as_u64() == Some(12) || item["itype"] == "Quest";
+                    let mut face = column![].spacing(2).align_x(iced::Alignment::Center);
+                    if let Some(icon) = art.icon(icon_id(&item["icon"])) {
+                        face = face.push(image_at(icon, 28));
+                    } else {
+                        face = face.push(
+                            container(
+                                text(name.clone())
+                                    .size(12)
+                                    .color(tint)
+                                    .align_x(iced::alignment::Horizontal::Center),
+                            )
+                            .clip(true)
+                            .max_height(34),
+                        );
+                    }
+                    if let Some(quantity) = quantity {
+                        face = face.push(text(quantity.to_string()).size(11).color(tint));
+                    }
+                    if is_quest {
+                        face = face.push(text("Quest").size(11).color(GOLD));
+                    }
+                    let selected = state.item == Some((id, slot));
+                    if selected {
+                        let details = [
+                            joined([word(&item["itype"]), word(&item["isub"])]),
+                            if is_quest {
+                                "Quest item".into()
+                            } else {
+                                String::new()
+                            },
+                            number(&item["ilvl"], 1, 10_000)
+                                .map(|n| format!("Item level {n}"))
+                                .unwrap_or_default(),
+                            quantity
+                                .map(|n| format!("Stack of {n}"))
+                                .unwrap_or_default(),
+                        ];
+                        inspection = Some(inspect(
+                            name.clone(),
+                            details,
+                            quality,
+                            Message::BagItem(None),
+                        ));
+                    }
+                    hint(
+                        press(
+                            action(face, selected).width(Fill).height(64),
+                            Message::BagItem(Some((id, slot))),
+                        ),
+                        name,
+                    )
                 } else {
-                    let name_label = label(&name, &["bags-name"]);
-                    name_label.set_lines(2);
-                    name_label.set_max_width_chars(10);
-                    name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    tile.append(&name_label);
-                }
-                if let Some(n) = quantity {
-                    add_text(&tile, &n.to_string(), &["bags-badge"]);
-                }
-                let control = styled(gtk::Button::new(), &["bags-button"]);
-                control.set_child(Some(&tile));
-                accessible(&control, &name);
-                control.set_tooltip_text(Some(&name));
-                let details = [
-                    joined([word(&item["itype"]), word(&item["isub"])]),
-                    number(&item["ilvl"], 1, 10_000)
-                        .map(|n| format!("Item level {n}"))
-                        .unwrap_or_default(),
-                    quantity
-                        .map(|n| format!("Stack of {n}"))
-                        .unwrap_or_default(),
-                ];
-                inspection(&control, name.clone(), details.into(), quality, true);
-                searchable.push((control.downgrade(), name.to_lowercase()));
-                control.upcast::<gtk::Widget>()
-            } else {
-                if let Some(empty) = &empty_slot {
-                    tile.append(&image(empty, 36));
-                }
-                tile.upcast()
-            };
-            grid.attach(
-                &control,
-                (slot as i32 - 1) % 10,
-                (slot as i32 - 1) / 10,
-                1,
-                1,
-            );
-        }
-        toggles.push((selector, grid));
-    }
-    let groups: Vec<_> = toggles
-        .iter()
-        .map(|(toggle, _)| toggle.downgrade())
-        .collect();
-    for (toggle, grid) in toggles {
-        let display = display.clone();
-        let groups = groups.clone();
-        toggle.connect_toggled(move |toggle| {
-            grid.set_visible(toggle.is_active());
-            display.set_visible(
-                !groups
-                    .iter()
-                    .filter_map(glib::WeakRef::upgrade)
-                    .any(|t| t.is_active()),
-            );
-        });
-    }
-    search.connect_changed(move |search| {
-        let query = search.text().trim().to_lowercase();
-        for (widget, name) in &searchable {
-            if let Some(widget) = widget.upgrade() {
-                widget.set_opacity(if name.contains(&query) { 1. } else { 0.28 });
+                    let tile = if let Some(icon) = &empty_slot {
+                        container(image_at(icon.clone(), 28))
+                    } else {
+                        container(text("◇").size(14).color(EDGE))
+                    };
+                    tile.style(panel_style).center_x(Fill).center_y(64).into()
+                };
+                line = line.push(tile);
             }
+            body = body.push(line);
         }
-    });
-    selectors.append(&search);
-    page.append(&framed(
-        &scroller(&body),
-        art.kit("ground_rock"),
-        "room-stone",
-        0.34,
-    ));
-    page.upcast()
-}
-
-fn inspection(
-    control: &gtk::Button,
-    title: String,
-    details: Vec<String>,
-    quality: Option<u64>,
-    bag: bool,
-) {
-    let active = Rc::new(glib::WeakRef::<gtk::Popover>::new());
-    let on_unmap = active.clone();
-    control.connect_unmap(move |_| {
-        if let Some(popover) = on_unmap.upgrade() {
-            popover.popdown();
-            close_inspection(&popover);
-        }
-    });
-    control.connect_clicked(move |control| {
-        if active
-            .upgrade()
-            .is_some_and(|popover| popover.parent().is_some())
-        {
-            return;
-        }
-        let popover = styled(gtk::Popover::new(), &["bags-inspection"]);
-        let card = column(5, &[]);
-        margins(&card, 7);
-        let title = if let Some(quality) = quality {
-            colored(
-                &title,
-                QUALITY[quality as usize],
-                &["bags-inspection-title"],
-            )
+    }
+    let page = column![header].spacing(8).height(Fill);
+    let body = if !visible_bags {
+        column![note(if !doc["items"].is_array() {
+            "Waiting for your bags"
+        } else if buttons.is_empty() {
+            "No bag items"
         } else {
-            label(&title, &["bags-inspection-title"])
-        };
-        title.set_max_width_chars(30);
-        card.append(&title);
-        for line in &details {
-            if !line.is_empty() {
-                let text = label(line, &[]);
-                text.set_max_width_chars(30);
-                card.append(&text);
-            }
-        }
-        popover.set_child(Some(&card));
-        popover.set_parent(control);
-        if bag {
-            control.add_css_class("bags-inspected");
-        }
-        popover.connect_closed(close_inspection);
-        active.set(Some(&popover));
-        control.grab_focus();
-        popover.popup();
-    });
+            "All bags closed"
+        })]
+    } else if !query.is_empty() && !matching {
+        column![note("No items match your search.")]
+    } else {
+        body
+    };
+    let list = panel(pane_scroll(body)).width(Length::FillPortion(3));
+    let content = if let Some(inspection) = inspection {
+        row![
+            list,
+            panel(pane_scroll(inspection)).width(Length::FillPortion(2))
+        ]
+        .spacing(8)
+    } else {
+        row![list]
+    };
+    page.push(tabs(buttons)).push(content.height(Fill)).into()
 }
 
-fn close_inspection(popover: &gtk::Popover) {
-    if let Some(parent) = popover.parent() {
-        parent.remove_css_class("bags-inspected");
-        popover.unparent();
+fn inspect<'a>(
+    title: String,
+    details: impl IntoIterator<Item = String>,
+    quality: Option<u64>,
+    close: Message,
+) -> Column<'a, Message> {
+    let tint = quality.map_or(GOLD, |quality| color(QUALITY[quality as usize]));
+    let mut card = column![
+        row![
+            heading(title).color(tint).width(Fill),
+            press(action(text("Close").size(13), false), close),
+        ]
+        .spacing(7)
+    ]
+    .spacing(7);
+    for line in details {
+        add_text(&mut card, line, INK);
     }
+    card
 }
 
-pub(super) fn character(fields: &Value, art: &Art) -> gtk::Widget {
+pub(super) fn character<'a>(fields: &Value, art: &Art, state: &RoomState) -> Pane<'a> {
     let doc = &fields["character"];
     let player = &fields["player"];
     let who = &doc["who"];
     let name = or(word(&who["name"]), || word(&player["name"]));
-    let page = column(8, &["character-room"]);
-    page.set_vexpand(true);
     if name.is_empty() {
-        add_text(&page, "Waiting for game data", &["character-subtitle"]);
-        return page.upcast();
+        return panel(note("Waiting for game data")).height(Fill).into();
     }
-    let overview = column(5, &["character-header"]);
-    margins(&overview, 8);
     let class = or(word(&who["cls"]), || word(&player["class"]));
     let identity = or(word(&who["line"]), || {
         joined([
@@ -365,69 +311,83 @@ pub(super) fn character(fields: &Value, art: &Art) -> gtk::Widget {
             class.clone(),
         ])
     });
-    add_text(&overview, &name, &["character-title"]);
-    add_text(&overview, &identity, &["character-subtitle"]);
+    let mut overview = column![heading(name)].spacing(4);
+    add_text(&mut overview, identity, MUTED);
     let xp = &doc["xp"];
     if flag(&xp["show"]) {
         let title = or(word(&xp["text"]), || fraction(&xp["cur"], &xp["max"]));
-        add_text(&overview, &title, &["character-value"]);
+        add_text(&mut overview, title, MUTED);
         if let Some(fill) = ratio(&xp["cur"], &xp["max"]) {
-            overview.append(&gtk::ProgressBar::builder().fraction(fill).build());
+            overview = overview.push(progress_bar(0.0..=1.0, fill as f32).height(5));
         }
     }
-    page.append(&overview);
-    let notebook = styled(gtk::Notebook::new(), &["ds-room-tabs"]);
-    notebook.set_vexpand(true);
-    notebook.set_scrollable(true);
-    let main = row(10, &[]);
-    margins(&main, 8);
-    let equipped = fields
-        .get("equipped")
-        .filter(|v| v.is_object())
-        .unwrap_or(&fields["bags"]["equipped"]);
-    main.append(&equipment(
-        equipped,
-        &or(word(&who["clsFile"]), || class),
-        art,
-    ));
-    let sidebar = gtk::Notebook::new();
-    sidebar.set_hexpand(true);
-    for (key, name) in [("st", "Stats"), ("sets", "Gear sets"), ("pet", "Pet")] {
-        let entries = character_records(doc, &Value::Null, key, art);
-        if key == "st" {
-            let place = location(&fields["map"]);
-            let item_level = scalar(&equipped["ilvl"]);
-            if !place.is_empty() || !item_level.is_empty() {
-                add_text(&entries, "Overview", &["character-section"]);
-                add_text(
-                    &entries,
-                    &item_level
-                        .is_empty()
-                        .then(String::new)
-                        .unwrap_or_else(|| format!("Item level {item_level}")),
-                    &["character-value"],
-                );
-                add_text(&entries, &place, &["character-value"]);
-            }
-        }
-        sidebar.append_page(&scroller(&entries), Some(&label(name, &[])));
-    }
-    main.append(&sidebar);
-    notebook.append_page(&main, Some(&label("Character", &[])));
-    for (key, name) in [
+    let pages = [
+        ("", "Character"),
         ("rep", "Reputation"),
         ("sk", "Skills"),
         ("pvp", "PvP"),
         ("cur", "Currency"),
         ("sx", "Statistics"),
-    ] {
-        notebook.append_page(
-            &scroller(&character_records(doc, &fields["pvp"], key, art)),
-            Some(&label(name, &[])),
-        );
-    }
-    page.append(&notebook);
-    page.upcast()
+    ];
+    let current = state.character_page.min(pages.len() - 1);
+    let navigation = tabs(
+        pages
+            .iter()
+            .enumerate()
+            .map(|(i, (_, name))| tab(*name, i == current, Message::CharacterPage(i))),
+    );
+    let body: Pane<'a> =
+        if current == 0 {
+            let equipped = fields
+                .get("equipped")
+                .filter(|v| v.is_object())
+                .unwrap_or(&fields["bags"]["equipped"]);
+            let (doll, detail) = equipment(
+                equipped,
+                &or(word(&who["clsFile"]), || class),
+                art,
+                state.equipment,
+            );
+            let sections = [("st", "Stats"), ("sets", "Gear sets"), ("pet", "Pet")];
+            let section = state.character_section.min(sections.len() - 1);
+            let mut sidebar = column![].spacing(6).height(Fill);
+            if let Some(detail) = detail {
+                sidebar = sidebar.push(pane_scroll(detail));
+            } else {
+                let (key, _) = sections[section];
+                let bar =
+                    tabs(sections.iter().enumerate().map(|(i, (_, name))| {
+                        tab(*name, i == section, Message::CharacterSection(i))
+                    }));
+                let mut entries = character_records(doc, &Value::Null, key, art);
+                if key == "st" {
+                    let place = location(&fields["map"]);
+                    let item_level = scalar(&equipped["ilvl"]);
+                    if !place.is_empty() || !item_level.is_empty() {
+                        entries = entries.push(heading("Overview").size(16));
+                        if !item_level.is_empty() {
+                            entries = entries.push(note(format!("Item level {item_level}")));
+                        }
+                        add_text(&mut entries, place, MUTED);
+                    }
+                }
+                sidebar = sidebar.push(bar).push(pane_scroll(entries));
+            }
+            row![
+                panel(pane_scroll(doll)).width(Length::FillPortion(4)),
+                panel(sidebar).width(Length::FillPortion(5))
+            ]
+            .spacing(8)
+            .height(Fill)
+            .into()
+        } else {
+            let entries = character_records(doc, &fields["pvp"], pages[current].0, art);
+            panel(pane_scroll(entries)).height(Fill).into()
+        };
+    column![panel(overview), navigation, body]
+        .spacing(7)
+        .height(Fill)
+        .into()
 }
 
 fn scalar(value: &Value) -> String {
@@ -448,9 +408,9 @@ fn fraction(current: &Value, max: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> gtk::Box {
-    let entries = column(6, &[]);
-    margins(&entries, 8);
+fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> Column<'static, Message> {
+    let mut entries = column![].spacing(6);
+    let mut shown = false;
     if key == "st" || key == "pet" {
         if key == "pet" && doc["petinfo"].is_object() {
             let pet = &doc["petinfo"];
@@ -464,10 +424,13 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> gtk::Box
                 details,
                 ..Entry::default()
             };
-            character_record(&entries, &entry, art, None);
+            shown = true;
+            character_record(&mut entries, &entry, art, None);
         }
         for section in rows(&doc[key], 36) {
-            add_text(&entries, &word(&section["h"]), &["character-section"]);
+            let title = word(&section["h"]);
+            shown |= !title.is_empty();
+            add_text(&mut entries, title, GOLD);
             for stat in rows(&section["r"], 120) {
                 let name = or(word(&stat["l"]), || word(&stat["k"]));
                 if !name.is_empty() {
@@ -481,7 +444,8 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> gtk::Box
                         details,
                         ..Entry::default()
                     };
-                    character_record(&entries, &entry, art, None);
+                    shown = true;
+                    character_record(&mut entries, &entry, art, None);
                 }
             }
         }
@@ -499,14 +463,17 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> gtk::Box
                     .to_vec(),
                 ..Entry::default()
             };
+            shown = true;
             character_record(
-                &entries,
+                &mut entries,
                 &entry,
                 art,
                 ratio(&rank["earned"], &rank["threshold"]),
             );
         } else {
-            add_text(&entries, &word(&rank["unavailable"]), &["character-value"]);
+            let unavailable = word(&rank["unavailable"]);
+            shown |= !unavailable.is_empty();
+            add_text(&mut entries, unavailable, MUTED);
         }
         let honor = &pvp["honor"];
         let currency = &honor["currency"];
@@ -517,13 +484,16 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> gtk::Box
             ..Entry::default()
         };
         if !entry.subtitle.is_empty() {
-            character_record(&entries, &entry, art, None);
+            shown = true;
+            character_record(&mut entries, &entry, art, None);
         }
         for (key, name) in [
             ("hkToday", "Honorable kills today"),
             ("hkLife", "Lifetime honorable kills"),
         ] {
-            add_text(&entries, &stat(name, &honor[key]), &["character-value"]);
+            let kills = stat(name, &honor[key]);
+            shown |= !kills.is_empty();
+            add_text(&mut entries, kills, MUTED);
         }
     } else {
         for item in rows(&doc[key], 1000) {
@@ -532,7 +502,8 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> gtk::Box
                 continue;
             }
             if flag(&item["h"]) && !flag(&item["hb"]) {
-                add_text(&entries, &name, &["character-section"]);
+                shown = true;
+                add_text(&mut entries, name, GOLD);
                 continue;
             }
             let bar = &item["bar"];
@@ -567,8 +538,9 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> gtk::Box
             if flag(&item["fold"]) {
                 details.push("Collapsed in WoW".into());
             }
+            shown = true;
             character_record(
-                &entries,
+                &mut entries,
                 &Entry {
                     title: name,
                     subtitle: value,
@@ -581,79 +553,39 @@ fn character_records(doc: &Value, pvp: &Value, key: &str, art: &Art) -> gtk::Box
             );
         }
     }
-    if key != "st" && entries.first_child().is_none() {
+    if key != "st" && !shown {
         add_text(
-            &entries,
+            &mut entries,
             if doc[key].is_array() || (key == "pvp" && pvp.is_object()) {
                 "No entries."
             } else {
                 "WoW hasn’t published this data."
             },
-            &["character-subtitle"],
+            MUTED,
         );
     }
     entries
 }
 
-fn character_record(entries: &gtk::Box, entry: &Entry, art: &Art, fill: Option<f64>) {
-    let card = column(4, &["character-record"]);
-    let header = row(6, &[]);
-    if let Some(texture) = art.icon(entry.icon) {
-        header.append(&image(&texture, 26));
-    }
-    let title = label(&entry.title, &["character-key"]);
-    title.set_hexpand(true);
-    header.append(&title);
-    add_text(&header, &entry.subtitle, &["character-value"]);
-    card.append(&header);
+fn character_record<'a>(
+    entries: &mut Column<'a, Message>,
+    entry: &Entry,
+    art: &Art,
+    fill: Option<f64>,
+) {
+    let mut card = entry_detail(entry, art, false);
     if let Some(fill) = fill {
-        card.append(&gtk::ProgressBar::builder().fraction(fill).build());
+        card = card.push(progress_bar(0.0..=1.0, fill as f32).height(5));
     }
-    for line in &entry.details {
-        add_text(&card, line, &["character-value"]);
-    }
-    entries.append(&card);
+    *entries = std::mem::replace(entries, column![]).push(panel(card));
 }
 
-fn equipment(doc: &Value, class: &str, art: &Art) -> gtk::Widget {
-    let shell = column(6, &["character-doll"]);
-    let grid = gtk::Grid::builder()
-        .column_spacing(5)
-        .row_spacing(5)
-        .build();
-    let class = class.to_ascii_lowercase();
-    let class_face = column(4, &["character-emblem"]);
-    class_face.set_size_request(135, -1);
-    class_face.set_valign(gtk::Align::Center);
-    if class.bytes().all(|byte| byte.is_ascii_alphabetic()) {
-        if let Some(texture) = art.kit(&format!("class_{class}")) {
-            let picture = gtk::Picture::for_paintable(&texture);
-            picture.set_content_fit(gtk::ContentFit::Contain);
-            class_face.append(&picture);
-        }
-    }
-    if class_face.first_child().is_none() {
-        let marks = [
-            ("warrior", "⚔"),
-            ("paladin", "☼"),
-            ("hunter", "➶"),
-            ("rogue", "♠"),
-            ("priest", "✧"),
-            ("shaman", "ϟ"),
-            ("mage", "✶"),
-            ("warlock", "☽"),
-            ("druid", "♣"),
-        ];
-        let mark = marks
-            .into_iter()
-            .find(|(key, _)| *key == class)
-            .map(|(_, mark)| mark)
-            .unwrap_or("♙");
-        let symbol = label(mark, &["character-crest"]);
-        symbol.set_xalign(0.5);
-        class_face.append(&symbol);
-    }
-    grid.attach(&class_face, 1, 0, 2, 8);
+fn equipment<'a>(
+    doc: &Value,
+    class: &str,
+    art: &Art,
+    selected: Option<u64>,
+) -> (Column<'a, Message>, Option<Column<'a, Message>>) {
     let mut slots: BTreeMap<_, _> = rows(&doc["slots"], 19)
         .filter_map(|entry| number(&entry["slot"], 1, 19).map(|slot| (slot, entry)))
         .collect();
@@ -682,6 +614,15 @@ fn equipment(doc: &Value, class: &str, art: &Art) -> gtk::Widget {
         (18, "Ranged", "ranged", 2, 8),
         (0, "Ammo", "ranged", 3, 8),
     ];
+    let class = class.to_ascii_lowercase();
+    let crest = class
+        .bytes()
+        .all(|byte| byte.is_ascii_alphabetic())
+        .then(|| art.kit(&format!("class_{class}")))
+        .flatten();
+    let mut columns = [column![].spacing(5), column![].spacing(5)];
+    let mut weapons = row![].spacing(5);
+    let mut detail = None;
     for (slot, name, art_name, x, y) in POSITIONS {
         if (slot == 0 && !flag(&doc["ammoNeeded"]))
             || (slot == 18 && doc["rangedShown"].as_bool() == Some(false))
@@ -703,39 +644,79 @@ fn equipment(doc: &Value, class: &str, art: &Art) -> gtk::Widget {
                 String::new()
             }
         });
-        let control = styled(gtk::Button::new(), &["character-slot"]);
-        control.set_size_request(46, 36);
-        if let Some(texture) = art
+        let info = joined([slot_name.clone(), title.clone()]);
+        let mut face = column![].align_x(iced::Alignment::Center).spacing(2);
+        if let Some(icon) = art
             .icon(icon_id(&item["icon"]))
             .or_else(|| art.texture(&format!("ui/ui-paperdoll-slot-{art_name}.png")))
         {
-            control.set_child(Some(&image(&texture, 34)));
+            face = face.push(image_at(icon, 24));
         } else {
-            control.set_label(if title.is_empty() { "◇" } else { "◆" });
+            face = face.push(text(if title.is_empty() { "◇" } else { "◆" }).color(GOLD));
         }
-        let info = joined([slot_name.clone(), title.clone()]);
-        accessible(&control, &info);
-        control.set_tooltip_text(Some(&info));
-        let mut details = vec![
-            slot_name,
-            stat("Item level", &item["ilvl"]),
-            count(&item["dur"])
-                .map(|n| format!("Durability {n}%"))
-                .unwrap_or_default(),
-            stat("Quantity", &item["count"]),
-        ];
-        details.extend(
-            rows(&item["tip"], 30).map(|line| joined([word(&line["t"]), word(&line["r"])])),
+        face = face.push(text(slot_name.clone()).size(11));
+        let control = hint(
+            press(
+                action(face, selected == Some(slot)).width(Fill),
+                Message::Equipment(Some(slot)),
+            ),
+            info,
         );
-        inspection(
-            &control,
-            or(title, || "Empty slot".into()),
-            details,
-            number(&item["quality"], 0, 8),
-            false,
-        );
-        grid.attach(&control, x, y, 1, 1);
+        if selected == Some(slot) {
+            let mut details = vec![
+                slot_name,
+                stat("Item level", &item["ilvl"]),
+                count(&item["dur"])
+                    .map(|n| format!("Durability {n}%"))
+                    .unwrap_or_default(),
+                stat("Quantity", &item["count"]),
+            ];
+            details.extend(
+                rows(&item["tip"], 30).map(|line| joined([word(&line["t"]), word(&line["r"])])),
+            );
+            detail = Some(inspect(
+                or(title, || "Empty slot".into()),
+                details,
+                number(&item["quality"], 0, 8),
+                Message::Equipment(None),
+            ));
+        }
+        if y == 8 {
+            weapons = weapons.push(control);
+        } else {
+            let side = &mut columns[usize::from(x > 0)];
+            *side = std::mem::replace(side, column![]).push(control);
+        }
     }
-    shell.append(&grid);
-    framed(&shell, art.kit("ground_rock"), "room-stone", 0.35)
+    let mut emblem = column![].align_x(iced::Alignment::Center);
+    if let Some(crest) = crest {
+        emblem = emblem.push(image(crest).width(Fill).height(140));
+    } else {
+        let mark = match class.as_str() {
+            "warrior" => "⚔",
+            "paladin" => "☼",
+            "hunter" => "➶",
+            "rogue" => "♠",
+            "priest" => "✧",
+            "shaman" => "ϟ",
+            "mage" => "✶",
+            "warlock" => "☽",
+            "druid" => "♣",
+            _ => "♙",
+        };
+        emblem = emblem.push(text(mark).size(58).color(GOLD));
+    }
+    let [left, right] = columns;
+    let doll = column![
+        row![
+            left.width(Length::FillPortion(2)),
+            emblem.width(Length::FillPortion(3)),
+            right.width(Length::FillPortion(2))
+        ]
+        .spacing(4)
+        .align_y(iced::Alignment::Center),
+        weapons
+    ]
+    .spacing(6);
+    (doll, detail)
 }

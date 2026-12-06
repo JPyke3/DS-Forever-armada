@@ -1,12 +1,12 @@
-use gtk::{gio, glib, prelude::*};
+use glib::prelude::*;
+use iced::futures::{channel::oneshot, future};
 use regex::Regex;
 use std::{
-    cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     env, fs,
     path::{Path, PathBuf},
-    rc::Rc,
-    sync::LazyLock,
+    sync::{Arc, LazyLock, Mutex},
+    thread,
 };
 
 use unicode_casefold::UnicodeCaseFold;
@@ -49,49 +49,85 @@ fn button_event(path: &str, payload: &glib::Variant) -> Option<PadButton> {
     }
 }
 
-/// Watch InputPlumber's button-down events while this application window is active.
-/// The window's removal releases the D-Bus subscription.
-pub(crate) fn watch_pad(window: &impl IsA<gtk::Window>, callback: impl Fn(PadButton) + 'static) {
-    let window = window.as_ref();
-    let Some(app) = window.application() else {
-        return;
-    };
-    let Ok(bus) = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE) else {
-        return;
-    };
+/// InputPlumber's system-bus receiver for an Iced window.
+pub(crate) struct PadInput {
+    queue: Arc<Mutex<PadQueue>>,
+    _shutdown: oneshot::Sender<()>,
+}
 
-    let weak = window.downgrade();
-    let signals = bus.subscribe_to_signal(
+impl PadInput {
+    pub(crate) fn new() -> Self {
+        let (shutdown, closed) = oneshot::channel();
+        let queue = Arc::new(Mutex::new(PadQueue::default()));
+        let receiver_queue = queue.clone();
+        if let Err(error) = thread::Builder::new()
+            .name("inputplumber".into())
+            .spawn(move || {
+                // GIO delivers D-Bus signals on the subscribing thread's GLib context.
+                // Iced's event loop does not iterate that context.
+                glib::MainContext::new().block_on(async {
+                    future::select(Box::pin(receive_buttons(receiver_queue)), closed).await;
+                });
+            })
+        {
+            eprintln!("Could not watch InputPlumber: {error}");
+        }
+        Self {
+            queue,
+            _shutdown: shutdown,
+        }
+    }
+
+    pub(crate) fn set_active(&self, active: bool) {
+        self.queue.lock().unwrap().set_active(active);
+    }
+
+    pub(crate) fn take(&self) -> Option<PadButton> {
+        self.queue.lock().unwrap().buttons.pop_front()
+    }
+}
+
+async fn receive_buttons(queue: Arc<Mutex<PadQueue>>) {
+    let Ok(bus) = gio::bus_get_future(gio::BusType::System).await else {
+        return;
+    };
+    let _subscription = bus.subscribe_to_signal(
         Some(SERVICE),
         Some(INPUT_DEVICE),
         Some("InputEvent"),
         None,
         None,
         gio::DBusSignalFlags::NONE,
-        {
-            let weak = weak.clone();
-            move |signal| {
-                if weak.upgrade().is_some_and(|window| window.is_active())
-                    && let Some(button) = button_event(signal.object_path, signal.parameters)
-                {
-                    callback(button);
-                }
+        move |signal| {
+            if let Some(button) = button_event(signal.object_path, signal.parameters) {
+                queue.lock().unwrap().push(button);
             }
         },
     );
-    let handler = Rc::new(Cell::new(None));
-    let subscription = Cell::new(Some(signals));
-    handler.set(Some(app.connect_window_removed({
-        let handler = handler.clone();
-        move |app, removed| {
-            if weak.upgrade().as_ref() == Some(removed) {
-                subscription.take();
-                if let Some(handler) = handler.take() {
-                    app.disconnect(handler);
-                }
-            }
+    future::pending::<()>().await;
+}
+
+const MAX_PENDING_BUTTONS: usize = 32;
+
+#[derive(Default)]
+struct PadQueue {
+    active: bool,
+    buttons: VecDeque<PadButton>,
+}
+
+impl PadQueue {
+    fn set_active(&mut self, active: bool) {
+        self.active = active;
+        if !active {
+            self.buttons.clear();
         }
-    })));
+    }
+
+    fn push(&mut self, button: PadButton) {
+        if self.active && self.buttons.len() < MAX_PENDING_BUTTONS {
+            self.buttons.push_back(button);
+        }
+    }
 }
 
 type Interfaces = HashMap<String, HashMap<String, glib::Variant>>;
@@ -339,6 +375,26 @@ mod tests {
             button_event(TARGET_PATH, &("ui_accept", 1.0_f64).to_variant()),
             None
         );
+    }
+
+    #[test]
+    fn pad_input_discards_unfocused_and_excess_presses() {
+        let mut queue = PadQueue::default();
+        queue.push(PadButton::Back);
+        assert!(queue.buttons.is_empty());
+
+        queue.set_active(true);
+        queue.push(PadButton::Accept);
+        for _ in 0..MAX_PENDING_BUTTONS {
+            queue.push(PadButton::Down);
+        }
+        assert_eq!(queue.buttons.len(), MAX_PENDING_BUTTONS);
+        assert_eq!(queue.buttons.pop_front(), Some(PadButton::Accept));
+
+        queue.set_active(false);
+        queue.push(PadButton::Back);
+        queue.set_active(true);
+        assert!(queue.buttons.is_empty());
     }
 
     #[test]

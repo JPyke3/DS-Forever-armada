@@ -255,13 +255,7 @@ pub(crate) fn proton_command(runtime: &Runtime, game: &Game, prefix: &Path) -> i
     } else {
         Command::new(&runtime.proton)
     };
-    if env::var_os("DSF_GTK_TU_DEBUG").as_deref() == Some(OsStr::new("flushall"))
-        && env::var_os("TU_DEBUG").as_deref() == Some(OsStr::new("flushall"))
-    {
-        command.env_remove("TU_DEBUG");
-    }
     command
-        .env_remove("DSF_GTK_TU_DEBUG")
         .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", &runtime.steam)
         .env("STEAM_COMPAT_DATA_PATH", prefix)
         .env("STEAM_COMPAT_INSTALL_PATH", &game.root)
@@ -274,7 +268,6 @@ pub(crate) fn proton_command(runtime: &Runtime, game: &Game, prefix: &Path) -> i
     if !launched_by_steam() {
         command.env("SteamAppId", "0").env("SteamGameId", "0");
     }
-    crate::layer_shell::clean_child_environment(&mut command);
     Ok(command)
 }
 

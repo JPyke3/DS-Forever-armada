@@ -30,8 +30,7 @@ mkdir -p -- "$app/armada"
 install -m755 armada/AppRun "$app/AppRun"
 install -m644 "armada/$id.desktop" "armada/$id.png" LICENSE THIRD_PARTY_NOTICES "$app/"
 ln -s "$id.png" "$app/.DirIcon"
-install -m644 armada/*.css "$app/armada/"
-if [[ -n ${APPIMAGE_LAYER_SHELL:-} ]]; then
+if [[ -z ${APPIMAGE_RUST_BINARY:-} && -n ${APPIMAGE_LAYER_SHELL:-} ]]; then
     install -Dm644 -t "$app/armada/layer-shell" \
         "$APPIMAGE_LAYER_SHELL"/{libgtk4-layer-shell.so.0,Gtk4LayerShell-1.0.typelib,LICENSE}
 fi
@@ -59,10 +58,11 @@ from pathlib import Path
 metadata = json.loads(Path(sys.argv[1]).read_text())
 destination = Path(sys.argv[2])
 destination.mkdir()
-resolved = {node["id"] for node in metadata["resolve"]["nodes"]}
+resolve = metadata["resolve"]
+resolved = {node["id"] for node in resolve["nodes"]}
 notices = []
 for package in metadata["packages"]:
-    if package["id"] not in resolved or package["source"] is None:
+    if package["id"] not in resolved or package["id"] == resolve["root"]:
         continue
     name = f'{package["name"]}-{package["version"]}'
     notices.append(f'{name}\t{package["license"] or package["license_file"]}')
@@ -78,6 +78,7 @@ for package in metadata["packages"]:
 (destination / "crates.txt").write_text("\n".join(sorted(notices)) + "\n")
 PY
 else
+    install -m644 armada/*.css "$app/armada/"
     install -m644 armada/*.py "$app/armada/"
     install -m644 armada/harvest/{harvest,db2,pixels}.py "$app/armada/harvest/"
     install -m644 armada/maps/{__init__,_casc,loose_cache}.py "$app/armada/maps/"

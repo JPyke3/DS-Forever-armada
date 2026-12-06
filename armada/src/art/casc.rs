@@ -1,5 +1,5 @@
 use super::HarvestControl;
-use gtk::glib::{ChecksumType, compute_checksum_for_data};
+use glib::{ChecksumType, compute_checksum_for_data};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;

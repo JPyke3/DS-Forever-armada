@@ -7,13 +7,11 @@ mod keyboard;
 mod keyring;
 mod launch;
 mod launcher;
-mod layer_shell;
 mod loading;
 mod platform;
 mod rooms;
 mod terrain;
 mod terrain_view;
-mod theme;
 mod world;
 
 use std::env;
@@ -100,7 +98,7 @@ fn main() {
 
     let options = Options::parse();
     match run(options) {
-        Ok(code) => std::process::exit(i32::from(code)),
+        Ok(()) => {}
         Err(message) => {
             eprintln!("DS Forever Armada: {message}");
             std::process::exit(1);
@@ -108,13 +106,9 @@ fn main() {
     }
 }
 
-fn run(options: Options) -> Result<gtk::glib::ExitCode, String> {
+fn run(options: Options) -> Result<(), String> {
     let assets = assets_dir()?;
     if options.companion_only {
-        if options.game_controls && !matches!(options.display, Some(DisplayMode::GamingMode)) {
-            layer_shell::preload(&assets)
-                .map_err(|error| format!("Could not prepare the companion display: {error}"))?;
-        }
         let flavor = match (options.game_flavor, options.game_root) {
             (Some(flavor), None) => flavor,
             (None, Some(root)) => launch::game_at(&root)?
@@ -124,12 +118,7 @@ fn run(options: Options) -> Result<gtk::glib::ExitCode, String> {
             _ => return Err("Choose a single game folder for the companion".into()),
         };
         let display = options.display.map(|display| display.name().to_owned());
-        return Ok(companion::run(
-            flavor,
-            display,
-            assets,
-            options.game_controls,
-        ));
+        return companion::run(flavor, display, assets, options.game_controls);
     }
 
     let options = launcher::LauncherOptions {
@@ -139,20 +128,27 @@ fn run(options: Options) -> Result<gtk::glib::ExitCode, String> {
         download: options.download,
         update: options.update,
     };
-    Ok(launcher::run(options, assets))
+    launcher::run(options, assets)
 }
 
 fn assets_dir() -> Result<PathBuf, String> {
     let executable = env::current_exe().map_err(|error| error.to_string())?;
     if let Some(parent) = executable
         .parent()
-        .filter(|path| path.join("theme.css").is_file())
+        .filter(|path| path.join("harvest/kit.json").is_file())
     {
         return Ok(parent.to_path_buf());
     }
 
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if executable.starts_with(source.join("target")) && source.join("theme.css").is_file() {
+    let target = option_env!("CARGO_TARGET_DIR")
+        .map(|path| source.join(path))
+        .unwrap_or_else(|| source.join("target"));
+    if target
+        .canonicalize()
+        .is_ok_and(|target| executable.starts_with(target))
+        && source.join("harvest/kit.json").is_file()
+    {
         return Ok(source);
     }
 

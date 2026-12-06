@@ -1,7 +1,7 @@
 use super::{FrameResult, MAP_DB2, MapFrame, MapRequest, RgbaImage, WorldPoint};
 use crate::art::{db2, pixels};
-use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
-use gtk::glib::Bytes;
+use gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
+use glib::Bytes;
 use std::collections::{HashMap, VecDeque};
 
 const MAP_WDT_FIELD: usize = 21;

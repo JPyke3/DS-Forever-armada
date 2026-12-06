@@ -1,6 +1,6 @@
 ---
 name: verify-armada
-description: Verify DS Forever Armada's GTK launcher and second-screen WoW companion using a private graphical session, a disposable game log, and labeled UI evidence. Use when changing setup, sign-in, companion rooms, display placement, or input.
+description: Verify DS Forever Armada's launcher and second-screen WoW companion using a private graphical session, a disposable game log, and labeled UI evidence. Use when changing setup, sign-in, companion rooms, display placement, or input.
 ---
 
 # Verify DS Forever Armada
@@ -9,7 +9,7 @@ Read the [feature map](features/README.md) and the entry for your change. Run co
 
 ## Launch
 
-Use a Linux host with Bash, Git, Xvfb, xauth, mcookie, dbus-run-session, gdbus, and AT-SPI 2. Install xdotool for the keyboard shortcut checks. The system Python needs PyGObject with the GTK 4 and Atspi typelibs, Cairo, and Pillow with XCB support. On Fedora the display package is `xorg-x11-server-Xvfb`. If your distribution puts `at-spi2-registryd` outside `/usr/libexec` or `/usr/lib/at-spi2-core`, set `ARMADA_ATSPI_REGISTRY` to its executable path.
+Use a Linux host with Bash, Git, Xvfb, xauth, mcookie, dbus-run-session, and xdotool. On Fedora the display package is `xorg-x11-server-Xvfb`. The Python GTK release also needs gdbus, AT-SPI 2, and system Python with the GTK 4 and Atspi typelibs, Cairo, and Pillow with XCB support. Set `ARMADA_ATSPI_REGISTRY` if your distribution installs `at-spi2-registryd` outside `/usr/libexec` and `/usr/lib/at-spi2-core`.
 
 ```bash
 .agents/skills/verify-armada/scripts/session launcher
@@ -21,7 +21,17 @@ Run one command at a time in the same terminal. Each opens a shell with `armada-
 
 Each session owns its X display, session bus, and data directories. The system bus and real Proton are unavailable. The ready profile uses an empty game executable and a stub that exits with status 125 if you press **Play**. **Install directly** still contacts the Blizzard downloader. Use the [physical Thor procedure](features/local-play.md) for live installation or play.
 
-To verify a Rust build, set `ARMADA_BINARY` to the absolute path to the native executable. For a packaged check, extract the AppImage and use `squashfs-root/armada/ds-forever-armada`. The session still uses the same profile and game-log fixtures.
+To verify the Iced Rust preview, build with `cargo build --locked --release --manifest-path armada/Cargo.toml`. Set `ARMADA_BINARY` to the absolute path to the native executable. For a packaged check, extract the AppImage and use `squashfs-root/AppRun`. The session uses the same profile and game-log fixtures. Use `xdotool` and screenshots for this build. The AT-SPI commands below apply to the GTK release.
+
+Inside an Iced session, find the window, capture it, and inspect the pixels before selecting a control.
+
+```bash
+window=$(xdotool search --sync --onlyvisible --pid "$ARMADA_APP_PID" | head -1)
+import -window "$window" "$ARMADA_EVIDENCE/01-initial.png"
+xdotool getwindowgeometry "$window"
+```
+
+Use `xdotool mousemove --window "$window" X Y click 1` or `xdotool windowfocus "$window" key Escape` for input. Record the action and check the next screenshot or the matching profile or session file. For the companion, replay `fixtures/world.log` and append the logout record from the dashboard procedure.
 
 Xvfb runs without a window manager. If fullscreen setup stays clipped, size the launcher window before capturing it.
 

@@ -1,4 +1,4 @@
-use gtk::glib::{Checksum, ChecksumType, compute_checksum_for_data};
+use glib::{Checksum, ChecksumType, compute_checksum_for_data};
 use std::env;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Read};

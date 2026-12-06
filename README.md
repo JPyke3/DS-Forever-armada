@@ -56,15 +56,16 @@ APPIMAGE_CASC_HELPER=dist/dsf-casc-read APPIMAGE_TOUCH_HELPER=dist/post.exe \
 
 ## Build the Rust preview
 
-The Rust preview runs the launcher, installer, and companion in one native GTK 4 executable. The AppImage uses the existing game folder, XDG profile, and Proton prefix. It needs GTK 4.14 or later and curl at runtime. The build-time Python tools prepare native dependencies and drive the verification sessions.
+The Rust preview runs the launcher, installer, and companion in one native executable. Iced draws the interface with the tiny-skia software renderer. The AppImage uses the existing game folder, XDG profile, and Proton prefix. It needs Wayland or X11, GLib, GdkPixbuf, and curl at runtime.
 
-Install Rust 1.89 or later and the GTK 4 development files, then build the preview after preparing the helpers above.
+On Wayland desktop, the compositor chooses the companion's fullscreen output. In Gaming Mode on Thor, the companion uses the dedicated Gamescope bottom-screen socket.
+
+Install Rust 1.89 or later and the GLib, GdkPixbuf, fontconfig, and xkbcommon development files. Build the CASC and touch helpers above before packaging the preview.
 
 ```sh
 cargo test --locked --manifest-path armada/Cargo.toml
 cargo build --locked --release --manifest-path armada/Cargo.toml
 APPIMAGE_CASC_HELPER=dist/dsf-casc-read APPIMAGE_TOUCH_HELPER=dist/post.exe \
-    APPIMAGE_LAYER_SHELL=dist/layer-shell \
     APPIMAGE_RUST_BINARY=armada/target/release/ds-forever-armada \
     armada/build.sh dist/DS-Forever-Armada-rust-preview-aarch64.AppImage
 ```

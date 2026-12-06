@@ -1,5 +1,5 @@
-use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
-use gtk::glib::Bytes;
+use gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
+use glib::Bytes;
 
 const MAX_SIDE: i32 = 8192;
 const HEADER_SIZE: usize = 148;
