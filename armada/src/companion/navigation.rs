@@ -8,7 +8,10 @@ use iced::{
     Border, Color, Element, Fill, Font, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
 };
 
-use super::{LEFT_ROOMS, Message, Page, RIGHT_ROOMS, Room, dashboard::Dashboard, focus, paint};
+use super::{
+    LEFT_ROOMS, Message, Page, RIGHT_ROOMS, Room, controller::Badge, dashboard::Dashboard, focus,
+    paint,
+};
 use crate::localization::tr;
 use crate::skin;
 
@@ -46,6 +49,7 @@ impl Navigation {
         dashboard: &'a Dashboard,
         page: Page,
         scale: f32,
+        (badge, badge_art): (Badge, Option<image::Handle>),
     ) -> Element<'a, Message> {
         let track = 34.0 * scale;
         let height = 145.0 * scale;
@@ -60,14 +64,40 @@ impl Navigation {
             .spacing(3.0 * scale)
             .width(Fill)
         };
+        let mut home_face = stack![self.home_art.swirl(page != Page::Home, 140.0 * scale)];
+        if page != Page::Home {
+            let glyph: Element<'_, Message> = match badge_art {
+                Some(art) => image(art).width(32.0 * scale).height(32.0 * scale).into(),
+                None => container(
+                    text(badge.symbol)
+                        .size(27.0 * scale)
+                        .color(badge.ink)
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding([1, 5])
+                .style(skin::panel)
+                .into(),
+            };
+            home_face = home_face.push(
+                container(glyph)
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(iced::alignment::Horizontal::Left)
+                    .align_y(iced::alignment::Vertical::Bottom)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 12.0 * scale,
+                        bottom: 20.0 * scale,
+                        left: 13.0 * scale,
+                    }),
+            );
+        }
         let home = focus::button(
-            button(
-                container(self.home_art.swirl(page != Page::Home, 140.0 * scale)).center_x(Fill),
-            )
-            .padding(0)
-            .width(home_width)
-            .height(140.0 * scale)
-            .style(|_, _| button::Style::default()),
+            button(container(home_face).center_x(Fill))
+                .padding(0)
+                .width(home_width)
+                .height(140.0 * scale)
+                .style(|_, _| button::Style::default()),
             Message::Pick(Page::Home),
         );
         let home = tooltip(home, tr("Home"), tooltip::Position::Top);

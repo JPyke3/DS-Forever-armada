@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-use crate::companion::{focus::button as press, icons::LiveIcons};
+use crate::companion::{controller, focus::button as press, icons::LiveIcons};
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, EDGE, GOLD, MUTED, SERIF, TEXT as INK};
 use crate::terrain_view::TerrainView;
@@ -36,6 +36,7 @@ pub enum Message {
     Equipment(Option<u64>),
     Calendar(calendar::Message),
     Record(records::Message),
+    OpenSpellWheel,
     Map(crate::terrain_view::Message),
 }
 
@@ -93,7 +94,7 @@ impl RoomState {
             Message::Equipment(slot) => self.equipment = slot,
             Message::Calendar(message) => self.calendar.update(message),
             Message::Record(message) => self.records.update(message),
-            Message::Map(_) => {}
+            Message::Map(_) | Message::OpenSpellWheel => {}
         }
     }
 
@@ -104,6 +105,10 @@ impl RoomState {
             "calendar" => self.calendar.dismiss_detail(),
             _ => false,
         }
+    }
+
+    pub(crate) fn icon(&self, root: &Path, id: u32) -> Option<Handle> {
+        self.art(root).icon(Some(id))
     }
 
     fn art(&self, root: &Path) -> Art {
@@ -123,6 +128,7 @@ pub fn view<'a>(
     assets: &'a Path,
     state: &'a RoomState,
     map: &'a TerrainView,
+    controller: controller::Display,
 ) -> Pane<'a> {
     let art = state.art(assets);
     let contents = match room.to_ascii_lowercase().as_str() {
@@ -132,7 +138,7 @@ pub fn view<'a>(
         "quests" => quests(&fields["quests"], &art, state.quest.as_ref()),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar),
         "chat" => chat(&fields["chat"], state.chat),
-        "controller" => records::controller(fields, &art, &state.records),
+        "controller" => records::controller(fields, &art, &state.records, controller),
         name => records::view(name, fields, &art, &state.records),
     };
     container(contents)
@@ -164,19 +170,19 @@ fn clean(value: &Value, limit: usize, code: bool) -> String {
     }
 }
 
-fn word(value: &Value) -> String {
+pub(crate) fn word(value: &Value) -> String {
     clean(value, 256, false)
 }
 
-fn number(value: &Value, min: u64, max: u64) -> Option<u64> {
+pub(crate) fn number(value: &Value, min: u64, max: u64) -> Option<u64> {
     value.as_u64().filter(|n| (min..=max).contains(n))
 }
 
-fn count(value: &Value) -> Option<u64> {
+pub(crate) fn count(value: &Value) -> Option<u64> {
     number(value, 0, 9_999_999_999_999_999)
 }
 
-fn icon_id(value: &Value) -> Option<u32> {
+pub(crate) fn icon_id(value: &Value) -> Option<u32> {
     number(value, 1, u32::MAX as u64).map(|id| id as u32)
 }
 
@@ -188,11 +194,21 @@ fn list(value: &Value, limit: usize) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten().take(limit)
 }
 
-fn rows(value: &Value, limit: usize) -> impl Iterator<Item = &Value> {
+pub(crate) fn rows(value: &Value, limit: usize) -> impl Iterator<Item = &Value> {
     list(value, limit).filter(|row| row.is_object())
 }
 
-fn or(value: String, fallback: impl FnOnce() -> String) -> String {
+pub(crate) fn assignment_name(doc: &Value) -> String {
+    or(word(&doc["n"]), || {
+        or(word(&doc["key"]), || {
+            icon_id(&doc["id"])
+                .map(|id| format!("Game ID {id}"))
+                .unwrap_or_default()
+        })
+    })
+}
+
+pub(crate) fn or(value: String, fallback: impl FnOnce() -> String) -> String {
     if value.is_empty() { fallback() } else { value }
 }
 
@@ -532,6 +548,7 @@ struct Entry {
     icon: Option<u32>,
     highlighted: bool,
     position: Option<(i32, i32)>,
+    hold: Option<Box<Entry>>,
 }
 
 impl Entry {

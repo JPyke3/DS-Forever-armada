@@ -7,6 +7,7 @@ use serde_json::Value;
 use super::{Cast, Dashboard, FRAME_EDGE, Slot, clean_text};
 use crate::companion::{
     Message,
+    controller::{self, Face},
     paint::{self, at, bevel, label, outline, polygon},
 };
 use crate::localization::tr;
@@ -15,6 +16,7 @@ use crate::skin::{self, Colors};
 pub(super) struct ControllerBand<'a> {
     pub(super) dashboard: &'a Dashboard,
     pub(super) scale: f32,
+    pub(super) controller: controller::Display,
 }
 
 impl canvas::Program<Message> for ControllerBand<'_> {
@@ -51,6 +53,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 ),
             );
         }
+        let (shoulders, triggers) = self.controller.glyphs.shoulders();
         for (side, color) in [
             (0, Color::from_rgb8(91, 212, 83)),
             (1, Color::from_rgb8(239, 73, 62)),
@@ -98,7 +101,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
             );
             label(
                 &mut frame,
-                if right { "R" } else { "L" },
+                shoulders[side],
                 badge,
                 14.0,
                 colors.text,
@@ -119,7 +122,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 outline(&mut frame, &cap, edge, 2.0);
                 label(
                     &mut frame,
-                    if right { "ZR" } else { "ZL" },
+                    triggers[side],
                     center - Vector::new(0.0, 10.0),
                     15.0,
                     colors.muted,
@@ -128,12 +131,9 @@ impl canvas::Program<Message> for ControllerBand<'_> {
             }
         }
 
-        let face = if dashboard.swapped {
-            ["Y", "X", "A", "B"]
-        } else {
-            ["X", "Y", "B", "A"]
-        };
-        for (index, slot) in dashboard.actions.iter().enumerate() {
+        for index in 0..dashboard.actions.len() {
+            let action_slot = self.controller.at_position(index);
+            let slot = &dashboard.actions[action_slot];
             let left = index < 4;
             let center = width * if left { 333.0 / 1240.0 } else { 888.0 / 1240.0 };
             let part = index % 4;
@@ -159,11 +159,19 @@ impl canvas::Program<Message> for ControllerBand<'_> {
             };
             let center = Point::new(x, y);
             let square = at(center, size);
-            if let Some(plate) = dashboard.plates[index]
+            if let Some(plate) = dashboard.plates[action_slot]
                 .as_ref()
-                .filter(|_| dashboard.controller_live && (index < 4 || !dashboard.swapped))
+                .filter(|_| dashboard.controller_live)
             {
                 frame.draw_image(square, plate);
+                if slot.checked {
+                    outline(
+                        &mut frame,
+                        &canvas::Path::circle(center, size / 2.0),
+                        GOLD,
+                        3.0,
+                    );
+                }
             } else {
                 metal(
                     &mut frame,
@@ -205,21 +213,18 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                         colors.muted
                     },
                 );
-            } else {
-                let key = face[part];
-                if let Some(art) = dashboard
-                    .art
-                    .get(&format!("pad_rev_{}", key.to_ascii_lowercase()))
-                {
+            } else if let Some(face) = Face::for_slot(action_slot) {
+                let glyph = self.controller.glyphs.badge(face);
+                if let Some(art) = dashboard.art.get(glyph.art) {
                     frame.draw_image(at(badge, size * 0.44), art);
                 } else {
                     metal(&mut frame, at(badge, size * 0.34), true, true, false, theme);
                     label(
                         &mut frame,
-                        key,
+                        glyph.symbol,
                         badge,
                         size * 0.23,
-                        colors.text,
+                        glyph.ink,
                         Font::DEFAULT,
                     );
                 }

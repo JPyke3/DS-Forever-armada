@@ -10,7 +10,7 @@ use iced::{Alignment, Element, Fill, Length, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Companion, Display, Message, Page, focus};
+use super::{Companion, Display, Message, Page, controller, focus};
 use crate::input_controls::{Choice, Group};
 use crate::launch::{LaunchChoice, LaunchPreferences, Settings};
 use crate::localization::{Choice as LanguageChoice, tr, tr_format};
@@ -79,6 +79,7 @@ pub(super) enum Event {
     Scroll(bool),
     Preference(Preference),
     Language(LanguageChoice),
+    Controller(controller::Change),
     Launch(LaunchChoice),
     Game(Choice),
     ConfirmReset(bool),
@@ -158,7 +159,7 @@ pub(super) struct State {
     addons: addons::State,
     launch_preferences: Option<LaunchPreferences>,
     reset_confirmation: bool,
-    feedback: String,
+    pub(super) feedback: String,
 }
 
 impl State {
@@ -257,6 +258,7 @@ impl Companion {
     pub(super) fn update_settings(&mut self, event: Event) -> Task<Message> {
         match event {
             Event::Theme(action) => return self.settings.theme.update(action),
+            Event::Controller(change) => return self.update_controller(change),
             Event::Tab(tab) => return self.settings.select(tab, &self.log_path),
             Event::Scroll(down) if self.page == Page::Settings => {
                 return scrollable::scroll_by(
@@ -405,7 +407,16 @@ impl Companion {
             Tab::General => self.general_settings(),
             Tab::Bottom => self.bottom_settings(),
             Tab::Top => self.top_settings(),
-            Tab::Controller => self.controller_settings(),
+            Tab::Controller => self
+                .controller_settings()
+                .push(tiles([
+                    unavailable("Pet", "Pet recall requires the game controller router."),
+                    unavailable(
+                        "Smart Y",
+                        "Smart Y requires the game’s priority list and controller router.",
+                    ),
+                ]))
+                .push(self.game_group("Combat helpers", Group::Combat)),
             Tab::Addons => self.settings.addons.view(),
             Tab::Performance => self.performance_settings(),
         };
@@ -626,41 +637,6 @@ impl Companion {
         ]
     }
 
-    fn controller_settings(&self) -> Column<'_, Message> {
-        column![
-            tiles([
-                unavailable(
-                    "Buttons",
-                    "ABXY location, button glyphs, and hold time options are unavailable."
-                ),
-                unavailable("Pause menu · F6", "Open and pick bindings are unavailable."),
-                unavailable("Item wheel · F7", "Open and pick bindings are unavailable."),
-            ]),
-            tiles([
-                unavailable(
-                    "Spell wheel · F8",
-                    "Open and pick bindings are unavailable."
-                ),
-                unavailable(
-                    "Left class radial · F9",
-                    "Open and pick bindings are unavailable."
-                ),
-                unavailable(
-                    "Right class radial · F10",
-                    "Open and pick bindings are unavailable."
-                ),
-            ]),
-            tiles([
-                unavailable("Pet", "Pet recall requires the game controller router."),
-                unavailable(
-                    "Smart Y",
-                    "Smart Y requires the game’s priority list and controller router."
-                ),
-            ]),
-            self.game_group("Combat helpers", Group::Combat),
-        ]
-    }
-
     fn top_settings(&self) -> Column<'_, Message> {
         column![
             self.game_group("Your HUD", Group::Hud),
@@ -770,7 +746,7 @@ fn save_report(report: &str) -> io::Result<PathBuf> {
     file.keep().map(|(_, path)| path).map_err(Into::into)
 }
 
-fn note<'a>(value: impl text::IntoFragment<'a>) -> text::Text<'a> {
+pub(super) fn note<'a>(value: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(value).size(14).style(skin::muted_text)
 }
 
@@ -778,11 +754,11 @@ fn section(title: &'static str) -> text::Text<'static> {
     skin::heading(tr(title), 20)
 }
 
-fn tiles<'a, const N: usize>(children: [Element<'a, Message>; N]) -> Row<'a, Message> {
+pub(super) fn tiles<'a, const N: usize>(children: [Element<'a, Message>; N]) -> Row<'a, Message> {
     Row::with_children(children).spacing(10).width(Fill)
 }
 
-fn tile<'a>(title: &'static str, content: Column<'a, Message>) -> Element<'a, Message> {
+pub(super) fn tile<'a>(title: &'static str, content: Column<'a, Message>) -> Element<'a, Message> {
     container(column![skin::heading(tr(title), 18), content.spacing(7)].spacing(8))
         .padding(10)
         .width(Fill)
@@ -794,7 +770,7 @@ fn unavailable(title: &'static str, detail: &'static str) -> Element<'static, Me
     tile(title, column![note(tr(detail))])
 }
 
-fn control(label: &'static str, message: Message) -> Element<'static, Message> {
+pub(super) fn control(label: &'static str, message: Message) -> Element<'static, Message> {
     named_control(label, message, None)
 }
 
@@ -824,7 +800,7 @@ impl From<LaunchChoice> for Message {
     }
 }
 
-fn choices<const N: usize>(
+pub(super) fn choices<const N: usize>(
     options: [(&'static str, bool, impl Into<Message>); N],
 ) -> Row<'static, Message> {
     choices_with_widths(options, [1; N])

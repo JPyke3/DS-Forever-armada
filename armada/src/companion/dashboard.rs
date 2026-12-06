@@ -10,6 +10,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Fill, Length, Theme};
 use serde_json::Value;
 
+use super::controller::{self, Face, Glyphs};
 use super::icons::LiveIcons;
 use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
 use super::{CALENDAR, CHAT, MAP, Message, Page, focus};
@@ -75,7 +76,6 @@ pub(super) struct Dashboard {
     art: HashMap<String, image::Handle>,
     plates: [Option<image::Handle>; 8],
     calendar: Option<image::Handle>,
-    swapped: bool,
     actions: [Slot; 8],
     belt: Option<[Slot; 8]>,
     icons: Rc<LiveIcons>,
@@ -104,10 +104,6 @@ impl Dashboard {
             "coin_gold",
             "coin_silver",
             "coin_copper",
-            "pad_rev_a",
-            "pad_rev_b",
-            "pad_rev_x",
-            "pad_rev_y",
             "classicon_druid",
             "classicon_hunter",
             "classicon_mage",
@@ -122,6 +118,14 @@ impl Dashboard {
         ] {
             if let Some(image) = kit_art(assets, key) {
                 art.insert(key.to_owned(), image);
+            }
+        }
+        for glyphs in [Glyphs::Nintendo, Glyphs::Xbox, Glyphs::PlayStation] {
+            for face in [Face::X, Face::Y, Face::B, Face::A] {
+                let key = glyphs.badge(face).art;
+                if let Some(image) = kit_art(assets, key) {
+                    art.insert(key.to_owned(), image);
+                }
             }
         }
         for key in ["home", "chat", "map", "controller", "bags"] {
@@ -147,7 +151,6 @@ impl Dashboard {
             art,
             plates,
             calendar: icon_art(assets, "calendar"),
-            swapped: crate::platform::steam_face_swap() != Some(false),
             actions: Default::default(),
             belt: None,
             icons,
@@ -262,12 +265,7 @@ impl Dashboard {
             });
 
         let toolbar = &fields["padmap"]["dpad"];
-        self.actions = std::array::from_fn(|index| {
-            let slot = if self.swapped && index >= 4 {
-                index ^ 1
-            } else {
-                index
-            };
+        self.actions = std::array::from_fn(|slot| {
             if slot < 4 && active == "n" && live && !combat && toolbar["on"].as_bool() == Some(true)
             {
                 let binding = &toolbar["d"][(slot + 1).to_string()];
@@ -375,7 +373,12 @@ impl Dashboard {
         }
     }
 
-    pub fn view<'a>(&'a self, map: &'a TerrainView, scale: f32) -> Element<'a, Message> {
+    pub fn view<'a>(
+        &'a self,
+        map: &'a TerrainView,
+        scale: f32,
+        controller: controller::Display,
+    ) -> Element<'a, Message> {
         let quest = self.quest.as_ref().map(|quest| {
             let arrow = if self.quest_expanded { "−" } else { "+" };
             let control = focus::button(
@@ -474,7 +477,8 @@ impl Dashboard {
         column![
             canvas(ControllerBand {
                 dashboard: self,
-                scale
+                scale,
+                controller,
             })
             .width(Fill)
             .height(controller_height * scale),

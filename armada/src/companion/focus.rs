@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::time::{Duration, Instant};
 
 use iced::advanced::layout::{Limits, Node};
 use iced::advanced::renderer::{Quad, Style};
@@ -6,7 +7,10 @@ use iced::advanced::widget::{Id, Operation, Tree, operation, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::Button;
-use iced::{Color, Element, Event, Length, Rectangle, Renderer, Size, Task, Theme, event, mouse};
+use iced::{
+    Color, Element, Event, Length, Rectangle, Renderer, Size, Task, Theme, event, mouse, touch,
+    window,
+};
 
 pub(crate) fn button<M: Clone + 'static>(button: Button<'_, M>, action: M) -> Element<'_, M> {
     button_with_id(button, action, None)
@@ -20,6 +24,20 @@ pub(crate) fn button_with_id<'a, M: Clone + 'static>(
     control(button.on_press(action.clone()), action, id)
 }
 
+pub(crate) fn hold_button<M: Clone + 'static>(
+    button: Button<'_, M>,
+    press: M,
+    hold: M,
+    threshold: Duration,
+) -> Element<'_, M> {
+    Element::new(FocusControl {
+        content: button.on_press(press.clone()).into(),
+        action: press,
+        hold: Some((threshold, hold)),
+        id: None,
+    })
+}
+
 pub(super) fn control<'a, M: Clone + 'static>(
     content: impl Into<Element<'a, M>>,
     action: M,
@@ -28,6 +46,7 @@ pub(super) fn control<'a, M: Clone + 'static>(
     Element::new(FocusControl {
         content: content.into(),
         action,
+        hold: None,
         id: id.map(Id::new),
     })
 }
@@ -35,25 +54,35 @@ pub(super) fn control<'a, M: Clone + 'static>(
 struct FocusControl<'a, M> {
     content: Element<'a, M>,
     action: M,
+    hold: Option<(Duration, M)>,
     id: Option<Id>,
 }
 
 struct Activation<M>(Option<M>);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Pointer {
+    Mouse,
+    Touch(touch::Finger),
+}
+
 #[derive(Default)]
-struct Focus(bool);
+struct Focus {
+    focused: bool,
+    pressed: Option<(Pointer, Instant)>,
+}
 
 impl operation::Focusable for Focus {
     fn is_focused(&self) -> bool {
-        self.0
+        self.focused
     }
 
     fn focus(&mut self) {
-        self.0 = true;
+        self.focused = true;
     }
 
     fn unfocus(&mut self) {
-        self.0 = false;
+        self.focused = false;
     }
 }
 
@@ -93,7 +122,7 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
     ) {
         let focus = tree.state.downcast_mut::<Focus>();
         operation.focusable(focus, self.id.as_ref());
-        if focus.0 {
+        if focus.focused {
             operation.custom(&mut Activation(Some(self.action.clone())), self.id.as_ref());
         }
     }
@@ -109,7 +138,8 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) -> event::Status {
-        if tree.state.downcast_ref::<Focus>().0
+        let state = tree.state.downcast_mut::<Focus>();
+        if state.focused
             && matches!(
                 event,
                 Event::Keyboard(keyboard::Event::KeyPressed {
@@ -121,6 +151,52 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
         {
             shell.publish(self.action.clone());
             return event::Status::Captured;
+        }
+        if let Some((threshold, hold)) = &self.hold {
+            let bounds = layout.bounds();
+            let pointer_event = match event {
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                    Some((Pointer::Mouse, true, cursor.position()))
+                }
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                    Some((Pointer::Mouse, false, cursor.position()))
+                }
+                Event::Touch(touch::Event::FingerPressed { id, .. }) => {
+                    Some((Pointer::Touch(id), true, cursor.position()))
+                }
+                Event::Touch(touch::Event::FingerLifted { id, .. }) => {
+                    Some((Pointer::Touch(id), false, cursor.position()))
+                }
+                Event::Touch(touch::Event::FingerLost { id, .. }) => {
+                    Some((Pointer::Touch(id), false, None))
+                }
+                Event::Window(window::Event::Unfocused) => {
+                    state.pressed = None;
+                    None
+                }
+                _ => None,
+            };
+            if let Some((pointer, down, position)) = pointer_event {
+                let inside = position
+                    .is_some_and(|point| bounds.contains(point) && viewport.contains(point));
+                if down && inside && state.pressed.is_none() {
+                    state.pressed = Some((pointer, Instant::now()));
+                    return event::Status::Captured;
+                }
+                if !down && state.pressed.is_some_and(|(held, _)| held == pointer) {
+                    let (_, started) = state.pressed.take().expect("pressed pointer matched");
+                    if inside {
+                        let action = if started.elapsed() >= *threshold {
+                            hold
+                        } else {
+                            &self.action
+                        };
+                        shell.publish(action.clone());
+                    }
+                    return event::Status::Captured;
+                }
+                return event::Status::Ignored;
+            }
         }
         self.content.as_widget_mut().on_event(
             &mut tree.children[0],
@@ -155,7 +231,7 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
             cursor,
             viewport,
         );
-        if tree.state.downcast_ref::<Focus>().0 {
+        if tree.state.downcast_ref::<Focus>().focused {
             renderer.fill_quad(
                 Quad {
                     bounds: layout.bounds(),
