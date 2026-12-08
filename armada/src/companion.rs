@@ -681,7 +681,8 @@ impl Companion {
     }
 
     fn poll_log(&mut self) -> bool {
-        if let Some(controls) = &mut self.controls {
+        let mut smart_on = None;
+        let changed = if let Some(controls) = &mut self.controls {
             let portrait = &mut self.rooms.portrait;
             self.log.poll_with(|event| match event {
                 LogObservation::Restart => {
@@ -693,13 +694,26 @@ impl Companion {
                     portrait.interrupt();
                 }
                 LogObservation::Document(doc, line) => {
+                    if let Some(on) = crate::launch::smart_mode_seen(doc) {
+                        smart_on = Some(on);
+                    }
                     controls.observe(doc, line);
                     portrait.observe(doc, line);
                 }
             })
         } else {
-            self.log.poll()
+            self.log.poll_with(|event| {
+                if let LogObservation::Document(doc, _) = event
+                    && let Some(on) = crate::launch::smart_mode_seen(doc)
+                {
+                    smart_on = Some(on);
+                }
+            })
+        };
+        if let Some(on) = smart_on {
+            self.settings.note_smart_mode(&self.log_path, on);
         }
+        changed
     }
 
     fn refresh(&mut self) -> Task<Message> {

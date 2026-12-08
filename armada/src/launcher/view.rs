@@ -32,7 +32,7 @@ pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message
     let margin = if compact { 20 } else { 36 };
     let split = launcher.split();
     let status = launcher.status();
-    let opening = matches!(launcher.page, Page::Opening);
+    let opening = matches!(launcher.page, Page::Opening { .. });
     let main = match &launcher.overlay {
         Some(Overlay::Folder { path, error }) => folder_picker(launcher, path, *error, compact),
         Some(Overlay::Login(form)) => login_form(launcher, form, compact),
@@ -190,7 +190,7 @@ fn page_actions(launcher: &Launcher) -> Vec<Action> {
     match &launcher.page {
         Page::Folder(_) => vec![Action::Install, Action::Choose],
         Page::Working if !launcher.cancelled() => vec![Action::CancelSetup],
-        Page::Working | Page::Opening => Vec::new(),
+        Page::Working | Page::Opening { .. } => Vec::new(),
         Page::Ready => vec![Action::Play, Action::ConfigureLogin, Action::Menu],
         Page::Menu => {
             let mut actions = vec![Action::Choose, Action::ConfigureLogin];
@@ -233,7 +233,20 @@ fn page(launcher: &Launcher, compact: bool) -> Element<'_, Message> {
                 }),
             "",
         ),
-        Page::Opening => return Space::new(Fill, 0).into(),
+        Page::Opening {
+            show_startup_hint: true,
+        } => {
+            let hint = body_text(
+                "The first launch can take several minutes while World of Warcraft downloads game data.",
+                compact,
+            );
+            return container(panel(column![hint], compact).max_width(620))
+                .center_x(Fill)
+                .into();
+        }
+        Page::Opening {
+            show_startup_hint: false,
+        } => return Space::new(Fill, 0).into(),
         Page::Ready => {
             let sign_in = match launcher.sign_in() {
                 SignIn::InGame => "Sign in when the game opens.",
@@ -379,8 +392,16 @@ fn graphics_options(
         .spacing(5)
         .width(Fill)
     };
+    let mut frame = group("Frame limit", &LaunchChoice::FRAME);
+    if preferences.frame_limit_aside {
+        frame = frame.push(
+            text(tr("Frame limit: set aside while smart mode is on"))
+                .size(14)
+                .style(skin::muted_text),
+        );
+    }
     column![
-        group("Frame limit", &LaunchChoice::FRAME),
+        frame,
         group("Video memory cap", &LaunchChoice::VIDEO_MEMORY),
         group("Low-memory graphics", &LaunchChoice::LOW_MEMORY),
     ]

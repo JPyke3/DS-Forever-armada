@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
 
 use regex::bytes::Regex;
 use serde_json::{Map, Value};
@@ -12,7 +11,6 @@ use serde_json::{Map, Value};
 const READ_BYTES: usize = 256 * 1024;
 const BACKLOG_BYTES: u64 = 8 * 1024 * 1024;
 const ANCHOR_BYTES: usize = 64;
-const EOF_RECHECK: Duration = Duration::from_secs(2);
 
 const MAX_LINE_BYTES: usize = 32 * 1024;
 const MAX_DOCUMENT_BYTES: usize = 2 * 1024 * 1024;
@@ -30,12 +28,9 @@ struct LogRead {
     skip_line: bool,
 }
 
-#[derive(PartialEq, Eq)]
 struct Revision {
     identity: (u64, u64),
     size: u64,
-    mtime: (i64, i64),
-    ctime: (i64, i64),
 }
 
 impl From<&Metadata> for Revision {
@@ -43,8 +38,6 @@ impl From<&Metadata> for Revision {
         Self {
             identity: (info.dev(), info.ino()),
             size: info.len(),
-            mtime: (info.mtime(), info.mtime_nsec()),
-            ctime: (info.ctime(), info.ctime_nsec()),
         }
     }
 }
@@ -54,7 +47,6 @@ struct LogTail {
     identity: Option<(u64, u64)>,
     offset: u64,
     anchor: Vec<u8>,
-    eof: Option<(Revision, Instant)>,
 }
 
 impl LogTail {
@@ -64,19 +56,15 @@ impl LogTail {
             identity: None,
             offset: 0,
             anchor: Vec::new(),
-            eof: None,
         }
     }
 
     fn read(&mut self) -> LogRead {
-        if let Some((revision, deadline)) = self.eof.take()
-            && Instant::now() < deadline
-            && fs::metadata(&self.path).is_ok_and(|info| Revision::from(&info) == revision)
-        {
-            self.eof = Some((revision, deadline));
-            return LogRead::default();
-        }
-
+        // Open every poll. A matching mtime is not proof the bytes are unchanged:
+        // whole-second filesystems leave it put, and a coarse clock can repeat one
+        // non-zero mtime across writes a few milliseconds apart. The cursor anchor
+        // shows a same-size rewrite. A 64-byte head does not: the replacement can
+        // share that prefix and differ at the cursor.
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
@@ -144,9 +132,6 @@ impl LogTail {
             .drain(..self.anchor.len().saturating_sub(ANCHOR_BYTES));
         self.identity = Some(revision.identity);
         self.offset = offset + size as u64;
-        if self.offset == revision.size {
-            self.eof = Some((revision, Instant::now() + EOF_RECHECK));
-        }
         Ok(LogRead {
             chunk,
             restarted,
@@ -1036,6 +1021,7 @@ impl WorldLog {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::io::{Seek, SeekFrom, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1143,7 +1129,7 @@ mod tests {
 
     #[test]
     fn bag_controller_modes_follow_the_current_log_without_replacing_inventory() {
-        use std::time::SystemTime;
+        use std::time::{Duration, SystemTime};
 
         let log = TestLog::new();
         let mut reader = log.reader();

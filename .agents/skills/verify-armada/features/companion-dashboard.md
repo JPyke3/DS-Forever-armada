@@ -43,3 +43,4 @@ To check other rooms, replay records for the room and capture the populated rows
 
 - The fixture has no Blizzard terrain art or spell, talent, profession, group finder, social, or macro records. A populated room journey needs those input records. A room title or empty state alone does not prove it renders data.
 - The Xvfb run exercises the real log parser and Iced views with synthetic records. Real add-on output, timing, and art from the installed client need a live run.
+- Copying or appending `General.log` changes the file size, so this replay does not exercise a same-size rewrite. The reader opens the log on every poll and compares the 64 bytes at the cursor, so that rewrite is visible on the next poll even when the timestamp does not move. `world::tests::idle_poll_reads_a_same_size_rewrite_and_later_append` covers it. The desktop session does not.
