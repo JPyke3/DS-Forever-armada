@@ -392,8 +392,16 @@ fn graphics_options(
         .spacing(5)
         .width(Fill)
     };
+    let mut frame = group("Frame limit", &LaunchChoice::FRAME);
+    if preferences.frame_limit_aside {
+        frame = frame.push(
+            text(tr("Frame limit: set aside while smart mode is on"))
+                .size(14)
+                .style(skin::muted_text),
+        );
+    }
     column![
-        group("Frame limit", &LaunchChoice::FRAME),
+        frame,
         group("Video memory cap", &LaunchChoice::VIDEO_MEMORY),
         group("Low-memory graphics", &LaunchChoice::LOW_MEMORY),
     ]

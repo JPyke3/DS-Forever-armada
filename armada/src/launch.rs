@@ -24,12 +24,14 @@ mod addons;
 mod game_config;
 mod game_window;
 mod login;
+mod smart_graphics;
 #[cfg(test)]
 mod tests;
 
 pub use addons::install_bundled_addons_for_region;
 pub(crate) use game_window::wait_for_gamescope_window;
 pub use login::{LoginCredentials, check_manual_login, login_guardian, stage_login};
+pub(crate) use smart_graphics::smart_mode_seen;
 
 const FLAVORS: [(&str, &str, &str); 2] = [
     ("_forever_", "wowf", "Wow-arm64.exe"),
@@ -278,6 +280,9 @@ pub(crate) struct LaunchPreferences {
     pub video_memory_limit: Option<u32>,
     pub low_memory_graphics: bool,
     pub ask_game_account: bool,
+    /// Smart Graphics is installed and its smart mode was last seen on.
+    /// The saved frame limit stays; it is not applied for this start.
+    pub frame_limit_aside: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,7 +360,9 @@ impl LaunchPreferences {
     }
 
     fn configure(self, command: &mut Command, game: &Game) {
-        if let Some(limit) = self.frame_limit {
+        // Smart mode owns the cap for this start. The saved choice stays in
+        // the profile and applies again on the first start with smart mode off.
+        if let Some(limit) = self.frame_limit.filter(|_| !self.frame_limit_aside) {
             command.env("DXVK_FRAME_RATE", limit.to_string());
         }
         if let Some(limit) = self.video_memory_limit {
@@ -380,6 +387,14 @@ impl LaunchPreferences {
             let value = u32::try_from(profile.get(key)?.as_u64()?).ok()?;
             allowed.contains(&value).then_some(value)
         };
+        let smart_on = profile
+            .get("smart_mode")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        let frame_limit_aside = game_at(root)
+            .ok()
+            .flatten()
+            .is_some_and(|game| smart_graphics::frame_limit_aside(game.flavor(), smart_on));
         Some(Self {
             frame_limit: limit("frame_limit", &FRAME_LIMITS),
             video_memory_limit: limit("video_memory_limit", &VIDEO_MEMORY_LIMITS),
@@ -391,7 +406,33 @@ impl LaunchPreferences {
                 .get("ask_game_account")
                 .and_then(serde_json::Value::as_bool)
                 == Some(true),
+            frame_limit_aside,
         })
+    }
+
+    /// Remember the smart mode the companion last saw. Returns whether the
+    /// profile changed. A profile for another game, or one that already
+    /// records this mode, is left untouched.
+    pub(crate) fn note_smart_mode(path: &Path, root: &Path, on: bool) -> io::Result<bool> {
+        let Ok(bytes) = fs::read(path) else {
+            return Ok(false);
+        };
+        let Ok(profile) = serde_json::from_slice::<Profile>(&bytes) else {
+            return Ok(false);
+        };
+        if Self::from_profile(&profile, root).is_none()
+            || profile
+                .get("smart_mode")
+                .and_then(serde_json::Value::as_bool)
+                == Some(on)
+        {
+            return Ok(false);
+        }
+        edit_profile(path, |profile| {
+            profile.insert("smart_mode".into(), on.into());
+            Ok(())
+        })?;
+        Ok(true)
     }
 }
 
