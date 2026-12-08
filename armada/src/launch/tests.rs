@@ -313,3 +313,74 @@ fn staging_with_no_guardian_entry_point_fails_closed() {
     assert!(!error.contains("fixture"));
     assert!(!game.flavor().join("login.txt").exists());
 }
+
+#[test]
+fn smart_mode_sets_the_frame_limit_aside_without_forgetting_it() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let profile = fixture.path().join("settings.json");
+    Settings {
+        root: game.root.clone(),
+        region: "us".into(),
+        region_selected: false,
+        polestar: false,
+        smart_graphics: true,
+    }
+    .write(&profile)
+    .unwrap();
+    LaunchPreferences::update(&profile, &game.root, LaunchChoice::FrameLimit(Some(40))).unwrap();
+    LaunchPreferences::note_smart_mode(&profile, &game.root, true).unwrap();
+    let saved = fs::read(&profile).unwrap();
+    assert_eq!(
+        LaunchPreferences::note_smart_mode(&profile, &game.root, true).unwrap(),
+        false
+    );
+    assert_eq!(fs::read(&profile).unwrap(), saved);
+    let waiting = LaunchPreferences::read(&profile, &game.root).unwrap();
+    assert!(!waiting.frame_limit_aside);
+    assert_eq!(waiting.frame_limit, Some(40));
+
+    let addon = game.flavor().join("Interface/AddOns/ForeverSmartGraphics");
+    fs::create_dir_all(&addon).unwrap();
+    fs::write(
+        addon.join("ForeverSmartGraphics.toc"),
+        b"## Interface: 11507\n",
+    )
+    .unwrap();
+    let aside = LaunchPreferences::read(&profile, &game.root).unwrap();
+    assert!(aside.frame_limit_aside);
+    let mut command = Command::new("true");
+    aside.configure(&mut command, &game);
+    assert!(command.get_envs().all(|(key, _)| key != "DXVK_FRAME_RATE"));
+
+    let account = game.flavor().join("WTF/Account/Player");
+    fs::create_dir_all(&account).unwrap();
+    fs::write(
+        account.join("AddOns.txt"),
+        b"ForeverSmartGraphics: disabled\r\n",
+    )
+    .unwrap();
+    let limited = LaunchPreferences::read(&profile, &game.root).unwrap();
+    assert!(!limited.frame_limit_aside);
+    let mut command = Command::new("true");
+    limited.configure(&mut command, &game);
+    assert_eq!(
+        command
+            .get_envs()
+            .find(|(key, _)| *key == "DXVK_FRAME_RATE")
+            .and_then(|(_, value)| value),
+        Some(OsStr::new("40"))
+    );
+
+    LaunchPreferences::note_smart_mode(&profile, &game.root, false).unwrap();
+    let restored = LaunchPreferences::read(&profile, &game.root).unwrap();
+    assert!(!restored.frame_limit_aside);
+    assert_eq!(restored.frame_limit, Some(40));
+    assert!(LaunchPreferences::note_smart_mode(&profile, Path::new("/other game"), true).is_ok());
+    assert_eq!(
+        LaunchPreferences::read(&profile, &game.root)
+            .unwrap()
+            .frame_limit,
+        Some(40)
+    );
+}

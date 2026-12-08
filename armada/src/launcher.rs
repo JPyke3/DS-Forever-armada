@@ -23,7 +23,7 @@ use crate::platform::{self, PadButton, PadInput};
 use crate::skin::ButtonArt;
 
 use lower::{Context, LowerWindow, Press, Shortcut, SignIn, Snapshot, Status};
-use session::{Event, Operation, Outcome, Paths, Request, SetupError, Step};
+use session::{Event, Opening, Operation, Outcome, Paths, Request, SetupError, Step};
 
 const WINDOW_SIZE: Size = Size::new(960.0, 720.0);
 
@@ -157,7 +157,7 @@ enum Message {
 enum Page {
     Folder(String),
     Working,
-    Opening,
+    Opening { show_startup_hint: bool },
     Ready,
     Menu,
     Graphics,
@@ -194,7 +194,7 @@ struct Active {
     request: Request,
     cancel: Arc<AtomicBool>,
     events: mpsc::Receiver<Event>,
-    opening: Option<mpsc::Sender<bool>>,
+    opening: Option<Opening>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -570,7 +570,7 @@ impl Launcher {
             (Some(Overlay::Login(form)), _) => Context::BattleNet { busy: form.busy },
             (None, Page::Folder(_)) => Context::Folder,
             (None, Page::Ready) => Context::Ready,
-            (None, Page::Opening) => Context::Opening,
+            (None, Page::Opening { .. }) => Context::Opening,
             (None, Page::Failed(_)) => Context::Failed,
             (None, Page::UpdateRequired(_)) => Context::UpdateRequired,
             _ => Context::Checks,
@@ -630,7 +630,7 @@ impl Launcher {
                 Page::Graphics => Some(Action::Back),
                 Page::Failed(_) => Some(Action::Retry),
                 Page::UpdateRequired(_) => Some(Action::Update),
-                Page::Working | Page::Opening => None,
+                Page::Working | Page::Opening { .. } => None,
             }
         })
     }
@@ -872,7 +872,7 @@ impl Launcher {
             return Task::none();
         }
         if let Some(active) = &self.active {
-            if !matches!(self.page, Page::Opening) {
+            if !matches!(self.page, Page::Opening { .. }) {
                 active.cancel.store(true, Ordering::Relaxed);
                 self.checks.status =
                     "Stopping setup. Downloaded data is kept for the next attempt.".into();
@@ -1016,9 +1016,9 @@ impl Launcher {
                 self.button_art = ButtonArt::load(pack.as_deref(), 1.0);
                 return crate::skin::load_fonts(pack.as_deref());
             }
-            Event::Opening(ready) => {
+            Event::Opening(opening) => {
                 if let Some(active) = &mut self.active {
-                    active.opening = Some(ready);
+                    active.opening = Some(opening);
                 }
             }
             Event::Hide => return self.hide_windows(),
@@ -1045,15 +1045,17 @@ impl Launcher {
                 self.login = Login::Manual;
             }
             self.checks.status = "Opening the game…".into();
-            self.show(Page::Opening);
+            self.show(Page::Opening {
+                show_startup_hint: opening.show_startup_hint,
+            });
         }
-        let _ = opening.send(!cancelled);
+        let _ = opening.ready.send(!cancelled);
     }
 
     fn finish(&mut self, result: Result<Outcome, SetupError>) -> Task<Message> {
         let cancelled = self.cancelled();
         let active = self.active.take();
-        let opened = matches!(self.page, Page::Opening);
+        let opened = matches!(self.page, Page::Opening { .. });
         if (cancelled && !opened)
             || (self.quit_after_play && matches!(result, Ok(Outcome::Played(_))))
         {

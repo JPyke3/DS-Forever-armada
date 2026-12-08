@@ -707,7 +707,11 @@ impl Companion {
                         performance.selected(choice),
                         choice,
                     ))),
-                    note(tr("Applies on the next game start.")),
+                    note(if performance.frame_limit_aside {
+                        tr("Frame limit: set aside while smart mode is on")
+                    } else {
+                        tr("Applies on the next game start.")
+                    }),
                 ],
             );
             let memory = Card::new(
@@ -789,6 +793,24 @@ impl Companion {
 }
 fn game_root(log_path: &Path) -> Option<PathBuf> {
     log_path.ancestors().nth(3)?.canonicalize().ok()
+}
+
+impl State {
+    pub(super) fn note_smart_mode(&mut self, log_path: &Path, on: bool) {
+        let Some(root) = game_root(log_path) else {
+            return;
+        };
+        let path = Settings::path();
+        match LaunchPreferences::note_smart_mode(&path, &root, on) {
+            Ok(true) => {
+                self.launch_preferences = LaunchPreferences::read(&path, &root);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("Could not remember Smart Graphics mode: {error}");
+            }
+        }
+    }
 }
 
 fn storage(variable: &str, fallback: &str) -> PathBuf {
