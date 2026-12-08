@@ -1,16 +1,39 @@
 # DS Forever Armada
 
-DS Forever Armada is a launcher and second-screen companion for World of Warcraft: Forever on AArch64 Armada Linux. It uses an external ARM64 Proton runtime. The AppImage contains neither Proton nor Blizzard files. `v0.1.0-preview.2` is a development checkpoint. Sign-in was reached on a Thor with the [tested compatibility stack](docs/ui-parity.md#current-thor-checkpoint). In-world parity is not verified.
+DS Forever Armada is a launcher and second-screen companion for World of Warcraft: Forever on AArch64 Armada Linux. The AppImage uses a separately installed ARM64 Proton runtime and game files.
 
-## Play on an AYN Thor
+## Play on an AYN Odin or Thor
 
-1. Install **Steam Linux Runtime 4 (ARM64)**. Follow the [tested compatibility setup](docs/ui-parity.md#current-thor-checkpoint) if stock Proton stalls before sign-in.
-2. Switch to Desktop Mode. Download the AArch64 AppImage from [Releases](https://github.com/JPyke3/DS-Forever-armada/releases).
-3. Make the AppImage executable in your file manager or run `chmod +x DS-Forever-Armada-*.AppImage`. Open it.
-4. On first launch, select your region. Choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
-5. When the checks finish, select **Play** and sign in in WoW. To sign in through Armada, select **Battle.net login**, enter your email and password, and choose **Save login** or **Use once**. Unlock the system wallet if prompted. Armada reuses a saved login for the same client.
+### Install the WoW compatibility runtime
 
-The launcher installs the bundled add-ons, enables their game log, and starts WoW. A saved or one-use login uses a private, temporary `login.txt` beside the selected client. Save credentials only for a client you trust. The companion takes over the lower display. The startup animation reveals art from your game files as it becomes available. Open **Menu** to change folders, replace or forget your login, or update an installation created by DS Forever. The launcher downloads QuestieDB from its publisher. Polestar is optional.
+Switch to Desktop Mode and open Steam. In the Steam library, enable the **Tools** filter. Install **Steam Linux Runtime 4 (ARM64)** and **Proton Experimental (ARM64)** in Steam's default library.
+
+Download and read the installer in a terminal.
+
+```sh
+curl -fL --proto '=https' -o install-wow-proton.sh \
+    https://raw.githubusercontent.com/JPyke3/DS-Forever-armada/main/armada/install-wow-proton.sh &&
+    less install-wow-proton.sh
+```
+
+After reviewing the script, run it as your desktop user.
+
+```sh
+bash install-wow-proton.sh
+```
+
+The script verifies the pinned Proton archive and copies the ARM64 graphics DLLs from your Steam installation. This setup reached character creation on a single-screen Odin 3 Portal with its system Vulkan driver. [Proton compatibility build](https://github.com/aanze/wow-arm64-armada/releases/tag/proton-11.0-2e-arm64-fix-1)
+
+Current builds automatically select this tool. If the script reports an incompatible existing tool, move the directory it prints aside and run the script again. The Thor sign-in test also used a separate Vulkan driver. [Thor Turnip setup](docs/ui-parity.md#current-thor-checkpoint)
+
+### Open the AppImage
+
+1. Download the AArch64 AppImage from [Releases](https://github.com/JPyke3/DS-Forever-armada/releases).
+2. Make the AppImage executable in your file manager or run `chmod +x DS-Forever-Armada-*.AppImage`. Open it. For Preview 4 or earlier, start it from a terminal with `DSF_PROTON="/path/to/installed/tool" ./DS-Forever-Armada-aarch64.AppImage`, using the directory printed by the installer.
+3. On first launch, select your region. Choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
+4. When the checks finish, select **Play** and sign in in WoW. To sign in through Armada, select **Battle.net login**, enter your email and password, and choose **Save login** or **Use once**. Unlock the system wallet if prompted. Armada reuses a saved login for the same client.
+
+The launcher installs the bundled add-ons, enables their game log, and starts WoW. A saved or one-use login uses a private, temporary `login.txt` beside the selected client. Save credentials only for a client you trust. On Thor, the companion takes over the lower display. The startup animation reveals art from your game files as it becomes available. Open **Menu** to change folders, replace or forget your login, or update an installation created by DS Forever. The launcher downloads QuestieDB from its publisher. Polestar is optional.
 
 If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./DS-Forever-Armada-aarch64.AppImage`. The default download and Wine prefix are under `~/.local/share/ds-forever-armada/`. Proton output goes to `~/.local/state/ds-forever-armada/session.log`. Run with `DSF_PROTON=/path/to/arm64-proton` to choose another installed tool directory containing `proton`.
 
@@ -23,6 +46,8 @@ To add in-game graphics tuning, open **Menu** and select **Install Forever Smart
 1. In Desktop Mode on Armada, move the executable AppImage to a permanent folder such as `~/Applications`. You can choose or install WoW on your first Gaming Mode launch.
 2. In Steam, choose **Games → Add a Non-Steam Game to My Library → Browse** and select the AppImage. Name the shortcut **DS Forever Armada**. Under **Compatibility**, leave **Force the use of a specific Steam Play compatibility tool** unchecked. The AppImage starts ARM64 Proton for WoW.
 3. Switch to Gaming Mode and launch **DS Forever Armada** from your library. Under the shortcut’s **Controller** settings, enable Steam Input and start with the **Gamepad** layout. Add a **Show Virtual Keyboard** binding to type through the Steam overlay. [Steam Input bindings](https://partner.steamgames.com/doc/features/steam_controller/legacy_mode)
+
+For Preview 4 or earlier, set the shortcut’s **Launch Options** to `DSF_PROTON="/path/to/installed/tool" %command%` using the directory printed by the installer.
 
 In Thor Gaming Mode, the upper display shows setup, Battle.net entry, and the launcher controls. The lower display shows the checks and offers touch shortcuts, including **Play** and **Battle.net login** when the game is ready. The Steam overlay and virtual keyboard stay on the upper display. After you select **Play**, Gamescope runs WoW on the upper display and the companion on the lower display. The lower-screen shell returns when the launcher session ends. With one display, the launcher shows setup and checks together.
 
