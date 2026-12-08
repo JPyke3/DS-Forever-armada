@@ -119,9 +119,38 @@ pub(super) enum Event {
     Stage(Step),
     Progress(String),
     Art(Option<PathBuf>),
-    Opening(mpsc::Sender<bool>),
+    Opening(Opening),
     Hide,
     Done(Result<Outcome, SetupError>),
+}
+
+pub(super) struct Opening {
+    pub(super) ready: mpsc::Sender<bool>,
+    pub(super) show_startup_hint: bool,
+}
+
+enum PlayDisplay {
+    SteamLower(PathBuf),
+    Companion,
+    SteamSingle,
+    GamescopeSingle,
+}
+
+impl PlayDisplay {
+    fn detect(monitor_count: u32) -> Self {
+        if !launch::launched_by_steam() {
+            Self::Companion
+        } else if let Some(bottom) = platform::bottom_display() {
+            Self::SteamLower(bottom)
+        } else if monitor_count > 1 {
+            Self::Companion
+        } else if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty())
+        {
+            Self::GamescopeSingle
+        } else {
+            Self::SteamSingle
+        }
+    }
 }
 
 pub(super) enum Outcome {
@@ -299,8 +328,12 @@ pub(super) fn setup(
     send(Event::Stage(Step::Game));
     progress("Starting World of Warcraft with Armada’s Proton…");
     check_cancelled()?;
+    let display = PlayDisplay::detect(monitor_count);
     let (ready, opening) = mpsc::channel();
-    send(Event::Opening(ready));
+    send(Event::Opening(Opening {
+        ready,
+        show_startup_hint: matches!(display, PlayDisplay::GamescopeSingle),
+    }));
     if !matches!(opening.recv(), Ok(true)) {
         return Err("Setup cancelled.".into());
     }
@@ -309,10 +342,10 @@ pub(super) fn setup(
         &game,
         &runtime,
         credentials,
-        monitor_count,
+        display,
         pack.as_deref(),
         preferences,
-        || send(Event::Hide),
+        send,
     )?;
     Ok(if power_off {
         Outcome::PowerOff
@@ -326,10 +359,10 @@ fn play_game(
     game: &Game,
     runtime: &launch::Runtime,
     credentials: Option<&LoginCredentials>,
-    monitor_count: u32,
+    display: PlayDisplay,
     pack: Option<&Path>,
     preferences: LaunchPreferences,
-    hide: impl FnOnce(),
+    send: &impl Fn(Event),
 ) -> Result<bool, String> {
     let steam = launch::launched_by_steam();
     let _gamepad = (!steam).then(platform::desktop_gamepad).flatten();
@@ -343,24 +376,35 @@ fn play_game(
     } else {
         launch::spawn_game(runtime, game, &prefix, &log, preferences)?
     };
-    let bottom = steam && platform::bottom_display().is_some();
-    let show_companion = bottom || !steam || monitor_count > 1;
-    let game_open =
-        bottom || !show_companion || launch::wait_for_game_window(&mut game_process, game, &prefix);
-    let running = matches!(game_process.try_wait(), Ok(None));
-    let mut companion = if game_open && running && show_companion {
-        match launch::launch_session_companion(game, monitor_count, pack, &log) {
-            Ok(companion) => companion,
-            Err(error) => {
-                eprintln!("Could not open the companion: {error}");
-                None
-            }
+    let game_open = match display {
+        PlayDisplay::SteamLower(_) | PlayDisplay::SteamSingle => true,
+        PlayDisplay::Companion => launch::wait_for_game_window(&mut game_process, game, &prefix),
+        PlayDisplay::GamescopeSingle => {
+            launch::wait_for_gamescope_window(&mut game_process, game, &prefix, |saving| {
+                let status = if saving {
+                    "Saving game data…"
+                } else {
+                    "Opening the game…"
+                };
+                send(Event::Progress(status.into()));
+            })
         }
-    } else {
-        None
+    };
+    let running = matches!(game_process.try_wait(), Ok(None));
+    let mut companion = match display {
+        PlayDisplay::SteamLower(_) | PlayDisplay::Companion if game_open && running => {
+            let bottom = match &display {
+                PlayDisplay::SteamLower(bottom) => Some(bottom.as_path()),
+                _ => None,
+            };
+            launch::launch_session_companion(game, bottom, pack, &log)
+                .inspect_err(|error| eprintln!("Could not open the companion: {error}"))
+                .ok()
+        }
+        _ => None,
     };
     if game_open && running {
-        hide();
+        send(Event::Hide);
     }
     let result = game_process.wait();
     let game_exited = result.as_ref().is_ok_and(ExitStatus::success);
