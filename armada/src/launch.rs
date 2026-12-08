@@ -22,11 +22,13 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 mod addons;
 mod game_config;
+mod game_window;
 mod login;
 #[cfg(test)]
 mod tests;
 
 pub use addons::install_bundled_addons_for_region;
+pub(crate) use game_window::wait_for_gamescope_window;
 pub use login::{LoginCredentials, check_manual_login, login_guardian, stage_login};
 
 const FLAVORS: [(&str, &str, &str); 2] = [
@@ -522,27 +524,20 @@ fn companion_command(game: &Game, art: Option<&Path>) -> io::Result<Command> {
 
 pub fn launch_session_companion(
     game: &Game,
-    monitor_count: u32,
+    bottom: Option<&Path>,
     art: Option<&Path>,
     log: &Path,
-) -> Result<Option<Child>, String> {
-    let steam = launched_by_steam();
-    let bottom = steam.then(crate::platform::bottom_display).flatten();
-    if bottom.is_none() && steam && monitor_count < 2 {
-        return Ok(None);
-    }
+) -> Result<Child, String> {
     let launch = || -> io::Result<Child> {
         let mut command = companion_command(game, art)?;
         if let Some(bottom) = bottom {
             command.args(["--display", "gaming-mode"]);
-            crate::platform::bottom_environment(&mut command, &bottom);
+            crate::platform::bottom_environment(&mut command, bottom);
         }
         let output = OpenOptions::new().append(true).open(log)?;
         command.stdout(output.try_clone()?).stderr(output).spawn()
     };
-    launch()
-        .map(Some)
-        .map_err(|error| format!("Could not start the companion. {error}"))
+    launch().map_err(|error| format!("Could not start the companion. {error}"))
 }
 
 fn xprop(args: &[&str]) -> Option<String> {
@@ -566,8 +561,6 @@ pub fn wait_for_game_window(child: &mut Child, game: &Game, prefix: &Path) -> bo
     if env::var_os("DISPLAY").is_none_or(|value| value.is_empty()) {
         return running(child);
     }
-    let mut prefix_entry = b"STEAM_COMPAT_DATA_PATH=".to_vec();
-    prefix_entry.extend_from_slice(prefix.as_os_str().as_bytes());
     let deadline = Instant::now() + Duration::from_secs(55);
     while running(child) && Instant::now() < deadline {
         let Some(clients) = xprop(&["-root", "_NET_CLIENT_LIST"]) else {
@@ -580,14 +573,9 @@ pub fn wait_for_game_window(child: &mut Child, game: &Game, prefix: &Path) -> bo
             let Some(pid) = PID.captures(&value) else {
                 continue;
             };
-            let proc = Path::new("/proc").join(&pid[1]);
-            let expected = game.executable.file_name().unwrap();
-            if fs::read_to_string(proc.join("comm"))
-                .is_ok_and(|name| OsStr::new(name.trim()).eq_ignore_ascii_case(expected))
-                && fs::read(proc.join("environ")).is_ok_and(|data| {
-                    data.split(|byte| *byte == 0)
-                        .any(|entry| entry == prefix_entry)
-                })
+            if pid[1]
+                .parse()
+                .is_ok_and(|pid| game_window::is_game_process(pid, game, prefix))
             {
                 return true;
             }
