@@ -81,7 +81,7 @@ fn shared_layout(hidden: u32) -> Value {
     doc
 }
 
-fn prefix(at: SystemTime) -> String {
+pub(super) fn prefix(at: SystemTime) -> String {
     let local = local_time(at).unwrap();
     format!(
         "{}/{} {:02}:{:02}:{:02}.{:03}  [N][Lua] ",
@@ -1256,4 +1256,271 @@ fn character_preview_only_posts_to_the_current_advertised_cell() {
     fixture.observe(report);
     assert!(fixture.controls.capture_portrait_at(fixture.now).is_err());
     assert!(fixture.taps.try_recv().is_err());
+}
+
+fn bag_test_hub() -> Value {
+    let mut doc = hub();
+    let pad = &mut doc["hub"]["pad"];
+    for (index, row) in ["bag0", "bag2", "bmvq", "bagsort", "bmv", "binv"]
+        .into_iter()
+        .enumerate()
+    {
+        pad["rows"][row] = json!(index + 1);
+        pad["sizes"][row] = json!(40);
+    }
+    doc
+}
+
+fn bag_test_items() -> Value {
+    json!({
+        "bags": [{"bag": 2, "slots": 16}],
+        "items": [{"bag": 2, "slot": 4, "id": 101, "name": "Healing Potion", "count": 3, "quality": 1, "use": true}]
+    })
+}
+
+fn bag_ctl(seq: u32, mode: &str) -> Value {
+    json!({
+        "on": true, "sid": 5, "seq": seq, "mode": mode, "armada": true, "utilityCol": 16,
+        "cur": {"bag": 2, "slot": 4}, "cursorItem": 101
+    })
+}
+
+#[test]
+fn bag_secure_action_targets_the_current_slot_and_checks_the_publish_state() {
+    use bags::{Action, Intent, Item, RightClick, Slot};
+
+    let mut fixture = Fixture::new();
+    fixture.observe(bag_test_hub());
+    let bags = bag_test_items();
+    let item = Item::parse(&bags["items"][0]).unwrap();
+    let ctl = bag_ctl(1, "grid");
+    fixture.observe(json!({"type": "full", "bags": {"ctl": ctl}}));
+    let intent = Intent::new(&ctl, Action::Use(item, RightClick::Use));
+    let taps = fixture
+        .controls
+        .bag_taps(intent, &bags, fixture.now)
+        .unwrap();
+    assert_eq!(taps.len(), 1);
+    assert_eq!(coordinates(&taps[0]), (378., 16., 384., 18.));
+
+    let mut kit = bags.clone();
+    kit["items"][0]["kit"] = json!(true);
+    let taps = fixture
+        .controls
+        .bag_taps(intent, &kit, fixture.now)
+        .unwrap();
+    assert_eq!(taps.len(), 1);
+    assert_eq!(coordinates(&taps[0]), (492., 18., 498., 20.));
+
+    let select = Intent::new(&ctl, Action::Select(Slot { bag: 2, slot: 5 }));
+    let taps = fixture
+        .controls
+        .bag_taps(select, &bags, fixture.now)
+        .unwrap();
+    assert_eq!(
+        taps.iter().map(coordinates).collect::<Vec<_>>(),
+        [(378., 20., 384., 22.), (384., 22., 390., 24.)],
+        "cursor selection uses only the cursor name and slot"
+    );
+
+    let mut swapped = bags.clone();
+    swapped["items"][0]["id"] = json!(102);
+    assert!(
+        fixture
+            .controls
+            .bag_taps(intent, &swapped, fixture.now)
+            .is_err()
+    );
+
+    let mut merchant = bags.clone();
+    merchant["ctx"] = json!("merchant");
+    assert!(
+        fixture
+            .controls
+            .bag_taps(intent, &merchant, fixture.now)
+            .is_err()
+    );
+    let sell = Intent::new(&ctl, Action::Use(item, RightClick::Sell));
+    assert_eq!(
+        fixture
+            .controls
+            .bag_taps(sell, &merchant, fixture.now)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    fixture.observe(json!({"type": "bagsctl", "ctl": bag_ctl(2, "menu")}));
+    assert!(
+        fixture
+            .controls
+            .bag_taps(intent, &bags, fixture.now)
+            .is_err()
+    );
+}
+
+#[test]
+fn bag_bind_can_be_chosen_while_split_is_highlighted() {
+    use bags::{Action, Intent, Menu};
+
+    let mut fixture = Fixture::new();
+    fixture.observe(bag_test_hub());
+    let bags = bag_test_items();
+    let mut ctl = bag_ctl(1, "menu");
+    ctl["menu"] = json!("split");
+    ctl["menus"] = json!(["split", "bind", "compare", "destroy"]);
+    ctl["usable"] = json!([true, true, false, true]);
+    fixture.observe(json!({"type": "bagsctl", "ctl": ctl}));
+    let taps = fixture
+        .controls
+        .bag_taps(
+            Intent::new(&ctl, Action::Menu(Menu::Bind)),
+            &bags,
+            fixture.now,
+        )
+        .unwrap();
+    assert_eq!(taps.len(), 1);
+    assert_eq!(coordinates(&taps[0]), (402., 20., 408., 22.));
+}
+
+#[test]
+fn bag_destroy_requires_the_named_live_confirmation_and_a_safe_item() {
+    use bags::{Action, Intent, Item, Mode};
+
+    let mut fixture = Fixture::new();
+    fixture.observe(bag_test_hub());
+    let bags = bag_test_items();
+    let item = Item::parse(&bags["items"][0]).unwrap();
+    let mut ctl = bag_ctl(1, "destroy");
+    ctl["dest"] = json!({"bag": 2, "slot": 4});
+    ctl["itemId"] = json!(101);
+    ctl["itemCount"] = json!(3);
+    ctl["confirmCol"] = json!(8);
+    let intent = Intent::new(&ctl, Action::ConfirmDestroy(item));
+    fixture.observe(json!({"type": "bagsctl", "ctl": ctl}));
+    let taps = fixture
+        .controls
+        .bag_taps(intent, &bags, fixture.now)
+        .unwrap();
+    assert_eq!(taps.len(), 1);
+    assert_eq!(coordinates(&taps[0]), (408., 20., 414., 22.));
+
+    let generic = Intent::new(&ctl, Action::Accept(Mode::Destroy));
+    assert!(
+        fixture
+            .controls
+            .bag_taps(generic, &bags, fixture.now)
+            .is_err()
+    );
+    let mut changed = bags.clone();
+    changed["items"][0]["count"] = json!(2);
+    assert!(
+        fixture
+            .controls
+            .bag_taps(intent, &changed, fixture.now)
+            .is_err()
+    );
+    changed = bags.clone();
+    changed["items"][0]["quality"] = json!(3);
+    assert!(
+        fixture
+            .controls
+            .bag_taps(intent, &changed, fixture.now)
+            .is_err()
+    );
+
+    let mut combat = bag_test_hub();
+    combat["hub"]["combat"] = json!(true);
+    fixture.observe(combat);
+    assert!(
+        fixture
+            .controls
+            .bag_taps(intent, &bags, fixture.now)
+            .is_err()
+    );
+    fixture.observe(bag_test_hub());
+
+    ctl["seq"] = json!(2);
+    ctl["rare"] = json!(true);
+    fixture.observe(json!({"type": "bagsctl", "ctl": ctl}));
+    assert!(
+        fixture
+            .controls
+            .bag_taps(
+                Intent::new(&ctl, Action::ConfirmDestroy(item)),
+                &bags,
+                fixture.now
+            )
+            .is_err()
+    );
+    assert!(
+        fixture
+            .controls
+            .bag_taps(
+                Intent::new(&ctl, Action::Back(Mode::Destroy)),
+                &bags,
+                fixture.now
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn bag_controller_uses_are_fresh_single_dispatches_scoped_to_the_room_and_item() {
+    let mut fixture = Fixture::new();
+    fixture.observe(bag_test_hub());
+    let bags = bag_test_items();
+    let report = |seq, id| {
+        let mut ctl = bag_ctl(seq, "grid");
+        ctl["use"] = json!({"seq": seq, "bag": 2, "slot": 4, "id": id});
+        json!({"type": "bagsctl", "ctl": ctl})
+    };
+    fixture.observe_at(report(1, 101), fixture.now.wall);
+    fixture.controls.advance_bags_at(fixture.now, &bags, true);
+    assert!(
+        fixture.taps.try_recv().is_err(),
+        "first report is the replay baseline"
+    );
+
+    fixture.advance(Duration::from_millis(10));
+    fixture.observe_at(report(2, 101), fixture.now.wall);
+    fixture.controls.advance_bags_at(fixture.now, &bags, true);
+    assert_eq!(coordinates(&fixture.receive()), (378., 16., 384., 18.));
+    fixture.advance(seconds(1));
+    fixture.controls.collect_reply();
+    fixture.observe_at(report(2, 101), fixture.now.wall);
+    fixture.controls.advance_bags_at(fixture.now, &bags, true);
+    assert!(
+        fixture.taps.try_recv().is_err(),
+        "a repeated request cannot click twice"
+    );
+
+    fixture.observe_at(report(3, 999), fixture.now.wall);
+    fixture.controls.advance_bags_at(fixture.now, &bags, true);
+    assert!(
+        fixture
+            .controls
+            .state
+            .next
+            .is_none_or(|next| next <= fixture.now.steady)
+    );
+
+    fixture.observe_at(report(4, 101), fixture.now.wall);
+    fixture.controls.advance_bags_at(fixture.now, &bags, false);
+    fixture.controls.advance_bags_at(fixture.now, &bags, true);
+    assert!(
+        fixture
+            .controls
+            .state
+            .next
+            .is_none_or(|next| next <= fixture.now.steady)
+    );
+
+    fixture.observe_at(report(5, 101), fixture.now.wall);
+    fixture.advance(seconds(1));
+    fixture.controls.advance_bags_at(fixture.now, &bags, true);
+    assert!(
+        fixture.taps.try_recv().is_err(),
+        "expired requests never reach the secure cell"
+    );
 }

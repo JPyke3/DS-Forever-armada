@@ -1,6 +1,6 @@
 set 455
 18e61e42695e1b8d7c145149300a5c42  WowCompanion/ActionBar.lua
-0762342e2dcb04789d86ef04308167eb  WowCompanion/Bags.lua
+d0732df13874e5df951b804a7cf9fbfe  WowCompanion/Bags.lua
 46f82d8e20a3c731f5f0b8983c8d2820  WowCompanion/Chat.lua
 737413c5fe597fe3a9182316cea7ad04  WowCompanion/Coords.lua
 82072f27e3ef8dd1cc6c24394b7a07cd  WowCompanion/Core.lua

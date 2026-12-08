@@ -18,6 +18,7 @@ use crate::localization::{tr, tr_format};
 use crate::skin::{self, EDGE, GOLD, MUTED, SERIF, TEXT as INK};
 use crate::terrain_view::TerrainView;
 
+mod bag_actions;
 mod calendar;
 pub(crate) mod chat;
 mod inventory;
@@ -33,6 +34,8 @@ pub enum Message {
     BagQuery(String),
     BagToggle(u64),
     BagItem(Option<(u64, usize)>),
+    BagGrouped,
+    BagCommand(crate::input_controls::bags::Intent),
     CharacterPage(usize),
     CharacterSection(usize),
     Equipment(Option<u64>),
@@ -93,7 +96,14 @@ impl RoomState {
                     }
                 }
             }
-            Message::BagItem(item) => self.bags.item = item,
+            Message::BagItem(item) => {
+                self.bags.item = item;
+                self.bags.hide_cursor = item.is_none();
+            }
+            Message::BagGrouped => {
+                self.bags.grouped = !self.bags.grouped;
+                self.bags.item = None;
+            }
             Message::CharacterPage(page) => {
                 self.character_page = page;
                 self.equipment = None;
@@ -103,11 +113,17 @@ impl RoomState {
             Message::Calendar(message) => self.calendar.update(message),
             Message::Record(message) => self.records.update(message),
             Message::CapturePortrait
+            | Message::BagCommand(_)
             | Message::Spell(_)
             | Message::Map(_)
             | Message::OpenSpellWheel => {}
         }
         Task::none()
+    }
+
+    pub(crate) fn follow_bag_cursor(&mut self) {
+        self.bags.item = None;
+        self.bags.hide_cursor = false;
     }
 
     pub fn dismiss_detail(&mut self, room: &str) -> bool {
@@ -143,12 +159,13 @@ pub fn view<'a>(
     map: &'a TerrainView,
     controller: controller::Display,
     ui_scale: f32,
+    bag_controls: Option<&'a crate::input_controls::InputControls>,
 ) -> Pane<'a> {
     let art = state.art(assets);
     let contents = match room.to_ascii_lowercase().as_str() {
         "map" => map_room(&fields["map"], map),
         "character" => inventory::character(fields, &art, state),
-        "bags" => inventory::bags(&fields["bags"], &art, &state.bags),
+        "bags" => inventory::bags(fields, &art, &state.bags, bag_controls),
         "quests" => quests(&fields["quests"], &art, state.quest.as_ref()),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
         "chat" => state.chat.view(&fields["chat"], ui_scale),

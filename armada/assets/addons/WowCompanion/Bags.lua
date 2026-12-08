@@ -567,6 +567,7 @@ if WC.pad and WC.pad.op then
             WC.hub.windowTap(col)
             return
         end
+        if WC._bagsArmadaTap and WC._bagsArmadaTap(col) then return end
         if col >= 10 then if WC._bagsNameTap then WC._bagsNameTap(col) end; return end
         if col ~= 0 then return end
         if InCombatLockdown() then
@@ -1047,16 +1048,16 @@ WC._bagsMV = MV                 -- for the harness
 -- a tap on bagsort column BASE + bag: the bag of the NEXT bmv tap (a bag that is not the player's: no name at all)
 function WC._bagsNameTap(col)
     local bag = (col or 0) - MV.BASE
-    MV.bag, MV.at = nil, nil
+    MV.bag, MV.at, MV.cursor = nil, nil, nil
     if not inList(PLAYER_BAGS, bag) then mvReply({ ok = false, why = "nobag", bag = bag }); return end
     MV.bag, MV.at = bag, GetTime()
 end
 -- the named bag, used once; nil when there is none or it is older than TTL
 local function takeName()
-    local bag, at = MV.bag, MV.at
-    MV.bag, MV.at = nil, nil
+    local bag, at, cursor = MV.bag, MV.at, MV.cursor
+    MV.bag, MV.at, MV.cursor = nil, nil, nil
     if bag == nil or at == nil or (GetTime() - at) > MV.TTL or (GetTime() - at) < 0 then return nil end
-    return bag
+    return bag, cursor
 end
 local mvRows = {}
 local function mvRegister()
@@ -1084,7 +1085,11 @@ local function mvRegister()
         -- a namespace makes it a 40-column row; the key it carries is not used, only the column. Pinned to the pad's last row.
         pcall(WC.pad.op, MV.ROW, MV.ROW, function(_, col)
             local slot = (col or 0) + 1
-            local bag = takeName()
+            local bag, cursor = takeName()
+            if cursor then
+                if WC._bagsArmadaCursor then WC._bagsArmadaCursor(bag, slot) end
+                return
+            end
             if not bag then
                 -- never a guess: the drag's pick and a pending cursor tap are void too (no game action either way)
                 picked = nil
@@ -1937,13 +1942,18 @@ function WC._bagsCtlDoc()
     -- off, the app still needs to know if the game's bags are open: then its OPEN door would do nothing, and it takes
     -- with col 29 instead
     -- bags-de1: resume = the Disenchant grid lost the pad to a loot pop-up and takes it back when the loot window closes
-    if not ctl.on then return { on = false, note = ctl.note, seq = ctl.seq, open = ctl.open and true or false, shut = BAR.shutList(),
+    if not ctl.on then return { on = false, note = ctl.note, sid = ctl.sid, seq = ctl.seq, open = ctl.open and true or false, shut = BAR.shutList(),
                                 resume = (WC._de and WC._de.resume) and true or nil,
                                 ctxStale = CTXW.stale } end      -- bags-take1: an open-window state let go (its close never came)
     -- bags-de1: the Disenchant grid's document FIRST: its cursor moves ctl.bag / ctl.slot (cur and the tooltip below follow it)
     local bulk = (ctl.mode == "bulk" and WC._de) and WC._de.doc() or nil
     return {
         on = true, mode = ctl.mode, cur = { bag = ctl.bag, slot = ctl.slot }, open = ctl.open and true or false,
+        cursorItem = bagItemID(ctl.bag, ctl.slot),
+        armada = true, utilityCol = REAGENT_BAG ~= 6 and 16 or nil, covered = OPEN.under and true or nil,
+        confirmCol = ACT.armadaConfirmColumn and ACT.armadaConfirmColumn() or nil,
+        itemId = ctl.mode == "destroy" and ctl.armId or nil,
+        itemCount = ctl.mode == "destroy" and ctl.armadaItem and ctl.armadaItem.guid and ctl.armadaItem.count or nil,
         pick = ctl.pick and { bag = ctl.pick.bag, slot = ctl.pick.slot } or nil,
         menu = MENU[ctl.menu], amount = ctl.amount, note = ctl.note, seq = ctl.seq,
         mv = ctl.mv,                                    -- bags-cur1: the grid's D-pad moves alone (the app's cursor reconciles on it)
@@ -1995,6 +2005,7 @@ end
 
 WC._bagsSyncPass = function() syncPass() end      -- char-more2: for the drag's bind wait (above syncPass in the file)
 local function report(note)
+    if (not ctl.on or ctl.mode ~= "destroy") and ACT.armadaRetire then ACT.armadaRetire() end
     -- bags-bindbox1: the Bind box is Bags' only while Bags is in "bindbox" and holds: anything else that moved the room on closes it
     if ACT.boxUp and not (ctl.on and ctl.mode == "bindbox") then
         ACT.boxUp = nil
@@ -3979,12 +3990,44 @@ function WC._bagsDpickLoaded(id)
     ACT.wait[id] = nil
     if next(ACT.wait) == nil then ACT.rebuild(); if ctl.mode == "dpick" then report(nil) end end
 end
+ACT.retired = {}
+function ACT.armadaRetire()
+    if ctl.armadaCol then ACT.retired[ctl.armadaCol] = GetTime() + 4 end
+    ctl.armadaCol, ctl.armadaItem = nil, nil
+end
+
+function ACT.armadaConfirmColumn()
+    if ctl.mode ~= "destroy" or ctl.rare or not (ctl.armadaItem and ctl.armadaItem.guid) then return nil end
+    if ctl.armadaCol then return ctl.armadaCol end
+    local now = GetTime()
+    for col = 8, 9 do
+        if (ACT.retired[col] or 0) <= now then ctl.armadaCol = col; return col end
+    end
+    if not ACT.armadaWait then
+        ACT.armadaWait = true
+        C_Timer.After(math.min(ACT.retired[8], ACT.retired[9]) - now, function()
+            ACT.armadaWait = nil
+            if ctl.mode == "destroy" then sendCtlSoon() end
+        end)
+    end
+end
+
+function ACT.armadaItem(bag, slot, info)
+    local count = SN(function() return info.stackCount end)
+    local link = TIP.link(bag, slot)
+    local guid = S(function() return C_Item.GetItemGUID(ItemLocation:CreateFromBagAndSlot(bag, slot)) end)
+    if not count or not link then return nil end
+    return { count = count, link = link, guid = type(guid) == "string" and guid ~= "" and guid or nil }
+end
+
 -- the confirm for one item (bag, slot): rare and better = the box that says why not; from the picker, B goes back to it
 function ACT.confirm(bag, slot, fromPick)
     local info = infoAt(bag, slot)
     if not info then if fromPick then ACT.rebuild(); report("moved") else toGrid("empty") end; return end
     local q = SN(function() return info.quality end) or 0
+    ACT.armadaRetire()
     ctl.armId = itemAt(bag, slot)
+    ctl.armadaItem = ACT.armadaItem(bag, slot, info)
     ctl.dest = { bag = bag, slot = slot }
     ctl.fromPick = fromPick or nil
     ctl.mode = "destroy"
@@ -4004,6 +4047,14 @@ function ACT.destroy()
     local d = ctl.dest or { bag = ctl.bag, slot = ctl.slot }
     if itemAt(d.bag, d.slot) ~= ctl.armId then toGrid("moved"); return end
     if InCombatLockdown() then toGrid("destroy-combat"); fightRefused(); return end
+    local old = ctl.armadaItem
+    local info = infoAt(d.bag, d.slot)
+    local item = info and ACT.armadaItem(d.bag, d.slot, info)
+    if not old or not item or item.count ~= old.count or item.link ~= old.link or item.guid ~= old.guid then
+        toGrid("moved"); return
+    end
+    local q = SN(function() return info.quality end)
+    if not q or q >= 3 then toGrid("destroy-rare"); return end
     local ok, why = WC.bagsDestroy(d.bag, d.slot, ctl.armId, false, function(gone)
         if ctl.on then report(gone and "destroyed" or "destroy-unsure") end
     end)
@@ -4011,6 +4062,11 @@ function ACT.destroy()
     if why == "combat" then fightRefused() end
     toGrid((why == "cursor" or why == "moved" or why == "empty") and why or ("destroy-" .. tostring(why)))
 end
+function ACT.armadaDestroy(col)
+    if ctl.mode ~= "destroy" or ctl.rare or col ~= ctl.armadaCol then return end
+    ACT.destroy()
+end
+
 local function menuStep(dir)
     local ok = menuUsable()
     local i = ctl.menu
@@ -4102,7 +4158,7 @@ local function onPress(key)
             end
             -- USE is protected: the app taps this slot's secure cell once per new use.seq
             KIT.used(ctl.bag, ctl.slot)                       -- an armor kit / stone starts the game's "pick an item"
-            ctl.use = { bag = ctl.bag, slot = ctl.slot, seq = ctl.seq + 1 }; report("use"); return
+            ctl.use = { bag = ctl.bag, slot = ctl.slot, id = id, seq = ctl.seq + 1 }; report("use"); return
         elseif Y then
             if ctl.pick then return end
             if not id then report("empty"); return end
@@ -4210,7 +4266,7 @@ local function onPress(key)
             ctl.applied = true
             if e.src == "inv" then ctl.use = { inv = e.slot, seq = ctl.seq + 1 }
             elseif e.cell then ctl.use = { cell = e.cell, seq = ctl.seq + 1 }     -- bag gear: its /use cell (issue #126), never the bag cell
-            else ctl.use = { bag = e.bag, slot = e.s, seq = ctl.seq + 1 } end
+            else ctl.use = { bag = e.bag, slot = e.s, id = e.id, seq = ctl.seq + 1 } end
             report("apply")
         end
     elseif ctl.mode == "split" then
@@ -4589,6 +4645,41 @@ function ACT.menuPick(name)
     if not i or not menuUsable()[i] then return end
     ctl.menu = i
     onPress("PAD1")
+end
+
+function WC._bagsArmadaCursor(bag, slot)
+    if not heldNow() then return end
+    local index = bagIndex(bag)
+    if not index or slot > layout()[index].slots then return end
+    if ctl.mode == "grid" then ctl.zone = nil end
+    ctl.cursorAt = GetTime()
+    WC._bagsCursorTap(bag, slot)
+end
+
+function WC._bagsArmadaTap(col)
+    if col >= 1 and col <= 6 then
+        local bag = col - 1
+        MV.bag, MV.at, MV.cursor = nil, nil, nil
+        if inList(PLAYER_BAGS, bag) then MV.bag, MV.at, MV.cursor = bag, GetTime(), true end
+        return true
+    end
+    if col >= 7 and col <= 9 then
+        if heldNow() then
+            if col ~= 7 then ACT.armadaDestroy(col)
+            elseif ctl.mode == "menu" then ACT.menuPick("bind")
+            elseif ctl.mode ~= "destroy" and ctl.mode ~= "barmenu" and ctl.mode ~= "bulk" then onPress("PAD1") end
+        end
+        return true
+    end
+    if col == 16 and REAGENT_BAG ~= 6 then
+        if heldNow() then
+            if ctl.mode == "menu" then ACT.menuPick("compare")
+            elseif ctl.mode == "search" then BAR.searchDone()
+            elseif ctl.mode == "grid" and not ctl.pick then DE.fromStrip() end
+        end
+        return true
+    end
+    return false
 end
 
 function WC._bagsTouch(col)

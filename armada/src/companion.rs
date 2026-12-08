@@ -102,6 +102,10 @@ const CALENDAR: Room = Room {
     key: "calendar",
     title: "Calendar",
 };
+const BAGS: Room = Room {
+    key: "bags",
+    title: "Bags",
+};
 const LEFT_ROOMS: &[Room] = &[
     MAP,
     Room {
@@ -130,10 +134,7 @@ const RIGHT_ROOMS: &[Room] = &[
         key: "character",
         title: "Character",
     },
-    Room {
-        key: "bags",
-        title: "Bags",
-    },
+    BAGS,
     Room {
         key: "controller",
         title: "Controller",
@@ -638,6 +639,18 @@ impl Companion {
                                 };
                             }
                         }
+                        rooms::Message::BagCommand(intent)
+                            if room.key == "bags"
+                                && self.log.world.in_world
+                                && self.log.world.live_bags =>
+                        {
+                            if let Some(controls) = &mut self.controls {
+                                if intent.selects_slot() {
+                                    self.rooms.follow_bag_cursor();
+                                }
+                                controls.bag_action(intent, &self.log.world.fields["bags"]);
+                            }
+                        }
                         rooms::Message::OpenSpellWheel if room.key == "controller" => {
                             return self.open_wheel(WheelKind::Spell, false);
                         }
@@ -705,7 +718,18 @@ impl Companion {
 
     fn refresh(&mut self) -> Task<Message> {
         let was_in_world = self.log.world.in_world;
+        let previous_bags = &self.log.world.fields["bagsctl"];
+        let bags_were_open = previous_bags["on"] == true;
+        let previous_bag_cursor = crate::input_controls::bags::Slot::parse(&previous_bags["cur"]);
         let changed = self.poll_log();
+        let current_bags = &self.log.world.fields["bagsctl"];
+        let bags_opened = !bags_were_open && current_bags["on"] == true;
+        let bags_closed = bags_were_open && current_bags["note"] == "left-B";
+        if previous_bag_cursor != crate::input_controls::bags::Slot::parse(&current_bags["cur"])
+            || bags_opened
+        {
+            self.rooms.follow_bag_cursor();
+        }
 
         if let Some(deadline) = self.closing_at {
             if self.ready_to_exit() || Instant::now() >= deadline {
@@ -738,6 +762,10 @@ impl Companion {
             } else {
                 self.show(Page::Home)
             }
+        } else if bags_closed && matches!(self.page, Page::Room(room) if room.key == "bags") {
+            self.show(Page::Home)
+        } else if bags_opened && self.controls.is_some() && self.page == Page::Home {
+            self.show(Page::Room(BAGS))
         } else {
             Task::none()
         };
@@ -774,6 +802,12 @@ impl Companion {
 
         if let Some(controls) = &mut self.controls {
             controls.tick(in_world);
+            if in_world {
+                controls.advance_bags(
+                    &self.log.world.fields["bags"],
+                    self.log.world.live_bags && self.page == Page::Room(BAGS),
+                );
+            }
             if self.power == Power::Waiting
                 && let Some(error) = controls.quit_error()
             {
@@ -809,6 +843,9 @@ impl Companion {
         if !relayed
             && !self.relayed_pad
             && !self.game_has_spellbook_pad()
+            && !(matches!(self.page, Page::Room(room) if room.key == "bags")
+                && self.log.world.fields["bagsctl"]["on"] == true
+                && self.controls.is_some())
             && let Some(button) = self.pad.as_ref().and_then(PadInput::take)
         {
             let preview_open = self
@@ -900,6 +937,7 @@ impl Companion {
 
     fn return_from_relayed_pad(&mut self) -> Task<Message> {
         if self.game_has_spellbook_pad()
+            || matches!(self.page, Page::Room(room) if room.key == "bags")
             || matches!(self.page, Page::Room(room) if room.key == "spellbook")
                 && self
                     .controls
@@ -982,6 +1020,8 @@ impl Companion {
             controls.release_armada_pad();
             if matches!(self.page, Page::Room(room) if room.key == "spellbook") {
                 controls.leave_spellbook();
+            } else if matches!(self.page, Page::Room(room) if room.key == "bags") {
+                controls.leave_bags();
             }
         }
         if let Some(pad) = &self.pad {
@@ -998,7 +1038,7 @@ impl Companion {
         let released = self.controls.as_mut().is_none_or(|controls| {
             let spellbook_released = controls.finish_spellbook();
             let pad_releasing = controls.service_pad_release();
-            spellbook_released && !pad_releasing
+            spellbook_released && controls.finish_bags() && !pad_releasing
         });
         released && self.hud_restored()
     }
@@ -1023,6 +1063,12 @@ impl Companion {
                 && let Some(controls) = &mut self.controls
             {
                 controls.leave_spellbook();
+            } else if room.key == "bags"
+                && let Some(controls) = &mut self.controls
+            {
+                if self.log.world.fields["bagsctl"]["note"] != "left-B" {
+                    controls.leave_bags();
+                }
             }
             self.rooms.dismiss_detail(room.key);
         }
@@ -1040,6 +1086,13 @@ impl Companion {
             self.rooms.spell_status.clear();
             if let Some(controls) = &mut self.controls {
                 controls.enter_spellbook();
+            }
+        }
+        if matches!(page, Page::Room(room) if room.key == "bags") {
+            self.release_relayed_pad();
+            self.rooms.follow_bag_cursor();
+            if let Some(controls) = &mut self.controls {
+                controls.enter_bags();
             }
         }
         if self.relayed_pad
@@ -1099,6 +1152,28 @@ impl Companion {
         if self.close_tools() {
             self.release_relayed_pad();
             return self.focus_page();
+        }
+        if matches!(self.page, Page::Room(room) if room.key == "bags") {
+            use crate::input_controls::bags::{Action, Intent, Mode};
+            let ctl = &self.log.world.fields["bagsctl"];
+            if let Some(mode) = Mode::parse(ctl) {
+                let action = if mode == Mode::Search {
+                    Some(Action::EndSearch)
+                } else if mode != Mode::Grid {
+                    Some(Action::Back(mode))
+                } else if ctl["pick"].is_object() {
+                    Some(Action::Drop)
+                } else {
+                    None
+                };
+                if let Some(action) = action
+                    && self.log.world.live_bags
+                    && let Some(controls) = &mut self.controls
+                {
+                    controls.bag_action(Intent::new(ctl, action), &self.log.world.fields["bags"]);
+                    return Task::none();
+                }
+            }
         }
         if let Page::Room(room) = self.page
             && self.rooms.dismiss_detail(room.key)
@@ -1346,6 +1421,7 @@ impl Companion {
                         &self.room_map,
                         self.controller.display(),
                         self.ui_scale,
+                        self.controls.as_ref().filter(|_| self.log.world.live_bags),
                     )
                     .map(Message::Room),
                 ]
