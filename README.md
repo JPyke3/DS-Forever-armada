@@ -71,7 +71,7 @@ Iced uses wgpu for the launcher and companion, preferring a hardware Vulkan adap
 
 To see which GPU and backend Iced selects, launch with `RUST_LOG=iced_wgpu::window::compositor=info`. Use `ICED_BACKEND=tiny-skia` to run the UI with software rendering.
 
-Build on AArch64 Linux with Rust 1.89 or later, Bash, curl, Git, Python 3, a C++ compiler, GNU coreutils, and squashfs-tools 4.6 or later. Install the GLib, GdkPixbuf, fontconfig, xkbcommon, and zlib development files, plus LLVM's `clang`, `llvm-dlltool`, and `lld-link`.
+Build on AArch64 Linux with Rust 1.95 or later, Bash, curl, Git, Python 3, a C++ compiler, GNU coreutils, and squashfs-tools 4.6 or later. The launcher uses `if let` guards, which Rust stabilized in 1.95. Install the GLib, GdkPixbuf, fontconfig, xkbcommon, and zlib development files, plus LLVM's `clang`, `llvm-dlltool`, and `lld-link`.
 
 ```sh
 cargo test --locked --manifest-path armada/Cargo.toml

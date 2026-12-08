@@ -5,20 +5,24 @@ The companion previews WoW controller layers. On Thor it also offers a sign-in k
 ## Sub-features
 
 - `input-layers` previews the **Base**, **ZL**, **ZR**, and **ZL + ZR** controller layers.
+- `input-wheel` opens the pause wheel and its Track Pad, keyboard, emote, and sit actions.
 - `input-keyboard` opens the lower-screen keyboard and closes it by touch or the back action.
-- `input-game` routes the physical controller and supported companion taps to the game.
+- `input-game` routes the physical controller and supported companion taps to the game, including spellbook binding and WoW's menu.
 
 ## How to get to it (user POV)
 
-- In-world, select **Controller** in the bottom strip.
-- At the waiting screen, select **Keyboard**. Use the close button or the controller back action.
-- In a launcher-owned world session with the helper installed, open **Settings** for **Show player frame**, **Hide player frame**, **Show target frame**, and **Hide target frame**.
+- In-world, select **Controller** in the bottom strip. The room title is **Controller**.
+- On the dashboard, select **Home** to open the pause wheel, titled **Main Menu**. The default page includes **Character**, **Professions**, **Bags**, **Spellbook**, **Game Menu**, **Chat**, **Quest & Maps**, and **Talents**. The footer has **Emotes**, **Track Pad**, **Keyboard**, and **Sit / Stand**. The corners are power, edit home, and display switch.
+- At the waiting screen, select **Keyboard**. Use **Close keyboard** or `Escape`.
+- In **Spellbook**, a bindable spell offers **Bind**. That dialog is **Bind ·** the spell name, with **Out of combat**, **In combat**, and tap-to-cast choices when WoW reports them.
+- In a launcher-owned world session, **Settings → Top screen → Game windows** has **Player frame** and **Target frame**, each with **Hide** and **Show**. **Settings → General** offers **Open WoW Menu** and **Exit Game…**.
 
 ## Desktop fixture and Thor
 
-- **Controller preview and keyboard.** Use the [window driver](../SKILL.md#drive) in `session companion`. Open **Keyboard** at the waiting screen and capture the status or keycaps. Press `Escape` to close it. Replay the fixture and open **Controller** from the bottom strip. The button reads **Pad** without game art. In **Live preview**, check **Interact** on **Base** and **Heal** on **ZL**. Check **No assignments for this layer.** on **ZR** and **ZL + ZR**.
+- **Controller preview and keyboard.** Use the [window driver](../SKILL.md#drive) in `session companion`. Open **Keyboard** at the waiting screen. Without `touch/post.exe`, the status is **This build does not include the WoW keyboard transport.** and the keycaps stay hidden. Press `Escape` and confirm the keyboard closes. Replay the fixture and open **Controller** from the bottom strip. In **Live preview**, check **Interact** on **Base** and **Heal** on **ZL**. Check **No assignments for this layer.** on **ZR** and **ZL + ZR**. **Out of combat** shows **Waiting for controller data** for this fixture. On the dashboard, the base HUD labels the interact slot **Interact** when game art is absent.
+- **Pause wheel.** From the dashboard, select **Home**. Capture **Main Menu**, the footer labels, and **Display switch unavailable** on one display. Open **Track Pad** and capture **Close Track Pad**. Without `touch/post.exe` the status is **This build does not include the WoW Track Pad transport.**
 - **Keyboard delivery.** On Thor, open **Keyboard** while WoW is waiting at a blank sign-in form. Type test letters and symbols, use Shift and Backspace, then clear the test text. Confirm that only the intended game field changed. Use touch on the fullscreen Wayland companion. Switch to **Windowed** to exercise controller navigation and Back. Keep real credentials out of screenshots and transcripts.
-- **Physical controller and taps.** On Thor, enter the world and exercise buttons and axes. Compare game and companion responses with the associated `padmap`, `barcmd`, `facecast`, and `holdcast` records. While out of combat with a target selected, use the four frame controls in **Settings** and observe the intended frames show or hide. Switch focus between displays and verify held input releases.
+- **Physical controller and taps.** On Thor, enter the world and exercise buttons and axes. Compare game and companion responses with the associated `padmap`, `barcmd`, `facecast`, and `holdcast` records. Press **Start** while WoW has focus and you are out of combat to open the pause wheel; **B** or **Start** returns the controller to WoW. While out of combat with a target selected, use **Player frame** and **Target frame** **Hide** and **Show** under **Settings → Top screen → Game windows** and observe the intended frames. Use **Open WoW Menu** and **Exit Game…** only on a disposable session. **Bind** in **Spellbook** needs live spell records from that session. Switch focus between displays and verify held input releases. On two X11 outputs, the pause wheel's display switch moves the companion between the upper overlay and the lower display. It stays unavailable in Gaming Mode and on a single display.
 
 ## Gotchas
 

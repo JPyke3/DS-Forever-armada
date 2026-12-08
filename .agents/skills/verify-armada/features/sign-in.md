@@ -12,13 +12,13 @@ Save a Battle.net login for the selected WoW installation, enter one for a singl
 
 ## How to get to it (user POV)
 
-- Select **Battle.net login** at **Play WoW Forever** or **Menu → Battle.net login**. Enter an email and password, then select **Save login** or **Use once**. Select **Use game sign-in** to continue with manual sign-in.
+- Select **Battle.net login** at **Play WoW Forever** or **Menu → Battle.net login**. The form is titled **Configure Login**. Enter an email and password, then select **Save login** or **Use once**. Select **Use game sign-in** to continue with manual sign-in. In Thor Gaming Mode, the lower display's **Battle.net login** shortcut opens this same form on the upper display.
 - To remove a stored login, open **Menu → Battle.net login**, then select **Forget saved login** twice.
 - Start WoW with the AppImage to reach the native Battle.net sign-in screen.
 
 ## Desktop fixture and Thor
 
-- **Validate and dismiss.** Use the [window driver](../SKILL.md#drive) in `session launcher-ready`. Confirm **Play** starts focused. Select **Battle.net login**, then select **Save login** with empty fields and capture the email validation message. Select **Use game sign-in** and confirm **Play** appears and the fixture has no `login.txt` or `session.log`.
+- **Validate and dismiss.** Use the [window driver](../SKILL.md#drive) in `session launcher-ready`. Confirm **Play** starts focused. Select **Battle.net login**, then select **Save login** with empty fields and capture **Email must be nonempty text without line breaks or NUL characters.** Select **Use game sign-in** and confirm **Play** appears and the fixture has no `login.txt` or `session.log`.
 - **Save and relaunch.** Start a disposable Secret Service on the private session bus. Save fixture credentials and restart Armada with the same profile. Confirm that **Play** appears with the saved login. Change the folder to another fixture installation and confirm that Ready shows native game sign-in. Use a trusted game client on Thor to verify Battle.net sign-in.
 - **One-use handoff.** On a Thor with a trusted, disposable client, choose **Battle.net login**, fill the fields, and select **Use once**. The dialog closes and **Play** appears. During launch, observe the presence and permission bits of the temporary `_forever_/login.txt`. Check its removal after it expires or the launch ends. Use filesystem metadata and keep the file contents out of evidence.
 - **Forget.** With a saved fixture login, confirm the first action requests a second click. After the second click, verify that the wallet entry is gone and Ready shows native game sign-in. For a legacy profile, seed an unscoped entry with schema `io.github.JPyke3.DSForeverArmada.Login` and attribute `account=battlenet`, and create its `use-saved-login` marker under `"$XDG_CONFIG_HOME/ds-forever-armada/"`. Confirm that Ready shows native game sign-in. After forgetting, check that the entry and marker are gone.
