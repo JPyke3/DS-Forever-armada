@@ -14,6 +14,24 @@ use crate::terrain::MinimapZoom;
 mod store;
 use store::{Edit, Store, decode_field};
 
+/// which of the Bottom screen's saved records a reset clears: the flags and steppers, the layouts, or both
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Defaults {
+    Settings,
+    Layouts,
+    Everything,
+}
+
+impl Defaults {
+    pub(super) fn settings(self) -> bool {
+        matches!(self, Self::Settings | Self::Everything)
+    }
+
+    pub(super) fn layouts(self) -> bool {
+        matches!(self, Self::Layouts | Self::Everything)
+    }
+}
+
 macro_rules! choices {
     ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -287,8 +305,8 @@ impl State {
         self.editor = None;
     }
 
-    pub(super) fn reset(&mut self) -> std::io::Result<()> {
-        self.store.update(Edit::Defaults)?;
+    pub(super) fn reset(&mut self, scope: Defaults) -> std::io::Result<()> {
+        self.store.update(Edit::Defaults(scope))?;
         self.feedback.clear();
         Ok(())
     }

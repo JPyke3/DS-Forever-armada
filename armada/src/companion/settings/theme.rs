@@ -51,15 +51,44 @@ impl Picker {
         .spacing(6)
         .wrap();
         let custom = self.appearance.custom;
+        let adjusted = self.presentation.adjusted;
         column![presets]
             .push_maybe((self.preset() == Preset::Custom).then(|| {
                 column![
-                    group("Accent", Accent::ALL, custom.accent, Choice::Accent),
-                    group("Trim", Trim::ALL, custom.trim, Choice::Trim),
-                    group("Background tint", Tint::ALL, custom.tint, Choice::Tint),
-                    group("Background shade", Shade::ALL, custom.shade, Choice::Shade),
-                    group("Text", Text::ALL, custom.text, Choice::Text),
-                    group("Background art", Art::ALL, custom.art, Choice::Art),
+                    group(
+                        "Accent",
+                        Accent::ALL,
+                        custom.accent,
+                        Choice::Accent,
+                        adjusted
+                            .accent
+                            .then_some("Lightened to stand apart from the words and the page."),
+                    ),
+                    group("Trim", Trim::ALL, custom.trim, Choice::Trim, None),
+                    group(
+                        "Background tint",
+                        Tint::ALL,
+                        custom.tint,
+                        Choice::Tint,
+                        None
+                    ),
+                    group(
+                        "Background shade",
+                        Shade::ALL,
+                        custom.shade,
+                        Choice::Shade,
+                        None
+                    ),
+                    group(
+                        "Text",
+                        Text::ALL,
+                        custom.text,
+                        Choice::Text,
+                        adjusted
+                            .text
+                            .then_some("Lightened to keep its 7:1 contrast on the panels."),
+                    ),
+                    group("Background art", Art::ALL, custom.art, Choice::Art, None),
                     control("OLED black", custom.oled, Choice::Oled(!custom.oled)),
                 ]
                 .spacing(9)
@@ -96,6 +125,7 @@ fn group<T: Copy + PartialEq + Display>(
     values: &[T],
     selected: T,
     change: impl Fn(T) -> Choice,
+    adjusted: Option<&'static str>,
 ) -> Column<'static, Message> {
     column![
         text(label).size(14),
@@ -107,5 +137,6 @@ fn group<T: Copy + PartialEq + Display>(
         .spacing(5)
         .wrap(),
     ]
+    .push_maybe(adjusted.map(|mark| text(mark).size(12).style(skin::muted_text)))
     .spacing(4)
 }

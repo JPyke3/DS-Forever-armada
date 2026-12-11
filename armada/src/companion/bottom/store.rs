@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
-use super::{Layout, LayoutChange, Preferences, Setting};
+use super::{Defaults, Layout, LayoutChange, Preferences, Setting};
 use crate::localization::tr_format;
 
 type Document = Map<String, Value>;
@@ -30,7 +30,7 @@ pub(super) enum Edit<'a> {
     Draft(Option<&'a str>, Layout, Layout),
     Classic(&'a str),
     Share(&'a str),
-    Defaults,
+    Defaults(Defaults),
 }
 
 impl Store {
@@ -123,11 +123,15 @@ impl Store {
                 save_layout(&mut document, None, shared);
                 document.remove("characters");
             }
-            Edit::Defaults => {
-                for key in ["default_home", "characters"] {
-                    document.remove(key);
+            Edit::Defaults(scope) => {
+                if scope.layouts() {
+                    for key in ["default_home", "characters"] {
+                        document.remove(key);
+                    }
                 }
-                if let Some(settings) = document.get_mut("settings").and_then(Value::as_object_mut)
+                if scope.settings()
+                    && let Some(settings) =
+                        document.get_mut("settings").and_then(Value::as_object_mut)
                 {
                     let defaults = encode(&Preferences::default());
                     settings.retain(|key, _| !defaults.contains_key(key));
@@ -247,10 +251,46 @@ mod tests {
             .unwrap();
         let (mut store, _) = Store::new(&path);
         assert_eq!(store.layout(None).rest, Rest::Diamonds);
-        store.update(Edit::Defaults).unwrap();
+        store.update(Edit::Defaults(Defaults::Everything)).unwrap();
         let actual = read(&bottom).unwrap();
         assert_eq!(actual["top_screen"]["minimap"], "hide");
         assert_eq!(actual["settings"]["rank_badges"], true);
+    }
+
+    #[test]
+    fn each_reset_scope_clears_only_its_own_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("companion-settings.json");
+        let bottom = path.with_file_name("bottom-screen.json");
+        let write = || {
+            fs::write(
+                &bottom,
+                serde_json::to_vec(&json!({
+                    "default_home": {"quest":"Off"},
+                    "settings": {"gold":false},
+                    "characters": {"eira-realm": {"xp_bar":false}}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+
+        write();
+        let (mut store, _) = Store::new(&path);
+        store.update(Edit::Defaults(Defaults::Layouts)).unwrap();
+        assert_eq!(store.layout(None).quest, Quest::Map);
+        assert!(store.layout(Some("eira-realm")).xp_bar);
+        assert!(!store.preferences().gold, "a layouts reset keeps the flags");
+
+        write();
+        let (mut store, _) = Store::new(&path);
+        store.update(Edit::Defaults(Defaults::Settings)).unwrap();
+        assert_eq!(store.layout(None).quest, Quest::Off);
+        assert!(!store.layout(Some("eira-realm")).xp_bar);
+        assert!(
+            store.preferences().gold,
+            "a settings reset clears the flags"
+        );
     }
 
     #[test]
