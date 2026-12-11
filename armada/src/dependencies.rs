@@ -3,10 +3,11 @@ mod catalog;
 mod storage;
 #[cfg(test)]
 mod tests;
+mod updates;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -21,9 +22,14 @@ use crate::launch::{Game, Settings, game_at};
 
 pub(crate) use archive::Manifest;
 use archive::{Archive, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES, MAX_UNPACKED_BYTES};
-pub(crate) use catalog::{PACKAGES, Package, SPOKEN, SPOKEN_MODULES};
+#[cfg(test)]
+pub(crate) use catalog::{LEVELSMITH, MANNERS, QUESTTRAIL, SPARKLES};
+pub(crate) use catalog::{PACKAGES, Package, PackageOption, SPOKEN, SPOKEN_MODULES};
 use catalog::{POLESTAR, QUESTIEDB, SMART_GRAPHICS};
 use storage::{Directory, Stage, fold, owns};
+pub(crate) use updates::{Release, fetch_release};
+#[cfg(test)]
+pub(crate) use updates::{pick_release, version_compare};
 
 const IMPORT_OWNER: &str = "imported";
 
@@ -55,8 +61,56 @@ pub(crate) enum PackageState {
 #[derive(Debug, Default)]
 pub(crate) struct Inventory {
     pub imports: Vec<Imported>,
-    pub quest_trail: bool,
     packages: BTreeMap<&'static str, PackageState>,
+}
+
+/// Per-add-on settings (the player's own choices, one key per add-on option). Lives beside the
+/// companion settings so both stay under the config directory's lock discipline.
+#[derive(Debug, Default)]
+pub(crate) struct Options(BTreeMap<String, bool>);
+
+impl Options {
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Self)
+                .map_err(|error| io::Error::other(error)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn write(&self, path: &Path) -> io::Result<()> {
+        let directory = path.parent().expect("add-on options path has a directory");
+        fs::create_dir_all(directory)?;
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer(&mut file, &self.0).map_err(|error| io::Error::other(error))?;
+        file.write_all(b"\n")?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    }
+
+    pub(crate) fn get(&self, package: &Package, option: &PackageOption) -> bool {
+        self.0
+            .get(&Self::key(package, option))
+            .copied()
+            .unwrap_or(option.default)
+    }
+
+    pub(crate) fn set(&mut self, package: &Package, option: &PackageOption, value: bool) {
+        self.0.insert(Self::key(package, option), value);
+    }
+
+    fn key(package: &Package, option: &PackageOption) -> String {
+        format!("{}.{}", package.folders[0].to_ascii_lowercase(), option.key)
+    }
 }
 
 impl Inventory {
@@ -72,9 +126,6 @@ impl Inventory {
             }
             let name = &names[0];
             let path = directory.path().join(name);
-            if key == "questtrail" {
-                inventory.quest_trail = !path.is_symlink() && path.is_dir();
-            }
             if !protected(key) && owns(&path, IMPORT_OWNER) {
                 let manifest =
                     archive::installed_manifest(&path, name).unwrap_or_else(|_| Manifest {
@@ -127,6 +178,7 @@ fn protected(key: &str) -> bool {
         "foreversmartgraphics",
         "foreverlootsparkles",
         "manners",
+        "levelsmith",
     ]
     .iter()
     .any(|root| {
@@ -373,8 +425,12 @@ impl Removal {
         let backup = directory
             .backup(&removals)
             .map_err(|error| error.to_string())?;
+        let cap = directory.cap_backups().err().map(|error| error.to_string());
         let mut message =
             format!("Moved to Interface/AddOns/{backup}. Restart WoW to unload the add-on.");
+        if let Some(error) = cap {
+            message.push_str(&format!(" Backups not capped. {error}"));
+        }
         if let Self::Managed(package) = self
             && let Some(preference) = package.preference
             && let Err(error) = Settings::remember_addon(game, preference, false)
@@ -469,6 +525,7 @@ fn install_package(
         .map(|&name| (name.to_owned(), stage.path().join(name)))
         .collect();
     stage.publish(&directory, &folders, &package.owner())?;
+    let _ = directory.cap_backups();
     Ok(true)
 }
 

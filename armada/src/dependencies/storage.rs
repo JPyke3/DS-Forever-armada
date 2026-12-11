@@ -6,11 +6,15 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use tempfile::TempDir;
 use unicode_casefold::UnicodeCaseFold;
 
 const OWNER_FILE: &str = ".dsf-addon-owner";
+/// The newest this many backups stay per add-on; older ones are deleted once they are a day old.
+const BACKUP_KEEP: usize = 2;
+const BACKUP_YOUNG: u64 = 24 * 3600;
 
 pub(super) fn fold(name: &str) -> String {
     name.case_fold().collect()
@@ -57,6 +61,53 @@ impl Directory {
         self.0.lock()
     }
 
+    /// Keep the newest [BACKUP_KEEP] backups per add-on folder; delete the rest once they are
+    /// at least [BACKUP_YOUNG] seconds old. Never touches anything but Armada's own
+    /// `.dsf-backup-<folder>-<stamp>` directories. Returns the deleted names.
+    pub(super) fn cap_backups(&self) -> io::Result<Vec<String>> {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut groups: BTreeMap<String, Vec<(String, u64)>> = BTreeMap::new();
+        for entry in self.path().read_dir()? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(rest) = name.strip_prefix(".dsf-backup-") else {
+                continue;
+            };
+            let file_type = entry.file_type()?;
+            if !file_type.is_dir() || file_type.is_symlink() {
+                continue;
+            }
+            let Some(cut) = rest.rfind('-') else {
+                continue;
+            };
+            let folder = &rest[..cut];
+            let Ok(stamp) = rest[cut + 1..].parse::<u64>() else {
+                continue;
+            };
+            if folder.is_empty() {
+                continue;
+            }
+            groups.entry(fold(folder)).or_default().push((name, stamp));
+        }
+        let mut deleted = Vec::new();
+        for backups in groups.values_mut() {
+            backups.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            for (name, stamp) in backups.iter().skip(BACKUP_KEEP) {
+                if now.saturating_sub(*stamp) < BACKUP_YOUNG {
+                    continue;
+                }
+                let removed = fs::remove_dir_all(self.path().join(name));
+                if removed.is_ok() {
+                    deleted.push(name.clone());
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
     pub(super) fn index(&self) -> io::Result<BTreeMap<String, Vec<String>>> {
         let mut index = BTreeMap::<_, Vec<_>>::new();
         for entry in self.path().read_dir()? {
@@ -93,7 +144,15 @@ impl Directory {
             .collect();
         match move_all(&moves) {
             Ok(()) => {
-                let path = backup.keep();
+                let kept = backup.keep();
+                let renamed = self.path().join(backup_name(
+                    removals.keys().next().expect("a removal has a folder"),
+                    SystemTime::now(),
+                ));
+                let path = match rename_new(&kept, &renamed) {
+                    Ok(()) => renamed,
+                    Err(_) => kept,
+                };
                 Ok(path.file_name().unwrap().to_string_lossy().into_owned())
             }
             Err(error) => {
@@ -208,6 +267,14 @@ fn move_all(moves: &[(PathBuf, PathBuf)]) -> Result<(), MoveError> {
         }
     }
     Ok(())
+}
+
+fn backup_name(primary: &str, now: SystemTime) -> String {
+    let stamp = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    format!(".dsf-backup-{primary}-{stamp}")
 }
 
 fn rename_new(source: &Path, destination: &Path) -> io::Result<()> {
