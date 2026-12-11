@@ -37,6 +37,18 @@ pub(crate) fn hold_button<M: Clone + 'static>(
     })
 }
 
+pub(crate) fn press_button<M: Clone + 'static>(
+    button: Button<'_, M>,
+    press: M,
+    release: M,
+) -> Element<'_, M> {
+    Element::new(PressControl {
+        content: button.into(),
+        press,
+        release,
+    })
+}
+
 pub(super) fn control<'a, M: Clone + 'static>(
     content: impl Into<Element<'a, M>>,
     action: M,
@@ -183,6 +195,174 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
                 }
                 return event::Status::Ignored;
             }
+        }
+        self.content.as_widget_mut().on_event(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        )
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::Renderer as _;
+
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+        if tree.state.downcast_ref::<Focus>().focused {
+            renderer.fill_quad(
+                Quad {
+                    bounds: layout.bounds(),
+                    border: iced::Border {
+                        color: if crate::skin::is_classic(theme) {
+                            theme.palette().primary
+                        } else {
+                            crate::skin::colors(theme).focus
+                        },
+                        width: 2.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Quad::default()
+                },
+                Color::TRANSPARENT,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+}
+
+/// A key that reports a press when the pointer goes down and a release when it
+/// lifts, instead of a single click on the lift. The Shift key uses it so the
+/// board knows the key is being held.
+struct PressControl<'a, M> {
+    content: Element<'a, M>,
+    press: M,
+    release: M,
+}
+
+impl<M: Clone + 'static> Widget<M, Theme, Renderer> for PressControl<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Focus>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Focus::default())
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.children[0].diff(&self.content);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn layout(&self, tree: &mut Tree, renderer: &Renderer, limits: &Limits) -> Node {
+        self.content
+            .as_widget()
+            .layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn operate(
+        &self,
+        tree: &mut Tree,
+        _layout: Layout<'_>,
+        _renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let focus = tree.state.downcast_mut::<Focus>();
+        operation.focusable(focus, None);
+    }
+
+    fn on_event(
+        &mut self,
+        tree: &mut Tree,
+        event: Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) -> event::Status {
+        let state = tree.state.downcast_mut::<Focus>();
+        let bounds = layout.bounds();
+        let pointer_event = match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                Some((Pointer::Mouse, true, cursor.position()))
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                Some((Pointer::Mouse, false, cursor.position()))
+            }
+            Event::Touch(touch::Event::FingerPressed { id, .. }) => {
+                Some((Pointer::Touch(id), true, cursor.position()))
+            }
+            Event::Touch(touch::Event::FingerLifted { id, .. }) => {
+                Some((Pointer::Touch(id), false, cursor.position()))
+            }
+            Event::Touch(touch::Event::FingerLost { id, .. }) => {
+                Some((Pointer::Touch(id), false, None))
+            }
+            Event::Window(window::Event::Unfocused) => {
+                state.pressed = None;
+                None
+            }
+            _ => None,
+        };
+        if let Some((pointer, down, position)) = pointer_event {
+            let inside =
+                position.is_some_and(|point| bounds.contains(point) && viewport.contains(point));
+            if down && inside && state.pressed.is_none() {
+                state.pressed = Some((pointer, Instant::now()));
+                shell.publish(self.press.clone());
+                return event::Status::Captured;
+            }
+            if !down && state.pressed.is_some_and(|(held, _)| held == pointer) {
+                state.pressed = None;
+                shell.publish(self.release.clone());
+                return event::Status::Captured;
+            }
+            return event::Status::Ignored;
         }
         self.content.as_widget_mut().on_event(
             &mut tree.children[0],
