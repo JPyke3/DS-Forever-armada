@@ -331,6 +331,8 @@ pub struct World {
     pub in_world: bool,
     /// Set 529 documents, kept as typed models beside the room state.
     pub docs: Docs,
+    aura_at: Option<std::time::SystemTime>,
+    before_lock: Option<Auras>,
     session: Session,
     pending_recipes: Option<Value>,
     pub(crate) live_bags: bool,
@@ -342,6 +344,8 @@ impl Default for World {
             fields: Value::Object(Map::new()),
             in_world: false,
             docs: Docs::default(),
+            aura_at: None,
+            before_lock: None,
             session: Session::Waiting,
             pending_recipes: None,
             live_bags: false,
@@ -350,6 +354,16 @@ impl Default for World {
 }
 
 impl World {
+    pub(crate) fn visible_auras(&self) -> Option<(&Auras, Option<f64>)> {
+        let current = self.docs.auras.as_ref()?;
+        let age = self.aura_at?.elapsed().ok()?.as_secs_f64();
+        if current.combat || self.fields["actionbar"]["hudS"]["c"] == true || age >= 40. {
+            return None;
+        }
+        let shown = self.before_lock.as_ref().unwrap_or(current);
+        Some((shown, current.now.map(|now| now + age)))
+    }
+
     fn reset(&mut self, session: Session) -> bool {
         let changed = self.in_world
             || self.docs != Docs::default()
@@ -429,6 +443,24 @@ impl World {
         }
         changed |= match doc.get("type").and_then(Value::as_str).unwrap_or_default() {
             "full" => self.update_full(doc, true),
+            "auras" => {
+                let next = Auras::parse(&doc);
+                // An encounter lock shows the last readable list. A fight clears it.
+                if next.combat || !next.locked {
+                    self.before_lock = None;
+                } else if self
+                    .docs
+                    .auras
+                    .as_ref()
+                    .is_some_and(|a| !a.locked && !a.combat)
+                {
+                    self.before_lock = self.docs.auras.take();
+                    if let Some(last) = &mut self.before_lock {
+                        last.locked = true;
+                    }
+                }
+                keep(&mut self.docs.auras, Some(next))
+            }
             "pos" => self.update_full(doc, false),
             "bagsctl" if live => doc
                 .remove("ctl")
@@ -883,7 +915,6 @@ pub struct Docs {
 impl Docs {
     fn accept(&mut self, doc: Map<String, Value>) -> bool {
         match doc.get("type").and_then(Value::as_str).unwrap_or_default() {
-            "auras" => keep(&mut self.auras, Auras::parse(&doc)),
             "dmeter" => keep(&mut self.damage, DamageMeter::parse(&doc)),
             "dialogs" => keep(&mut self.dialogs, Dialogs::parse(&doc)),
             "interact" => keep(&mut self.interact, Interact::parse(&doc)),
@@ -1043,6 +1074,8 @@ pub struct Aura {
     pub dispel: Option<String>,
     pub mine: Option<bool>,
     pub kind: Option<String>,
+    pub slot: Option<u32>,
+    pub tip: Vec<String>,
 }
 
 impl Aura {
@@ -1050,7 +1083,7 @@ impl Aura {
         Some(Self {
             id: doc_whole(row, "id").filter(|&id| id > 0)?,
             index: doc_whole(row, "x"),
-            name: doc_text(row, "n", 120),
+            name: doc_text(row, "n", 120).filter(|name| name != "\u{1}"),
             icon: doc_whole(row, "i"),
             stacks: doc_whole(row, "s").filter(|&stacks| stacks > 1),
             spell: doc_whole(row, "sp").filter(|&spell| spell > 0),
@@ -1059,6 +1092,13 @@ impl Aura {
             dispel: doc_text(row, "t", 16),
             mine: row.get("me").and_then(Value::as_bool),
             kind: doc_text(row, "k", 8),
+            slot: doc_whole(row, "slot")
+                .and_then(|slot| u32::try_from(slot).ok())
+                .filter(|slot| (2..40).contains(slot)),
+            tip: doc_texts(row, "tip", MAX_TIP_LINES, 2048)
+                .into_iter()
+                .filter(|line| line != "\u{1}")
+                .collect(),
         })
     }
 }
@@ -1085,7 +1125,7 @@ pub struct Auras {
 }
 
 impl Auras {
-    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+    pub(crate) fn parse(doc: &Map<String, Value>) -> Self {
         let list = |key: &str, max: usize| -> Vec<Aura> {
             doc_rows(doc, key, max)
                 .into_iter()
@@ -1105,10 +1145,10 @@ impl Auras {
                 })
             })
             .collect();
-        Some(Self {
+        Self {
             version: doc_text(doc, "v", 8),
             full: doc_flag(doc, "full"),
-            combat: doc_flag(doc, "combat"),
+            combat: doc_flag(doc, "combat") || doc_flag(doc, "hide"),
             locked: doc_flag(doc, "lock"),
             secret: doc_object(doc, "sec")
                 .and_then(|sec| sec.get("secret"))
@@ -1118,7 +1158,7 @@ impl Auras {
             buffs: list("b", MAX_AURAS),
             debuffs: list("d", MAX_DEBUFFS),
             enchants,
-        })
+        }
     }
 }
 
@@ -4021,6 +4061,10 @@ impl WorldLog {
                     )
                     && crate::input_controls::bags::live_publication(line, self.started, now)
                         .is_some();
+                if doc.get("type").is_some_and(|kind| kind == "auras") {
+                    self.world.aura_at =
+                        Some(crate::input_controls::publication_time(line, now).unwrap_or(now));
+                }
                 changed |= self.world.accept(doc, live);
             },
             || {
@@ -4614,7 +4658,8 @@ mod tests {
         let auras_doc = json!({"type": "auras", "v": "a10", "full": true, "lock": true, "now": 10.5,
             "sec": {"secret": true, "threw": false},
             "b": [{"id": 11, "x": 1, "n": "Blessing of Kings", "i": 5, "s": 3, "sp": 99,
-                   "dur": 1800, "exp": 1810.5, "me": true, "k": "flask"}],
+                   "dur": 1800, "exp": 1810.5, "me": true, "k": "flask", "slot": 8,
+                   "tip": ["First line", "\u{1}", "Second line"]}],
             "d": [{"id": 12, "n": "Rend", "t": "Bleed", "me": false}],
             "e": [{"slot": 16, "i": 7, "s": 2, "exp": 30.0}]});
         log.send(1, auras_doc.clone());
@@ -4634,6 +4679,8 @@ mod tests {
         assert_eq!(auras.buffs.len(), 1);
         assert_eq!(auras.buffs[0].stacks, Some(3));
         assert_eq!(auras.buffs[0].mine, Some(true));
+        assert_eq!(auras.buffs[0].slot, Some(8));
+        assert_eq!(auras.buffs[0].tip, ["First line", "Second line"]);
         assert_eq!(auras.buffs[0].kind.as_deref(), Some("flask"));
         assert_eq!(auras.debuffs[0].dispel.as_deref(), Some("Bleed"));
         assert_eq!(auras.enchants[0].slot, Some(16));

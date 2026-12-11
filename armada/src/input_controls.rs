@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::platform::touch::{TouchAim, TouchKey, bind_selected_game};
 
+mod auras;
 pub(crate) mod bags;
 mod pad;
 mod quit;
@@ -113,6 +114,7 @@ enum PostOrigin {
     Pad(PadTap, u32),
     Spell,
     Bag,
+    Aura,
 }
 
 pub(crate) struct InputControls {
@@ -652,6 +654,7 @@ impl InputControls {
                     self.cancel_spell_request();
                     self.state.spells.status = error.to_string();
                 }
+                PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Bag => self.state.bags.status = error.to_string(),
                 PostOrigin::Cast => eprintln!("DS Forever touch cast: {error}"),
                 PostOrigin::Portrait(requested) => {
@@ -710,6 +713,7 @@ struct ControlState {
     feed: Feed,
     spells: spellbook::SpellFeed,
     bags: bags::BagFeed,
+    auras: auras::AuraFeed,
     portrait_cell: Option<(SystemTime, u32)>,
     setting: Option<Attempt>,
     setting_error: Option<(&'static Setting, String)>,
@@ -735,6 +739,7 @@ impl ControlState {
             feed: Feed::default(),
             spells: Default::default(),
             bags: Default::default(),
+            auras: Default::default(),
             portrait_cell: None,
             setting: None,
             setting_error: None,
@@ -769,6 +774,7 @@ impl ControlState {
     }
 
     fn clear_requests(&mut self) {
+        self.auras = Default::default();
         self.setting = None;
         self.setting_error = None;
         self.menu_feedback = None;
@@ -856,6 +862,9 @@ impl ControlState {
                     self.hud_attempt = None;
                     self.attack_seen = 0;
                 }
+                if hub["combat"] != false || hub["typing"] != false {
+                    self.auras = Default::default();
+                }
                 let pad_layout = if hub["combat"].as_bool() == Some(false)
                     && (hub["typing"].as_bool() == Some(false)
                         || hub["typing"].as_bool() == Some(true) && self.armada_pad.tool())
@@ -878,6 +887,12 @@ impl ControlState {
             }
             Some("gamemenu" | "gmack") if let Some(stamp) = stamp() => {
                 self.observe_game_menu(doc, stamp, now);
+            }
+            Some("auras") if self.phase == WorldPhase::Ready => {
+                self.auras.observe(doc, stamp());
+            }
+            Some("auraack") if let Some(stamp) = stamp() => {
+                self.auras.acknowledge(doc, stamp);
             }
             Some("armadapad") => {
                 if let Ok(hub) = self.fresh_hub(now)
@@ -1189,6 +1204,7 @@ impl HudLayout {
 const BAD_CELL: &str = "WoW did not publish a unique TapPad cell";
 const UNSAFE_CELL: &str = "TapPad cell is outside its safe band";
 
+#[derive(PartialEq)]
 struct TapRow {
     width: u32,
     height: u32,

@@ -510,19 +510,31 @@ impl Companion {
         if !pressed {
             return Task::none();
         }
-        if matches!(self.page, Page::EditHome(_)) && modifiers.is_empty() {
+        let buffs = self.page == Page::Room(crate::companion::BUFFS);
+        if (buffs && (modifiers.is_empty() || key == Named::Tab))
+            || (matches!(self.page, Page::EditHome(_)) && modifiers.is_empty())
+        {
+            use crate::input_controls::PadPress;
             use crate::platform::PadButton;
             let button = match key {
                 Named::ArrowLeft => Some(PadButton::Left),
                 Named::ArrowRight => Some(PadButton::Right),
                 Named::ArrowUp => Some(PadButton::Up),
                 Named::ArrowDown => Some(PadButton::Down),
-                Named::Escape | Named::Backspace => Some(PadButton::Back),
                 Named::Enter | Named::Space => Some(PadButton::Accept),
+                Named::Escape | Named::Backspace if !buffs => Some(PadButton::Back),
+                Named::Tab if buffs => {
+                    if !self.rooms.auras.back() {
+                        self.rooms.auras.details();
+                    }
+                    return Task::none();
+                }
+                Named::PageDown if buffs => return self.navigate_pad(PadPress::PageRight),
+                Named::PageUp if buffs => return self.navigate_pad(PadPress::PageLeft),
                 _ => None,
             };
             if let Some(button) = button {
-                return self.navigate_pad(crate::input_controls::PadPress::Navigate(button));
+                return self.navigate_pad(PadPress::Navigate(button));
             }
         }
         match key {
