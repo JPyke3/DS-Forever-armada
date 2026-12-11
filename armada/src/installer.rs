@@ -456,6 +456,13 @@ pub(crate) enum UpdateCheck {
     Unavailable(String),
 }
 
+pub(crate) fn validate_managed_install(root: &Path) -> std::result::Result<(), String> {
+    Root::open(root, true)
+        .and_then(|root| root.installed_build())
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
 pub(crate) fn update_available(
     root: &Path,
     region: &str,
@@ -478,11 +485,7 @@ fn check_update(
     let cancel = Cancellation::new(requested);
     cancel.check()?;
     let root = Root::open(root, true)?;
-    root.ensure_settled()?;
-    let before = root
-        .existing(None, true)?
-        .expect("an update requires an installed build record");
-    root.require_executable()?;
+    let before = root.installed_build()?;
     if before.region != region {
         return Ok(UpdateCheck::Unavailable(format!(
             "This WoW Forever install is managed for {}; updates cannot switch regions.",

@@ -125,6 +125,7 @@ enum Action {
     Retry,
     CancelSetup,
     Play,
+    PlayAnyway,
     Menu,
     Back,
     Graphics,
@@ -166,6 +167,7 @@ enum Page {
     Graphics,
     Failed(String),
     UpdateRequired(String),
+    UpdateCheckFailed,
 }
 
 enum Overlay {
@@ -560,6 +562,7 @@ impl Launcher {
             (None, Page::Opening { .. }) => Context::Opening,
             (None, Page::Failed(_)) => Context::Failed,
             (None, Page::UpdateRequired(_)) => Context::UpdateRequired,
+            (None, Page::UpdateCheckFailed) => Context::UpdateCheckFailed,
             _ => Context::Checks,
         };
         Status {
@@ -578,6 +581,7 @@ impl Launcher {
         }
         let action = match press.shortcut {
             Shortcut::Play => Action::Play,
+            Shortcut::PlayAnyway => Action::PlayAnyway,
             Shortcut::BattleNet => Action::ConfigureLogin,
             Shortcut::ChooseFolder => Action::Choose,
             Shortcut::Retry => Action::Retry,
@@ -615,7 +619,7 @@ impl Launcher {
                 Page::Ready => Some(Action::Play),
                 Page::Menu => Some(Action::Choose),
                 Page::Graphics => Some(Action::Back),
-                Page::Failed(_) => Some(Action::Retry),
+                Page::Failed(_) | Page::UpdateCheckFailed => Some(Action::Retry),
                 Page::UpdateRequired(_) => Some(Action::Update),
                 Page::Working | Page::Opening { .. } => None,
             }
@@ -697,6 +701,16 @@ impl Launcher {
                 .map_or_else(Task::none, |request| self.begin(request)),
             Action::CancelSetup => self.close(),
             Action::Play => self.begin_ready(Operation::Play),
+            Action::PlayAnyway => self
+                .last_request
+                .clone()
+                .map_or_else(Task::none, |request| {
+                    self.begin(Request {
+                        operation: Operation::PlayAnyway,
+                        play: true,
+                        ..request
+                    })
+                }),
             Action::Menu => {
                 self.show(Page::Menu);
                 Task::none()
@@ -938,10 +952,18 @@ impl Launcher {
             checked_build: self.checked_build.take(),
             harvest: self.art_harvest.take(),
         };
-        if request.operation != Operation::Play {
+        if !request.operation.plays_existing() {
             preparation.harvest = None;
         }
-        self.last_request = Some(request.clone());
+        let retry_operation = if request.operation == Operation::PlayAnyway {
+            Operation::Play
+        } else {
+            request.operation
+        };
+        self.last_request = Some(Request {
+            operation: retry_operation,
+            ..request.clone()
+        });
         self.active = Some(Active {
             request: request.clone(),
             cancel: cancel.clone(),
@@ -1141,6 +1163,10 @@ impl Launcher {
                     }
                     SetupError::UpdateRequired(message) => {
                         self.show(Page::UpdateRequired(message));
+                    }
+                    SetupError::UpdateCheckFailed(message) => {
+                        eprintln!("Could not check for a new build: {message}");
+                        self.show(Page::UpdateCheckFailed);
                     }
                 }
             }
