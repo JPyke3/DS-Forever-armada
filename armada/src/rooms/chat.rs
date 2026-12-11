@@ -164,7 +164,7 @@ impl State {
                 self.board = if matches!(self.board, InputBoard::Keyboard(_)) {
                     InputBoard::Closed
                 } else {
-                    InputBoard::Keyboard(Board::default())
+                    InputBoard::Keyboard(Board::chat())
                 };
             }
             Message::TogglePhrases => {
