@@ -11,7 +11,6 @@ pub(crate) mod casc;
 pub(crate) mod db2;
 mod kit;
 pub(crate) mod pixels;
-#[allow(dead_code, reason = "the Dungeon Journal room is not ported yet")]
 pub(crate) mod tga;
 
 const RECIPE: &[u8] = include_bytes!("../harvest/kit.json");

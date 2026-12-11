@@ -11,8 +11,9 @@
 //! error, never a partial picture. The cache, background reads and redraw callbacks belong to the
 //! room that shows the journal; this module is the pure decoder and the file gate.
 
-use std::fs::{self, File};
+use std::fs::OpenOptions;
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 /// The biggest side read (a portrait is 128): anything larger is refused, not allocated.
@@ -156,7 +157,6 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Image, &'static str> {
 /// AddOns.
 pub(crate) fn safe(rel: &str) -> Option<String> {
     let path = rel.trim().replace('\\', "/");
-    let path = path.trim_matches('/');
     if path.is_empty() || path.len() > MAX_PATH_LEN {
         return None;
     }
@@ -189,16 +189,23 @@ pub(crate) fn read(addons: &Path, rel: &str) -> Result<Image, String> {
         .join(&path)
         .canonicalize()
         .map_err(|err| format!("Resolve {path}: {err}"))?;
-    // a file under AddOns only: a link out of it is not followed
-    if !file.starts_with(&root) || !file.is_file() {
+    if !file.starts_with(&root) {
         return Err(format!("{path} is not a file under Interface/AddOns"));
     }
-    let length = fs::metadata(&file)
-        .map_err(|err| format!("Read {path}: {err}"))?
-        .len();
-    let mut bytes = Vec::with_capacity(length.min(MAX_PORTRAIT_BYTES) as usize);
-    File::open(&file)
-        .and_then(|file| file.take(MAX_PORTRAIT_BYTES + 1).read_to_end(&mut bytes))
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(file)
+        .map_err(|err| format!("Read {path}: {err}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|err| format!("Read {path}: {err}"))?;
+    if !metadata.is_file() || metadata.len() > MAX_PORTRAIT_BYTES {
+        return Err(format!("{path} is not a portrait file"));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_PORTRAIT_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|err| format!("Read {path}: {err}"))?;
     if bytes.len() as u64 > MAX_PORTRAIT_BYTES {
         return Err(format!("{path} is larger than a portrait"));
@@ -225,6 +232,7 @@ fn u16_at(bytes: &[u8], at: usize) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     const A: u32 = 0xFFFF_0000; // red
     const B: u32 = 0x8000_FF00; // half-clear green
@@ -361,10 +369,7 @@ mod tests {
             Some("ForeverDungeonJournal/Media/boss.tga".to_owned()),
             safe("ForeverDungeonJournal\\Media\\boss.tga")
         );
-        assert_eq!(
-            Some("ForeverDungeonJournal/Media/boss.tga".to_owned()),
-            safe(" /ForeverDungeonJournal/Media/boss ")
-        );
+        assert_eq!(None, safe(" /ForeverDungeonJournal/Media/boss "));
         assert_eq!(
             Some("A/boss.tga".to_owned()),
             safe("A/boss"),

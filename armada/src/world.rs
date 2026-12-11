@@ -905,7 +905,7 @@ impl Docs {
             "qiedone" => self.questie.done_page(&doc),
             "qiechain" => self.questie.chain_page(&doc),
             "djt" => self.journal.header(&doc),
-            "djtd" => self.journal.page(&doc),
+            "djtd" => self.journal.store_page(&doc),
             "dungeon" => keep(&mut self.dungeon, Dungeon::parse(&doc)),
             "pdeath" => read_optional(&mut self.death, DeathAdvice::parse(&doc)),
             "lsguide" => keep(&mut self.levelsmith, LevelSmith::parse(&doc)),
@@ -2360,13 +2360,14 @@ impl Questie {
 
 #[derive(Debug, PartialEq)]
 pub struct JournalEntry {
+    pub key: i64,
     pub name: String,
     pub low: i64,
     pub high: i64,
     pub location: Option<String>,
     pub bosses: i64,
     pub quests: i64,
-    pub icon: i64,
+    pub icon: Option<u32>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -2378,18 +2379,41 @@ pub struct JournalHeader {
     pub current: i64,
     pub why: Option<String>,
     pub player_level: i64,
-    pub tabs: Vec<String>,
+    pub tabs: Vec<(String, String)>,
     pub dungeons: Vec<JournalEntry>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct JournalItem {
+    pub id: u32,
+    pub name: Option<String>,
+    pub slot: Option<String>,
+    pub quality: Option<u8>,
+    pub icon: Option<u32>,
 }
 
 #[derive(Debug, PartialEq)]
 pub struct JournalBoss {
     pub name: String,
     pub level: i64,
-    pub items: Vec<i64>,
-    pub npc: i64,
+    pub items: Vec<JournalItem>,
+    pub npc: Option<u32>,
     pub portrait: Option<String>,
-    pub picture: i64,
+    pub picture: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JournalQuestStatus {
+    Available,
+    InLog,
+    Completed,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct JournalQuestSpot {
+    pub map: u32,
+    pub coordinates: (f64, f64),
+    pub label: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -2398,10 +2422,11 @@ pub struct JournalQuest {
     pub name: String,
     pub level: i64,
     pub objective: Option<String>,
-    pub status: Option<String>,
+    pub status: Option<JournalQuestStatus>,
     pub faction: Option<String>,
-    pub rewards: Vec<i64>,
+    pub rewards: Vec<JournalItem>,
     pub reward_text: Option<String>,
+    pub start: Option<JournalQuestSpot>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -2415,138 +2440,154 @@ pub struct JournalPage {
 #[derive(Debug, Default, PartialEq)]
 pub struct Journal {
     pub header: Option<JournalHeader>,
-    pub pages: BTreeMap<i64, JournalPage>,
+    pages: BTreeMap<i64, JournalPage>,
 }
 
 impl Journal {
+    pub fn page(&self, key: i64) -> Option<&JournalPage> {
+        let header = self.header.as_ref().filter(|header| header.ok)?;
+        self.pages.get(&key).filter(|page| page.set == header.set)
+    }
+
     fn header(&mut self, doc: &Map<String, Value>) -> bool {
+        let ok = doc_flag(doc, "ok");
+        let set = doc_whole(doc, "set").unwrap_or(-1);
+        if ok
+            && self
+                .header
+                .as_ref()
+                .is_some_and(|header| header.ok && set < header.set)
+        {
+            return false;
+        }
+        let rows = |key| {
+            doc_field(doc, key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        };
         let next = JournalHeader {
             version: doc_text(doc, "v", 8),
-            ok: doc_flag(doc, "ok"),
-            set: doc_whole(doc, "set").unwrap_or(-1),
+            ok,
+            set,
             count: doc_bounded(doc, "n", 0, MAX_JOURNAL_ENTRIES as i64).unwrap_or(0),
             current: doc_whole(doc, "cur").unwrap_or(0),
             why: doc_text(doc, "why", 40),
             player_level: doc_whole(doc, "plv").unwrap_or(0),
-            tabs: doc_texts(doc, "tabs", MAX_DUNGEON_TABS, 60),
-            dungeons: doc_field(doc, "d")
-                .and_then(Value::as_array)
-                .map(|dungeons| {
-                    dungeons
-                        .iter()
-                        .filter_map(Value::as_array)
-                        .take(MAX_JOURNAL_ENTRIES)
-                        .filter_map(|dungeon| {
-                            Some(JournalEntry {
-                                name: dungeon.first()?.as_str()?.chars().take(120).collect(),
-                                low: dungeon.get(1).and_then(integer).unwrap_or(0) as i64,
-                                high: dungeon.get(2).and_then(integer).unwrap_or(0) as i64,
-                                location: dungeon
-                                    .get(3)
-                                    .and_then(Value::as_str)
-                                    .map(|text| text.trim().chars().take(120).collect())
-                                    .filter(|text: &String| !text.is_empty()),
-                                bosses: dungeon.get(4).and_then(integer).unwrap_or(0) as i64,
-                                quests: dungeon.get(5).and_then(integer).unwrap_or(0) as i64,
-                                icon: dungeon.get(6).and_then(integer).unwrap_or(0) as i64,
-                            })
-                        })
-                        .collect()
+            tabs: rows("tabs")
+                .take(MAX_DUNGEON_TABS)
+                .filter_map(|tab| {
+                    let Some(row) = tab.as_array() else {
+                        return Some((String::new(), journal_text(Some(tab), 60)?));
+                    };
+                    Some((
+                        journal_text(row.first(), 20)?,
+                        journal_text(row.get(1), 60)?,
+                    ))
                 })
-                .unwrap_or_default(),
+                .collect(),
+            dungeons: rows("d")
+                .take(MAX_JOURNAL_ENTRIES)
+                .enumerate()
+                .filter_map(|(index, dungeon)| {
+                    let dungeon = dungeon.as_array()?;
+                    Some(JournalEntry {
+                        key: index as i64 + 1,
+                        name: journal_text(dungeon.first(), 120)?,
+                        low: journal_int(dungeon.get(1)).unwrap_or(0),
+                        high: journal_int(dungeon.get(2)).unwrap_or(0),
+                        location: journal_text(dungeon.get(3), 120),
+                        bosses: journal_int(dungeon.get(4)).unwrap_or(0),
+                        quests: journal_int(dungeon.get(5)).unwrap_or(0),
+                        icon: dungeon.get(6).and_then(positive_id),
+                    })
+                })
+                .collect(),
         };
-        if !next.ok
-            || self
-                .header
-                .as_ref()
-                .is_some_and(|header| header.set != next.set)
-        {
-            self.pages.clear();
-        }
+        self.pages.retain(|_, page| ok && page.set == set);
         let changed = self.header.as_ref() != Some(&next);
         self.header = Some(next);
         changed
     }
 
-    fn page(&mut self, doc: &Map<String, Value>) -> bool {
-        let Some(dungeon) = doc_whole(doc, "k").filter(|&dungeon| dungeon > 0) else {
+    fn store_page(&mut self, doc: &Map<String, Value>) -> bool {
+        let Some(dungeon) = doc_whole(doc, "k")
+            .filter(|&dungeon| (1..=MAX_JOURNAL_ENTRIES as i64).contains(&dungeon))
+        else {
             return false;
         };
         let set = doc_whole(doc, "set").unwrap_or(-1);
-        if let Some(header) = &self.header
-            && set < header.set
+        if self
+            .header
+            .as_ref()
+            .is_some_and(|header| !header.ok || header.set != set)
         {
             return false;
         }
+        let rows = |key| {
+            doc_field(doc, key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        };
         let page = JournalPage {
             set,
             dungeon,
-            bosses: doc_field(doc, "b")
-                .and_then(Value::as_array)
-                .map(|bosses| {
-                    bosses
-                        .iter()
-                        .filter_map(Value::as_array)
-                        .take(MAX_JOURNAL_BOSSES)
-                        .filter_map(|boss| {
-                            Some(JournalBoss {
-                                name: boss.first()?.as_str()?.chars().take(120).collect(),
-                                level: boss.get(1).and_then(integer).unwrap_or(0) as i64,
-                                items: item_ids(boss.get(2), MAX_JOURNAL_QUESTS),
-                                npc: boss.get(3).and_then(integer).unwrap_or(0) as i64,
-                                portrait: boss
-                                    .get(4)
-                                    .and_then(Value::as_str)
-                                    .map(|text| text.chars().take(200).collect())
-                                    .filter(|text: &String| !text.is_empty()),
-                                picture: boss.get(5).and_then(integer).unwrap_or(0) as i64,
-                            })
-                        })
-                        .collect()
+            bosses: rows("b")
+                .take(MAX_JOURNAL_BOSSES)
+                .filter_map(|boss| {
+                    let boss = boss.as_array()?;
+                    Some(JournalBoss {
+                        name: journal_text(boss.first(), 120)?,
+                        level: journal_int(boss.get(1)).unwrap_or(0),
+                        items: journal_items(boss.get(2), true),
+                        npc: boss.get(3).and_then(positive_id),
+                        portrait: journal_text(boss.get(4), 200),
+                        picture: boss.get(5).and_then(positive_id),
+                    })
                 })
-                .unwrap_or_default(),
-            quests: doc_field(doc, "q")
-                .and_then(Value::as_array)
-                .map(|quests| {
-                    quests
-                        .iter()
-                        .filter_map(Value::as_array)
-                        .take(MAX_JOURNAL_QUESTS)
-                        .filter_map(|quest| {
-                            Some(JournalQuest {
-                                id: i64::try_from(integer(quest.first()?)?).ok()?,
-                                name: quest.get(1)?.as_str()?.chars().take(120).collect(),
-                                level: quest.get(2).and_then(integer).unwrap_or(0) as i64,
-                                objective: quest
-                                    .get(3)
-                                    .and_then(Value::as_str)
-                                    .map(|text| text.trim().chars().take(400).collect())
-                                    .filter(|text: &String| !text.is_empty()),
-                                status: quest
-                                    .get(4)
-                                    .and_then(Value::as_str)
-                                    .map(|text| text.chars().take(16).collect()),
-                                faction: quest
-                                    .get(5)
-                                    .and_then(Value::as_str)
-                                    .map(|text| text.trim().chars().take(60).collect())
-                                    .filter(|text: &String| !text.is_empty()),
-                                rewards: item_ids(quest.get(6), MAX_JOURNAL_QUESTS),
-                                reward_text: quest
-                                    .get(7)
-                                    .and_then(Value::as_str)
-                                    .map(|text| text.trim().chars().take(400).collect())
-                                    .filter(|text: &String| !text.is_empty()),
-                            })
+                .collect(),
+            quests: rows("q")
+                .take(MAX_JOURNAL_QUESTS)
+                .filter_map(|quest| {
+                    let quest = quest.as_array()?;
+                    let status =
+                        quest
+                            .get(4)
+                            .and_then(|status| match (status.as_u64(), status.as_str()) {
+                                (Some(0), _) | (_, Some("available")) => {
+                                    Some(JournalQuestStatus::Available)
+                                }
+                                (Some(1), _) | (_, Some("active")) => {
+                                    Some(JournalQuestStatus::InLog)
+                                }
+                                (Some(2), _) | (_, Some("done")) => {
+                                    Some(JournalQuestStatus::Completed)
+                                }
+                                _ => None,
+                            });
+                    let start = quest.get(8).and_then(Value::as_object).and_then(|spot| {
+                        Some(JournalQuestSpot {
+                            map: positive_id(spot.get("m")?)?,
+                            coordinates: position(spot.get("x"), spot.get("y"))?,
+                            label: doc_text(spot, "t", 240),
                         })
-                        .collect()
+                    });
+                    Some(JournalQuest {
+                        id: journal_int(quest.first()).unwrap_or(0),
+                        name: journal_text(quest.get(1), 120)?,
+                        level: journal_int(quest.get(2)).unwrap_or(0),
+                        objective: journal_text(quest.get(3), 400),
+                        status,
+                        faction: journal_text(quest.get(5), 60),
+                        rewards: journal_items(quest.get(6), false),
+                        reward_text: journal_text(quest.get(7), 400),
+                        start,
+                    })
                 })
-                .unwrap_or_default(),
+                .collect(),
         };
         if self.pages.get(&dungeon) == Some(&page) {
-            return false;
-        }
-        if self.pages.len() >= MAX_JOURNAL_ENTRIES && !self.pages.contains_key(&dungeon) {
             return false;
         }
         self.pages.insert(dungeon, page);
@@ -2554,27 +2595,54 @@ impl Journal {
     }
 }
 
-fn item_ids(value: Option<&Value>, max: usize) -> Vec<i64> {
+fn journal_text(value: Option<&Value>, max: usize) -> Option<String> {
+    let value = value?.as_str()?.trim();
+    let text: String = value
+        .chars()
+        .take(max)
+        .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+        .collect();
+    (!text.is_empty()).then_some(text)
+}
+
+fn journal_int(value: Option<&Value>) -> Option<i64> {
+    i64::try_from(integer(value?)?).ok()
+}
+
+fn journal_items(value: Option<&Value>, has_slot: bool) -> Vec<JournalItem> {
+    let quality_index = if has_slot { 3 } else { 2 };
     value
         .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .take(max)
-                .filter_map(|item| {
-                    item.as_i64()
-                        .or_else(|| item.as_u64().and_then(|id| i64::try_from(id).ok()))
-                        .or_else(|| {
-                            item.as_object()
-                                .and_then(|item| item.get("id"))
-                                .and_then(integer)
-                                .and_then(|id| i64::try_from(id).ok())
-                        })
-                })
-                .filter(|&id| id > 0)
-                .collect()
+        .into_iter()
+        .flatten()
+        .take(MAX_JOURNAL_QUESTS)
+        .filter_map(|item| {
+            let mut record = JournalItem {
+                id: positive_id(
+                    item.as_array()
+                        .and_then(|row| row.first())
+                        .or_else(|| item.get("id"))
+                        .unwrap_or(item),
+                )?,
+                name: None,
+                slot: None,
+                quality: None,
+                icon: None,
+            };
+            if let Some(row) = item.as_array() {
+                record.name = journal_text(row.get(1), 240);
+                if has_slot {
+                    record.slot = journal_text(row.get(2), 60);
+                }
+                record.quality = row
+                    .get(quality_index)
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u8::try_from(n).ok());
+                record.icon = row.get(quality_index + 1).and_then(positive_id);
+            }
+            Some(record)
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 // ------------------------------------------------------------------- Dungeon
@@ -4851,8 +4919,8 @@ mod tests {
             journal.header.as_ref().unwrap().dungeons[0].name,
             "Ragefire Chasm"
         );
-        assert_eq!(journal.pages[&1].bosses[0].items, [5]);
-        assert_eq!(journal.pages[&1].quests[0].rewards, [9]);
+        assert_eq!(journal.page(1).unwrap().bosses[0].items[0].id, 5);
+        assert_eq!(journal.page(1).unwrap().quests[0].rewards[0].id, 9);
         assert_eq!(
             journal.pages[&1].quests[0].faction.as_deref(),
             Some("Horde")
@@ -4876,6 +4944,89 @@ mod tests {
         assert!(!reader.poll());
         assert_eq!(reader.world.docs.questie.done[&1].len(), 1);
         assert_eq!(reader.world.docs.journal.pages[&1].bosses.len(), 1);
+    }
+
+    #[test]
+    fn journal_reads_q85_rows_and_withdraws_stale_details() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        log.send(1, json!({
+            "type": "djt", "v": "q85", "ok": true, "set": 7, "n": 2, "cur": 2,
+            "why": "here", "plv": 22, "tabs": [["map", "Map"], ["bosses", "Bosses"], ["quests", "Quests"]],
+            "d": [null, ["Moonstone Vault", 19, 25, "The Lantern Coast", 1, 2, 8100]]
+        }));
+        let detail = serde_json::to_vec(&json!({
+            "type": "djtd", "v": "q85", "set": 7, "k": 2,
+            "b": [["Vault Keeper", 24, [[7001, "Moonstone Band", "Finger", 3, 8101]], 441,
+                   "ForeverDungeonJournal/Media/128/61", 8103]],
+            "q": [[101, "Light the Vault", 22, "Recover the lantern.", 1, "Neutral",
+                   [[7002, "Keeper's Torch", 2, 8102]], "500 XP",
+                   {"m": 47, "x": 0.28, "y": 0.53, "t": "Lantern Quay"}],
+                  [102, "Uncharted", 0, "", 2, "", [], "", {"m": 47, "x": -1, "y": 0.7}]]
+        }))
+        .unwrap();
+        let cut = detail.len() / 2;
+        log.append(&frame(2, 1, 2, &detail[..cut]));
+        assert!(reader.poll());
+        assert!(reader.world.docs.journal.page(2).is_none());
+        log.append(&frame(3, 2, 2, &detail[cut..]));
+        assert!(reader.poll());
+        let journal = &reader.world.docs.journal;
+        let header = journal.header.as_ref().unwrap();
+        assert_eq!(header.dungeons[0].key, header.current);
+        assert_eq!(header.dungeons[0].icon, Some(8100));
+        assert_eq!(header.tabs[1], ("bosses".into(), "Bosses".into()));
+        let page = journal.page(header.current).unwrap();
+        let boss = &page.bosses[0];
+        assert_eq!(
+            boss.portrait.as_deref(),
+            Some("ForeverDungeonJournal/Media/128/61")
+        );
+        assert_eq!(boss.npc, Some(441));
+        assert_eq!(boss.picture, Some(8103));
+        let drop = &boss.items[0];
+        assert_eq!(drop.name.as_deref(), Some("Moonstone Band"));
+        assert_eq!(drop.slot.as_deref(), Some("Finger"));
+        assert_eq!((drop.quality, drop.icon), (Some(3), Some(8101)));
+        let quest = &page.quests[0];
+        assert_eq!(quest.status, Some(JournalQuestStatus::InLog));
+        assert_eq!(quest.rewards[0].name.as_deref(), Some("Keeper's Torch"));
+        assert_eq!(quest.rewards[0].icon, Some(8102));
+        assert_eq!(quest.start.as_ref().unwrap().coordinates, (0.28, 0.53));
+        assert_eq!(page.quests[1].status, Some(JournalQuestStatus::Completed));
+        assert!(page.quests[1].start.is_none());
+
+        log.send(
+            4,
+            json!({"type": "djt", "ok": true, "set": 8,
+                          "d": [["Other Dungeon"]]}),
+        );
+        log.send(5, json!({"type": "djtd", "set": 7, "k": 2, "b": []}));
+        log.send(
+            6,
+            json!({"type": "djt", "ok": true, "set": 7,
+                          "d": [["Obsolete Dungeon"]]}),
+        );
+        assert!(reader.poll());
+        assert_eq!(
+            reader.world.docs.journal.header.as_ref().unwrap().dungeons[0].name,
+            "Other Dungeon"
+        );
+        assert!(reader.world.docs.journal.page(2).is_none());
+
+        log.send(
+            7,
+            json!({"type": "djtd", "set": 8, "k": 1, "b": [["New Boss"]]}),
+        );
+        assert!(reader.poll());
+        assert_eq!(
+            reader.world.docs.journal.page(1).unwrap().bosses[0].name,
+            "New Boss"
+        );
+        log.send(8, json!({"type": "djt", "ok": false}));
+        assert!(reader.poll());
+        assert!(!reader.world.docs.journal.header.as_ref().unwrap().ok);
+        assert!(reader.world.docs.journal.page(1).is_none());
     }
 
     #[test]

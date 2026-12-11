@@ -2,10 +2,10 @@ use crate::input_controls::{InputControls, bags::Action};
 use crate::localization::{tr, tr_format};
 
 use super::{
-    Art, EDGE, Entry, GOLD, INK, MUTED, Message, Pane, RoomState, SERIF, Surface, action, add_text,
-    bag_actions::BagActions, clean, color, count, entry_detail, flag, heading, hint, icon_id,
-    image_at, joined, list, location, note, number, or, pane_scroll, panel, portrait, press, ratio,
-    rows, skin, stat, surface, surface_art, tab, tabs, word,
+    Art, EDGE, Entry, GOLD, INK, ITEM_QUALITY, MUTED, Message, Pane, RoomState, SERIF, Surface,
+    action, add_text, bag_actions::BagActions, clean, color, count, entry_detail, flag, heading,
+    hint, icon_id, image_at, joined, list, location, note, number, or, pane_scroll, panel,
+    portrait, press, ratio, rows, skin, stat, surface, surface_art, tab, tabs, word,
 };
 use iced::widget::{
     Column, Space, column, container, image, progress_bar, row, stack, text, text_input,
@@ -15,10 +15,6 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-const QUALITY: [&str; 9] = [
-    "#9d9d9d", "#ffffff", "#1eff00", "#0070dd", "#a335ee", "#ff8000", "#e6cc80", "#00ccff",
-    "#00ccff",
-];
 const MAX_SLOTS: u64 = 240;
 const BAG_COLUMNS: usize = 6;
 
@@ -227,7 +223,7 @@ pub(super) fn bags<'a>(
                     let quality = number(&item["quality"], 0, 8);
                     let quality_edge = quality
                         .filter(|quality| *quality > 1)
-                        .map(|quality| color(QUALITY[quality as usize]));
+                        .map(|quality| color(ITEM_QUALITY[quality as usize]));
                     let is_quest = item["cls"].as_u64() == Some(12) || item["itype"] == "Quest";
                     let face: Pane<'a> = if let Some(icon) = art.icon(icon_id(&item["icon"])) {
                         container(image(icon).width(Fill).height(Fill))
@@ -440,7 +436,7 @@ fn inspect<'a>(
     quality: Option<u64>,
     close: Message,
 ) -> Column<'a, Message> {
-    let tint = quality.map_or(GOLD, |quality| color(QUALITY[quality as usize]));
+    let tint = quality.map_or(GOLD, |quality| color(ITEM_QUALITY[quality as usize]));
     let mut card = column![
         row![
             heading(title).color(tint).width(Fill),

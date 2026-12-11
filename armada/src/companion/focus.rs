@@ -465,6 +465,6 @@ pub(crate) fn activate<M: Clone + Send + 'static>() -> Task<M> {
     iced::advanced::widget::operate(Activate(None))
 }
 
-pub(super) fn set<M: Send + 'static>(id: &'static str) -> Task<M> {
+pub(crate) fn set<M: Send + 'static>(id: &'static str) -> Task<M> {
     iced::advanced::widget::operate(operation::focusable::focus(Id::new(id)))
 }

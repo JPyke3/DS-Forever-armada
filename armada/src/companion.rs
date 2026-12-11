@@ -329,6 +329,7 @@ impl Companion {
         });
         let log_path = flavor.join("Logs/General.log");
         let screenshots = flavor.join("Screenshots");
+        let addons = flavor.join("Interface/AddOns");
         let mut loading = LoadingScene::new(&assets);
         let game_root = flavor.parent().unwrap_or(&flavor);
         let pack = std::env::var_os("DSF_ART_DIR")
@@ -385,7 +386,7 @@ impl Companion {
                 dashboard,
                 keyboard,
                 trackpad,
-                rooms: rooms::RoomState::new(Rc::clone(&icons)),
+                rooms: rooms::RoomState::new(Rc::clone(&icons), addons),
                 terrain,
                 icons,
                 dashboard_map: TerrainView::new(ui_scale),
@@ -602,6 +603,10 @@ impl Companion {
                 }
                 Task::none()
             }
+            Message::Room(message @ rooms::Message::JournalPortraitsLoaded(_)) => self
+                .rooms
+                .update(message, &self.log.world.docs)
+                .map(Message::Room),
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
                     match message {
@@ -658,7 +663,12 @@ impl Companion {
                         rooms::Message::Map(message) if room == MAP => {
                             self.room_map.update(message)
                         }
-                        message => return self.rooms.update(message).map(Message::Room),
+                        message => {
+                            return self
+                                .rooms
+                                .update(message, &self.log.world.docs)
+                                .map(Message::Room);
+                        }
                     }
                 }
                 Task::none()
@@ -864,7 +874,14 @@ impl Companion {
             .portrait
             .read(&self.screenshots)
             .map(|(requested, image)| Message::PortraitLoaded(requested, image));
-        Task::batch([page_focus.chain(navigation), hud, portrait])
+        let journal = if let Page::Room(room) = self.page {
+            self.rooms
+                .poll_journal(room.key, &self.log.world.docs)
+                .map(Message::Room)
+        } else {
+            Task::none()
+        };
+        Task::batch([page_focus.chain(navigation), hud, portrait, journal])
     }
 
     fn game_has_spellbook_pad(&self) -> bool {
@@ -1070,7 +1087,7 @@ impl Companion {
                     controls.leave_bags();
                 }
             }
-            self.rooms.dismiss_detail(room.key);
+            self.rooms.leave_room(room.key);
         }
         self.close_tools();
         self.wheel = None;
@@ -1175,10 +1192,13 @@ impl Companion {
                 }
             }
         }
-        if let Page::Room(room) = self.page
-            && self.rooms.dismiss_detail(room.key)
-        {
-            return Task::none();
+        if let Page::Room(room) = self.page {
+            if let Some(task) = self.rooms.back_journal(room.key, &self.log.world.docs) {
+                return task.map(Message::Room);
+            }
+            if self.rooms.dismiss_detail(room.key) {
+                return Task::none();
+            }
         }
         self.show(Page::Home)
     }
@@ -1415,7 +1435,7 @@ impl Companion {
                     ),
                     rooms::view(
                         room.key,
-                        &self.log.world.fields,
+                        &self.log.world,
                         &self.assets,
                         &self.rooms,
                         &self.room_map,
