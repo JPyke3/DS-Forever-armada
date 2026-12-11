@@ -169,7 +169,12 @@ impl ArtHarvest {
         thread::Builder::new()
             .name("armada-art".into())
             .spawn(move || {
-                prepare_art(&game_root, &assets, &worker_cancel, |_| {});
+                if let Err(error) =
+                    crate::art::prepare_art_cancellable(&game_root, &assets, &worker_cancel, |_| {})
+                    && !worker_cancel.load(Ordering::Relaxed)
+                {
+                    eprintln!("Local game art could not be prepared: {error}");
+                }
                 let _ = sender.send(());
             })
             .inspect_err(|error| eprintln!("Could not start local art preparation: {error}"))
@@ -184,37 +189,12 @@ impl ArtHarvest {
     pub(super) fn finished(&self) -> bool {
         !matches!(self.finished.try_recv(), Err(mpsc::TryRecvError::Empty))
     }
-
-    fn wait(self, cancel: &AtomicBool) {
-        while !cancel.load(Ordering::Relaxed)
-            && matches!(
-                self.finished.recv_timeout(Duration::from_millis(100)),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            )
-        {}
-    }
 }
 
 impl Drop for ArtHarvest {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
-}
-
-fn prepare_art(
-    root: &Path,
-    assets: &Path,
-    cancel: &AtomicBool,
-    progress: impl Fn(&str),
-) -> Option<PathBuf> {
-    crate::art::prepare_art_cancellable(root, assets, cancel, progress)
-        .inspect_err(|error| {
-            if !cancel.load(Ordering::Relaxed) {
-                eprintln!("Local game art could not be prepared: {error}");
-            }
-        })
-        .ok()
-        .flatten()
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -388,16 +368,15 @@ pub(super) fn setup(
     check_cancelled()?;
 
     send(Event::Stage(Step::Art));
-    let mut pack = crate::art::cached_art(&game.root);
-    if pack.is_none() && request.play && paths.assets.join("harvest/dsf-casc-read").is_file() {
-        if let Some(harvest) = preparation.harvest.filter(|job| job.root == game.root) {
-            progress("Preparing the game’s local art…");
-            harvest.wait(cancel);
-            pack = crate::art::cached_art(&game.root);
-        } else {
-            pack = prepare_art(&game.root, &paths.assets, cancel, &progress);
-        }
-    }
+    let pack = crate::art::cached_art(&game.root);
+    let _harvest = if request.play && pack.is_none() {
+        preparation
+            .harvest
+            .filter(|job| job.root == game.root)
+            .or_else(|| ArtHarvest::start(paths, &game.root))
+    } else {
+        None
+    };
     check_cancelled()?;
     send(Event::Art(pack.clone()));
     send(Event::Stage(Step::Runtime));
