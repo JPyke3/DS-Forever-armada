@@ -329,6 +329,8 @@ impl Session {
 pub struct World {
     pub fields: Value,
     pub in_world: bool,
+    /// Set 529 documents, kept as typed models beside the room state.
+    pub docs: Docs,
     session: Session,
     pending_recipes: Option<Value>,
     pub(crate) live_bags: bool,
@@ -339,6 +341,7 @@ impl Default for World {
         Self {
             fields: Value::Object(Map::new()),
             in_world: false,
+            docs: Docs::default(),
             session: Session::Waiting,
             pending_recipes: None,
             live_bags: false,
@@ -349,6 +352,7 @@ impl Default for World {
 impl World {
     fn reset(&mut self, session: Session) -> bool {
         let changed = self.in_world
+            || self.docs != Docs::default()
             || self
                 .fields
                 .as_object()
@@ -518,7 +522,7 @@ impl World {
                 matches!(macros["tab"].as_str(), Some("g" | "c"))
                     || has_bool(macros, &["ready", "off"])
             }),
-            _ => false,
+            _ => self.docs.accept(doc),
         };
         changed || self.in_world != was_in_world
     }
@@ -808,6 +812,2962 @@ impl World {
             self.set("calendar", Some(calendar))
         }
     }
+}
+
+// ===========================================================================
+// SET 529 DOCUMENTS
+//
+// The add-on set 529 publishes documents no room draws yet. Each one is read
+// into a typed model here, at the boundary, and kept for the session; a
+// document that does not read leaves the previous state alone, and a session
+// boundary (hello / bye) drops all of them with the rest of the world.
+// ===========================================================================
+
+const MAX_AURAS: usize = 32;
+const MAX_DEBUFFS: usize = 16;
+const MAX_ENCHANTS: usize = 3;
+const MAX_METER_ROWS: usize = 10;
+const MAX_DIALOGS: usize = 8;
+const MAX_DIALOG_BUTTONS: usize = 6;
+const MAX_ROLLS: usize = 8;
+const MAX_MENU_ENTRIES: usize = 64;
+const MAX_MENU_DEPTH: usize = 3;
+const MAX_GUIDE_TABS: usize = 32;
+const MAX_GUIDE_LIST: usize = 400;
+const MAX_STEPS: usize = 2000;
+const MAX_STEP_STAMPS: usize = 4;
+const MAX_GOALS: usize = 40;
+const MAX_ROUTE_OPTIONS: usize = 8;
+const MAX_AVAILABLE: usize = 400;
+const MAX_AREAS: usize = 400;
+const MAX_AREA_POINTS: usize = 240;
+const MAX_AREA_QUESTS: usize = 40;
+const MAX_QUEST_PAGES: usize = 400;
+const MAX_ZONES: usize = 400;
+const MAX_DUNGEON_TABS: usize = 64;
+const MAX_JOURNAL_ENTRIES: usize = 200;
+const MAX_JOURNAL_BOSSES: usize = 40;
+const MAX_JOURNAL_QUESTS: usize = 40;
+const MAX_KILLS: usize = 64;
+const MAX_GUIDE_MATS: usize = 32;
+const MAX_COLLECTION_ITEMS: usize = 2000;
+const MAX_LOOKS: usize = 120;
+const MAX_LEGACY_NODES: usize = 400;
+const MAX_LEGACY_LIST: usize = 200;
+const MAX_ALERTS: usize = 512;
+const MAX_PARTY_ROWS: usize = 4;
+const MAX_TIP_LINES: usize = 40;
+const MAX_TIPS: usize = 2048;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Docs {
+    pub auras: Option<Auras>,
+    pub damage: Option<DamageMeter>,
+    pub dialogs: Option<Dialogs>,
+    pub interact: Option<Interact>,
+    pub polestar: Polestar,
+    pub questie: Questie,
+    pub journal: Journal,
+    pub dungeon: Option<Dungeon>,
+    pub death: Option<DeathAdvice>,
+    pub levelsmith: Option<LevelSmith>,
+    pub collections: Collections,
+    pub legacy: Legacy,
+    pub pad_tabs: Option<PadTabs>,
+    pub alerts: Option<SkillAlerts>,
+    pub placement: Option<Placement>,
+    pub party_geo: Option<PartyGeo>,
+    pub wings: Option<Wings>,
+}
+
+impl Docs {
+    fn accept(&mut self, doc: Map<String, Value>) -> bool {
+        match doc.get("type").and_then(Value::as_str).unwrap_or_default() {
+            "auras" => keep(&mut self.auras, Auras::parse(&doc)),
+            "dmeter" => keep(&mut self.damage, DamageMeter::parse(&doc)),
+            "dialogs" => keep(&mut self.dialogs, Dialogs::parse(&doc)),
+            "interact" => keep(&mut self.interact, Interact::parse(&doc)),
+            "pguide" => self.polestar.guide(&doc),
+            "pgsteps" => self.polestar.step_titles(&doc),
+            "pglist" => keep(&mut self.polestar.list, GuideList::parse(&doc)),
+            "pgstep" => self.polestar.detail(&doc),
+            "pgroute" => self.polestar.route(&doc),
+            "pgop" => keep(&mut self.polestar.answer, PolestarAnswer::parse(&doc)),
+            "pmenu" => keep(&mut self.polestar.menu, PlayerMenu::parse(&doc)),
+            "pstep" => self.polestar.step(&doc),
+            "pnav" => keep(&mut self.polestar.nav, NavAnswer::parse(&doc)),
+            "pskip" => keep(&mut self.polestar.skip, SkipAnswer::parse(&doc)),
+            "qdbavail" => keep(&mut self.questie.available, AvailQuests::parse(&doc)),
+            "qdbareas" => keep(&mut self.questie.areas, QuestAreas::parse(&doc)),
+            "qrtip" => self.questie.tip(&doc),
+            "qdbdq" => keep(&mut self.questie.dungeons, DungeonQuests::parse(&doc)),
+            "qie" => self.questie.header(&doc),
+            "qiedone" => self.questie.done_page(&doc),
+            "qiechain" => self.questie.chain_page(&doc),
+            "djt" => self.journal.header(&doc),
+            "djtd" => self.journal.page(&doc),
+            "dungeon" => keep(&mut self.dungeon, Dungeon::parse(&doc)),
+            "pdeath" => read_optional(&mut self.death, DeathAdvice::parse(&doc)),
+            "lsguide" => keep(&mut self.levelsmith, LevelSmith::parse(&doc)),
+            "coll" => self.collections.collect(&doc),
+            "collack" => keep(&mut self.collections.ack, CollectionAck::parse(&doc)),
+            "collpad" => keep(&mut self.collections.press, CollectionPress::parse(&doc)),
+            "legacy" => keep(&mut self.legacy.room, LegacyRoom::parse(&doc)),
+            "legacyack" => keep(&mut self.legacy.ack, LegacyAck::parse(&doc)),
+            "legacysel" => keep(&mut self.legacy.detail, LegacyDetail::parse(&doc)),
+            "legacyctl" => keep(&mut self.legacy.ctl, LegacyCtl::parse(&doc)),
+            "padtabctl" => keep(&mut self.pad_tabs, PadTabs::parse(&doc)),
+            "salert" => keep(&mut self.alerts, SkillAlerts::parse(&doc)),
+            "padaim" => keep(&mut self.placement, Placement::parse(&doc)),
+            "pfgeo" => keep(&mut self.party_geo, PartyGeo::parse(&doc)),
+            "wingsplan" => keep(&mut self.wings, Wings::parse(&doc)),
+            _ => false,
+        }
+    }
+}
+
+/// Store a parsed document, leaving the previous one in place when it did not
+/// read and reporting whether a view would draw something else now.
+fn keep<T: PartialEq>(slot: &mut Option<T>, next: Option<T>) -> bool {
+    match next {
+        Some(next) if slot.as_ref() != Some(&next) => {
+            *slot = Some(next);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `None` = the document did not read; `Some(None)` = it withdrew the state.
+fn read_optional<T: PartialEq>(slot: &mut Option<T>, next: Option<Option<T>>) -> bool {
+    match next {
+        Some(None) => slot.take().is_some(),
+        Some(next) => keep(slot, next),
+        None => false,
+    }
+}
+
+fn doc_field<'a>(doc: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    doc.get(key).filter(|value| !value.is_null())
+}
+
+fn doc_text(doc: &Map<String, Value>, key: &str, limit: usize) -> Option<String> {
+    let text = doc_field(doc, key)?.as_str()?;
+    let text: String = text.chars().take(limit).collect();
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// One value of a list of names, where an empty entry means "not known yet".
+fn clean_text(value: &Value) -> Option<String> {
+    let text: String = value.as_str()?.trim().chars().take(200).collect();
+    (!text.is_empty()).then_some(text)
+}
+
+/// A wire id that may arrive as text or as a number (the pad's and the
+/// collections' rows write both).
+fn doc_id(doc: &Map<String, Value>, key: &str) -> Option<String> {
+    doc_text(doc, key, 60).or_else(|| doc_whole(doc, key).map(|value| value.to_string()))
+}
+
+fn doc_whole(doc: &Map<String, Value>, key: &str) -> Option<i64> {
+    doc_field(doc, key)
+        .and_then(integer)
+        .and_then(|value| i64::try_from(value).ok())
+}
+
+fn doc_bounded(doc: &Map<String, Value>, key: &str, low: i64, high: i64) -> Option<i64> {
+    doc_whole(doc, key).map(|value| value.clamp(low, high))
+}
+
+fn doc_number(doc: &Map<String, Value>, key: &str) -> Option<f64> {
+    number(doc.get(key))
+}
+
+fn doc_flag(doc: &Map<String, Value>, key: &str) -> bool {
+    doc.get(key).and_then(Value::as_bool) == Some(true)
+}
+
+fn doc_object<'a>(doc: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> {
+    doc_field(doc, key)?.as_object()
+}
+
+fn doc_rows<'a>(doc: &'a Map<String, Value>, key: &str, max: usize) -> Vec<&'a Map<String, Value>> {
+    doc_field(doc, key)
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().filter_map(Value::as_object).take(max).collect())
+        .unwrap_or_default()
+}
+
+fn doc_texts(doc: &Map<String, Value>, key: &str, max: usize, limit: usize) -> Vec<String> {
+    doc_field(doc, key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|text| text.trim().chars().take(limit).collect::<String>())
+                .filter(|text| !text.is_empty())
+                .take(max)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn doc_wholes(doc: &Map<String, Value>, key: &str, max: usize) -> Vec<i64> {
+    doc_field(doc, key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(integer)
+                .filter_map(|value| i64::try_from(value).ok())
+                .take(max)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ------------------------------------------------------- Character: the buffs
+
+#[derive(Debug, PartialEq)]
+pub struct Aura {
+    pub id: i64,
+    pub index: Option<i64>,
+    pub name: Option<String>,
+    pub icon: Option<i64>,
+    pub stacks: Option<i64>,
+    pub spell: Option<i64>,
+    pub duration: Option<f64>,
+    pub expires: Option<f64>,
+    pub dispel: Option<String>,
+    pub mine: Option<bool>,
+    pub kind: Option<String>,
+}
+
+impl Aura {
+    fn parse(row: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            id: doc_whole(row, "id").filter(|&id| id > 0)?,
+            index: doc_whole(row, "x"),
+            name: doc_text(row, "n", 120),
+            icon: doc_whole(row, "i"),
+            stacks: doc_whole(row, "s").filter(|&stacks| stacks > 1),
+            spell: doc_whole(row, "sp").filter(|&spell| spell > 0),
+            duration: doc_number(row, "dur"),
+            expires: doc_number(row, "exp"),
+            dispel: doc_text(row, "t", 16),
+            mine: row.get("me").and_then(Value::as_bool),
+            kind: doc_text(row, "k", 8),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Enchant {
+    pub slot: Option<i64>,
+    pub icon: Option<i64>,
+    pub charges: Option<i64>,
+    pub expires: Option<f64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Auras {
+    pub version: Option<String>,
+    pub full: bool,
+    pub combat: bool,
+    pub locked: bool,
+    pub secret: bool,
+    pub now: Option<f64>,
+    pub buffs: Vec<Aura>,
+    pub debuffs: Vec<Aura>,
+    pub enchants: Vec<Enchant>,
+}
+
+impl Auras {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let list = |key: &str, max: usize| -> Vec<Aura> {
+            doc_rows(doc, key, max)
+                .into_iter()
+                .filter_map(Aura::parse)
+                .collect()
+        };
+        let enchants = doc_rows(doc, "e", MAX_ENCHANTS)
+            .into_iter()
+            .filter_map(|row| {
+                let slot = doc_whole(row, "slot");
+                let icon = doc_whole(row, "i");
+                (slot.is_some() || icon.is_some()).then(|| Enchant {
+                    slot,
+                    icon,
+                    charges: doc_whole(row, "s").filter(|&charges| charges > 0),
+                    expires: doc_number(row, "exp"),
+                })
+            })
+            .collect();
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            full: doc_flag(doc, "full"),
+            combat: doc_flag(doc, "combat"),
+            locked: doc_flag(doc, "lock"),
+            secret: doc_object(doc, "sec")
+                .and_then(|sec| sec.get("secret"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            now: doc_number(doc, "now"),
+            buffs: list("b", MAX_AURAS),
+            debuffs: list("d", MAX_DEBUFFS),
+            enchants,
+        })
+    }
+}
+
+// -------------------------------------------------- Character: the damage meter
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MeterState {
+    Fight,
+    Done,
+    None,
+    Off,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MeterRow {
+    pub place: i64,
+    pub name: String,
+    pub class: Option<String>,
+    pub per_second: i64,
+    pub total: i64,
+    pub mine: bool,
+    pub share: Option<i64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MeterMe {
+    pub dps: Option<i64>,
+    pub total: Option<i64>,
+    pub hps: Option<i64>,
+    pub healing_total: Option<i64>,
+    pub place: Option<i64>,
+    pub sources: Option<i64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct DamageMeter {
+    pub version: Option<String>,
+    pub state: MeterState,
+    pub me: Option<MeterMe>,
+    pub damage: Vec<MeterRow>,
+    pub healing: Vec<MeterRow>,
+    pub hidden: i64,
+    pub seconds: Option<i64>,
+    pub why: Option<String>,
+}
+
+impl DamageMeter {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let state = match doc_field(doc, "st")?.as_str()? {
+            "fight" => MeterState::Fight,
+            "done" => MeterState::Done,
+            "none" => MeterState::None,
+            "off" => MeterState::Off,
+            _ => return None,
+        };
+        let rows = |key: &str| -> Vec<MeterRow> {
+            doc_rows(doc, key, MAX_METER_ROWS)
+                .into_iter()
+                .enumerate()
+                .map(|(index, row)| MeterRow {
+                    place: doc_whole(row, "r").unwrap_or(index as i64 + 1),
+                    name: doc_text(row, "n", 40).unwrap_or_else(|| "?".into()),
+                    class: doc_text(row, "c", 16),
+                    per_second: doc_whole(row, "d").unwrap_or(0),
+                    total: doc_whole(row, "t").unwrap_or(0),
+                    mine: doc_flag(row, "me"),
+                    share: doc_whole(row, "s"),
+                })
+                .collect()
+        };
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            state,
+            me: doc_object(doc, "me").map(|me| MeterMe {
+                dps: doc_whole(me, "d"),
+                total: doc_whole(me, "t"),
+                hps: doc_whole(me, "hd"),
+                healing_total: doc_whole(me, "ht"),
+                place: doc_whole(me, "r"),
+                sources: doc_whole(me, "n"),
+            }),
+            damage: rows("g"),
+            healing: rows("h"),
+            hidden: doc_bounded(doc, "hid", 0, 1000).unwrap_or(0),
+            seconds: doc_bounded(doc, "dur", 0, 100_000),
+            why: doc_text(doc, "why", 40),
+        })
+    }
+}
+
+// ------------------------------------------------------------- Interact: dialogs
+
+#[derive(Debug, PartialEq)]
+pub struct DialogButton {
+    pub slot: i64,
+    pub label: Option<String>,
+    pub enabled: bool,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Dialog {
+    pub id: i64,
+    pub which: Option<String>,
+    pub text: Option<String>,
+    pub sub: Option<String>,
+    pub buttons: Vec<DialogButton>,
+    pub guarded: bool,
+    pub safe: Option<i64>,
+    pub never: Option<i64>,
+    pub extra: Option<String>,
+    pub close: bool,
+    pub seconds_left: Option<i64>,
+    pub delay: Option<i64>,
+    pub on_top: Option<String>,
+    pub alert: Option<String>,
+    pub roll: Option<i64>,
+}
+
+impl Dialog {
+    fn parse(row: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            id: doc_whole(row, "i").filter(|&id| id > 0)?,
+            which: doc_text(row, "which", 60),
+            text: doc_text(row, "text", 800),
+            sub: doc_text(row, "sub", 400),
+            buttons: doc_rows(row, "buttons", MAX_DIALOG_BUTTONS)
+                .into_iter()
+                .filter_map(|button| {
+                    Some(DialogButton {
+                        slot: doc_whole(button, "k").filter(|&slot| (1..=6).contains(&slot))?,
+                        label: doc_text(button, "label", 120),
+                        enabled: button.get("on").and_then(Value::as_bool) != Some(false),
+                        key: doc_text(button, "key", 24),
+                    })
+                })
+                .collect(),
+            guarded: doc_flag(row, "guard"),
+            safe: doc_whole(row, "safe"),
+            never: doc_whole(row, "never"),
+            extra: doc_text(row, "extra", 120),
+            close: doc_flag(row, "x"),
+            seconds_left: doc_bounded(row, "left", 0, 100_000),
+            delay: doc_bounded(row, "delay", 0, 100_000),
+            on_top: doc_text(row, "top", 8),
+            alert: doc_text(row, "alert", 8),
+            roll: doc_whole(row, "roll"),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LootRoll {
+    pub id: i64,
+    pub name: String,
+    pub icon: Option<i64>,
+    pub count: Option<i64>,
+    pub quality: Option<i64>,
+    pub bound: bool,
+    pub need: bool,
+    pub greed: bool,
+    pub disenchant: bool,
+    pub transmog: bool,
+    pub selected: bool,
+    pub seconds_left: Option<i64>,
+    pub duration: Option<i64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Dialogs {
+    pub version: Option<String>,
+    pub mode: Option<String>,
+    pub touch: bool,
+    pub list: Vec<Dialog>,
+    pub rolls: Vec<LootRoll>,
+    pub rolls_more: Option<i64>,
+}
+
+impl Dialogs {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            version: doc_text(doc, "dv", 8),
+            mode: doc_text(doc, "mode", 24),
+            touch: doc_flag(doc, "touch"),
+            list: doc_rows(doc, "list", MAX_DIALOGS)
+                .into_iter()
+                .filter_map(Dialog::parse)
+                .collect(),
+            rolls: doc_rows(doc, "rolls", MAX_ROLLS)
+                .into_iter()
+                .filter_map(|roll| {
+                    Some(LootRoll {
+                        id: doc_whole(roll, "id").filter(|&id| id > 0)?,
+                        name: doc_text(roll, "name", 120).unwrap_or_else(|| "?".into()),
+                        icon: doc_whole(roll, "icon"),
+                        count: doc_whole(roll, "count").filter(|&count| count > 1),
+                        quality: doc_whole(roll, "q"),
+                        bound: doc_flag(roll, "bop"),
+                        need: doc_flag(roll, "need"),
+                        greed: doc_flag(roll, "greed"),
+                        disenchant: doc_flag(roll, "de"),
+                        transmog: doc_flag(roll, "transmog"),
+                        selected: doc_flag(roll, "sel"),
+                        seconds_left: doc_bounded(roll, "left", 0, 100_000),
+                        duration: doc_bounded(roll, "dur", 0, 100_000),
+                    })
+                })
+                .collect(),
+            rolls_more: doc_bounded(doc, "rollsMore", 0, 1000),
+        })
+    }
+}
+
+// ------------------------------------------------------------ Interact: windows
+
+#[derive(Debug, PartialEq)]
+pub struct Interact {
+    pub version: Option<String>,
+    pub open: bool,
+    pub count: i64,
+    pub last: Option<String>,
+    pub via: Option<String>,
+    pub hidden: i64,
+    pub current: Option<String>,
+    pub tab: Option<String>,
+    pub selection: Option<String>,
+    pub quantity: Option<i64>,
+    pub most: Option<i64>,
+    pub fighting: bool,
+    pub offered: bool,
+    pub windows: Vec<String>,
+}
+
+/// The game windows Interact speaks for, in the order it reports them.
+const INTERACT_WINDOWS: [&str; 18] = [
+    "gossip", "quest", "craft", "qfull", "merchant", "trainer", "stable", "petition", "book",
+    "qtsetup", "mail", "trade", "auction", "taxi", "bank", "loot", "kbd", "spoken",
+];
+
+impl Interact {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let windows = INTERACT_WINDOWS
+            .iter()
+            .filter(|key| doc.get(**key).is_some_and(nonempty_object))
+            .map(|key| (*key).to_owned())
+            .collect();
+        Some(Self {
+            version: doc_text(doc, "iv", 8),
+            open: doc_flag(doc, "on"),
+            count: doc_whole(doc, "n").unwrap_or(0),
+            last: doc_text(doc, "last", 40),
+            via: doc_text(doc, "via", 16),
+            hidden: doc_bounded(doc, "hid", 0, 1000).unwrap_or(0),
+            current: doc_text(doc, "cur", 80),
+            tab: doc_text(doc, "tab", 24),
+            selection: doc_text(doc, "sel", 80),
+            quantity: doc_bounded(doc, "qty", 0, 100_000),
+            most: doc_bounded(doc, "most", 0, 100_000),
+            fighting: doc_field(doc, "fight").is_some_and(nonempty_object),
+            offered: doc_flag(doc, "offer"),
+            windows,
+        })
+    }
+}
+
+// ------------------------------------------------------------------ Polestar
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Polestar {
+    pub guide: Option<Guide>,
+    pub list: Option<GuideList>,
+    pub route: Option<Route>,
+    pub answer: Option<PolestarAnswer>,
+    pub menu: Option<PlayerMenu>,
+    pub nav: Option<NavAnswer>,
+    pub skip: Option<SkipAnswer>,
+    pub step: Option<PolestarStep>,
+    pub step_why: Option<String>,
+    /// The guide's step titles, by guide stamp (`pgsteps` arrives in slices).
+    pub titles: BTreeMap<i64, Vec<Option<String>>>,
+    /// A step's goals, by guide stamp and step index.
+    pub details: BTreeMap<(i64, i64), StepDetail>,
+}
+
+impl Polestar {
+    fn guide(&mut self, doc: &Map<String, Value>) -> bool {
+        let Some(next) = Guide::parse(doc) else {
+            return false;
+        };
+        if self
+            .guide
+            .as_ref()
+            .is_some_and(|guide| guide.stamp != next.stamp)
+        {
+            self.titles.clear();
+            self.details.clear();
+        }
+        keep(&mut self.guide, Some(next))
+    }
+
+    fn step_titles(&mut self, doc: &Map<String, Value>) -> bool {
+        let (Some(stamp), Some(count)) = (doc_whole(doc, "gs"), doc_whole(doc, "n")) else {
+            return false;
+        };
+        if !(1..=MAX_STEPS as i64).contains(&count) {
+            return false;
+        }
+        let count = count as usize;
+        if !self.titles.contains_key(&stamp) && self.titles.len() >= MAX_STEP_STAMPS {
+            self.titles.clear();
+        }
+        let offset = doc_whole(doc, "o").unwrap_or(1).clamp(1, count as i64) as usize - 1;
+        let titles = self
+            .titles
+            .entry(stamp)
+            .or_insert_with(|| vec![None; count]);
+        if titles.len() != count {
+            titles.clear();
+            titles.resize(count, None);
+        }
+        let mut changed = false;
+        let delivered: Vec<Option<String>> = doc_field(doc, "t")
+            .and_then(Value::as_array)
+            .map(|titles| titles.iter().map(clean_text).collect())
+            .unwrap_or_default();
+        for (position, title) in delivered.into_iter().enumerate() {
+            let Some(slot) = titles.get_mut(offset + position) else {
+                break;
+            };
+            if *slot != title {
+                *slot = title;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn detail(&mut self, doc: &Map<String, Value>) -> bool {
+        let Some(detail) = StepDetail::parse(doc) else {
+            return false;
+        };
+        let key = (detail.stamp, detail.index);
+        if self.details.get(&key) == Some(&detail) {
+            return false;
+        }
+        if self.details.len() >= MAX_STEPS && !self.details.contains_key(&key) {
+            return false;
+        }
+        if self
+            .guide
+            .as_ref()
+            .is_some_and(|guide| guide.stamp != detail.stamp)
+        {
+            self.details.clear();
+        }
+        self.details.insert(key, detail);
+        true
+    }
+
+    fn route(&mut self, doc: &Map<String, Value>) -> bool {
+        if doc_flag(doc, "none") {
+            return self.route.take().is_some();
+        }
+        keep(&mut self.route, Route::parse(doc))
+    }
+
+    fn step(&mut self, doc: &Map<String, Value>) -> bool {
+        let Some((step, why)) = PolestarStep::read(doc) else {
+            return false;
+        };
+        if self.step == step && self.step_why == why {
+            return false;
+        }
+        self.step = step;
+        self.step_why = why;
+        true
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct GuideTab {
+    pub title: String,
+    pub stamp: i64,
+    pub index: Option<i64>,
+    pub count: i64,
+    pub done: Option<i64>,
+    pub total: Option<i64>,
+    pub complete: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Guide {
+    pub have: bool,
+    pub none: bool,
+    pub id: Option<String>,
+    pub stamp: i64,
+    pub title: Option<String>,
+    pub zone: Option<String>,
+    pub zone_map: i64,
+    pub low: Option<i64>,
+    pub high: Option<i64>,
+    pub shown: Option<i64>,
+    pub live: Option<i64>,
+    pub steps: i64,
+    pub done: Option<i64>,
+    pub total: Option<i64>,
+    pub complete: bool,
+    pub waiting: bool,
+    pub route: bool,
+    pub route_stamp: i64,
+    pub outlevelled: bool,
+    pub out_title: Option<String>,
+    pub out_index: Option<i64>,
+    pub out_choice: bool,
+    pub next_title: Option<String>,
+    pub next_index: Option<i64>,
+    pub gate: Option<i64>,
+    pub skip: bool,
+    pub undo: i64,
+    pub open: bool,
+    pub status: Option<String>,
+    pub tabs: Vec<GuideTab>,
+    pub active_tab: Option<i64>,
+    pub started_title: Option<String>,
+    pub started_stamp: Option<i64>,
+}
+
+impl Guide {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            have: doc_flag(doc, "have"),
+            none: doc_flag(doc, "none"),
+            id: doc_text(doc, "gid", 40),
+            stamp: doc_whole(doc, "gs").unwrap_or(-1),
+            title: doc_text(doc, "t", 120),
+            zone: doc_text(doc, "z", 80),
+            zone_map: doc_whole(doc, "zm").unwrap_or(0),
+            low: doc_whole(doc, "lo"),
+            high: doc_whole(doc, "hi"),
+            shown: doc_whole(doc, "s"),
+            live: doc_whole(doc, "l"),
+            steps: doc_bounded(doc, "n", 0, MAX_STEPS as i64).unwrap_or(0),
+            done: doc_whole(doc, "dn"),
+            total: doc_whole(doc, "tt"),
+            complete: doc_flag(doc, "cp"),
+            waiting: doc_flag(doc, "rw"),
+            route: doc_flag(doc, "rc"),
+            route_stamp: doc_whole(doc, "fs").unwrap_or(-1),
+            outlevelled: doc_flag(doc, "ol"),
+            out_title: doc_text(doc, "ot", 120),
+            out_index: doc_whole(doc, "oi"),
+            out_choice: doc_flag(doc, "oc"),
+            next_title: doc_text(doc, "nx", 120),
+            next_index: doc_whole(doc, "ni"),
+            gate: doc_whole(doc, "gl"),
+            skip: doc_flag(doc, "sk"),
+            undo: doc_bounded(doc, "u", 0, 1000).unwrap_or(0),
+            open: doc_flag(doc, "tb"),
+            status: doc_text(doc, "st", 4000),
+            tabs: doc_rows(doc, "tabs", MAX_GUIDE_TABS)
+                .into_iter()
+                .map(|tab| GuideTab {
+                    title: doc_text(tab, "t", 120).unwrap_or_default(),
+                    stamp: doc_whole(tab, "s").unwrap_or(-1),
+                    index: doc_whole(tab, "i"),
+                    count: doc_whole(tab, "n").unwrap_or(0),
+                    done: doc_whole(tab, "dn"),
+                    total: doc_whole(tab, "tt"),
+                    complete: doc_flag(tab, "c"),
+                })
+                .collect(),
+            active_tab: doc_whole(doc, "ta"),
+            started_title: doc_text(doc, "as", 120),
+            started_stamp: doc_whole(doc, "an"),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ListGuide {
+    pub index: i64,
+    pub title: String,
+    pub low: Option<i64>,
+    pub high: Option<i64>,
+    pub folder: i64,
+    pub state: Option<char>,
+    pub done: Option<i64>,
+    pub total: Option<i64>,
+    pub group: bool,
+    pub gate: Option<i64>,
+    pub steps: Option<i64>,
+    pub zone_map: i64,
+    pub here: bool,
+    pub suggested: Option<i64>,
+    pub tab: Option<i64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct GuideList {
+    pub stamp: i64,
+    pub folders: Vec<String>,
+    pub guides: Vec<ListGuide>,
+}
+
+impl GuideList {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            stamp: doc_whole(doc, "ls").unwrap_or(-1),
+            folders: doc_texts(doc, "f", MAX_GUIDE_LIST, 120),
+            guides: doc_rows(doc, "g", MAX_GUIDE_LIST)
+                .into_iter()
+                .enumerate()
+                .map(|(index, guide)| ListGuide {
+                    index: index as i64 + 1,
+                    title: doc_text(guide, "t", 120).unwrap_or_default(),
+                    low: doc_whole(guide, "lo"),
+                    high: doc_whole(guide, "hi"),
+                    folder: doc_whole(guide, "f").unwrap_or(0),
+                    state: doc_text(guide, "st", 8).and_then(|state| state.chars().next()),
+                    done: doc_whole(guide, "dn"),
+                    total: doc_whole(guide, "tt"),
+                    group: doc_flag(guide, "gr"),
+                    gate: doc_whole(guide, "gl"),
+                    steps: doc_whole(guide, "n"),
+                    zone_map: doc_whole(guide, "zm").unwrap_or(0),
+                    here: doc_flag(guide, "h"),
+                    suggested: doc_whole(guide, "sg"),
+                    tab: doc_whole(guide, "tb"),
+                })
+                .collect(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Goal {
+    pub goal: i64,
+    pub status: Option<String>,
+    pub text: Option<String>,
+    pub current: Option<i64>,
+    pub max: Option<i64>,
+    pub tickable: bool,
+    pub ticked: bool,
+    pub item: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct StepDetail {
+    pub stamp: i64,
+    pub index: i64,
+    pub title: Option<String>,
+    pub note: Option<String>,
+    pub status: Option<String>,
+    pub skipped: bool,
+    pub goals: Vec<Goal>,
+}
+
+impl StepDetail {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let index = doc_whole(doc, "i").filter(|&index| index > 0)?;
+        Some(Self {
+            stamp: doc_whole(doc, "gs").unwrap_or(-1),
+            index,
+            title: doc_text(doc, "t", 120),
+            note: doc_text(doc, "nt", 200),
+            status: doc_text(doc, "st", 16),
+            skipped: doc_flag(doc, "sk"),
+            goals: doc_rows(doc, "g", MAX_GOALS)
+                .into_iter()
+                .map(|goal| {
+                    let (current, max) = (doc_whole(goal, "c"), doc_whole(goal, "m"));
+                    Goal {
+                        goal: doc_whole(goal, "g").unwrap_or(0),
+                        status: doc_text(goal, "s", 16),
+                        text: doc_text(goal, "x", 160),
+                        current: current.filter(|_| max.is_some()),
+                        max: max.filter(|_| current.is_some()),
+                        tickable: doc_flag(goal, "tk"),
+                        ticked: doc_flag(goal, "ti"),
+                        item: doc_text(goal, "it", 60),
+                    }
+                })
+                .collect(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct RouteOption {
+    pub index: i64,
+    pub title: String,
+    pub zone: Option<String>,
+    pub zone_map: i64,
+    pub low: Option<i64>,
+    pub high: Option<i64>,
+    pub seconds: Option<i64>,
+    pub quests: Option<i64>,
+    pub steps: Option<i64>,
+    pub recommended: bool,
+    pub chosen: bool,
+    pub outlevelled: bool,
+    pub pitch: Option<String>,
+    pub pros: Vec<String>,
+    pub cons: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Route {
+    pub stamp: i64,
+    pub from_title: Option<String>,
+    pub joins: Option<String>,
+    pub options: Vec<RouteOption>,
+}
+
+impl Route {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            stamp: doc_whole(doc, "fs").unwrap_or(-1),
+            from_title: doc_text(doc, "ft", 80),
+            joins: doc_text(doc, "j", 80),
+            options: doc_rows(doc, "o", MAX_ROUTE_OPTIONS)
+                .into_iter()
+                .enumerate()
+                .map(|(index, option)| RouteOption {
+                    index: index as i64 + 1,
+                    title: doc_text(option, "t", 80).unwrap_or_default(),
+                    zone: doc_text(option, "z", 60),
+                    zone_map: doc_whole(option, "zm").unwrap_or(0),
+                    low: doc_whole(option, "lo"),
+                    high: doc_whole(option, "hi"),
+                    seconds: doc_whole(option, "sec"),
+                    quests: doc_whole(option, "q"),
+                    steps: doc_whole(option, "n"),
+                    recommended: doc_flag(option, "rec"),
+                    chosen: doc_flag(option, "ch"),
+                    outlevelled: doc_flag(option, "ol"),
+                    pitch: doc_text(option, "pt", 300),
+                    pros: doc_texts(option, "pr", 3, 120),
+                    cons: doc_texts(option, "cn", 2, 120),
+                })
+                .collect(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PolestarAnswer {
+    pub op: i64,
+    pub ok: bool,
+    pub why: Option<String>,
+    pub index: Option<i64>,
+}
+
+impl PolestarAnswer {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            op: doc_whole(doc, "op")?,
+            ok: doc_flag(doc, "ok"),
+            why: doc_text(doc, "why", 120),
+            index: doc_whole(doc, "i"),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PolestarStep {
+    pub title: Option<String>,
+    pub words: Option<String>,
+    pub kind: Option<String>,
+    pub quest: i64,
+    pub map: i64,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub world_x: Option<f64>,
+    pub world_y: Option<f64>,
+    pub continent: Option<i64>,
+    pub item: i64,
+    pub item_held: bool,
+    pub item_icon: i64,
+    pub item_name: Option<String>,
+    pub skippable: bool,
+    pub undo: i64,
+    pub action: Option<String>,
+    pub quest_title: Option<String>,
+    pub look_back: i64,
+    pub boot: Option<i64>,
+    pub frame: Option<String>,
+}
+
+impl PolestarStep {
+    /// `None` = not a step document; `Some((None, why))` = Polestar has no step.
+    fn read(doc: &Map<String, Value>) -> Option<(Option<Self>, Option<String>)> {
+        let why = doc_text(doc, "why", 40);
+        if doc_flag(doc, "none") {
+            return Some((None, why));
+        }
+        let located = !doc_flag(doc, "nl") && doc.get("m").is_some();
+        let step = Self {
+            title: doc_text(doc, "t", 120),
+            words: doc_text(doc, "g", 200),
+            kind: doc_text(doc, "k", 24),
+            quest: doc_whole(doc, "q").filter(|&quest| quest > 0).unwrap_or(0),
+            map: if located {
+                doc_whole(doc, "m").unwrap_or(0)
+            } else {
+                0
+            },
+            x: located.then(|| doc_number(doc, "x")).flatten(),
+            y: located.then(|| doc_number(doc, "y")).flatten(),
+            world_x: located.then(|| doc_number(doc, "wx")).flatten(),
+            world_y: located.then(|| doc_number(doc, "wy")).flatten(),
+            continent: located.then(|| doc_whole(doc, "c")).flatten(),
+            item: doc_whole(doc, "it").filter(|&item| item > 0).unwrap_or(0),
+            item_held: doc_flag(doc, "ih"),
+            item_icon: doc_whole(doc, "ic").filter(|&icon| icon > 0).unwrap_or(0),
+            item_name: doc_text(doc, "itn", 120),
+            skippable: doc_flag(doc, "sk"),
+            undo: doc_bounded(doc, "u", 0, 1000).unwrap_or(0),
+            action: doc_text(doc, "a", 200),
+            quest_title: doc_text(doc, "qt", 120),
+            look_back: doc_bounded(doc, "lb", 0, 1000).unwrap_or(0),
+            boot: doc_whole(doc, "b"),
+            frame: doc_text(doc, "fr", 40),
+        };
+        let empty = step.title.is_none()
+            && step.words.is_none()
+            && step.action.is_none()
+            && step.quest_title.is_none()
+            && step.x.is_none();
+        (!empty).then(|| (Some(step), why))
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct NavAnswer {
+    pub version: Option<String>,
+    pub op: Option<String>,
+    pub ok: bool,
+    pub why: Option<String>,
+    pub have: bool,
+}
+
+impl NavAnswer {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            op: doc_text(doc, "op", 24),
+            ok: doc_flag(doc, "ok"),
+            why: doc_text(doc, "why", 120),
+            have: doc_flag(doc, "have"),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct SkipAnswer {
+    pub version: Option<String>,
+    pub op: Option<String>,
+    pub ok: bool,
+    pub why: Option<String>,
+    pub index: Option<i64>,
+    pub undo: Option<i64>,
+}
+
+impl SkipAnswer {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            op: doc_text(doc, "op", 24),
+            ok: doc_flag(doc, "ok"),
+            why: doc_text(doc, "why", 120),
+            index: doc_whole(doc, "i"),
+            undo: doc_bounded(doc, "u", 0, 1000),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MenuEntry {
+    pub text: String,
+    pub id: Option<i64>,
+    pub enabled: bool,
+    pub checked: Option<bool>,
+    pub title: bool,
+    pub sub: Vec<MenuEntry>,
+    pub confirm: Option<String>,
+    pub secure: Option<i64>,
+    pub secure_row: Option<String>,
+    pub app: Option<String>,
+    pub key: Option<String>,
+    pub icon: Option<i64>,
+    pub auto: Option<bool>,
+    pub auto_slot: Option<i64>,
+    pub auto_cell: Option<i64>,
+    pub why: Option<String>,
+}
+
+impl MenuEntry {
+    fn rows(doc: &Map<String, Value>, key: &str, depth: usize) -> Vec<Self> {
+        if depth > MAX_MENU_DEPTH {
+            return Vec::new();
+        }
+        doc_rows(doc, key, MAX_MENU_ENTRIES)
+            .into_iter()
+            .filter_map(|entry| {
+                Some(Self {
+                    text: doc_text(entry, "t", 120)?,
+                    id: doc_whole(entry, "i"),
+                    enabled: doc_whole(entry, "en") != Some(0),
+                    checked: doc_whole(entry, "ck").map(|checked| checked == 1),
+                    title: doc_whole(entry, "ttl") == Some(1),
+                    sub: Self::rows(entry, "sub", depth + 1),
+                    confirm: doc_text(entry, "cf", 200),
+                    secure: doc_whole(entry, "sc"),
+                    secure_row: doc_text(entry, "scr", 24),
+                    app: doc_text(entry, "ap", 24),
+                    key: doc_text(entry, "k", 40),
+                    icon: doc_whole(entry, "ic").filter(|&icon| icon > 0),
+                    auto: doc_whole(entry, "au").map(|auto| auto != 0),
+                    auto_slot: doc_whole(entry, "as").filter(|&slot| (1..=10).contains(&slot)),
+                    auto_cell: doc_whole(entry, "ac"),
+                    why: doc_text(entry, "wy", 120),
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PlayerMenu {
+    pub version: Option<String>,
+    pub shape: Option<String>,
+    pub source: Option<String>,
+    pub unit: Option<String>,
+    pub which: Option<String>,
+    pub name: Option<String>,
+    pub full_name: Option<String>,
+    pub focus: bool,
+    pub again: bool,
+    pub entries: Vec<MenuEntry>,
+}
+
+impl PlayerMenu {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let entries = MenuEntry::rows(doc, "items", 0);
+        let shaped = doc.get("items").is_some_and(Value::is_array);
+        (shaped || !entries.is_empty()).then(|| PlayerMenu {
+            version: doc_text(doc, "v", 8),
+            shape: doc_text(doc, "shape", 24),
+            source: doc_text(doc, "src", 24),
+            unit: doc_text(doc, "unit", 40),
+            which: doc_text(doc, "which", 40),
+            name: doc_text(doc, "nm", 120),
+            full_name: doc_text(doc, "fnm", 120),
+            focus: doc_flag(doc, "focus"),
+            again: doc_whole(doc, "again") == Some(1),
+            entries,
+        })
+    }
+}
+
+// ------------------------------------------------------------- Questie on the map
+
+#[derive(Debug, PartialEq)]
+pub struct AvailQuest {
+    pub id: i64,
+    pub name: Option<String>,
+    pub level: Option<i64>,
+    pub flags: i64,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub giver: Option<i64>,
+    pub object: bool,
+    pub giver_name: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct AvailQuests {
+    pub version: Option<String>,
+    pub map: Option<i64>,
+    pub set: i64,
+    pub quests: Vec<AvailQuest>,
+}
+
+impl AvailQuests {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let map = doc_whole(doc, "m").filter(|&map| map > 0)?;
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            map: Some(map),
+            set: doc_whole(doc, "set").unwrap_or(0),
+            quests: doc_rows(doc, "q", MAX_AVAILABLE)
+                .into_iter()
+                .filter_map(|quest| {
+                    Some(AvailQuest {
+                        id: doc_whole(quest, "i").filter(|&id| id > 0)?,
+                        name: doc_text(quest, "n", 200),
+                        level: doc_whole(quest, "lv"),
+                        flags: doc_whole(quest, "f").unwrap_or(0),
+                        x: doc_number(quest, "x"),
+                        y: doc_number(quest, "y"),
+                        giver: doc_whole(quest, "g"),
+                        object: doc_whole(quest, "o") == Some(1),
+                        giver_name: doc_text(quest, "gn", 120),
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct QuestArea {
+    pub quest: i64,
+    pub objective: i64,
+    pub points: Vec<(f64, f64)>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct QuestAreas {
+    pub version: Option<String>,
+    pub map: Option<i64>,
+    pub set: i64,
+    pub areas: Vec<QuestArea>,
+}
+
+impl QuestAreas {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let map = doc_whole(doc, "m").filter(|&map| map > 0)?;
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            map: Some(map),
+            set: doc_whole(doc, "set").unwrap_or(0),
+            areas: doc_rows(doc, "q", MAX_AREAS)
+                .into_iter()
+                .filter_map(|area| {
+                    let points: Vec<(f64, f64)> = doc_field(area, "p")
+                        .and_then(Value::as_array)
+                        .map(|points| {
+                            points
+                                .iter()
+                                .filter_map(Value::as_array)
+                                .filter_map(|point| {
+                                    Some((number(point.first())?, number(point.get(1))?))
+                                })
+                                .take(MAX_AREA_POINTS)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (!points.is_empty()).then(|| QuestArea {
+                        quest: doc_whole(area, "i").unwrap_or(0),
+                        objective: doc_whole(area, "o").unwrap_or(0),
+                        points,
+                    })
+                })
+                .filter(|area| area.quest > 0)
+                .collect(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct QuestTip {
+    pub key: Option<String>,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct DungeonQuest {
+    pub id: i64,
+    pub name: String,
+    pub level: i64,
+    pub required: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct DungeonQuests {
+    pub version: Option<String>,
+    pub areas: BTreeMap<i64, Vec<DungeonQuest>>,
+}
+
+impl DungeonQuests {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let areas = doc_object(doc, "a")?;
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            areas: areas
+                .iter()
+                .filter_map(|(area, quests)| {
+                    let area = area.parse::<i64>().ok().filter(|&area| area > 0)?;
+                    let quests: Vec<DungeonQuest> = quests
+                        .as_array()
+                        .map(|quests| {
+                            quests
+                                .iter()
+                                .filter_map(Value::as_array)
+                                .take(MAX_AREA_QUESTS)
+                                .filter_map(|quest| {
+                                    Some(DungeonQuest {
+                                        id: i64::try_from(integer(quest.first()?)?).ok()?,
+                                        name: quest.get(1)?.as_str()?.chars().take(200).collect(),
+                                        level: quest
+                                            .get(2)
+                                            .and_then(integer)
+                                            .and_then(|level| i64::try_from(level).ok())
+                                            .unwrap_or(0),
+                                        required: quest
+                                            .get(3)
+                                            .and_then(integer)
+                                            .and_then(|level| i64::try_from(level).ok())
+                                            .unwrap_or(0),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (!quests.is_empty()).then_some((area, quests))
+                })
+                .collect(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct DoneQuest {
+    pub id: i64,
+    pub name: String,
+    pub level: i64,
+    pub zone: i64,
+    pub flags: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ChainStep {
+    pub id: i64,
+    pub name: String,
+    pub level: i64,
+    pub zone: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct QuestieZone {
+    pub id: i64,
+    pub name: i64,
+    pub done: i64,
+    pub total: i64,
+    pub flag: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct QuestieHeader {
+    pub version: Option<String>,
+    pub ok: bool,
+    pub indexing: bool,
+    pub failed: bool,
+    pub set: i64,
+    pub pages: i64,
+    pub chain_pages: i64,
+    pub total: i64,
+    pub here_map: i64,
+    pub here_name: Option<String>,
+    pub zones: Vec<QuestieZone>,
+    pub zone_names: BTreeMap<i64, String>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Questie {
+    pub available: Option<AvailQuests>,
+    pub areas: Option<QuestAreas>,
+    pub dungeons: Option<DungeonQuests>,
+    pub header: Option<QuestieHeader>,
+    pub tips: BTreeMap<i64, QuestTip>,
+    pub done: BTreeMap<i64, Vec<DoneQuest>>,
+    pub chains: BTreeMap<i64, Vec<Vec<ChainStep>>>,
+}
+
+impl Questie {
+    fn tip(&mut self, doc: &Map<String, Value>) -> bool {
+        let Some(id) = doc_whole(doc, "id").filter(|&id| id > 0) else {
+            return false;
+        };
+        let Some(tip) = doc_object(doc, "tip") else {
+            return false;
+        };
+        let next = QuestTip {
+            key: doc_text(tip, "key", 80),
+            lines: doc_texts(tip, "lines", MAX_TIP_LINES, 400),
+        };
+        if self.tips.get(&id) == Some(&next) {
+            return false;
+        }
+        if self.tips.len() >= MAX_TIPS && !self.tips.contains_key(&id) {
+            self.tips.pop_first();
+        }
+        self.tips.insert(id, next);
+        true
+    }
+
+    fn header(&mut self, doc: &Map<String, Value>) -> bool {
+        let next = QuestieHeader {
+            version: doc_text(doc, "v", 8),
+            ok: doc_flag(doc, "ok"),
+            indexing: doc_text(doc, "st", 16).as_deref() == Some("indexing"),
+            failed: doc_field(doc, "err").is_some(),
+            set: doc_whole(doc, "set").unwrap_or(-1),
+            pages: doc_bounded(doc, "n", 0, MAX_QUEST_PAGES as i64).unwrap_or(0),
+            chain_pages: doc_bounded(doc, "c", 0, MAX_QUEST_PAGES as i64).unwrap_or(0),
+            total: doc_bounded(doc, "t", 0, 1_000_000).unwrap_or(0),
+            here_map: doc_whole(doc, "hm").unwrap_or(0),
+            here_name: doc_text(doc, "hn", 120),
+            zones: doc_field(doc, "z")
+                .and_then(Value::as_array)
+                .map(|zones| {
+                    zones
+                        .iter()
+                        .filter_map(Value::as_array)
+                        .take(MAX_ZONES)
+                        .map(|zone| QuestieZone {
+                            id: zone.first().and_then(integer).unwrap_or(0) as i64,
+                            name: zone.get(1).and_then(integer).unwrap_or(0) as i64,
+                            done: zone.get(2).and_then(integer).unwrap_or(0) as i64,
+                            total: zone.get(3).and_then(integer).unwrap_or(0) as i64,
+                            flag: zone.get(4).and_then(integer).unwrap_or(0) as i64,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            zone_names: doc_object(doc, "zn")
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(|(key, name)| {
+                            Some((
+                                key.parse::<i64>().ok()?,
+                                name.as_str()?.chars().take(120).collect(),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let cleared = !next.ok || next.set < self.header.as_ref().map_or(-1, |header| header.set);
+        if cleared {
+            self.done.clear();
+            self.chains.clear();
+        } else if self
+            .header
+            .as_ref()
+            .is_some_and(|header| header.set != next.set)
+        {
+            self.done.clear();
+            self.chains.clear();
+        }
+        let changed = self.header.as_ref() != Some(&next);
+        self.header = Some(next);
+        changed
+    }
+
+    fn done_page(&mut self, doc: &Map<String, Value>) -> bool {
+        let Some(page) = doc_whole(doc, "p").filter(|&page| page > 0) else {
+            return false;
+        };
+        let set = doc_whole(doc, "set").unwrap_or(-1);
+        if let Some(header) = &self.header
+            && set < header.set
+        {
+            return false;
+        }
+        let quests: Vec<DoneQuest> = doc_field(doc, "q")
+            .and_then(Value::as_array)
+            .map(|quests| {
+                quests
+                    .iter()
+                    .filter_map(Value::as_array)
+                    .take(MAX_AREA_QUESTS)
+                    .filter_map(|quest| {
+                        Some(DoneQuest {
+                            id: i64::try_from(integer(quest.first()?)?).ok()?,
+                            name: quest.get(1)?.as_str()?.chars().take(200).collect(),
+                            level: quest.get(2).and_then(integer).unwrap_or(0) as i64,
+                            zone: quest.get(3).and_then(integer).unwrap_or(0) as i64,
+                            flags: quest.get(4).and_then(integer).unwrap_or(0) as i64,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self.done.get(&page) == Some(&quests) {
+            return false;
+        }
+        if self.done.len() >= MAX_QUEST_PAGES && !self.done.contains_key(&page) {
+            return false;
+        }
+        self.done.insert(page, quests);
+        true
+    }
+
+    fn chain_page(&mut self, doc: &Map<String, Value>) -> bool {
+        let Some(page) = doc_whole(doc, "p").filter(|&page| page > 0) else {
+            return false;
+        };
+        let chains: Vec<Vec<ChainStep>> = doc_field(doc, "c")
+            .and_then(Value::as_array)
+            .map(|chains| {
+                chains
+                    .iter()
+                    .filter_map(Value::as_array)
+                    .take(MAX_AREA_QUESTS)
+                    .map(|chain| {
+                        chain
+                            .iter()
+                            .filter_map(Value::as_array)
+                            .take(MAX_AREA_QUESTS)
+                            .filter_map(|step| {
+                                Some(ChainStep {
+                                    id: i64::try_from(integer(step.first()?)?).ok()?,
+                                    name: step.get(1)?.as_str()?.chars().take(200).collect(),
+                                    level: step.get(2).and_then(integer).unwrap_or(0) as i64,
+                                    zone: step.get(3).and_then(integer).unwrap_or(0) as i64,
+                                })
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if self.chains.get(&page) == Some(&chains) {
+            return false;
+        }
+        if self.chains.len() >= MAX_QUEST_PAGES && !self.chains.contains_key(&page) {
+            return false;
+        }
+        self.chains.insert(page, chains);
+        true
+    }
+}
+
+// --------------------------------------------------------------- Dungeon journal
+
+#[derive(Debug, PartialEq)]
+pub struct JournalEntry {
+    pub name: String,
+    pub low: i64,
+    pub high: i64,
+    pub location: Option<String>,
+    pub bosses: i64,
+    pub quests: i64,
+    pub icon: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct JournalHeader {
+    pub version: Option<String>,
+    pub ok: bool,
+    pub set: i64,
+    pub count: i64,
+    pub current: i64,
+    pub why: Option<String>,
+    pub player_level: i64,
+    pub tabs: Vec<String>,
+    pub dungeons: Vec<JournalEntry>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct JournalBoss {
+    pub name: String,
+    pub level: i64,
+    pub items: Vec<i64>,
+    pub npc: i64,
+    pub portrait: Option<String>,
+    pub picture: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct JournalQuest {
+    pub id: i64,
+    pub name: String,
+    pub level: i64,
+    pub objective: Option<String>,
+    pub status: Option<String>,
+    pub faction: Option<String>,
+    pub rewards: Vec<i64>,
+    pub reward_text: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct JournalPage {
+    pub set: i64,
+    pub dungeon: i64,
+    pub bosses: Vec<JournalBoss>,
+    pub quests: Vec<JournalQuest>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Journal {
+    pub header: Option<JournalHeader>,
+    pub pages: BTreeMap<i64, JournalPage>,
+}
+
+impl Journal {
+    fn header(&mut self, doc: &Map<String, Value>) -> bool {
+        let next = JournalHeader {
+            version: doc_text(doc, "v", 8),
+            ok: doc_flag(doc, "ok"),
+            set: doc_whole(doc, "set").unwrap_or(-1),
+            count: doc_bounded(doc, "n", 0, MAX_JOURNAL_ENTRIES as i64).unwrap_or(0),
+            current: doc_whole(doc, "cur").unwrap_or(0),
+            why: doc_text(doc, "why", 40),
+            player_level: doc_whole(doc, "plv").unwrap_or(0),
+            tabs: doc_texts(doc, "tabs", MAX_DUNGEON_TABS, 60),
+            dungeons: doc_field(doc, "d")
+                .and_then(Value::as_array)
+                .map(|dungeons| {
+                    dungeons
+                        .iter()
+                        .filter_map(Value::as_array)
+                        .take(MAX_JOURNAL_ENTRIES)
+                        .filter_map(|dungeon| {
+                            Some(JournalEntry {
+                                name: dungeon.first()?.as_str()?.chars().take(120).collect(),
+                                low: dungeon.get(1).and_then(integer).unwrap_or(0) as i64,
+                                high: dungeon.get(2).and_then(integer).unwrap_or(0) as i64,
+                                location: dungeon
+                                    .get(3)
+                                    .and_then(Value::as_str)
+                                    .map(|text| text.trim().chars().take(120).collect())
+                                    .filter(|text: &String| !text.is_empty()),
+                                bosses: dungeon.get(4).and_then(integer).unwrap_or(0) as i64,
+                                quests: dungeon.get(5).and_then(integer).unwrap_or(0) as i64,
+                                icon: dungeon.get(6).and_then(integer).unwrap_or(0) as i64,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        if !next.ok
+            || self
+                .header
+                .as_ref()
+                .is_some_and(|header| header.set != next.set)
+        {
+            self.pages.clear();
+        }
+        let changed = self.header.as_ref() != Some(&next);
+        self.header = Some(next);
+        changed
+    }
+
+    fn page(&mut self, doc: &Map<String, Value>) -> bool {
+        let Some(dungeon) = doc_whole(doc, "k").filter(|&dungeon| dungeon > 0) else {
+            return false;
+        };
+        let set = doc_whole(doc, "set").unwrap_or(-1);
+        if let Some(header) = &self.header
+            && set < header.set
+        {
+            return false;
+        }
+        let page = JournalPage {
+            set,
+            dungeon,
+            bosses: doc_field(doc, "b")
+                .and_then(Value::as_array)
+                .map(|bosses| {
+                    bosses
+                        .iter()
+                        .filter_map(Value::as_array)
+                        .take(MAX_JOURNAL_BOSSES)
+                        .filter_map(|boss| {
+                            Some(JournalBoss {
+                                name: boss.first()?.as_str()?.chars().take(120).collect(),
+                                level: boss.get(1).and_then(integer).unwrap_or(0) as i64,
+                                items: item_ids(boss.get(2), MAX_JOURNAL_QUESTS),
+                                npc: boss.get(3).and_then(integer).unwrap_or(0) as i64,
+                                portrait: boss
+                                    .get(4)
+                                    .and_then(Value::as_str)
+                                    .map(|text| text.chars().take(200).collect())
+                                    .filter(|text: &String| !text.is_empty()),
+                                picture: boss.get(5).and_then(integer).unwrap_or(0) as i64,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            quests: doc_field(doc, "q")
+                .and_then(Value::as_array)
+                .map(|quests| {
+                    quests
+                        .iter()
+                        .filter_map(Value::as_array)
+                        .take(MAX_JOURNAL_QUESTS)
+                        .filter_map(|quest| {
+                            Some(JournalQuest {
+                                id: i64::try_from(integer(quest.first()?)?).ok()?,
+                                name: quest.get(1)?.as_str()?.chars().take(120).collect(),
+                                level: quest.get(2).and_then(integer).unwrap_or(0) as i64,
+                                objective: quest
+                                    .get(3)
+                                    .and_then(Value::as_str)
+                                    .map(|text| text.trim().chars().take(400).collect())
+                                    .filter(|text: &String| !text.is_empty()),
+                                status: quest
+                                    .get(4)
+                                    .and_then(Value::as_str)
+                                    .map(|text| text.chars().take(16).collect()),
+                                faction: quest
+                                    .get(5)
+                                    .and_then(Value::as_str)
+                                    .map(|text| text.trim().chars().take(60).collect())
+                                    .filter(|text: &String| !text.is_empty()),
+                                rewards: item_ids(quest.get(6), MAX_JOURNAL_QUESTS),
+                                reward_text: quest
+                                    .get(7)
+                                    .and_then(Value::as_str)
+                                    .map(|text| text.trim().chars().take(400).collect())
+                                    .filter(|text: &String| !text.is_empty()),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        if self.pages.get(&dungeon) == Some(&page) {
+            return false;
+        }
+        if self.pages.len() >= MAX_JOURNAL_ENTRIES && !self.pages.contains_key(&dungeon) {
+            return false;
+        }
+        self.pages.insert(dungeon, page);
+        true
+    }
+}
+
+fn item_ids(value: Option<&Value>, max: usize) -> Vec<i64> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .take(max)
+                .filter_map(|item| {
+                    item.as_i64()
+                        .or_else(|| item.as_u64().and_then(|id| i64::try_from(id).ok()))
+                        .or_else(|| {
+                            item.as_object()
+                                .and_then(|item| item.get("id"))
+                                .and_then(integer)
+                                .and_then(|id| i64::try_from(id).ok())
+                        })
+                })
+                .filter(|&id| id > 0)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ------------------------------------------------------------------- Dungeon
+
+#[derive(Debug, PartialEq)]
+pub struct DungeonKill {
+    pub encounter: Option<i64>,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Dungeon {
+    pub version: Option<String>,
+    pub instance: bool,
+    pub kind: Option<String>,
+    pub id: Option<i64>,
+    pub name: Option<String>,
+    pub zone: Option<String>,
+    pub subzone: Option<String>,
+    pub kills: Vec<DungeonKill>,
+    pub kill_count: i64,
+    pub event: Option<String>,
+}
+
+impl Dungeon {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            instance: doc_whole(doc, "inst") == Some(1),
+            kind: doc_text(doc, "it", 24),
+            id: doc_whole(doc, "id"),
+            name: doc_text(doc, "dn", 120),
+            zone: doc_text(doc, "zone", 120),
+            subzone: doc_text(doc, "sub", 120),
+            kills: doc_rows(doc, "k", MAX_KILLS)
+                .into_iter()
+                .map(|kill| DungeonKill {
+                    encounter: doc_whole(kill, "e"),
+                    name: doc_text(kill, "n", 120),
+                })
+                .collect(),
+            kill_count: doc_bounded(doc, "kn", 0, 1000).unwrap_or(0),
+            event: doc_text(doc, "ev", 16),
+        })
+    }
+}
+
+// ------------------------------------------------------- Polestar's death advice
+
+#[derive(Debug, PartialEq)]
+pub struct DeathAdvice {
+    pub version: Option<String>,
+    pub choice: String,
+    pub sickness: Option<i64>,
+    pub via: bool,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub continent: Option<i64>,
+    pub healer_yards: Option<i64>,
+    pub corpse_yards: Option<i64>,
+}
+
+impl DeathAdvice {
+    /// `None` = not an advice document; `Some(None)` = the advice is gone.
+    fn parse(doc: &Map<String, Value>) -> Option<Option<Self>> {
+        if doc_flag(doc, "none") {
+            return Some(None);
+        }
+        let choice = doc_text(doc, "c", 16)?;
+        if !matches!(choice.as_str(), "corpse" | "healer" | "inside") {
+            return None;
+        }
+        Some(Some(Self {
+            version: doc_text(doc, "v", 8),
+            choice,
+            sickness: doc_bounded(doc, "s", 0, 100_000),
+            via: doc_flag(doc, "via") || doc_whole(doc, "via") == Some(1),
+            x: doc_number(doc, "x"),
+            y: doc_number(doc, "y"),
+            continent: doc_whole(doc, "cn"),
+            healer_yards: doc_whole(doc, "hy"),
+            corpse_yards: doc_whole(doc, "cy"),
+        }))
+    }
+}
+
+// ------------------------------------------------------------ LevelSmith's guide
+
+#[derive(Debug, PartialEq)]
+pub struct GuideMat {
+    pub item: i64,
+    pub name: Option<String>,
+    pub need: i64,
+    pub have: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct GuideTrain {
+    pub rank: String,
+    pub status: String,
+    pub at: i64,
+    pub level: i64,
+    pub trainer: Option<String>,
+    pub zone: Option<String>,
+    pub how: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LevelSmith {
+    pub who: Option<String>,
+    pub profession: String,
+    pub skill: i64,
+    pub total: i64,
+    pub done: bool,
+    pub step: i64,
+    pub steps: i64,
+    pub recipe: Option<String>,
+    pub recipe_id: Option<i64>,
+    pub crafts: i64,
+    pub to: i64,
+    pub learned: bool,
+    pub get: Option<String>,
+    pub mats: Vec<GuideMat>,
+    pub train: Option<GuideTrain>,
+    pub grey: bool,
+    pub alt: Option<String>,
+    pub from: i64,
+    pub difficulty: Option<String>,
+}
+
+impl LevelSmith {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let part = doc_object(doc, "p")?;
+        let profession = doc_text(part, "prof", 80)?;
+        let step = doc_object(part, "step");
+        Some(Self {
+            who: doc_text(doc, "who", 80),
+            profession,
+            skill: doc_whole(part, "skill").unwrap_or(0),
+            total: doc_whole(part, "total").unwrap_or(300),
+            done: doc_flag(part, "done"),
+            step: doc_whole(part, "n").unwrap_or(0),
+            steps: doc_whole(part, "of").unwrap_or(0),
+            recipe: step.and_then(|step| doc_text(step, "name", 120)),
+            recipe_id: step
+                .and_then(|step| doc_whole(step, "rid"))
+                .filter(|&id| id > 0),
+            crafts: step.and_then(|step| doc_whole(step, "n")).unwrap_or(0),
+            to: step.and_then(|step| doc_whole(step, "to")).unwrap_or(0),
+            learned: step
+                .is_none_or(|step| step.get("learned").and_then(Value::as_bool) != Some(false)),
+            get: step.and_then(|step| doc_text(step, "get", 200)),
+            mats: doc_rows(part, "mats", MAX_GUIDE_MATS)
+                .into_iter()
+                .filter_map(|mat| {
+                    Some(GuideMat {
+                        item: doc_whole(mat, "id").unwrap_or(0),
+                        name: doc_text(mat, "name", 120),
+                        need: doc_whole(mat, "need")?,
+                        have: doc_whole(mat, "have").unwrap_or(0),
+                    })
+                })
+                .collect(),
+            train: doc_object(part, "train").and_then(|train| {
+                Some(GuideTrain {
+                    rank: doc_text(train, "rank", 60)?,
+                    status: doc_text(train, "st", 16).unwrap_or_default(),
+                    at: doc_whole(train, "at").unwrap_or(0),
+                    level: doc_whole(train, "lvl").unwrap_or(0),
+                    trainer: doc_text(train, "who", 120),
+                    zone: doc_text(train, "zone", 120),
+                    how: doc_text(train, "how", 120),
+                })
+            }),
+            grey: step.is_some_and(|step| doc_flag(step, "grey")),
+            alt: step.and_then(|step| doc_text(step, "alt", 200)),
+            from: step.and_then(|step| doc_whole(step, "from")).unwrap_or(0),
+            difficulty: step.and_then(|step| doc_text(step, "diff", 16)),
+        })
+    }
+}
+
+// ------------------------------------------------------------------- Collections
+
+#[derive(Debug, PartialEq)]
+pub struct Mount {
+    pub id: i64,
+    pub name: String,
+    pub icon: Option<i64>,
+    pub spell: Option<i64>,
+    pub favourite: bool,
+    pub source: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Pet {
+    pub guid: String,
+    pub name: String,
+    pub species: Option<String>,
+    pub icon: Option<i64>,
+    pub favourite: bool,
+    pub level: i64,
+    pub source: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Toy {
+    pub id: i64,
+    pub name: String,
+    pub icon: Option<i64>,
+    pub favourite: bool,
+    pub have: bool,
+    pub tips: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Heirloom {
+    pub id: i64,
+    pub name: String,
+    pub icon: Option<i64>,
+    pub have: bool,
+    pub source: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LookCategory {
+    pub category: i64,
+    pub name: String,
+    pub collected: i64,
+    pub looks: Vec<(i64, i64)>,
+    pub worn: Vec<i64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MountState {
+    pub active: i64,
+    pub mounted: bool,
+    pub refused: BTreeMap<i64, String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PetState {
+    pub summoned: Option<String>,
+    pub unlocked: bool,
+    pub refused: BTreeMap<String, String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Toys {
+    pub total: Option<i64>,
+    pub shown: i64,
+    pub list: Vec<Toy>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Heirlooms {
+    pub available: bool,
+    pub filter_on: bool,
+    pub list: Vec<Heirloom>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CollectionCtl {
+    pub held: bool,
+    pub want: bool,
+    pub why: Option<String>,
+    pub count: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CollectionSel {
+    pub kind: Option<String>,
+    pub id: Option<String>,
+    pub armed: Option<i64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CollectionKeys {
+    pub on: bool,
+    pub columns: BTreeMap<String, i64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CollectionAck {
+    pub op: String,
+    pub id: Option<String>,
+    pub ok: bool,
+    pub why: Option<String>,
+    pub did: Option<String>,
+}
+
+impl CollectionAck {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            op: doc_text(doc, "op", 40)?,
+            id: doc_id(doc, "id"),
+            ok: doc_flag(doc, "ok"),
+            why: doc_text(doc, "why", 120),
+            did: doc_text(doc, "did", 40),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CollectionPress {
+    pub version: Option<String>,
+    /// The tapped cell's column, or the reason the hold was lost.
+    pub key: Option<i64>,
+    pub count: i64,
+    pub lost: Option<String>,
+}
+
+impl CollectionPress {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let key = doc_whole(doc, "k");
+        let lost = doc_text(doc, "lost", 120);
+        (key.is_some() || lost.is_some()).then(|| Self {
+            version: doc_text(doc, "v", 8),
+            key,
+            count: doc_whole(doc, "n").unwrap_or(0),
+            lost,
+        })
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Collections {
+    pub version: Option<String>,
+    pub combat: bool,
+    pub full: bool,
+    pub mounts: Option<Vec<Mount>>,
+    pub mount_state: Option<MountState>,
+    pub pets: Option<Vec<Pet>>,
+    pub pet_state: Option<PetState>,
+    pub toys: Option<Toys>,
+    pub heirlooms: Option<Heirlooms>,
+    pub looks: Option<Vec<LookCategory>>,
+    pub ctl: Option<CollectionCtl>,
+    pub selection: Option<CollectionSel>,
+    pub keys: Option<CollectionKeys>,
+    pub words: Option<BTreeMap<String, String>>,
+    pub doors: Option<(Option<i64>, Option<i64>)>,
+    pub ack: Option<CollectionAck>,
+    pub press: Option<CollectionPress>,
+}
+
+impl Collections {
+    fn collect(&mut self, doc: &Map<String, Value>) -> bool {
+        let Some(parts) = doc_object(doc, "c") else {
+            return false;
+        };
+        let mut changed = false;
+        if let Some(version) = doc_text(doc, "v", 8)
+            && self.version.as_ref() != Some(&version)
+        {
+            self.version = Some(version);
+            changed = true;
+        }
+        let combat = doc_flag(doc, "combat");
+        changed |= combat != self.combat;
+        self.combat = combat;
+        let full = doc_flag(doc, "full");
+        changed |= full != self.full;
+        self.full = full;
+
+        if parts.contains_key("m") {
+            changed |= keep(
+                &mut self.mounts,
+                Some(
+                    doc_rows(parts, "m", MAX_COLLECTION_ITEMS)
+                        .into_iter()
+                        .filter_map(|mount| {
+                            Some(Mount {
+                                id: doc_whole(mount, "id").filter(|&id| id > 0)?,
+                                name: doc_text(mount, "n", 120)?,
+                                icon: doc_whole(mount, "i"),
+                                spell: doc_whole(mount, "sp"),
+                                favourite: doc_flag(mount, "f"),
+                                source: doc_text(mount, "s", 200),
+                                description: doc_text(mount, "d", 400),
+                            })
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        if let Some(state) = doc_object(parts, "ms") {
+            changed |= keep(
+                &mut self.mount_state,
+                Some(MountState {
+                    active: doc_whole(state, "a").unwrap_or(0),
+                    mounted: doc_flag(state, "mtd"),
+                    refused: pairs(state, "x", MAX_COLLECTION_ITEMS)
+                        .into_iter()
+                        .filter_map(|(key, why)| Some((key.parse().ok()?, why)))
+                        .collect(),
+                }),
+            );
+        }
+        if parts.contains_key("p") {
+            changed |= keep(
+                &mut self.pets,
+                Some(
+                    doc_rows(parts, "p", MAX_COLLECTION_ITEMS)
+                        .into_iter()
+                        .filter_map(|pet| {
+                            Some(Pet {
+                                guid: doc_text(pet, "g", 80)?,
+                                name: doc_text(pet, "n", 120)?,
+                                species: doc_text(pet, "sn", 120),
+                                icon: doc_whole(pet, "i"),
+                                favourite: doc_flag(pet, "f"),
+                                level: doc_whole(pet, "lv").unwrap_or(0),
+                                source: doc_text(pet, "s", 200),
+                                description: doc_text(pet, "d", 400),
+                            })
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        if let Some(state) = doc_object(parts, "ps") {
+            changed |= keep(
+                &mut self.pet_state,
+                Some(PetState {
+                    summoned: doc_text(state, "a", 80),
+                    unlocked: doc_flag(state, "ul"),
+                    refused: pairs(state, "x", MAX_COLLECTION_ITEMS)
+                        .into_iter()
+                        .collect(),
+                }),
+            );
+        }
+        if let Some(toys) = doc_object(parts, "t") {
+            changed |= keep(
+                &mut self.toys,
+                Some(Toys {
+                    total: doc_whole(toys, "n"),
+                    shown: doc_whole(toys, "fl").unwrap_or(0),
+                    list: doc_rows(toys, "l", MAX_COLLECTION_ITEMS)
+                        .into_iter()
+                        .filter_map(|toy| {
+                            Some(Toy {
+                                id: doc_whole(toy, "id").filter(|&id| id > 0)?,
+                                name: doc_text(toy, "n", 120)?,
+                                icon: doc_whole(toy, "i"),
+                                favourite: doc_flag(toy, "f"),
+                                have: doc_flag(toy, "h"),
+                                tips: doc_texts(toy, "tl", MAX_TIP_LINES, 300),
+                            })
+                        })
+                        .collect(),
+                }),
+            );
+        }
+        if let Some(heirlooms) = doc_object(parts, "h") {
+            changed |= keep(
+                &mut self.heirlooms,
+                Some(Heirlooms {
+                    available: doc_flag(heirlooms, "on"),
+                    filter_on: doc_flag(heirlooms, "fl"),
+                    list: doc_rows(heirlooms, "l", MAX_COLLECTION_ITEMS)
+                        .into_iter()
+                        .filter_map(|heirloom| {
+                            Some(Heirloom {
+                                id: doc_whole(heirloom, "id").filter(|&id| id > 0)?,
+                                name: doc_text(heirloom, "n", 120)?,
+                                icon: doc_whole(heirloom, "i"),
+                                have: doc_flag(heirloom, "h"),
+                                source: doc_text(heirloom, "s", 200),
+                            })
+                        })
+                        .collect(),
+                }),
+            );
+        }
+        if parts.contains_key("a") {
+            changed |= keep(
+                &mut self.looks,
+                Some(
+                    doc_rows(parts, "a", MAX_LOOKS)
+                        .into_iter()
+                        .filter_map(|category| {
+                            Some(LookCategory {
+                                category: doc_whole(category, "c").unwrap_or(0),
+                                name: doc_text(category, "n", 120)?,
+                                collected: doc_whole(category, "k").unwrap_or(0),
+                                looks: doc_field(category, "l")
+                                    .and_then(Value::as_array)
+                                    .map(|looks| {
+                                        looks
+                                            .iter()
+                                            .filter_map(Value::as_array)
+                                            .take(MAX_LOOKS)
+                                            .filter_map(|look| {
+                                                Some((
+                                                    i64::try_from(integer(look.first()?)?).ok()?,
+                                                    i64::try_from(integer(look.get(1)?)?).ok()?,
+                                                ))
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
+                                worn: doc_wholes(category, "w", MAX_LOOKS),
+                            })
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        if let Some(ctl) = doc_object(parts, "ctl") {
+            changed |= keep(
+                &mut self.ctl,
+                Some(CollectionCtl {
+                    held: doc_flag(ctl, "held"),
+                    want: doc_flag(ctl, "want"),
+                    why: doc_text(ctl, "why", 120),
+                    count: doc_whole(ctl, "n").unwrap_or(0),
+                }),
+            );
+        }
+        if let Some(sel) = doc_object(parts, "sel") {
+            changed |= keep(
+                &mut self.selection,
+                Some(CollectionSel {
+                    kind: doc_text(sel, "k", 24),
+                    id: doc_id(sel, "id"),
+                    armed: doc_whole(sel, "armed"),
+                }),
+            );
+        }
+        if let Some(keys) = doc_object(parts, "keys") {
+            changed |= keep(
+                &mut self.keys,
+                Some(CollectionKeys {
+                    on: doc_flag(keys, "on"),
+                    columns: doc_object(keys, "cols")
+                        .map(|cols| {
+                            cols.iter()
+                                .filter_map(|(name, column)| {
+                                    Some((
+                                        name.chars().take(40).collect(),
+                                        i64::try_from(integer(column)?).ok()?,
+                                    ))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                }),
+            );
+        }
+        if let Some(words) = doc_object(parts, "str") {
+            changed |= keep(
+                &mut self.words,
+                Some(
+                    words
+                        .iter()
+                        .filter_map(|(key, word)| {
+                            Some((
+                                key.chars().take(60).collect(),
+                                word.as_str()?.chars().take(200).collect(),
+                            ))
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        if let Some(door) = doc_object(parts, "door") {
+            changed |= keep(
+                &mut self.doors,
+                Some((doc_whole(door, "open"), doc_whole(door, "close"))),
+            );
+        }
+        changed
+    }
+}
+
+fn pairs(doc: &Map<String, Value>, key: &str, max: usize) -> Vec<(String, String)> {
+    doc_field(doc, key)
+        .and_then(Value::as_array)
+        .map(|pairs| {
+            pairs
+                .iter()
+                .filter_map(Value::as_array)
+                .take(max)
+                .filter_map(|pair| {
+                    Some((
+                        pair.first()?.as_str()?.chars().take(80).collect(),
+                        pair.get(1)?.as_str()?.chars().take(200).collect(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------- Legacy
+
+#[derive(Debug, PartialEq)]
+pub struct LegacyPool {
+    pub have: i64,
+    pub max: i64,
+    pub spent: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LegacyTree {
+    pub id: i64,
+    pub name: String,
+    pub icon: Option<i64>,
+    pub spent: i64,
+    pub no_refund: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LegacyNode {
+    pub tree: i64,
+    pub id: i64,
+    pub column: Option<i64>,
+    pub row: Option<i64>,
+    pub rank: i64,
+    pub active: Option<i64>,
+    pub bought: Option<i64>,
+    pub max: i64,
+    pub state: String,
+    pub can_add: bool,
+    pub can_remove: bool,
+    pub name: Option<String>,
+    pub icon: Option<i64>,
+    pub pending: Option<char>,
+    pub choice: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LegacyCategory {
+    pub id: i64,
+    pub name: String,
+    pub depth: i64,
+    pub count: i64,
+    pub done: i64,
+    pub kids: Option<i64>,
+    pub open: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LegacyChallenge {
+    pub id: i64,
+    pub name: String,
+    pub text: Option<String>,
+    pub icon: Option<i64>,
+    pub done: bool,
+    pub have: Option<i64>,
+    pub need: Option<i64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LegacyReward {
+    pub level: i64,
+    pub name: Option<String>,
+    pub icon: Option<i64>,
+    pub text: Option<String>,
+    pub toast: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LegacyRoom {
+    pub version: Option<String>,
+    pub unlocked: bool,
+    pub lock_text: Option<String>,
+    pub combat: bool,
+    pub section: i64,
+    pub tree: i64,
+    pub config: Option<i64>,
+    pub editable: Option<bool>,
+    pub why_not: Option<String>,
+    pub staged: bool,
+    pub pool: Option<LegacyPool>,
+    pub renown: i64,
+    pub cap: Option<i64>,
+    pub trees: Vec<LegacyTree>,
+    pub nodes: Vec<LegacyNode>,
+    pub categories: Vec<LegacyCategory>,
+    pub category: Option<i64>,
+    pub challenges: Vec<LegacyChallenge>,
+    pub rewards: Vec<LegacyReward>,
+    pub selected: Option<i64>,
+}
+
+impl LegacyRoom {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let room = doc_object(doc, "l")?;
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            unlocked: doc_flag(room, "u"),
+            lock_text: doc_text(room, "lockw", 200),
+            combat: doc_flag(room, "combat"),
+            section: doc_bounded(room, "sec", 1, 3).unwrap_or(1),
+            tree: doc_bounded(room, "tree", 1, 3).unwrap_or(1),
+            config: doc_whole(room, "cfg"),
+            editable: room.get("edit").and_then(Value::as_bool),
+            why_not: doc_text(room, "why", 200),
+            staged: doc_flag(room, "staged"),
+            pool: doc_object(room, "pool").map(|pool| LegacyPool {
+                have: doc_whole(pool, "have").unwrap_or(0),
+                max: doc_whole(pool, "max").unwrap_or(0),
+                spent: doc_whole(pool, "spent").unwrap_or(0),
+            }),
+            renown: doc_whole(room, "renown").unwrap_or(0),
+            cap: doc_whole(room, "cap"),
+            trees: doc_rows(room, "trees", MAX_LEGACY_LIST)
+                .into_iter()
+                .map(|tree| LegacyTree {
+                    id: doc_whole(tree, "id").unwrap_or(0),
+                    name: doc_text(tree, "n", 120).unwrap_or_default(),
+                    icon: doc_whole(tree, "i"),
+                    spent: doc_whole(tree, "spent").unwrap_or(0),
+                    no_refund: doc_flag(tree, "nr"),
+                })
+                .collect(),
+            nodes: doc_rows(room, "nodes", MAX_LEGACY_NODES)
+                .into_iter()
+                .filter_map(|node| {
+                    Some(LegacyNode {
+                        tree: doc_whole(node, "t").unwrap_or(0),
+                        id: doc_whole(node, "id").filter(|&id| id > 0)?,
+                        column: doc_whole(node, "c"),
+                        row: doc_whole(node, "r"),
+                        rank: doc_whole(node, "rk").unwrap_or(0),
+                        active: doc_whole(node, "a"),
+                        bought: doc_whole(node, "p"),
+                        max: doc_whole(node, "max").unwrap_or(1).max(1),
+                        state: doc_text(node, "st", 16).unwrap_or_default(),
+                        can_add: doc_flag(node, "cp"),
+                        can_remove: doc_flag(node, "cr"),
+                        name: doc_text(node, "n", 120),
+                        icon: doc_whole(node, "i"),
+                        pending: doc_text(node, "pend", 2).and_then(|pending| {
+                            match pending.as_str() {
+                                "+" => Some('+'),
+                                "-" => Some('-'),
+                                _ => None,
+                            }
+                        }),
+                        choice: doc_flag(node, "sl"),
+                    })
+                })
+                .collect(),
+            categories: doc_rows(room, "cats", MAX_LEGACY_LIST)
+                .into_iter()
+                .filter_map(|category| {
+                    Some(LegacyCategory {
+                        id: doc_whole(category, "id").filter(|&id| id != 0)?,
+                        name: doc_text(category, "n", 120).unwrap_or_default(),
+                        depth: doc_whole(category, "d").unwrap_or(0),
+                        count: doc_whole(category, "na").unwrap_or(0),
+                        done: doc_whole(category, "nc").unwrap_or(0),
+                        kids: doc_whole(category, "kids"),
+                        open: doc_flag(category, "open"),
+                    })
+                })
+                .collect(),
+            category: doc_whole(room, "cat"),
+            challenges: doc_rows(room, "ach", MAX_LEGACY_LIST)
+                .into_iter()
+                .filter_map(|challenge| {
+                    let progress = doc_object(challenge, "pr");
+                    Some(LegacyChallenge {
+                        id: doc_whole(challenge, "id").filter(|&id| id > 0)?,
+                        name: doc_text(challenge, "n", 120).unwrap_or_default(),
+                        text: doc_text(challenge, "d", 400),
+                        icon: doc_whole(challenge, "i"),
+                        done: doc_flag(challenge, "done"),
+                        have: progress.and_then(|progress| doc_whole(progress, "q")),
+                        need: progress.and_then(|progress| doc_whole(progress, "r")),
+                    })
+                })
+                .collect(),
+            rewards: doc_rows(room, "rw", MAX_LEGACY_LIST)
+                .into_iter()
+                .map(|reward| LegacyReward {
+                    level: doc_whole(reward, "lv").unwrap_or(0),
+                    name: doc_text(reward, "n", 120),
+                    icon: doc_whole(reward, "i"),
+                    text: doc_text(reward, "d", 400),
+                    toast: doc_text(reward, "td", 200),
+                })
+                .collect(),
+            selected: doc_whole(room, "sel"),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LegacyNeed {
+    pub text: String,
+    pub met: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LegacyDetail {
+    pub id: Option<i64>,
+    pub tree: Option<i64>,
+    pub name: Option<String>,
+    pub icon: Option<i64>,
+    pub rank: i64,
+    pub max: i64,
+    pub text: Option<String>,
+    pub next: Option<String>,
+    pub needs: Vec<LegacyNeed>,
+}
+
+impl LegacyDetail {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let detail = doc_object(doc, "sel")?;
+        Some(Self {
+            id: doc_whole(detail, "id").filter(|&id| id > 0),
+            tree: doc_whole(detail, "t"),
+            name: doc_text(detail, "n", 120),
+            icon: doc_whole(detail, "i"),
+            rank: doc_whole(detail, "rk").unwrap_or(0),
+            max: doc_whole(detail, "max").unwrap_or(1).max(1),
+            text: doc_text(detail, "d", 400),
+            next: doc_text(detail, "dn", 400),
+            needs: doc_rows(detail, "req", MAX_GOALS)
+                .into_iter()
+                .filter_map(|need| {
+                    Some(LegacyNeed {
+                        text: doc_text(need, "t", 200)?,
+                        met: doc_flag(need, "met"),
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LegacyCtl {
+    pub focus: String,
+    pub section: i64,
+    pub tree: i64,
+    pub foot: i64,
+    pub boxed: Option<String>,
+    pub row: i64,
+    pub item: i64,
+    pub card: i64,
+    pub busy: bool,
+    pub locked: bool,
+    pub note: Option<String>,
+}
+
+impl LegacyCtl {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let ctl = doc_object(doc, "c")?;
+        Some(Self {
+            focus: doc_text(ctl, "focus", 24).unwrap_or_else(|| "sections".into()),
+            section: doc_bounded(ctl, "sec", 1, 3).unwrap_or(1),
+            tree: doc_bounded(ctl, "tree", 1, 3).unwrap_or(1),
+            foot: doc_bounded(ctl, "foot", 1, 3).unwrap_or(1),
+            boxed: doc_text(ctl, "box", 16)
+                .filter(|boxed| matches!(boxed.as_str(), "apply" | "undo")),
+            row: doc_whole(ctl, "row").unwrap_or(1).max(1),
+            item: doc_whole(ctl, "item").unwrap_or(1).max(1),
+            card: doc_whole(ctl, "card").unwrap_or(1).max(1),
+            busy: doc_flag(ctl, "busy"),
+            locked: doc_flag(ctl, "lock"),
+            note: doc_text(ctl, "note", 200),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct LegacyAck {
+    pub op: String,
+    pub ok: bool,
+    pub why: Option<String>,
+    pub id: Option<i64>,
+}
+
+impl LegacyAck {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            op: doc_text(doc, "op", 40)?,
+            ok: doc_flag(doc, "ok"),
+            why: doc_text(doc, "why", 200),
+            id: doc_whole(doc, "id"),
+        })
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Legacy {
+    pub room: Option<LegacyRoom>,
+    pub detail: Option<LegacyDetail>,
+    pub ctl: Option<LegacyCtl>,
+    pub ack: Option<LegacyAck>,
+}
+
+// ------------------------------------------------------- Spells: the pad tab's controller
+
+#[derive(Debug, PartialEq)]
+pub struct PadChooser {
+    pub list: Option<String>,
+    pub row: i64,
+    pub id: Option<String>,
+    pub tabs: Option<i64>,
+    pub hold: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PadBox {
+    pub kind: Option<String>,
+    pub what: Option<String>,
+    pub thing: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PadTabs {
+    pub version: Option<String>,
+    pub on: bool,
+    pub focus: Option<String>,
+    pub set: Option<i64>,
+    pub shown: Option<i64>,
+    pub position: Option<i64>,
+    pub page: Option<i64>,
+    pub view: Option<String>,
+    pub note: Option<String>,
+    pub chooser: Option<PadChooser>,
+    pub boxed: Option<PadBox>,
+}
+
+impl PadTabs {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let ctl = doc_object(doc, "c")?;
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            on: doc_flag(ctl, "on"),
+            focus: doc_text(ctl, "focus", 24),
+            set: doc_whole(ctl, "set"),
+            shown: doc_whole(ctl, "shown"),
+            position: doc_whole(ctl, "pos"),
+            page: doc_whole(ctl, "page"),
+            view: doc_text(ctl, "view", 16),
+            note: doc_text(ctl, "note", 200),
+            chooser: doc_object(ctl, "chooser").map(|chooser| PadChooser {
+                list: doc_text(chooser, "list", 40),
+                row: doc_whole(chooser, "row").unwrap_or(0),
+                id: doc_id(chooser, "id"),
+                tabs: doc_whole(chooser, "tabs"),
+                hold: doc_text(chooser, "hold", 40),
+            }),
+            boxed: doc_object(ctl, "box").map(|boxed| PadBox {
+                kind: doc_text(boxed, "kind", 24),
+                what: doc_id(boxed, "what"),
+                thing: doc_text(boxed, "thing", 24),
+            }),
+        })
+    }
+}
+
+// -------------------------------------------------------- Spells: the skill alerts
+
+#[derive(Debug, PartialEq)]
+pub struct SkillLook {
+    pub style: i64,
+    pub colour: i64,
+    pub intensity: i64,
+    pub speed: i64,
+    pub buff: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct SkillPlace {
+    pub set: i64,
+    pub position: i64,
+    pub id: i64,
+    pub hold_id: i64,
+    pub press: Option<SkillLook>,
+    pub hold: Option<SkillLook>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct SkillAlerts {
+    pub looks: BTreeMap<i64, SkillLook>,
+    pub missing: Vec<i64>,
+    pub fight: bool,
+    pub places: Vec<SkillPlace>,
+}
+
+impl SkillLook {
+    fn parse(doc: &Map<String, Value>) -> Self {
+        Self {
+            style: doc_bounded(doc, "st", 1, 4).unwrap_or(2),
+            colour: doc_bounded(doc, "c", 1, 6).unwrap_or(1),
+            intensity: doc_bounded(doc, "i", 1, 3).unwrap_or(2),
+            speed: doc_bounded(doc, "sp", 1, 3).unwrap_or(2),
+            buff: doc_whole(doc, "b") == Some(1),
+        }
+    }
+}
+
+impl SkillAlerts {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            looks: doc_rows(doc, "a", MAX_ALERTS)
+                .into_iter()
+                .filter_map(|alert| {
+                    let spell = doc_whole(alert, "id").filter(|&id| id > 0)?;
+                    Some((spell, SkillLook::parse(alert)))
+                })
+                .collect(),
+            missing: doc_wholes(doc, "ms", MAX_ALERTS)
+                .into_iter()
+                .filter(|&spell| spell > 0)
+                .collect(),
+            fight: doc_flag(doc, "f"),
+            places: doc_rows(doc, "pl", MAX_ALERTS)
+                .into_iter()
+                .filter_map(|place| {
+                    let set = doc_whole(place, "s")?;
+                    let position = doc_whole(place, "p")?;
+                    ((1..=4).contains(&set) && (1..=8).contains(&position)).then(|| SkillPlace {
+                        set,
+                        position,
+                        id: doc_whole(place, "id").unwrap_or(0),
+                        hold_id: doc_whole(place, "ida").unwrap_or(0),
+                        press: doc_object(place, "m").map(SkillLook::parse),
+                        hold: doc_object(place, "a").map(SkillLook::parse),
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
+// ------------------------------------------------------- TapPad: the placement aim
+
+#[derive(Debug, PartialEq)]
+pub struct Placement {
+    pub on: bool,
+    pub count: i64,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+}
+
+impl Placement {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        Some(Self {
+            on: doc_whole(doc, "on") == Some(1),
+            count: doc_whole(doc, "n").unwrap_or(0),
+            x: doc_number(doc, "x"),
+            y: doc_number(doc, "y"),
+        })
+    }
+}
+
+// ----------------------------------------------------- Hub: the party rows' layout
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Box4 {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Box4 {
+    /// A rect as Hub's `pfgeo` writes it: top-left corner and size, in 1080-line px.
+    fn parse(value: &Value) -> Option<Self> {
+        let object = value.as_object()?;
+        let rect = Self {
+            x: number(object.get("x"))?,
+            y: number(object.get("y"))?,
+            w: number(object.get("w"))?,
+            h: number(object.get("h"))?,
+        };
+        (rect.w > 0. && rect.h > 0.).then_some(rect)
+    }
+
+    /// A rect as ActionBar's `wingsplan` writes it: centre and size, in the plan's px.
+    fn centred(value: &Value) -> Option<Self> {
+        let values = value.as_array()?;
+        let rect = Self {
+            x: number(values.first())?,
+            y: number(values.get(1))?,
+            w: number(values.get(2))?,
+            h: number(values.get(3))?,
+        };
+        (rect.w > 0. && rect.h > 0.).then_some(rect)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PartyRow {
+    pub unit: String,
+    pub frame: Box4,
+    pub health: Option<Box4>,
+    pub power: Option<Box4>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PartyGeo {
+    pub version: Option<String>,
+    pub on: bool,
+    pub width: f64,
+    pub height: f64,
+    pub target: Option<String>,
+    pub rows: Vec<PartyRow>,
+}
+
+impl PartyGeo {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let on = doc_whole(doc, "on") == Some(1);
+        // Off is one bare document: the overlay is gone, and its rows with it.
+        let (width, height) = if on {
+            (doc_number(doc, "W")?, doc_number(doc, "H")?)
+        } else {
+            (
+                doc_number(doc, "W").unwrap_or(0.),
+                doc_number(doc, "H").unwrap_or(0.),
+            )
+        };
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            on,
+            width,
+            height,
+            target: doc_text(doc, "tg", 40),
+            rows: doc_rows(doc, "r", MAX_PARTY_ROWS)
+                .into_iter()
+                .filter_map(|row| {
+                    Some(PartyRow {
+                        unit: doc_text(row, "u", 40)?,
+                        frame: Box4::parse(row.get("f")?)?,
+                        health: row.get("hp").and_then(Box4::parse),
+                        power: row.get("mp").and_then(Box4::parse),
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
+// -------------------------------------------------------- ActionBar: the wings' plan
+
+#[derive(Debug, PartialEq)]
+pub struct Wings {
+    pub version: Option<String>,
+    pub width: f64,
+    pub height: f64,
+    pub slide: bool,
+    pub shrink: f64,
+    pub scale: f64,
+    pub hud: Option<Box4>,
+    pub pieces: BTreeMap<String, Box4>,
+}
+
+impl Wings {
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let width = doc_number(doc, "W").filter(|&width| width >= 100.)?;
+        let height = doc_number(doc, "H").filter(|&height| height >= 100.)?;
+        let plan = doc_object(doc, "p")?;
+        let mut pieces = BTreeMap::new();
+        for piece in ["dp", "fa", "pl", "pr", "zl", "zr"] {
+            if let Some(rect) = piece_box(plan, piece) {
+                pieces.insert(piece.to_owned(), rect);
+            }
+        }
+        if !pieces.contains_key("dp") || !pieces.contains_key("fa") {
+            return None;
+        }
+        Some(Self {
+            version: doc_text(doc, "v", 8),
+            width,
+            height,
+            slide: doc_whole(doc, "sl").unwrap_or(1) == 1,
+            shrink: doc_number(doc, "k")
+                .filter(|shrink| *shrink > 0.)
+                .map(|shrink| shrink.clamp(0.5, 1.))
+                .unwrap_or(1.),
+            scale: doc_number(doc, "s")
+                .filter(|scale| *scale > 0.)
+                .unwrap_or(1.75),
+            hud: doc_field(doc, "hud").and_then(Box4::centred),
+            pieces,
+        })
+    }
+}
+
+fn piece_box(plan: &Map<String, Value>, piece: &str) -> Option<Box4> {
+    Box4::centred(plan.get(piece)?)
 }
 
 fn replace(fields: &mut Map<String, Value>, key: &str, value: Option<Value>) -> bool {
@@ -1577,5 +4537,592 @@ mod tests {
         assert_eq!(fields["calendar"]["secret"], true);
         assert_eq!(fields["calendar"]["now"]["d"], 7);
         assert!(fields["party"]["box"].is_null());
+    }
+
+    #[test]
+    fn set_529_character_documents_read_and_replace_auras_and_the_meter() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        let auras_doc = json!({"type": "auras", "v": "a10", "full": true, "lock": true, "now": 10.5,
+            "sec": {"secret": true, "threw": false},
+            "b": [{"id": 11, "x": 1, "n": "Blessing of Kings", "i": 5, "s": 3, "sp": 99,
+                   "dur": 1800, "exp": 1810.5, "me": true, "k": "flask"}],
+            "d": [{"id": 12, "n": "Rend", "t": "Bleed", "me": false}],
+            "e": [{"slot": 16, "i": 7, "s": 2, "exp": 30.0}]});
+        log.send(1, auras_doc.clone());
+        log.send(
+            2,
+            json!({"type": "dmeter", "v": "d5", "st": "done", "dur": 42, "hid": 1,
+                "me": {"d": 900, "t": 5400, "hd": 120, "ht": 700, "r": 2, "n": 5},
+                "g": [{"r": 1, "n": "Tank", "c": "WARRIOR", "d": 1200, "t": 7200, "s": 30},
+                      {"r": 2, "n": "Me", "c": "MAGE", "d": 900, "t": 5400, "me": true, "s": 22}],
+                "h": [{"r": 1, "n": "Healer", "c": "PRIEST", "d": 300, "t": 1800}]}),
+        );
+        assert!(reader.poll());
+        let auras = reader.world.docs.auras.as_ref().unwrap();
+        assert_eq!(auras.version.as_deref(), Some("a10"));
+        assert!(auras.full && auras.locked && auras.secret);
+        assert_eq!(auras.now, Some(10.5));
+        assert_eq!(auras.buffs.len(), 1);
+        assert_eq!(auras.buffs[0].stacks, Some(3));
+        assert_eq!(auras.buffs[0].mine, Some(true));
+        assert_eq!(auras.buffs[0].kind.as_deref(), Some("flask"));
+        assert_eq!(auras.debuffs[0].dispel.as_deref(), Some("Bleed"));
+        assert_eq!(auras.enchants[0].slot, Some(16));
+        assert_eq!(auras.enchants[0].charges, Some(2));
+
+        let meter = reader.world.docs.damage.as_ref().unwrap();
+        assert_eq!(meter.state, MeterState::Done);
+        assert_eq!(meter.damage.len(), 2);
+        assert!(meter.damage[1].mine);
+        assert_eq!(meter.damage[0].share, Some(30));
+        assert_eq!(meter.healing[0].per_second, 300);
+        assert_eq!(meter.me.as_ref().unwrap().place, Some(2));
+        assert_eq!(meter.seconds, Some(42));
+        assert_eq!(meter.hidden, 1);
+
+        // A re-send of the same document changes nothing; a document that does
+        // not read leaves the model alone.
+        log.send(3, auras_doc);
+        log.send(4, json!({"type": "dmeter", "st": "bogus"}));
+        assert!(!reader.poll());
+        assert_eq!(
+            reader.world.docs.damage.as_ref().unwrap().state,
+            MeterState::Done
+        );
+
+        log.send(
+            5,
+            json!({"type": "dmeter", "st": "fight", "me": {"r": 1, "n": 1}}),
+        );
+        log.send(
+            6,
+            json!({"type": "auras", "v": "a10", "d": [{"id": 12, "n": "Rend"}]}),
+        );
+        assert!(reader.poll());
+        assert_eq!(
+            reader.world.docs.damage.as_ref().unwrap().state,
+            MeterState::Fight
+        );
+        let auras = reader.world.docs.auras.as_ref().unwrap();
+        assert!(auras.buffs.is_empty() && auras.enchants.is_empty());
+    }
+
+    #[test]
+    fn set_529_interact_documents_read_dialogs_rolls_and_open_windows() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        log.send(
+            1,
+            json!({"type": "dialogs", "dv": "d37", "mode": "pad", "touch": true, "rollsMore": 2,
+                "list": [{"i": 1, "which": "PARTY_INVITE", "text": "Invite you?", "sub": "A group",
+                          "buttons": [{"k": 1, "label": "Accept", "on": true, "key": "PAD1"},
+                                      {"k": 2, "label": "Decline", "on": false}],
+                          "guard": true, "safe": 2, "never": 1, "extra": "Extra", "x": true,
+                          "left": 12, "delay": 3, "top": "text", "alert": "gear"}],
+                "rolls": [{"id": 77, "name": "Linen Cloth", "icon": 5, "count": 4, "q": 2, "bop": true,
+                           "need": true, "greed": false, "de": false, "transmog": true, "sel": true,
+                           "left": 20, "dur": 60}]}),
+        );
+        log.send(
+            2,
+            json!({"type": "interact", "iv": "i192", "on": true, "n": 3, "last": "open",
+                "via": "pad", "hid": 1, "cur": "buy 5", "tab": "buy", "sel": "buy 5", "qty": 2,
+                "most": 5, "fight": {"a": "PAD1", "w": 2}, "offer": true,
+                "merchant": {"items": []}, "loot": {"slots": []}, "spoken": {"close": 1}}),
+        );
+        assert!(reader.poll());
+        let dialogs = reader.world.docs.dialogs.as_ref().unwrap();
+        assert_eq!(dialogs.version.as_deref(), Some("d37"));
+        assert_eq!(dialogs.list.len(), 1);
+        let dialog = &dialogs.list[0];
+        assert_eq!(dialog.which.as_deref(), Some("PARTY_INVITE"));
+        assert!(dialog.guarded && dialog.close);
+        assert_eq!(dialog.safe, Some(2));
+        assert_eq!(dialog.never, Some(1));
+        assert_eq!(dialog.buttons.len(), 2);
+        assert!(!dialog.buttons[1].enabled);
+        assert_eq!(dialog.buttons[0].key.as_deref(), Some("PAD1"));
+        assert_eq!(dialog.seconds_left, Some(12));
+        assert_eq!(dialog.on_top.as_deref(), Some("text"));
+        assert_eq!(dialogs.rolls[0].count, Some(4));
+        assert!(dialogs.rolls[0].selected && dialogs.rolls[0].transmog);
+        assert_eq!(dialogs.rolls_more, Some(2));
+
+        let interact = reader.world.docs.interact.as_ref().unwrap();
+        assert!(interact.open && interact.fighting && interact.offered);
+        assert_eq!(interact.current.as_deref(), Some("buy 5"));
+        assert_eq!(interact.quantity, Some(2));
+        assert_eq!(interact.most, Some(5));
+        assert_eq!(interact.windows, ["merchant", "loot", "spoken"]);
+
+        log.send(3, json!({"type": "interact", "iv": "i192", "on": false}));
+        assert!(reader.poll());
+        let interact = reader.world.docs.interact.as_ref().unwrap();
+        assert!(!interact.open);
+        assert!(interact.windows.is_empty());
+        assert!(interact.current.is_none());
+    }
+
+    #[test]
+    fn set_529_polestar_documents_merge_by_guide_stamp() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        let guide = json!({"type": "pguide", "v": "pg4", "have": true, "gid": "dwarf", "gs": 900,
+            "t": "Dun Morogh", "z": "Dun Morogh", "zm": 1426, "lo": 1, "hi": 12, "s": 4, "l": 4,
+            "n": 29, "dn": 3, "tt": 40, "cp": false, "rw": false, "rc": true, "fs": 901, "sk": true,
+            "u": 2, "tb": true, "st": "ddudnssullk", "ta": 1, "as": "Started", "an": 33,
+            "tabs": [{"t": "Dun Morogh", "s": 900, "i": 1, "n": 29, "dn": 3, "tt": 40}]});
+        log.send(1, guide);
+        log.send(2, json!({"type": "pgsteps", "v": "pg4", "gs": 900, "n": 3, "o": 2, "t": ["Second", "Third"]}));
+        log.send(3, json!({"type": "pgstep", "v": "pg4", "gs": 900, "i": 2, "t": "A step", "nt": "Note",
+            "st": "upcoming", "sk": true,
+            "g": [{"g": 1, "s": "done", "x": "Kill 3", "c": 3, "m": 10, "tk": true, "ti": false, "it": "item:5"}]}));
+        log.send(4, json!({"type": "pgroute", "v": "pg4", "fs": 902, "ft": "Dwarf", "j": "Dun Morogh",
+            "o": [{"t": "Loch Modan", "z": "Loch Modan", "zm": 1432, "lo": 10, "hi": 20, "sec": 900,
+                   "q": 12, "n": 40, "rec": true, "ch": false, "pt": "Quiet", "pr": ["Safe", "Short"],
+                   "cn": ["Long"]}]}));
+        log.send(
+            5,
+            json!({"type": "pgop", "v": "pg4", "op": 17, "ok": false, "why": "combat", "i": 4}),
+        );
+        log.send(
+            6,
+            json!({"type": "pstep", "v": "ps9", "t": "Speak", "g": "Talk to X", "k": "talk",
+            "q": 45, "m": 1426, "x": 0.21, "y": 0.62, "wx": -400.5, "wy": 1200.0, "c": 0,
+            "it": 55, "ih": true, "ic": 66, "itn": "Bag", "sk": true, "u": 1, "a": "Talk to X",
+            "qt": "A quest", "lb": 1, "b": 1701, "fr": "era"}),
+        );
+        log.send(
+            7,
+            json!({"type": "pmenu", "v": "q83", "shape": "player", "src": "portrait",
+            "unit": "player", "nm": "Jules", "focus": true, "again": 1,
+            "items": [{"t": "Jules", "ttl": 1}, {"t": "Invite", "i": 0, "en": 1, "ck": 1, "ic": 9,
+                      "cf": "Invite them?", "sub": [{"t": "Nearby", "i": 1}]}]}),
+        );
+        log.send(
+            8,
+            json!({"type": "pnav", "v": "pn9", "op": "go", "ok": true, "why": "", "have": true}),
+        );
+        log.send(
+            9,
+            json!({"type": "pskip", "v": "pk3", "op": "skip", "ok": true, "i": 4, "u": 1}),
+        );
+        assert!(reader.poll());
+
+        let polestar = &reader.world.docs.polestar;
+        let guide = polestar.guide.as_ref().unwrap();
+        assert!(guide.have && guide.skip && guide.open);
+        assert_eq!(guide.stamp, 900);
+        assert_eq!(guide.zone_map, 1426);
+        assert_eq!(guide.tabs[0].count, 29);
+        assert_eq!(guide.status.as_deref(), Some("ddudnssullk"));
+        assert_eq!(
+            polestar.titles[&900],
+            [None, Some("Second".into()), Some("Third".into())]
+        );
+        let detail = &polestar.details[&(900, 2)];
+        assert_eq!(detail.title.as_deref(), Some("A step"));
+        assert_eq!(detail.goals[0].current, Some(3));
+        assert!(detail.goals[0].tickable);
+        let route = polestar.route.as_ref().unwrap();
+        assert_eq!(route.options[0].index, 1);
+        assert!(route.options[0].recommended);
+        assert_eq!(route.options[0].pros, ["Safe", "Short"]);
+        assert_eq!(
+            polestar.answer.as_ref().unwrap().why.as_deref(),
+            Some("combat")
+        );
+        let step = polestar.step.as_ref().unwrap();
+        assert_eq!(step.quest, 45);
+        assert_eq!(step.map, 1426);
+        assert_eq!(step.continent, Some(0));
+        assert!(step.item_held && step.skippable);
+        assert_eq!(step.look_back, 1);
+        let menu = polestar.menu.as_ref().unwrap();
+        assert!(menu.focus && menu.again);
+        assert!(menu.entries[0].title);
+        assert_eq!(menu.entries[1].sub[0].text, "Nearby");
+        assert!(polestar.nav.as_ref().unwrap().have);
+        assert_eq!(polestar.skip.as_ref().unwrap().undo, Some(1));
+
+        // The step withdrew, and a new guide drops the old stamp's steps.
+        log.send(
+            10,
+            json!({"type": "pstep", "v": "ps9", "none": true, "why": "nostep"}),
+        );
+        log.send(11, json!({"type": "pgroute", "v": "pg4", "none": true}));
+        log.send(
+            12,
+            json!({"type": "pguide", "v": "pg4", "have": true, "gid": "human", "gs": 950}),
+        );
+        assert!(reader.poll());
+        let polestar = &reader.world.docs.polestar;
+        assert!(polestar.step.is_none());
+        assert_eq!(polestar.step_why.as_deref(), Some("nostep"));
+        assert!(polestar.route.is_none());
+        assert!(polestar.titles.is_empty() && polestar.details.is_empty());
+        assert_eq!(polestar.guide.as_ref().unwrap().stamp, 950);
+    }
+
+    #[test]
+    fn set_529_questie_journal_and_atlas_documents_keep_their_pages() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        log.send(
+            1,
+            json!({"type": "qdbavail", "v": "q83", "m": 1426, "set": 71000,
+            "q": [{"i": 45, "n": "A quest", "lv": 3, "f": 1, "x": 0.4, "y": 0.5, "g": 7,
+                   "gn": "Giver"}, {"i": 46, "n": "An object", "o": 1}]}),
+        );
+        log.send(
+            2,
+            json!({"type": "qdbareas", "v": "q83", "m": 1426, "set": 72000,
+            "q": [{"i": 45, "o": 1, "p": [[0.1, 0.2], [0.3, 0.4]]}]}),
+        );
+        log.send(
+            3,
+            json!({"type": "qrtip", "v": "q83", "id": 55,
+            "tip": {"key": "item:55", "lines": ["Linen", "2 charges"]}}),
+        );
+        log.send(
+            4,
+            json!({"type": "qdbdq", "v": "q83", "a": {"2437": [[45, "A quest", 30, 28]]}}),
+        );
+        log.send(5, json!({"type": "qie", "v": "q83", "ok": true, "set": 80000, "n": 2, "c": 1, "t": 41,
+            "hm": 1426, "hn": "Dun Morogh", "z": [[1426, 1, 3, 10, 0]], "zn": {"1426": "Dun Morogh"}}));
+        log.send(
+            6,
+            json!({"type": "qiedone", "v": "q83", "set": 80000, "p": 1,
+            "q": [[45, "A quest", 30, 1426, 1]]}),
+        );
+        log.send(
+            7,
+            json!({"type": "qiechain", "v": "q83", "set": 80000, "p": 1,
+            "c": [[[45, "A quest", 30, 1426], [46, "Next", 31, 1426]]]}),
+        );
+        log.send(
+            8,
+            json!({"type": "djt", "v": "q83", "ok": true, "set": 90000, "n": 1, "cur": 1,
+            "why": "here", "plv": 30, "tabs": ["Classic"],
+            "d": [["Ragefire Chasm", 13, 18, "Orgrimmar", 4, 6, 5]]}),
+        );
+        log.send(
+            9,
+            json!({"type": "djtd", "v": "q83", "set": 90000, "k": 1,
+            "b": [["Taragaman", 16, [{"id": 5}], 11520, "portrait", 7]],
+            "q": [[45, "A quest", 16, "Kill him", "available", "Horde", [{"id": 9}], "Rewards"]]}),
+        );
+        log.send(
+            10,
+            json!({"type": "dungeon", "v": "dg2", "inst": 1, "it": "party", "id": 389,
+            "dn": "Ragefire Chasm", "zone": "Orgrimmar", "sub": "Ragefire Chasm",
+            "k": [{"e": 1, "n": "Taragaman"}], "kn": 1, "ev": "kill"}),
+        );
+        assert!(reader.poll());
+
+        let questie = &reader.world.docs.questie;
+        let available = questie.available.as_ref().unwrap();
+        assert_eq!(available.map, Some(1426));
+        assert_eq!(available.quests[0].giver_name.as_deref(), Some("Giver"));
+        assert!(available.quests[1].object);
+        assert_eq!(
+            questie.areas.as_ref().unwrap().areas[0].points,
+            [(0.1, 0.2), (0.3, 0.4)]
+        );
+        assert_eq!(questie.tips[&55].lines, ["Linen", "2 charges"]);
+        assert_eq!(
+            questie.dungeons.as_ref().unwrap().areas[&2437][0].required,
+            28
+        );
+        assert_eq!(
+            questie.header.as_ref().unwrap().here_name.as_deref(),
+            Some("Dun Morogh")
+        );
+        assert_eq!(
+            questie.header.as_ref().unwrap().zone_names[&1426],
+            "Dun Morogh"
+        );
+        assert_eq!(questie.done[&1][0].zone, 1426);
+        assert_eq!(questie.chains[&1][0].len(), 2);
+
+        let journal = &reader.world.docs.journal;
+        assert_eq!(
+            journal.header.as_ref().unwrap().dungeons[0].name,
+            "Ragefire Chasm"
+        );
+        assert_eq!(journal.pages[&1].bosses[0].items, [5]);
+        assert_eq!(journal.pages[&1].quests[0].rewards, [9]);
+        assert_eq!(
+            journal.pages[&1].quests[0].faction.as_deref(),
+            Some("Horde")
+        );
+
+        let dungeon = reader.world.docs.dungeon.as_ref().unwrap();
+        assert!(dungeon.instance);
+        assert_eq!(dungeon.name.as_deref(), Some("Ragefire Chasm"));
+        assert_eq!(dungeon.kills[0].name.as_deref(), Some("Taragaman"));
+        assert_eq!(dungeon.kill_count, 1);
+
+        // A stale set's page never rewrites the newer set's.
+        log.send(
+            11,
+            json!({"type": "qiedone", "v": "q83", "set": 1, "p": 1, "q": []}),
+        );
+        log.send(
+            12,
+            json!({"type": "djtd", "v": "q83", "set": 1, "k": 1, "b": [], "q": []}),
+        );
+        assert!(!reader.poll());
+        assert_eq!(reader.world.docs.questie.done[&1].len(), 1);
+        assert_eq!(reader.world.docs.journal.pages[&1].bosses.len(), 1);
+    }
+
+    #[test]
+    fn set_529_collections_legacy_and_pad_documents_merge_their_parts() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        log.send(1, json!({"type": "coll", "v": "co3", "c": {
+            "m": [{"id": 1, "n": "Horse", "i": 5, "sp": 6, "f": true, "s": "vendor", "d": "A horse"}],
+            "ms": {"a": 1, "mtd": true, "x": [[2, "indoors"]]},
+            "ctl": {"held": true, "want": true, "why": "", "n": 4},
+            "keys": {"on": true, "cols": {"a": 3}},
+            "sel": {"k": "m", "id": "1", "armed": 0},
+            "str": {"MOUNTS": "Mounts"},
+            "door": {"open": 7, "close": 8}}}));
+        log.send(
+            2,
+            json!({"type": "coll", "v": "co3", "c": {
+            "p": [{"g": "Pet-1", "n": "Rex", "sn": "Wolf", "i": 8, "f": false, "lv": 5}],
+            "ps": {"a": "Pet-1", "ul": true},
+            "t": {"n": 10, "fl": 8, "l": [{"id": 3, "n": "Ball", "i": 7, "h": true,
+                                          "tl": ["Use: throw"]}]}}}),
+        );
+        log.send(
+            3,
+            json!({"type": "collack", "v": "co3", "k": "m", "op": "summon", "id": "1",
+            "ok": false, "why": "indoors", "did": "shrug"}),
+        );
+        log.send(4, json!({"type": "collpad", "v": "co3", "k": 12, "n": 2}));
+        log.send(
+            5,
+            json!({"type": "legacy", "v": "l2", "l": {
+            "u": true, "lockw": "", "combat": false, "sec": 2, "tree": 1, "cfg": 70,
+            "why": "", "staged": true, "pool": {"have": 10, "max": 40, "spent": 3}, "renown": 12,
+            "cap": 60, "cat": 3, "sel": 9,
+            "trees": [{"id": 1, "n": "Legacy", "i": 5, "spent": 3, "nr": false}],
+            "nodes": [{"t": 1, "id": 9, "c": 1, "r": 2, "rk": 2, "a": 1, "p": 1, "max": 3,
+                       "st": "full", "cp": true, "cr": false, "n": "Node", "i": 6, "pend": "+",
+                       "to": [10], "lit": ["true"], "sl": true}],
+            "cats": [{"id": 3, "n": "Ach", "d": 1, "na": 4, "nc": 2, "kids": 0, "open": true}],
+            "ach": [{"id": 4, "n": "Win", "d": "Text", "i": 7, "done": true,
+                     "pr": {"q": 1, "r": 2}}],
+            "rw": [{"lv": 5, "n": "Reward", "i": 8, "d": "Text", "td": "Toast"}]}}),
+        );
+        log.send(
+            6,
+            json!({"type": "legacysel", "v": "l2", "sel": {"id": 9, "t": 1, "n": "Node",
+            "i": 6, "rk": 2, "max": 3, "d": "Text", "dn": "Next",
+            "req": [{"t": "Level 20", "met": true}]}}),
+        );
+        log.send(
+            7,
+            json!({"type": "legacyctl", "v": "l2", "c": {"focus": "grid", "sec": 2, "tree": 1,
+            "foot": 3, "box": "apply", "row": 2, "item": 1, "card": 1, "busy": false, "lock": false,
+            "note": "Note"}}),
+        );
+        log.send(
+            8,
+            json!({"type": "legacyack", "v": "l2", "op": "apply", "ok": true, "id": 9}),
+        );
+        log.send(
+            9,
+            json!({"type": "padtabctl", "v": "p74", "c": {"on": true, "focus": "skills",
+            "set": 2, "shown": 1, "pos": 3, "page": 1, "view": "combat", "note": "Note",
+            "chooser": {"list": "spells", "row": 2, "id": 133, "tabs": 1, "hold": "h"},
+            "box": {"kind": "rname", "what": "m:42", "thing": "mount"}}}),
+        );
+        log.send(
+            10,
+            json!({"type": "lsguide", "v": "lsds1", "who": "Jules", "p": {
+            "prof": "Alchemy", "skill": 150, "total": 300, "done": false, "n": 12, "of": 40,
+            "step": {"name": "Healing Potion", "rid": 929, "n": 5, "to": 165, "learned": true,
+                     "get": "train", "grey": false, "alt": "", "from": 140, "diff": "yellow"},
+            "mats": [{"id": 2447, "name": "Peacebloom", "need": 2, "have": 1}],
+            "train": {"rank": "Expert", "st": "next", "at": 150, "lvl": 20, "who": "Trainer",
+                      "zone": "Stormwind", "how": "visit"}}}),
+        );
+        assert!(reader.poll());
+
+        let collections = &reader.world.docs.collections;
+        assert_eq!(collections.version.as_deref(), Some("co3"));
+        assert_eq!(collections.mounts.as_ref().unwrap()[0].name, "Horse");
+        assert!(collections.mount_state.as_ref().unwrap().mounted);
+        assert_eq!(
+            collections.pets.as_ref().unwrap()[0].species.as_deref(),
+            Some("Wolf")
+        );
+        assert!(collections.pet_state.as_ref().unwrap().unlocked);
+        assert_eq!(
+            collections.toys.as_ref().unwrap().list[0].tips,
+            ["Use: throw"]
+        );
+        assert_eq!(
+            collections.keys.as_ref().unwrap().columns[&"a".to_owned()],
+            3
+        );
+        assert_eq!(collections.doors, Some((Some(7), Some(8))));
+        assert_eq!(
+            collections.ack.as_ref().unwrap().why.as_deref(),
+            Some("indoors")
+        );
+        assert_eq!(collections.press.as_ref().unwrap().key, Some(12));
+
+        let legacy = &reader.world.docs.legacy;
+        let room = legacy.room.as_ref().unwrap();
+        assert!(room.unlocked && room.staged);
+        assert_eq!(room.pool.as_ref().unwrap().have, 10);
+        assert_eq!(room.nodes[0].pending, Some('+'));
+        assert!(room.nodes[0].choice);
+        assert_eq!(room.challenges[0].need, Some(2));
+        assert_eq!(legacy.detail.as_ref().unwrap().needs[0].met, true);
+        assert_eq!(legacy.ctl.as_ref().unwrap().boxed.as_deref(), Some("apply"));
+        assert!(legacy.ack.as_ref().unwrap().ok);
+
+        let tabs = reader.world.docs.pad_tabs.as_ref().unwrap();
+        assert!(tabs.on);
+        assert_eq!(tabs.view.as_deref(), Some("combat"));
+        assert_eq!(tabs.chooser.as_ref().unwrap().id.as_deref(), Some("133"));
+        assert_eq!(tabs.boxed.as_ref().unwrap().thing.as_deref(), Some("mount"));
+
+        let levelsmith = reader.world.docs.levelsmith.as_ref().unwrap();
+        assert_eq!(levelsmith.step, 12);
+        assert_eq!(levelsmith.crafts, 5);
+        assert_eq!(levelsmith.recipe_id, Some(929));
+        assert_eq!(levelsmith.mats[0].need, 2);
+        assert_eq!(levelsmith.train.as_ref().unwrap().rank, "Expert");
+
+        // A later part replaces only its own; the rest of the collections stay.
+        log.send(11, json!({"type": "coll", "v": "co3", "c": {"m": []}}));
+        assert!(reader.poll());
+        let collections = &reader.world.docs.collections;
+        assert!(collections.mounts.as_ref().unwrap().is_empty());
+        assert_eq!(collections.pets.as_ref().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn set_529_spell_hub_and_tap_documents_read() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        log.send(
+            1,
+            json!({"type": "salert", "v": "s1", "f": true, "ms": [133, 145],
+            "a": [{"id": 133, "st": 3, "c": 2, "i": 1, "sp": 3, "b": 0}],
+            "pl": [{"s": 1, "p": 3, "id": 133, "ida": 116,
+                    "m": {"st": 1, "c": 4}, "a": {"st": 2, "c": 5, "b": 1}}]}),
+        );
+        log.send(
+            2,
+            json!({"type": "padaim", "on": 1, "n": 7, "x": 640.5, "y": 360.0}),
+        );
+        log.send(
+            3,
+            json!({"type": "pfgeo", "v": "hub96", "on": 1, "W": 1920, "H": 1080, "tg": "party2",
+            "r": [{"u": "party1", "f": {"x": 1, "y": 2, "w": 300, "h": 60},
+                   "hp": {"x": 1, "y": 20, "w": 200, "h": 10},
+                   "mp": {"x": 1, "y": 40, "w": 200, "h": 10}}]}),
+        );
+        log.send(
+            4,
+            json!({"type": "wingsplan", "v": "nbar45", "W": 1920, "H": 1080, "sl": 1,
+            "k": 0.8, "s": 1.75, "hud": [960, 1000, 640, 60],
+            "p": {"dp": [100, 900, 140, 130], "fa": [1820, 900, 140, 130],
+                  "pl": [40, 880, 46, 36], "zr": [1900, 940, 20, 20]}}),
+        );
+        assert!(reader.poll());
+
+        let alerts = reader.world.docs.alerts.as_ref().unwrap();
+        assert!(alerts.fight);
+        assert_eq!(alerts.missing, [133, 145]);
+        assert_eq!(alerts.looks[&133].style, 3);
+        assert_eq!(alerts.places[0].set, 1);
+        assert!(alerts.places[0].hold.as_ref().unwrap().buff);
+
+        let placement = reader.world.docs.placement.as_ref().unwrap();
+        assert!(placement.on);
+        assert_eq!(placement.count, 7);
+        assert_eq!(placement.x, Some(640.5));
+
+        let party = reader.world.docs.party_geo.as_ref().unwrap();
+        assert!(party.on);
+        assert_eq!(party.target.as_deref(), Some("party2"));
+        assert_eq!(party.rows[0].frame.w, 300.);
+        assert_eq!(party.rows[0].health.as_ref().unwrap().y, 20.);
+
+        let wings = reader.world.docs.wings.as_ref().unwrap();
+        assert!(wings.slide);
+        assert_eq!(wings.shrink, 0.8);
+        assert_eq!(wings.pieces.len(), 4);
+        assert_eq!(wings.pieces["dp"].w, 140.);
+        assert_eq!(wings.hud.as_ref().unwrap().x, 960.);
+
+        // A plan without both halves does not read, and the bare party
+        // document is the overlay switching off.
+        log.send(
+            5,
+            json!({"type": "wingsplan", "v": "nbar45", "W": 1920, "H": 1080,
+            "p": {"dp": [100, 900, 140, 130]}}),
+        );
+        log.send(6, json!({"type": "pfgeo", "v": "hub96"}));
+        assert!(reader.poll());
+        assert_eq!(reader.world.docs.wings.as_ref().unwrap().pieces.len(), 4);
+        let party = reader.world.docs.party_geo.as_ref().unwrap();
+        assert!(!party.on);
+        assert!(party.rows.is_empty());
+    }
+
+    #[test]
+    fn set_529_documents_reset_at_session_boundaries() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        log.send(
+            1,
+            json!({"type": "auras", "v": "a10", "b": [{"id": 1, "n": "Buff"}]}),
+        );
+        log.send(2, json!({"type": "pstep", "v": "ps9", "t": "Step"}));
+        log.send(
+            3,
+            json!({"type": "dungeon", "v": "dg2", "inst": 1, "id": 1}),
+        );
+        log.send(
+            4,
+            json!({"type": "coll", "v": "co3", "c": {"m": [{"id": 1, "n": "Horse"}]}}),
+        );
+        log.send(5, json!({"type": "legacy", "v": "l2", "l": {"u": true}}));
+        assert!(reader.poll());
+        assert!(reader.world.docs.auras.is_some());
+        assert!(reader.world.docs.polestar.step.is_some());
+        assert!(reader.world.docs.collections.mounts.is_some());
+        assert!(reader.world.docs.legacy.room.is_some());
+
+        log.send(6, json!({"type": "bye"}));
+        assert!(reader.poll());
+        assert_eq!(reader.world.docs, Docs::default());
+
+        log.send(1, json!({"type": "hello"}));
+        log.send(2, json!({"type": "salert", "f": true}));
+        log.send(
+            3,
+            json!({"type": "wingsplan", "W": 1920, "H": 1080,
+            "p": {"dp": [1, 2, 3, 4], "fa": [5, 6, 7, 8]}}),
+        );
+        assert!(reader.poll());
+        assert!(reader.world.docs.alerts.is_some());
+        assert!(reader.world.docs.wings.is_some());
+        assert!(reader.world.docs.auras.is_none());
+
+        log.send(4, json!({"type": "hello"}));
+        assert!(reader.poll());
+        assert_eq!(reader.world.docs, Docs::default());
     }
 }
