@@ -6,7 +6,12 @@ This project includes DS Forever’s bundled Lua add-ons, launcher icon, and ori
 [DS Forever at 91c027c060e8e23276e984baf8b90d6b9f2d8442](https://github.com/Jreese702/DS-Forever/tree/91c027c060e8e23276e984baf8b90d6b9f2d8442).
 The Linux ports of setup, client download, and companion log processing also
 reference that source. See `LICENSE` for GPL-3.0. Copyright notices in the
-source and add-ons remain in place. The Settings illustrations are still frames
+source and add-ons remain in place. DS Forever’s data and Home art files are copied
+byte for byte from that revision as well:
+`armada/harvest/{cast,icons,npcicons,poiicons,dungeonmap}.json`, `armada/ui/npc_kinds.json`,
+`armada/harvest/orig/`, `armada/harvest/own/`, and `armada/dungeons/dungeons.json` (see
+`armada/harvest/README.md` and the Dungeon atlas data notice below).
+The Settings illustrations are still frames
 exported directly from the Android 1.0.46 renderer. The export procedure is in
 `armada/art/settings/README.md`. The original project is a fork of WoW
 Forever for Android and GameNative. Its inherited notices are available at the
@@ -44,6 +49,32 @@ The Armada executable uses the Rust dependencies pinned in `armada/Cargo.lock`.
 The AppImage lists the crate versions and license identifiers in
 `notices/rust/crates.txt` and includes the license and notice files supplied
 with those crates.
+
+## Dungeon atlas data
+
+`armada/dungeons/dungeons.json` is DS Forever’s dungeon atlas table, GPL-3, with the
+project. It holds no game data: the dungeon names, their maps, their subzones’ names and
+the player’s level ranges are read from the player’s own game files at runtime. Its boss
+and rare names and their pins come from
+[cMaNGOS classic-db](https://github.com/cmangos/classic-db) (GPL-2); its dungeon
+entrances and zone ids come from
+[QuestieDB](https://github.com/Questie/QuestieDB) (GPL-3, `support/Forever/Zones/dungeons.lua`).
+The table’s own `about` lines repeat these credits.
+
+## Atlas de Azeroth: Forever — dungeon maps by Santiago Reyes
+
+`armada/thirdparty/sreyes/` holds four illustrated dungeon maps: Ruins of Lordaeron, City
+of Dalaran, Hall of Thanes, and Excavation Site: Wetlands. Santiago Reyes
+(https://sreyesmaps.com/) drew them. They were taken from his own map pages (“Descargar”)
+and are shipped byte for byte as published, 3000 x 2000, with every watermark and credit
+untouched. His terms are at
+https://sreyesmaps.com/post/proyecto-atlas-de-azeroth-forever: all projects and add-ons
+may use the maps free of charge at the published resolution, the watermarks and credits
+must not be modified, he must be credited, and a project that sells the maps or profits
+from services the game’s EULA prohibits loses that permission. The maps are the author’s
+own reinterpretations, not official World of Warcraft art, and he is not affiliated with
+Blizzard. A room that shows one shows it whole, scaled only, with the line “Map by
+Santiago Reyes — Atlas de Azeroth: Forever” under it. No map is sold.
 
 ## Forever Smart Graphics
 
