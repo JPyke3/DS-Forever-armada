@@ -112,6 +112,10 @@ impl LoadingScene {
         self.0.get_mut().frame_time = Instant::now();
     }
 
+    pub fn has_art(&self) -> bool {
+        !self.0.borrow().paths.is_empty()
+    }
+
     pub fn set_art(&mut self, pack: Option<&Path>) {
         let scene = self.0.get_mut();
         let paths: Vec<_> = pack
