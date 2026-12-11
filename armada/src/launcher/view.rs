@@ -9,7 +9,7 @@ use iced::{
 };
 
 use crate::appearance::Presentation;
-use crate::launch::{LaunchChoice, LaunchPreferences};
+use crate::launch::LaunchChoice;
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
 use crate::skin::{self, SERIF};
@@ -65,6 +65,8 @@ pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message
     let width = match (&launcher.overlay, &launcher.page) {
         (None, Page::Ready) => 392,
         (None, Page::Working | Page::Opening { .. }) => 480,
+        (None, Page::Graphics) => 620,
+        (Some(Overlay::Login(_)), _) => 640,
         _ => 560,
     };
     let content = match &launcher.overlay {
@@ -293,9 +295,16 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             ],
         ),
         Page::Graphics => {
+            let note = if launcher
+                .launch_preferences
+                .is_some_and(|preferences| preferences.frame_limit_aside)
+            {
+                "Frame limit: set aside while smart mode is on"
+            } else {
+                "These settings apply the next time you play."
+            };
             let mut content = column![
-                body_text("These settings apply the next time you play.", layout)
-                    .style(skin::muted_text),
+                body_text(note, layout).style(skin::muted_text),
                 toggle(
                     launcher,
                     "Install Forever Smart Graphics",
@@ -304,8 +313,8 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
                     layout,
                 ),
             ];
-            if let Some(preferences) = launcher.launch_preferences {
-                content = content.push(graphics_options(launcher, preferences, layout));
+            if launcher.launch_preferences.is_some() {
+                content = content.push(graphics_options(launcher, layout));
             }
             if let Some(error) = &launcher.graphics_error {
                 content = content.push(body_text(error, layout).style(skin::accent_text));
@@ -371,11 +380,7 @@ fn addon_options(
     options.spacing(layout.px(2)).into()
 }
 
-fn graphics_options(
-    launcher: &Launcher,
-    preferences: LaunchPreferences,
-    layout: Layout,
-) -> Element<'static, Message> {
+fn graphics_options(launcher: &Launcher, layout: Layout) -> Element<'static, Message> {
     let group = |title, choices: &[(&'static str, LaunchChoice)]| {
         row![
             body_text(title, layout).width(layout.px(162)),
@@ -397,18 +402,13 @@ fn graphics_options(
         .spacing(layout.px(6))
         .wrap()
     };
-    let mut content = column![group("Frame limit", &LaunchChoice::FRAME)];
-    if preferences.frame_limit_aside {
-        content = content.push(
-            body_text("Frame limit: set aside while smart mode is on", layout)
-                .style(skin::muted_text),
-        );
-    }
-    content
-        .push(group("Video memory cap", &LaunchChoice::VIDEO_MEMORY))
-        .push(group("Low-memory graphics", &LaunchChoice::LOW_MEMORY))
-        .spacing(layout.px(4))
-        .into()
+    column![
+        group("Frame limit", &LaunchChoice::FRAME),
+        group("Video memory cap", &LaunchChoice::VIDEO_MEMORY),
+        group("Low-memory graphics", &LaunchChoice::LOW_MEMORY),
+    ]
+    .spacing(layout.px(4))
+    .into()
 }
 
 fn buttons(launcher: &Launcher, actions: &[Action], layout: Layout) -> Element<'static, Message> {
@@ -674,6 +674,11 @@ fn control_with_label<'a>(
     let (size, height, horizontal_padding) = match action {
         Action::Play => (25, 56, 15),
         Action::Region(_) | Action::LaunchChoice(_) => (15, 33, 8),
+        Action::SaveLogin
+        | Action::UseOnce
+        | Action::ManualLogin
+        | Action::ForgetLogin
+        | Action::Back => (16, 42, 10),
         _ => (17, 42, 12),
     };
     let style = move |theme: &iced::Theme, status| {
