@@ -29,7 +29,11 @@ local S, SN, CALL = WC.S, WC.SN, WC.CALL
 -- same size as the name plate one, the name plate one should be slightly smaller"): the floating Y glyph (WowCompanionTargetY) in
 -- OV.tg.LAYER (MEDIUM, level 5: under Hub's target bar, uf22 TB.STRATA / TB.LVL) and sized by Hub's WC.uf.yPlate (0.85 of the bar's glyph),
 -- OV.tg.SIZE without Hub.
-local PV = "m217"               -- bump on every change; m217 THE int/1552 MERGE (test build 1552): fix/pet-call-first's m215 / m216 (Smart Y pets and the party pet tile: Call Pet first) and feat/single-layout-polish's m215 (the Wings' fade) both took m215, both kept as each wrote them (the pet branch's first), one tag above every branch's; nothing else changed; m216 THE PARTY PET TILE LIKE SMART Y (the user, 2026-12-01: "Yes, same as Smart Y: Call Pet first after login; Revive only once the game says dead"): with no pet out the pet tile offers Call Pet (its cell's wc-pgone, PM.petGoneSpell), Revive Pet only while Smart Y's session belief OV.petM says dead; m151's kept petDeadBy no longer read (dropped once); the entry carries k = "call" / "revive"; m215 CALL PET FIRST (the user on test build 1550, 2026-12-01: "revive pet gets an error when I log in and my pet hasnet been called yet"): Smart Y's pet belief is this session's only and moves only on what the game says (a dead pet unit, its "your pet is dead" answer to Call Pet): after a login or a /reload with no pet out, Y offers Call Pet, then Revive Pet once the game says dead (OV.petMind, at "m215 CALL PET FIRST" below); m211's stored petNoneBy no longer read (dropped); m215 THE WINGS' FADE (Book b93; the user, 2026-12-01: "When a menu opens the Wings fade out, not lift"): R.menu, the app's word that one of its menus is up over the game in single screen mode (menuFade, in memory only, display only), read by ActionBar nbar40 (menuUp: only while single screen mode is on), said in dpadState's `mu`; nothing else changed; m214 THE int/1549 MERGE (test build 1549): feat/smarty-pets' m210 / m211 (in 1548), feat/smarty-thresholds' m212, fix/radial-icons' m213 (and its own "m210 THE PICKED SPELL" below) and feat/single-layout-editor's m210 (the Wings' place: Book b92's page-4 codes 22-27, were 20-25) all kept as each wrote them, one tag above every branch's; nothing else changed; m210 SINGLE SCREEN MODE'S LAYOUT EDITOR (Book b91; the user, 2026-11-30: "give me a home layout and combat layout to configure by hand"): R.wp, the Wings' place for single screen mode (six values 0-39, 20 = ActionBar's own), set by Book b91's fourth-page codes 22-27 (int/1549: were 20-25) (wingsSet), in memory only, said in dpadState's `wp`, read by ActionBar nbar37 (wingsPlace); nothing else changed; m213 THE CHOSEN ICON (Radial q10): a radial command wears the icon chosen for its radial in the Controller room (OV.srShown: the icon, with `sid` only when one of the radial's spells wears it - else the icon alone, no state), else its first spell; m210 THE PICKED SPELL ON A RADIAL'S BUTTON (Radial q9; the user: "My spell radials show books instead of the picked spell icon on the action bars and tap to cast"): a spell radial's command on a button (its view: cmdSlot, slotAt; the padmap's slots) and on the cast bar (castBarCmd) carries the spell its radial shows (`sid`, OV.srShown: the last cast from its wheel, else its first) and wears that spell's icon (`i`); an In-combat entry over it keeps it in its Otherwise (`o.sid`); padMapFightSpells lists those spells (their states by spell id); display only, nothing written; m212 SMART Y'S % MISSING (the user: "On smart y food and water i want to be able to adjust the % missing"): the Food and Water rows each carry their own "% missing" (10 - 90 in steps of 10; the default 20 = the old "under 80 %" rule), set from the list by the row's pick, Or's cell (28, on Food / Water the % mode) and a select cell (sel0 + n = (n + 1) * 10 %), kept per character in the list's entry (foodAt / drinkAt); Water by the real mana when readable, Food by the health model when health is secret (each hidden hit 6 % of the max, the fight's hits once more at its end, half at most); read only, nothing protected (at "m212 SMART Y'S % MISSING" below); m211 THE PET ROWS ON TOP (the user's picks, 2026-11-30): a Hunter's list gets Revive Pet then Call Pet at its TOP (once; moved or removed: the player's choice kept), and the game's "no pet" answer to a pet spell (UI_ERROR_MESSAGE, read only) holds Call Pet until a pet is seen out again (at "m211 NO PET" below); m210 SMART Y'S PET ROWS (the user, a hunter, 2026-11-30: "I dont see the revive pet in my smart y list, I also want the call pet to be an option if my pet is alive and not summoned"): two kind rows, "revive" (Revive Pet, due when the pet is dead) and "callpet" (Call Pet, due when it is alive but not out), a Hunter's list only (added once at its end, removable, Add brings them back by select cells sel0 + 4 / + 5); armed out of combat, cast by name with no unit, never mounted at the press (at "m210 SMART Y'S PET ROWS" below); m209 MANNERS' MODULE CHOOSER PUT AWAY (the user on test 1545: "After updating manners there is a top screen window that is popping up", gone in a fight; a new install too): Manners 1.12.5+ opens its options window MannersOptions on the module chooser once per profile, 1 s after the login (Modules.lua, moduleWelcome1125); while that window is up BECAUSE of the chooser (MannersAPI:ModuleWelcomeOpen()), out of combat, it is closed the way its own Done and Esc close it (MannersAPI:DismissModuleWelcome(), then Hide on the plain window); a window the player opened is left alone (at "m209 MANNERS" below); m208 A SWAP MOVES ONLY THE TAB'S OWN SPELLS (the 1.0.39 report; the user's ruling 2026-11-27: "a swap moves ONLY the spells of the tab it's done on. In combat moves only the In combat spells; Out of combat moves only the Out of combat spells"): move takes the tab's layer ("combat": the fight-layer entries alone, no game cursor; "normal": the bar and our commands, the fight layer stays put), moveFormFight swaps a chosen form's own entries; m207 THE D-PAD'S IN-COMBAT SPELLS FROM THE ATTACK'S START (the 1.0.40 report: an attack started with X switched X / Y and Home's D-pad picture, but the D-pad cast its Out of combat spell until the fight began): a D-pad position with an In-combat spell (any page / set, a form's own too) is the router's on its bare key out of combat (R.ftPos, routerBind's m41 own-set), so it switches on the attack's start (wc-pre) as A / X / Y; m206 THE FIRE AT THE LOOK (test 1536, 2026-11-26; the user: "The immediate cast after the hold is delayed and feels like shit. It should just happen"): the router button's clock count says two words the moment they happen (OV.hold.looked) - facecast hk "look" at its FIRST look (dt = the seconds since the keep: the app's ring and the top ring fill to where the need-th look can first come, the clock's real phase) and hk "ready" at the need-th (the app lets the kept press go at once: the hold casts in the next frame, not at F); padMap.holdLookAt(pos) gives both times to the top bar; a kept press's release that ran the TAP tells the top bar (WC.holdTapped: its casting look shown at the fill goes quietly). Words and display only: no attribute, no binding, no CVar, no saved data; m205 THE 1535 MERGE (test build 1535, 2026-11-26: fix/druid-combat-forms and fix/hold-tweaks both took m204, both kept, their notes below as each wrote them, the Druid's first): the router's form lookup for the layer of the press (fown) and the hold's fire mark (wc-axl / wc-axr / wc-hmc, the keep word's mk, holdSecs = the ring's full point R, fireSecs = F) are untouched by each other - a kept press's hold text is the place's hold whatever the form, its tap the form's own text for that layer; nothing else changed; m204 PER-FORM IN-COMBAT SETS ON EVERY LAYER (a Druid's field report, forwarded 2026-11-26: "in combat bindings do not work. Regardless of which tab I'm on for each form changing them on one form changes it on everything", then "per form Z+R stays the caster bar in combat ... I tried assigning per form stuff to the bare set and those bindings persisted in the combat keybindings page but still don't seem to appear when combat starts"): (1) a form's own In-combat set is no longer the bare set only - formFightBy[name-realm][form][key] keys a trigger set's place by set * 10 + position (ZL 21-28, ZR 31-38, ZL + ZR 41-48; the bare set keeps 1-8, so saved sets stand), putCombatForm / clearCombatForm / formFight take the set (none = the bare set), putFight with a form keys by its set, and B is a place like any other on a trigger set (never on the bare one); the router reads "wc-ff-<form index>-<key>" for the layer the press is on (a state driver on [form:N] gives the form, in fights too), the chord flip (OV.fbSnip) reads the same, runs again when the form changes, and a WoW Defaults binding under a form's own entry flips too (OV.fbPlan); a form with nothing of its own on a place keeps the caster's fight text there, as before; (2) a bare Y with a form's own fight text casts it - a target no longer opens the target radial in its place (the caster's Y fight spell or Smart Y on arms the radial); (3) the padmap's ff entries carry `b` (the set; none = the bare set). Out of combat only, nothing of the player's written; m204 THE RING AND THE CAST AGREE (fix/hold-tweaks, 1535; the user on test 1533, 2026-11-26: "The hold to cast is triggering when releasing before the hold completes. The normal hold time to cast should be about half what it currently is"): our clock's need-th look can come (need - 1) x 0.2 s after the keep (the game's throttle may run out in the keep's own frame), so a release before F ran the hold while the ring (filling to F) was not full; holdSecs is now THE RING'S FULL POINT R = (need - 1) x 0.2 - f - 0.010 (OV.hold.ringSecs: Normal 0.373 s at 60 fps, was F 0.678) - before it the router always runs the tap; the app's launcher holds a release from R on down for the game to F (where the hold casts, as held on); ActionBar's ring and the Bind box's hold time follow it; fireSecs (F + the bump) stays the launcher's fire point (the SHORT check, m203); THE FIRE'S MARK (the user's pick "Cast at the fill"): the app's launcher writes a code on a FREE trigger's analog axis (below the game's trigger button; GetGamePadState's mapped axes, read in the router's PRE): 3 while an A / X / Y / D-pad press is held ("armed"), 6 + the control (A 0, X 1, Y 2, Up 3, Right 4, Down 5, Left 6) in the write that lets a kept press go at its ring's full point R - the router runs the hold on that up when it carries its own control's code (wc-hmc) OR its clock has the looks (as before: so a fire without the mark, at F, still casts); a release before R carries neither (no look can have come, the launcher never marks a player's up) and stays the tap; at the keep the router notes whether the armed code reached it (wc-hm) and the keep word says it (mk): only then does the app fire at R, else at F as m204 first did. The triggers' axis numbers (wc-axl / wc-axr, C_GamePad.AxisIndexToConfigName) and the code (wc-hmc) are put on the router's buttons out of combat; nothing else is written; holdRestore (Book b89: the Bind box's Undo of a hold placed by a long press puts the place's old hold entry back); m203 THE int/1533 REVIEW, ROUND 2 (test build 1533, 2026-11-26): THE BUMP IN A FIGHT TOO - the app sends its session bump only out of a fight, so after a SHORT fire in a fight our fire point (the ring, the only one in single screen mode) stayed up to 0.1 s ahead of the cast until the fight's end; we now see a SHORT ourselves (a kept press's release that ran the tap ONE look short, hn = need - 1, at or after the moment the need-th look was due: the keep's frozen F less one frame and 10 ms - the launcher's early fire whose up beat a late look, as the app's HoldRelease.short() counts it) and step our bump as the app steps its own (+1, up to 3; OV.hold.shortSeen, the keep's F frozen in OV.hold.keptAt by the keep word), in memory only; the app's own steps still win out of a fight (it sends them while hold.hb differs: Book b88's fourth-page codes, now 11-14); a /reload in a fight still starts at 0 until the fight's end; nothing else changed; m202 THE int/1533 REVIEW, THE RING FILLS WHEN THE HOLD CASTS (test build 1533, 2026-11-25; the user: "I also want this to cast right when the hold bar is filled"): after a SHORT fire (the launcher let a kept press go before the n-th look and the router ran the tap) the app lets every later kept press go 34 ms later, up to 102 ms, for the rest of its session - our fire point now holds that bump too (OV.hold.bump, 0-3 steps, in memory only: Book b87's fourth-page codes 2-5, WC.padMap.holdBump; the padmap's hold.hb says what it has, so the app sends it again after a /reload), so holdSecs = F + the bump and ActionBar's ring (the only one in single screen mode) is full when the hold casts, not up to 0.1 s before; nothing else changed; m201 THE 1533 MERGE OF feat/single-screen (test build 1533, 2026-11-25: hold to cast round 1533 and single screen mode ship together): both branches' notes below, hold to cast's m199 first, then single screen mode's m200 and its own m199 (the two m199s are the two branches' - m201 is above both); the hold's keep word / holdkeep, holdSecs and the fire's `ok` and single screen mode's `ss`, R.singleOn's lease (SS_TTL) and its soon() at a lapse are untouched by each other; the tap channel's codes are Book b86's (page 3's 32-39 the preview, page 4 the mode); nothing else changed; m199 HOLD TO CAST ROUND 1533, THE FIRE AT THE THRESHOLD (the user on test 1532, 2026-11-25: "I also want this to cast right when the hold bar is filled, not when its released"; "When the ability is casting it should show the ability with a golden ring, a great example of this is raptor strikes normal behavior ... with instant cast abilities if I dont instantly get a [gcd] then [don't] linger on it"): (1) THE KEEP WORD - a kept key-down now says so, facecast { hk = "keep", kind = "holdkeep", pos, lay, key, t, need, hid } with a push (both post-click hooks; no `down`, so the press log ignores it, nothing else runs on it): DS Forever's launcher writes that press's RELEASE to the game at its fire point while the button is still held, so the release path below runs the hold text in the secure click exactly as before, the moment the ring fills; a tap (released before) and every press with no hold are untouched; (2) the clock's REAL need (`cn` = its wc-hn) and the game's longest recent frame (`ft`: our plain frame's OnUpdate, the longest elapsed over two 1 s buckets, 17 / 20 / 25 / 34 / 50 ms, raised at once, lowered 5 s after the last long frame, shown only while the holdmap says on) in the holdmap and the padmap's hold; holdSecs = the fire point F = cn x (0.2 s + ft) + ft + 10 ms (Normal 0.678 s at 60 fps; 0.710 s with ft unknown); (3) the rel word's hn (the looks counted), need and sl (the seconds from the need-th look to the release: an insecure OnAttributeChanged hook on our own router buttons, made out of combat, notes when wc-hk-t reaches the need); (4) holdcast's new states: "q" (the hold spell is CURRENT at the fire: queued for the next swing - Raptor Strike, Heroic Strike, Cleave, Maul - or waiting for its target / ground cursor; the follow waits up to 30 s, the queue's end (CURRENT_SPELL_CAST_CHANGED / PLAYER_SWING with it no longer current) is "ok" when its SUCCEEDED came, else "fail" 0.2 s later), "gcd" (gl = the GCD the fire started, seconds left: the first SPELL_UPDATE_COOLDOWN that shows it), "none" (0.15 s after the fire no GCD, no cast, not current: the takeover goes at once; a spell with a cast time waits up to 0.5 s for its START); OV.hold.spellOf split out of follow. Reads only: no new secure attribute, CVar, binding or macro; m199's FIX PASS (two reviews of round 1533): the fired hold's first words (q / gcd) are said AFTER the press's rel word (both post-click hooks: Home starts the takeover of a release before the fire point on that word, a q before it was lost); a hold that WENT OFF with no cast is ok only with a GCD of its own, else none (an instant off the GCD whose SUCCEEDED beat the none check, a next-swing ability that landed); ft's buckets go on to 67 / 84 / 100 / 134 ms (no cap at 50: a sustained 12 fps took the tap) and the frame meter runs whenever a hold exists on either tab (no loading screen), so ft is current at a fight's first press; m200 THE SINGLE SCREEN LEASE SAID (the review of single screen mode, 2026-11-25: "the lease runs out and the Wings and top cast bar are missing in the next fight"): R.singleOn sends the padmap (soon()) when it lets a lapsed lease go, so the app hears `ss` 0 at once and sends the mode again before the next fight (the app also renews a lease it did not send at once: SingleTop); nothing else changed; m199 SINGLE SCREEN MODE (the user, 2026-11-25: "a single screen mode where the game shifts to the top screen when a button is pushed"; the pick for "While playing": in fights the Wings and our top cast bar, the cast bar out of fights too): the app's mode set by Book b86's fourth page (0 off / 1 on), IN MEMORY ONLY (R.single, a lease of SS_TTL s renewed by the app, gone at a /reload; never in WowCompanionSpellsDB); while on, combatTopOn / combatCastTopOn answer true for ActionBar (the Wings, our top bar in fights) and single() is ActionBar nbar25's word (our bar for every cast); `ss` in dpadState says it (1 / 0); the padmap's ct / cc keep saying the SAVED flags; m198 EDIT HOME'S TOP-SCREEN PREVIEW (the user on test 1530, 2026-11-25: "When choosing the top screen options in combat it should also display the top screen ui so that its easy to visualize. Likewise the party mode should show a full party on the top screen"): Book b85's page-3 codes 32-39 set the preview Edit Home asks for (R.editPreview / WC.padMap.preview(), `pv` in the dpad state) - in memory only, display only, refused in a fight, dropped when one starts, a PV_TTL lease; read by ActionBar nbar23, Hub hub79, Trail prd25 (at "m198 EDIT HOME'S TOP-SCREEN PREVIEW" below); m197 THE 1531 MERGE OF feat/hold-cast's REBUILD (the user on test 1529, 2026-11-24: "When I use ours it feels baggy because of how its delayed for the normal spell buttons", then "Yes, rebuild it that way"; test 1531 = the 1530 build (int/1529) with feat/hold-cast's rebuild merged in): m194 / m195 (the router keeps the press, the hold clock counts it, the release decides; the hold spell's state, its cast followed, WC.padMapKept) and m196 (the 1530 merge) both kept, their notes below as each wrote them; the holds stay per tab (Out of combat / In combat), none in Party mode or room mode, never on B; the 1531 follow-up: Smart Y's Sit by the fire knows WoW Forever's camp buff, Campfire Nearby (spell 1283391; OV.FIRE_IDS); the 1531 audit: Smart Y's fight buff on a Y with a hold is worked out for the kept press too (its tap casts it at the release, a hold leaves it for the next press: wc-hs-cb), and Y's sit / Manners' post-clicks follow the press that acted (OV.hold.edge: a kept Y's release); m195 THE HOLD SPELL TAKES THE BUTTON (the user on test 1529, 2026-11-24: "When casting a hold spell its not clear, I think it needs to take over the main spell circle until the [GCD] completes following it or if its canceled for whatever reason. Also they look like they are ready to cast in conditions that they are not like when mana is low or its out of range"; "after like .25s of holding I want a charge up circle to appear around the little hold icon"; "that also needs to appear on the top screen ui"): (1) the hold spells of both tabs ride WC.padMapFightSpells, so ActionBar's hudS.fs carries their usable / not enough mana / range state by spell id (the badges' tints, read-only, in fights too); (2) a kept press's release that ran its hold (OV.hold.fired) is followed through the player's own cast events for that spell (UNIT_SPELLCAST_START / CHANNEL_START / SUCCEEDED / FAILED / INTERRUPTED / CHANNEL_STOP, read only): `holdcast` { pos, lay, st = cast / ok / fail, d = the cast's seconds left } to the app and WC.holdCast to the top bar, which keep the hold spell on the button until its cast and the GCD after it end (fail: at once); (3) WC.padMapKept(pos): the router button at [pos] keeps a press now (its wc-hk; a read, for the top bar's charge ring); m194 HOLD TO CAST IN THE GAME (the user on test 1529, 2026-11-24: "When I use ours it feels baggy because of how its delayed for the normal spell buttons"; the pick "Yes, rebuild it that way"; after 1529's m191-m193): the app's launcher gate, its Guide marker and the probe are gone - every press reaches the game as it is made; the router KEEPS the press of a place whose tab has a hold text (nothing acts on the key-down), the hold clock (a secure state driver the game looks at every 0.2 s, in fights too) counts while it is kept, and the click acts on the RELEASE: OV.hold.ticks() looks (Short 2 / Normal 3 / Long 4, Book b82's page-3 codes 29-31) or more = the hold text, else the press the snippet worked out (the tap); every other press acts on the key-down exactly as before; the padmap's hold says n and lk; no hold where a game binding sits; facecast hk; m196 THE 1530 MERGE OF TEST 1529 (m194 and m195 are feat/hold-cast's rebuild of hold to cast, made meanwhile on its branch, so this merge sits above them; the user on test 1529, 2026-11-24: "Where's my edit mode tabs?"; test 1529 = int/1528b, the 1530 build = int/1529 (Edit Home tabs, performance, the sign-in Menu) with it merged in): both sides took m192 for feat/hold-cast's Bind follow-up (a hold only on a button that has something), and test 1529's m193 (per-tab holds, never on B) came on top; the code is one (the same follow-up on both sides); all notes kept below as each wrote them (1529's m192 after 1528b's); nothing else changed; m193 THE 1528b MERGE OF feat/hold-cast's PER-TAB HOLDS (the user on test 1528: "Wait the hold buttons are showing on my out of combat bar? It should be seperate"; and "I want to remove the hold option on B it conflicts too hard and does weird shit"): a hold belongs to its tab (the store's normal / combat; Party mode none), holdAt / holdTab read the tab on show, test 1528's flat holds move onto In combat at their read, and B (position 7) never takes a hold (ack hold false "b"); m192 THE 1528b TEST BUILD MERGE: feat/hold-cast's follow-up (the user, 2026-11-24: "You should only be able to bind a hold on a button that has something already"): OV.hold.has / holdOk = a place takes a hold only with a press of its own or as a base face, the hold place refuses an empty one (ack hold false "empty"), OV.hold.sweep drops a hold whose button has nothing any more (out of combat, once the bars are loaded); the app's Hold spell touch is Book b80's page-3 code 28; nothing else changed; m192 THE 1529 TEST BUILD MERGE: feat/hold-cast's Bind follow-up (a hold only on a button that has something: OV.hold.has, putHold refuses "empty", holdOk, OV.hold.sweep at the login / once the bars are loaded) came without a tag of its own over m190, merged into the 1528 merge's m191; the hold chooser's touch is Book b80's page-3 code 28 (26 on its branch, which is feat/top-castbar's swing off); nothing else changed; m191 THE 1528 TEST BUILD MERGE: three branches took m190 at once, all kept, their notes below as each wrote them: feat/top-castbar's m190 (the swing with our top cast bar: ctsw / `cs`), feat/smarty-campfire's m190 (Smart Y's Sit by the fire row: kind "fire", fireOff) and feat/hold-cast's m190 (hold to cast: holdBy, the router's hold texts, the holdmap, holdcd, `h` / hold.on); the app reads m191 as all of them (each read is a field of its own, none keyed on one number); nothing else changed; m190 THE SWING WITH OUR TOP CAST BAR (the user, 2026-11-24: our own cast bar above the HUD with the swing over it): this character's ctsw flag (Book b78's page-3 codes 26 / 27, `cs` in dpadState, combatCastSwingOn for ActionBar nbar18; the Layouts reset clears it); m188's read of the game's own swing timer (`gsw`, gameSwingOn) removed; m190 SIT BY THE FIRE (the user, 2026-11-24: "I want to add a smart y option to sit when the player has the nearby campfire buff"): a Smart Y row of its own (kind "fire", Add's select cell sel0 + 3), added once at the end of every list (removable: fireOff; never while the list is full); due out of combat while the player wears Cozy Fire (by spell id: 7353 Basic Campfire, 7358 Bright Campfire; by the names those ids give only when an aura's id is not readable), stands (our seat tracker: Y's own sit, an eating / drinking aura, the game's sit / stand / jump, a move, a cast, a fight, a mount), is not mounted / on a taxi / in a vehicle / flying / swimming / moving / casting / dead; Y then runs the client's own sit emote command as a secure macro (type macro, the command armed out of combat; mounted / swimming / channeling at the press: never); nothing saved but our list, no macro, binding or CVar written; m190 HOLD TO CAST (the user, 2026-11-24: "give another option in the controller menu to "hold to cast" on a button so that we can have 2 spells per button"; OV.hold below: the app times the press, the Guide button is its marker, the router runs the place's hold text; the probe first); m189 THE 1523 TEST BUILD MERGE: five branches took the next numbers from m186 at once, all kept, their notes below as each wrote them: feat/stream-smooth's m187 (the saved-settings pack only after a change), fix/lbrb-wheels' m187 (the friendly bumper: lbmap swap / fb), fix/ltrt-stancebar's m187 + m188 (the router follows the game's Stance / Possess Bar; the LT / RT macro fixes: the press log, the over-macro marks) and feat/fight-castbar's m187 + m188 (the cast bar in a Top-screen fight: ctcb / cc; the B rule and the game's swing timer: fightSw / gsw); the app reads m189 as all of them (each read is a field of its own, none keyed on one number); nothing else changed; m187 THE SAVED-SETTINGS PACK ONLY AFTER A CHANGE (stream smoothness, a tester's "stutters every few seconds" while streaming, the user's pick 2026-11-23): m51's svkeep serialized and sorted ALL of both saved tables every 5 s whatever happened - a few ms each time inside the PC's game, a hitch at 120 fps (8 ms a frame). Now the 5 s tick packs only when something may have changed since the last pack: a tap from the app (TapPad's landed count, WC.pad.rx.n: every room's action is one), a mouse click in the game (GLOBAL_MOUSE_UP), a fight's end (the work a fight queued), a new world or a spec change; never in a fight (it waits for the fight's end, then packs); and once every 30 s out of combat whatever happened (the net for a write by any other route); send(true) (login, a reset) is unchanged, and so is the "only when the text changed" rule. Nothing of the game's is written (no CVar, binding, macro); m187 THE FRIENDLY BUMPER (fix/lbrb-wheels, a tester 2026-11-23 with the game's target bumpers swapped: "LB ... is now target enemy for me"): the lbmap document follows GamepadSwapTargetModifiers (read only) - the party-target buttons are read under the FRIENDLY bumper's modifier (RB while swapped; LB's when no GamePadEmulate* CVar names RB), its tap is that bumper's binding, the document says swap / fb ("LB" / "RB") and OV.lbmap.last.fb tells Hub's party frames the word; a change of the swap CVar resends it (the CVAR_UPDATE filter is case-blind now); nothing of the game's is written; m188 THE LT / RT MACRO FIXES (the tester, 2026-11-23: "couldn't use any macros on LT or RT with a face button, kept saying invalid target or cant cast when moving"; the user's picks: "Re-read the controller", "Say what was pressed", "Show what's on top", and "In combat wins" - the fight order is kept): (1) GAME_PAD_CONNECTED / GAME_PAD_DISCONNECTED / GAME_PAD_CONFIGS_CHANGED wire every routed button again and GAME_PAD_ACTIVE_CHANGED does when the triggers' button numbers differ from the ones wired (R.padEvent, R.trWired; Party mode's pad too; out of combat, a fight waits for PLAYER_REGEN_ENABLED; read only); (2) each routed key-down's facecast also says the two triggers as the snippet read them (tr: "L1R0", "-" = no button number, "none" = no controller state), the press's way (path: slotfight / slotmacro / native / command / room / none) and om (one of ours ran over the player's own macro on that slot); a slotfight names its bar now (not "ours"); (3) the padmap's combat and command views carry um (the slot holds the player's own macro under our In combat entry / command: Home and the Controller room mark it); m187 THE ROUTER FOLLOWS THE GAME'S STANCE / POSSESS BAR (the tester, 2026-11-23: "couldn't use any macros on LT or RT with a face button, kept saying invalid target or cant cast when moving"; the user's question: a WoW setting for LT + RT): the game's Gamepad settings Stance Bar / Possess Bar move that bar to the LT / RT / LT + RT layer at once, and the router kept its last wiring until a form change or a fight's end - now GAMEPAD_STANCE_BAR_OVERRIDE_CHANGED / GAMEPAD_POSSESS_BAR_OVERRIDE_CHANGED and CVAR_UPDATE for GamepadStanceBarOverride / GamepadPossessBarOverride / GamepadUseCompactActionBar wire every routed button again (R.rewireAll: out of combat; in a fight at PLAYER_REGEN_ENABLED; read only, nothing written), and each routed press's facecast says its layer (lay: bare / lt / rt / ltrt), the bar it clicked (bar: page<N> / stance / possess / override / ours / room / none) and that button's slot (OV.pressAt; the app's PressLog); (feat/fight-castbar's follow-up may take m187 too: the integration renumbers); m188 THE B RULE AND THE GAME'S SWING TIMER (the user, 2026-11-23: "The controller bar top grow is working off of being in combat again instead of our combat ruls where we press B and it grows back downwards"; the swing pick "Keep ours on the bottom"): WC.padMap.fightSw - the router's own switch (fightNow.now: the fight or an attack / auto-repeat armed, nothing given back by B over every router button), read by ActionBar nbar14's Wings so B hands them back in a fight too; WC.padMap.gameSwingOn + dpadState `gsw` - the game's own swing timer shown (Edit Mode's account setting ShowSwingTimer, read-only, out of combat, kept), so the Wings and the app's strip keep the swing in one place; nothing written; m187 THE CAST BAR IN A TOP-SCREEN FIGHT (the user's ruling 2026-11-23: "When the controller moves to the top, the cast bar should still show across the top of the bottom screen. We can add a setting ... to have the cast bar be on the top or the bottom. If its on the top we should really just turn back on the cast bar for the top screen dynamically ... Same thing with the swing timer"): a second per-character flag beside ctop, WowCompanionSpellsDB.ctcb[name-realm] = 1 (Top screen) / 0 (Bottom screen, the default; none = off), set by Book b77's page-3 codes 24 off / 25 on, read ONLY by ActionBar nbar13 (the Wings' swing lines and the fight's word to Hub hub76, which shows the game's own casting bar for the fight) - display only, no binding, no attribute, nothing secure: remembered at once, in a fight too; `cc` in dpadState says it (nil while no key, as `ct`); the Layouts reset clears it with ctop; m186 START WITH THE TOOLBAR OFF (issue 588, the user's ruling 2026-11-23, reversing m38's Q7 "(a) Follow toolbar switch"): Start opens Home's pause wheel whether the DS WoW toolbar is on or off, by the same rules (R.startWanted: the Game Menu, the game's radial, a guest and "Game's wheel" over a game window keep it the game's / the guest's), and menuArm works with it off too; start.why is never "toolbar" now (the app reads m186+ as "Start follows the settings with the toolbar off"); and (issue 555's side finding) svkeep leaves out smartModel, Smart Y's 10 s reload estimate, so it no longer sends the table every 10 s; m185 THE WINGS' PARTY LAYER (ActionBar nbar12, the user's ruling C 2026-11-22: "It should stay at the top in party mode"): PM.sendCfg keeps the partycfg it sent (PM.cfgLast) and the party export hands it out (WC.padMap.party.cfgLast) - the top-screen Wings draw Party mode's spells from it in a fight, never calling cfg() / PM.resolve there (the spellbook walk); a table of ours, read only; (m184, the D-pad order, shipped in test build 1518 and is WITHDRAWN here: the user had the D-pad swap removed - 1519 rebuilds on m183's content, no rbp, and takes the next tag); m183 THE 1515 MERGE INTO MOVABLE HOME (feat/home-docks onto test build 1515's sticky
+local PV = "m239"               -- bump on every change; m239 THE SET FOR Hub hub98 (LevelSmith hidden) and Quests q85 (the Dungeon Journal); m238 THE SET FOR PadTabCtl p74 (the skills: A selects a button, A bind / Y move on its skills); m237 THE DOUBLE TAP WINDOW ONE LOOK LONGER (test 1641: the second tap reached the game 0.25 s after the release, the window shut at 0.2); m236 THE SKILL PAGE CHOICES SIDE BY SIDE (alertStep / holdModeStep take Left / Right: the choice beside, stopping at the row ends; A the next round); m235 A NEW SKILL ALERT PULSES (OV.alert.DEF st 2; the user on test 1637: "the pulse should be the default not the glow"); m234 THE DOUBLE TAP TIMED IN THE GAME (OV.hold.routerCode + 64 x the window looks, wc-dt-o; the hold clock shuts the window; the user's pick 2026-12-10 "Both actions"); m233 THE TRIGGER READ, SAID (wc-ax, read only: the facecast / keep word ax); m232 B BOUND (the bare B takes an In combat binding and Party mode's B one: its tap casts it, its hold is Back - in a fight today's, in Party mode Party mode off; the user 2026-12-09); m231 EACH BUTTON ITS OWN ALERT (OV.alert.places; the user's pick 2026-12-09); m230 THE SKILL ALERT (feat/ctl-skill-gear, OV.alert below); m229 A MACRO'S EDIT REACHES EVERY COPY (fix/macro-save, OV.macEdited below); m228 THE 1610 TEST BUILD MERGE: 1.0.48's m226 (every placement through the gate) next to test 1609's m225-m227; both kept, their notes below
+--   m227 THE 1609 TEST BUILD MERGE: feat/single-next's m225 (pods pause Party mode) next to m226 (button modes); both kept, their notes below
+--   m226 BUTTON MODES (feat/button-modes; the user, 2026-12-06: "I want to set eat main button to trigger on tap or release like with the jump, I want an option to change hold to cast to be double tap to cast and then a option to set the hold or double tap gap time"): three settings on each place's hold entry, per character, per tab (WC.padMap.holdMode, Book b101's fourth-page code 37 and its value): fm the main action On release / On press (none = as before: the Jump on the press, m225, every other kept press on its release), dt the second action on a Double tap (none = Hold), hn the hold's own looks 2-6 (none = Settings' hold time), dw the double tap's window in ms (none = 300; the app's launcher times it); the router reads the place's number (OV.hold.modeCode, "wc-htx-<slot>" / "wc-hfx-<pos>") at the press; the holdmap's md and the keep word's need / dt / dw tell the app; nothing new is written (no binding, CVar or macro); m225 JUMP ON THE PRESS (fix/jump-hold-instant; the user, 2026-12-06: "When setting a hold to cast on jump it feels gross when just trying to jump. I want that button to still fire immidiatly when pressed"): a kept press (m194) whose press is the game's own Jump button (the bare A on the top anchor's first bar, "native") no longer waits for its release: its key-down clicks the Jump button down AT ONCE (the same "/click <it> LeftButton 1" as with no hold) and is still kept ("wc-hk-j"), so the release decides as before - a tap only lets the Jump button go, a hold lets it go AND runs the hold text (the app's fire at the fill the same); every other kept press is kept whole, the bare A mounted / flying / swimming still has no hold (m194); nothing new is written (no binding, CVar or macro); m224 THE APP DRAWS THE TOP WINGS (Book b99's fourth-page code 33 and its value, ActionBar nbar45; the user's pick 2026-12-05 "App draws both"): R.appWings(on) - a lease (R.AW_TTL 900 s, held through a fight), in memory only, display only - said back in dpadState's `aw`; ActionBar hides its own top Wings' look while it holds (WC.padMap.appWingsOn); m223 (int/1586): ONE tag over fix/edge-now's m222 / m221 (the edge word, the edges at once) and feat/cd-numbers' m221 (cooldown numbers, Book b98's codes 35 / 36 -> ActionBar nbar42's WC.cdnSet; ActionBar now nbar44): both branches' code and notes kept whole; m222 THE EDGE WORD (fix/edge-now round 2; the user approved "one extra burst of about 5-10 ms", not the 15-40 ms of a whole build): at a fight's edge (R.edgeEmit: the REGEN pair, the auto-attack / repeat switch, the B give-back) the edge's frame sends only Sink.lua sink11's edge word (WC.edgeWord: sw = the router's switch, the padmap's `fight`; pc = the fight, its `combat`), and the padmap follows as the padmap job at the TOP priority (Spells s21: a sure slice a frame), flushed past the throttle when sent (WC.pushNow); m221 THE EDGES AT ONCE (fix/edge-now; the user, 2026-12-05: "Edges go at once"; 1585 measured 260-400 ms from the band's start to "padmap fight 1"): the fight's edge padmap (R.edgeEmit: the REGEN pair, the auto-attack / auto-repeat switch, the B give-back in and out of a fight) is built WHOLE (emit) in the edge's own frame through Sink.lua sink9's edge lane (WC.edgeNow), the log flushed whole with it; a waiting padmap job is dropped (its force kept), a running one sends nothing (OV.pmGen); every other padmap stays the job; m221 COOLDOWN NUMBERS (the user, 2026-12-05: "We need to add a setting to show cooldown numbers on both the tap to cast bar and action bar. My preference is that it hides but others may want it"): Book b98's fourth-page codes 35 off / 36 on = the app's Settings > Controller > Buttons "Cooldown numbers" (off by default) - R.cdNumbers, IN MEMORY ONLY (no saved variable, binding, attribute or CVar), handed at once to ActionBar nbar42 (WC.cdnSet); `cn` in dpadState says it (1 / 0), a /reload says 0 and the app sends it again; m220 THE FRAME BUDGET (the stutter work, 2026-12-04; the 1579 lab: PadMap/after 29-39 calls over 10 ms a window out of a fight, 6-14 in one, the fight start's handler 13-17 ms): the padmap is built and encoded as a job (OV.pmJob, Spells j1's WC.spellsJob: slot by slot, at most its budget a frame) for soon(), the fight's edge (R.edgeEmit) and every event / ticker resend (routerCheck, the B give-back, the face swap, Smart Y, the quest item, fishing); an action's own answer stays a plain emit, which wins over an older job; the mount / item copies and the Macros grid encoded only when their kept lists change (OV.pmLists / OV.pmMemo); routerMacrosSoon is a job and the start-attack walk is kept like m218's macro walk (R.saWalk / R.saKept, by the slot / macro generation R.mtGen and the room's form), so the fight's start reads no action slot when nothing changed; the fight's start reads no game window (routerBind: only the game menu counts then); WC.padMap.later; the documents are byte for byte the same; m219 THE int/1577 MERGE (test build 1577): fix/combat-edge-stutter's m218 OV.lc and fix/addon-frame-budget's OV.fbList kept the same mount / item lists twice: ONE cache now (OV.fbList; m218's refresh rules: their own events or 60 s of age, never rebuilt in a fight or the second after one, OV.fbHold), collectPadMap, extraList and R.edgeEmit's padmap read it; fb1's party ride is a snapshot rider; m218 THE FIGHT'S EDGE, LIGHTER (issue 657, fix/combat-edge-stutter: one padmap per edge, collected the frame after (R.edgeEmit), no soon() at an edge; the mount / item lists kept (OV.lc); the fight start's 360-slot macro walk kept (R.mtScan); lbmap once per UPDATE_BINDINGS burst); m217 THE int/1552 MERGE (test build 1552): fix/pet-call-first's m215 / m216 (Smart Y pets and the party pet tile: Call Pet first) and feat/single-layout-polish's m215 (the Wings' fade) both took m215, both kept as each wrote them (the pet branch's first), one tag above every branch's; nothing else changed; m216 THE PARTY PET TILE LIKE SMART Y (the user, 2026-12-01: "Yes, same as Smart Y: Call Pet first after login; Revive only once the game says dead"): with no pet out the pet tile offers Call Pet (its cell's wc-pgone, PM.petGoneSpell), Revive Pet only while Smart Y's session belief OV.petM says dead; m151's kept petDeadBy no longer read (dropped once); the entry carries k = "call" / "revive"; m215 CALL PET FIRST (the user on test build 1550, 2026-12-01: "revive pet gets an error when I log in and my pet hasnet been called yet"): Smart Y's pet belief is this session's only and moves only on what the game says (a dead pet unit, its "your pet is dead" answer to Call Pet): after a login or a /reload with no pet out, Y offers Call Pet, then Revive Pet once the game says dead (OV.petMind, at "m215 CALL PET FIRST" below); m211's stored petNoneBy no longer read (dropped); m215 THE WINGS' FADE (Book b93; the user, 2026-12-01: "When a menu opens the Wings fade out, not lift"): R.menu, the app's word that one of its menus is up over the game in single screen mode (menuFade, in memory only, display only), read by ActionBar nbar40 (menuUp: only while single screen mode is on), said in dpadState's `mu`; nothing else changed; m214 THE int/1549 MERGE (test build 1549): feat/smarty-pets' m210 / m211 (in 1548), feat/smarty-thresholds' m212, fix/radial-icons' m213 (and its own "m210 THE PICKED SPELL" below) and feat/single-layout-editor's m210 (the Wings' place: Book b92's page-4 codes 22-27, were 20-25) all kept as each wrote them, one tag above every branch's; nothing else changed; m210 SINGLE SCREEN MODE'S LAYOUT EDITOR (Book b91; the user, 2026-11-30: "give me a home layout and combat layout to configure by hand"): R.wp, the Wings' place for single screen mode (six values 0-39, 20 = ActionBar's own), set by Book b91's fourth-page codes 22-27 (int/1549: were 20-25) (wingsSet), in memory only, said in dpadState's `wp`, read by ActionBar nbar37 (wingsPlace); nothing else changed; m213 THE CHOSEN ICON (Radial q10): a radial command wears the icon chosen for its radial in the Controller room (OV.srShown: the icon, with `sid` only when one of the radial's spells wears it - else the icon alone, no state), else its first spell; m210 THE PICKED SPELL ON A RADIAL'S BUTTON (Radial q9; the user: "My spell radials show books instead of the picked spell icon on the action bars and tap to cast"): a spell radial's command on a button (its view: cmdSlot, slotAt; the padmap's slots) and on the cast bar (castBarCmd) carries the spell its radial shows (`sid`, OV.srShown: the last cast from its wheel, else its first) and wears that spell's icon (`i`); an In-combat entry over it keeps it in its Otherwise (`o.sid`); padMapFightSpells lists those spells (their states by spell id); display only, nothing written; m212 SMART Y'S % MISSING (the user: "On smart y food and water i want to be able to adjust the % missing"): the Food and Water rows each carry their own "% missing" (10 - 90 in steps of 10; the default 20 = the old "under 80 %" rule), set from the list by the row's pick, Or's cell (28, on Food / Water the % mode) and a select cell (sel0 + n = (n + 1) * 10 %), kept per character in the list's entry (foodAt / drinkAt); Water by the real mana when readable, Food by the health model when health is secret (each hidden hit 6 % of the max, the fight's hits once more at its end, half at most); read only, nothing protected (at "m212 SMART Y'S % MISSING" below); m211 THE PET ROWS ON TOP (the user's picks, 2026-11-30): a Hunter's list gets Revive Pet then Call Pet at its TOP (once; moved or removed: the player's choice kept), and the game's "no pet" answer to a pet spell (UI_ERROR_MESSAGE, read only) holds Call Pet until a pet is seen out again (at "m211 NO PET" below); m210 SMART Y'S PET ROWS (the user, a hunter, 2026-11-30: "I dont see the revive pet in my smart y list, I also want the call pet to be an option if my pet is alive and not summoned"): two kind rows, "revive" (Revive Pet, due when the pet is dead) and "callpet" (Call Pet, due when it is alive but not out), a Hunter's list only (added once at its end, removable, Add brings them back by select cells sel0 + 4 / + 5); armed out of combat, cast by name with no unit, never mounted at the press (at "m210 SMART Y'S PET ROWS" below); m209 MANNERS' MODULE CHOOSER PUT AWAY (the user on test 1545: "After updating manners there is a top screen window that is popping up", gone in a fight; a new install too): Manners 1.12.5+ opens its options window MannersOptions on the module chooser once per profile, 1 s after the login (Modules.lua, moduleWelcome1125); while that window is up BECAUSE of the chooser (MannersAPI:ModuleWelcomeOpen()), out of combat, it is closed the way its own Done and Esc close it (MannersAPI:DismissModuleWelcome(), then Hide on the plain window); a window the player opened is left alone (at "m209 MANNERS" below); m208 A SWAP MOVES ONLY THE TAB'S OWN SPELLS (the 1.0.39 report; the user's ruling 2026-11-27: "a swap moves ONLY the spells of the tab it's done on. In combat moves only the In combat spells; Out of combat moves only the Out of combat spells"): move takes the tab's layer ("combat": the fight-layer entries alone, no game cursor; "normal": the bar and our commands, the fight layer stays put), moveFormFight swaps a chosen form's own entries; m207 THE D-PAD'S IN-COMBAT SPELLS FROM THE ATTACK'S START (the 1.0.40 report: an attack started with X switched X / Y and Home's D-pad picture, but the D-pad cast its Out of combat spell until the fight began): a D-pad position with an In-combat spell (any page / set, a form's own too) is the router's on its bare key out of combat (R.ftPos, routerBind's m41 own-set), so it switches on the attack's start (wc-pre) as A / X / Y; m206 THE FIRE AT THE LOOK (test 1536, 2026-11-26; the user: "The immediate cast after the hold is delayed and feels like shit. It should just happen"): the router button's clock count says two words the moment they happen (OV.hold.looked) - facecast hk "look" at its FIRST look (dt = the seconds since the keep: the app's ring and the top ring fill to where the need-th look can first come, the clock's real phase) and hk "ready" at the need-th (the app lets the kept press go at once: the hold casts in the next frame, not at F); padMap.holdLookAt(pos) gives both times to the top bar; a kept press's release that ran the TAP tells the top bar (WC.holdTapped: its casting look shown at the fill goes quietly). Words and display only: no attribute, no binding, no CVar, no saved data; m205 THE 1535 MERGE (test build 1535, 2026-11-26: fix/druid-combat-forms and fix/hold-tweaks both took m204, both kept, their notes below as each wrote them, the Druid's first): the router's form lookup for the layer of the press (fown) and the hold's fire mark (wc-axl / wc-axr / wc-hmc, the keep word's mk, holdSecs = the ring's full point R, fireSecs = F) are untouched by each other - a kept press's hold text is the place's hold whatever the form, its tap the form's own text for that layer; nothing else changed; m204 PER-FORM IN-COMBAT SETS ON EVERY LAYER (a Druid's field report, forwarded 2026-11-26: "in combat bindings do not work. Regardless of which tab I'm on for each form changing them on one form changes it on everything", then "per form Z+R stays the caster bar in combat ... I tried assigning per form stuff to the bare set and those bindings persisted in the combat keybindings page but still don't seem to appear when combat starts"): (1) a form's own In-combat set is no longer the bare set only - formFightBy[name-realm][form][key] keys a trigger set's place by set * 10 + position (ZL 21-28, ZR 31-38, ZL + ZR 41-48; the bare set keeps 1-8, so saved sets stand), putCombatForm / clearCombatForm / formFight take the set (none = the bare set), putFight with a form keys by its set, and B is a place like any other on a trigger set (never on the bare one); the router reads "wc-ff-<form index>-<key>" for the layer the press is on (a state driver on [form:N] gives the form, in fights too), the chord flip (OV.fbSnip) reads the same, runs again when the form changes, and a WoW Defaults binding under a form's own entry flips too (OV.fbPlan); a form with nothing of its own on a place keeps the caster's fight text there, as before; (2) a bare Y with a form's own fight text casts it - a target no longer opens the target radial in its place (the caster's Y fight spell or Smart Y on arms the radial); (3) the padmap's ff entries carry `b` (the set; none = the bare set). Out of combat only, nothing of the player's written; m204 THE RING AND THE CAST AGREE (fix/hold-tweaks, 1535; the user on test 1533, 2026-11-26: "The hold to cast is triggering when releasing before the hold completes. The normal hold time to cast should be about half what it currently is"): our clock's need-th look can come (need - 1) x 0.2 s after the keep (the game's throttle may run out in the keep's own frame), so a release before F ran the hold while the ring (filling to F) was not full; holdSecs is now THE RING'S FULL POINT R = (need - 1) x 0.2 - f - 0.010 (OV.hold.ringSecs: Normal 0.373 s at 60 fps, was F 0.678) - before it the router always runs the tap; the app's launcher holds a release from R on down for the game to F (where the hold casts, as held on); ActionBar's ring and the Bind box's hold time follow it; fireSecs (F + the bump) stays the launcher's fire point (the SHORT check, m203); THE FIRE'S MARK (the user's pick "Cast at the fill"): the app's launcher writes a code on a FREE trigger's analog axis (below the game's trigger button; GetGamePadState's mapped axes, read in the router's PRE): 3 while an A / X / Y / D-pad press is held ("armed"), 6 + the control (A 0, X 1, Y 2, Up 3, Right 4, Down 5, Left 6) in the write that lets a kept press go at its ring's full point R - the router runs the hold on that up when it carries its own control's code (wc-hmc) OR its clock has the looks (as before: so a fire without the mark, at F, still casts); a release before R carries neither (no look can have come, the launcher never marks a player's up) and stays the tap; at the keep the router notes whether the armed code reached it (wc-hm) and the keep word says it (mk): only then does the app fire at R, else at F as m204 first did. The triggers' axis numbers (wc-axl / wc-axr, C_GamePad.AxisIndexToConfigName) and the code (wc-hmc) are put on the router's buttons out of combat; nothing else is written; holdRestore (Book b89: the Bind box's Undo of a hold placed by a long press puts the place's old hold entry back); m203 THE int/1533 REVIEW, ROUND 2 (test build 1533, 2026-11-26): THE BUMP IN A FIGHT TOO - the app sends its session bump only out of a fight, so after a SHORT fire in a fight our fire point (the ring, the only one in single screen mode) stayed up to 0.1 s ahead of the cast until the fight's end; we now see a SHORT ourselves (a kept press's release that ran the tap ONE look short, hn = need - 1, at or after the moment the need-th look was due: the keep's frozen F less one frame and 10 ms - the launcher's early fire whose up beat a late look, as the app's HoldRelease.short() counts it) and step our bump as the app steps its own (+1, up to 3; OV.hold.shortSeen, the keep's F frozen in OV.hold.keptAt by the keep word), in memory only; the app's own steps still win out of a fight (it sends them while hold.hb differs: Book b88's fourth-page codes, now 11-14); a /reload in a fight still starts at 0 until the fight's end; nothing else changed; m202 THE int/1533 REVIEW, THE RING FILLS WHEN THE HOLD CASTS (test build 1533, 2026-11-25; the user: "I also want this to cast right when the hold bar is filled"): after a SHORT fire (the launcher let a kept press go before the n-th look and the router ran the tap) the app lets every later kept press go 34 ms later, up to 102 ms, for the rest of its session - our fire point now holds that bump too (OV.hold.bump, 0-3 steps, in memory only: Book b87's fourth-page codes 2-5, WC.padMap.holdBump; the padmap's hold.hb says what it has, so the app sends it again after a /reload), so holdSecs = F + the bump and ActionBar's ring (the only one in single screen mode) is full when the hold casts, not up to 0.1 s before; nothing else changed; m201 THE 1533 MERGE OF feat/single-screen (test build 1533, 2026-11-25: hold to cast round 1533 and single screen mode ship together): both branches' notes below, hold to cast's m199 first, then single screen mode's m200 and its own m199 (the two m199s are the two branches' - m201 is above both); the hold's keep word / holdkeep, holdSecs and the fire's `ok` and single screen mode's `ss`, R.singleOn's lease (SS_TTL) and its soon() at a lapse are untouched by each other; the tap channel's codes are Book b86's (page 3's 32-39 the preview, page 4 the mode); nothing else changed; m199 HOLD TO CAST ROUND 1533, THE FIRE AT THE THRESHOLD (the user on test 1532, 2026-11-25: "I also want this to cast right when the hold bar is filled, not when its released"; "When the ability is casting it should show the ability with a golden ring, a great example of this is raptor strikes normal behavior ... with instant cast abilities if I dont instantly get a [gcd] then [don't] linger on it"): (1) THE KEEP WORD - a kept key-down now says so, facecast { hk = "keep", kind = "holdkeep", pos, lay, key, t, need, hid } with a push (both post-click hooks; no `down`, so the press log ignores it, nothing else runs on it): DS Forever's launcher writes that press's RELEASE to the game at its fire point while the button is still held, so the release path below runs the hold text in the secure click exactly as before, the moment the ring fills; a tap (released before) and every press with no hold are untouched; (2) the clock's REAL need (`cn` = its wc-hn) and the game's longest recent frame (`ft`: our plain frame's OnUpdate, the longest elapsed over two 1 s buckets, 17 / 20 / 25 / 34 / 50 ms, raised at once, lowered 5 s after the last long frame, shown only while the holdmap says on) in the holdmap and the padmap's hold; holdSecs = the fire point F = cn x (0.2 s + ft) + ft + 10 ms (Normal 0.678 s at 60 fps; 0.710 s with ft unknown); (3) the rel word's hn (the looks counted), need and sl (the seconds from the need-th look to the release: an insecure OnAttributeChanged hook on our own router buttons, made out of combat, notes when wc-hk-t reaches the need); (4) holdcast's new states: "q" (the hold spell is CURRENT at the fire: queued for the next swing - Raptor Strike, Heroic Strike, Cleave, Maul - or waiting for its target / ground cursor; the follow waits up to 30 s, the queue's end (CURRENT_SPELL_CAST_CHANGED / PLAYER_SWING with it no longer current) is "ok" when its SUCCEEDED came, else "fail" 0.2 s later), "gcd" (gl = the GCD the fire started, seconds left: the first SPELL_UPDATE_COOLDOWN that shows it), "none" (0.15 s after the fire no GCD, no cast, not current: the takeover goes at once; a spell with a cast time waits up to 0.5 s for its START); OV.hold.spellOf split out of follow. Reads only: no new secure attribute, CVar, binding or macro; m199's FIX PASS (two reviews of round 1533): the fired hold's first words (q / gcd) are said AFTER the press's rel word (both post-click hooks: Home starts the takeover of a release before the fire point on that word, a q before it was lost); a hold that WENT OFF with no cast is ok only with a GCD of its own, else none (an instant off the GCD whose SUCCEEDED beat the none check, a next-swing ability that landed); ft's buckets go on to 67 / 84 / 100 / 134 ms (no cap at 50: a sustained 12 fps took the tap) and the frame meter runs whenever a hold exists on either tab (no loading screen), so ft is current at a fight's first press; m200 THE SINGLE SCREEN LEASE SAID (the review of single screen mode, 2026-11-25: "the lease runs out and the Wings and top cast bar are missing in the next fight"): R.singleOn sends the padmap (soon()) when it lets a lapsed lease go, so the app hears `ss` 0 at once and sends the mode again before the next fight (the app also renews a lease it did not send at once: SingleTop); nothing else changed; m199 SINGLE SCREEN MODE (the user, 2026-11-25: "a single screen mode where the game shifts to the top screen when a button is pushed"; the pick for "While playing": in fights the Wings and our top cast bar, the cast bar out of fights too): the app's mode set by Book b86's fourth page (0 off / 1 on), IN MEMORY ONLY (R.single, a lease of SS_TTL s renewed by the app, gone at a /reload; never in WowCompanionSpellsDB); while on, combatTopOn / combatCastTopOn answer true for ActionBar (the Wings, our top bar in fights) and single() is ActionBar nbar25's word (our bar for every cast); `ss` in dpadState says it (1 / 0); the padmap's ct / cc keep saying the SAVED flags; m198 EDIT HOME'S TOP-SCREEN PREVIEW (the user on test 1530, 2026-11-25: "When choosing the top screen options in combat it should also display the top screen ui so that its easy to visualize. Likewise the party mode should show a full party on the top screen"): Book b85's page-3 codes 32-39 set the preview Edit Home asks for (R.editPreview / WC.padMap.preview(), `pv` in the dpad state) - in memory only, display only, refused in a fight, dropped when one starts, a PV_TTL lease; read by ActionBar nbar23, Hub hub79, Trail prd25 (at "m198 EDIT HOME'S TOP-SCREEN PREVIEW" below); m197 THE 1531 MERGE OF feat/hold-cast's REBUILD (the user on test 1529, 2026-11-24: "When I use ours it feels baggy because of how its delayed for the normal spell buttons", then "Yes, rebuild it that way"; test 1531 = the 1530 build (int/1529) with feat/hold-cast's rebuild merged in): m194 / m195 (the router keeps the press, the hold clock counts it, the release decides; the hold spell's state, its cast followed, WC.padMapKept) and m196 (the 1530 merge) both kept, their notes below as each wrote them; the holds stay per tab (Out of combat / In combat), none in Party mode or room mode, never on B; the 1531 follow-up: Smart Y's Sit by the fire knows WoW Forever's camp buff, Campfire Nearby (spell 1283391; OV.FIRE_IDS); the 1531 audit: Smart Y's fight buff on a Y with a hold is worked out for the kept press too (its tap casts it at the release, a hold leaves it for the next press: wc-hs-cb), and Y's sit / Manners' post-clicks follow the press that acted (OV.hold.edge: a kept Y's release); m195 THE HOLD SPELL TAKES THE BUTTON (the user on test 1529, 2026-11-24: "When casting a hold spell its not clear, I think it needs to take over the main spell circle until the [GCD] completes following it or if its canceled for whatever reason. Also they look like they are ready to cast in conditions that they are not like when mana is low or its out of range"; "after like .25s of holding I want a charge up circle to appear around the little hold icon"; "that also needs to appear on the top screen ui"): (1) the hold spells of both tabs ride WC.padMapFightSpells, so ActionBar's hudS.fs carries their usable / not enough mana / range state by spell id (the badges' tints, read-only, in fights too); (2) a kept press's release that ran its hold (OV.hold.fired) is followed through the player's own cast events for that spell (UNIT_SPELLCAST_START / CHANNEL_START / SUCCEEDED / FAILED / INTERRUPTED / CHANNEL_STOP, read only): `holdcast` { pos, lay, st = cast / ok / fail, d = the cast's seconds left } to the app and WC.holdCast to the top bar, which keep the hold spell on the button until its cast and the GCD after it end (fail: at once); (3) WC.padMapKept(pos): the router button at [pos] keeps a press now (its wc-hk; a read, for the top bar's charge ring); m194 HOLD TO CAST IN THE GAME (the user on test 1529, 2026-11-24: "When I use ours it feels baggy because of how its delayed for the normal spell buttons"; the pick "Yes, rebuild it that way"; after 1529's m191-m193): the app's launcher gate, its Guide marker and the probe are gone - every press reaches the game as it is made; the router KEEPS the press of a place whose tab has a hold text (nothing acts on the key-down), the hold clock (a secure state driver the game looks at every 0.2 s, in fights too) counts while it is kept, and the click acts on the RELEASE: OV.hold.ticks() looks (Short 2 / Normal 3 / Long 4, Book b82's page-3 codes 29-31) or more = the hold text, else the press the snippet worked out (the tap); every other press acts on the key-down exactly as before; the padmap's hold says n and lk; no hold where a game binding sits; facecast hk; m196 THE 1530 MERGE OF TEST 1529 (m194 and m195 are feat/hold-cast's rebuild of hold to cast, made meanwhile on its branch, so this merge sits above them; the user on test 1529, 2026-11-24: "Where's my edit mode tabs?"; test 1529 = int/1528b, the 1530 build = int/1529 (Edit Home tabs, performance, the sign-in Menu) with it merged in): both sides took m192 for feat/hold-cast's Bind follow-up (a hold only on a button that has something), and test 1529's m193 (per-tab holds, never on B) came on top; the code is one (the same follow-up on both sides); all notes kept below as each wrote them (1529's m192 after 1528b's); nothing else changed; m193 THE 1528b MERGE OF feat/hold-cast's PER-TAB HOLDS (the user on test 1528: "Wait the hold buttons are showing on my out of combat bar? It should be seperate"; and "I want to remove the hold option on B it conflicts too hard and does weird shit"): a hold belongs to its tab (the store's normal / combat; Party mode none), holdAt / holdTab read the tab on show, test 1528's flat holds move onto In combat at their read, and B (position 7) never takes a hold (ack hold false "b"); m192 THE 1528b TEST BUILD MERGE: feat/hold-cast's follow-up (the user, 2026-11-24: "You should only be able to bind a hold on a button that has something already"): OV.hold.has / holdOk = a place takes a hold only with a press of its own or as a base face, the hold place refuses an empty one (ack hold false "empty"), OV.hold.sweep drops a hold whose button has nothing any more (out of combat, once the bars are loaded); the app's Hold spell touch is Book b80's page-3 code 28; nothing else changed; m192 THE 1529 TEST BUILD MERGE: feat/hold-cast's Bind follow-up (a hold only on a button that has something: OV.hold.has, putHold refuses "empty", holdOk, OV.hold.sweep at the login / once the bars are loaded) came without a tag of its own over m190, merged into the 1528 merge's m191; the hold chooser's touch is Book b80's page-3 code 28 (26 on its branch, which is feat/top-castbar's swing off); nothing else changed; m191 THE 1528 TEST BUILD MERGE: three branches took m190 at once, all kept, their notes below as each wrote them: feat/top-castbar's m190 (the swing with our top cast bar: ctsw / `cs`), feat/smarty-campfire's m190 (Smart Y's Sit by the fire row: kind "fire", fireOff) and feat/hold-cast's m190 (hold to cast: holdBy, the router's hold texts, the holdmap, holdcd, `h` / hold.on); the app reads m191 as all of them (each read is a field of its own, none keyed on one number); nothing else changed; m190 THE SWING WITH OUR TOP CAST BAR (the user, 2026-11-24: our own cast bar above the HUD with the swing over it): this character's ctsw flag (Book b78's page-3 codes 26 / 27, `cs` in dpadState, combatCastSwingOn for ActionBar nbar18; the Layouts reset clears it); m188's read of the game's own swing timer (`gsw`, gameSwingOn) removed; m190 SIT BY THE FIRE (the user, 2026-11-24: "I want to add a smart y option to sit when the player has the nearby campfire buff"): a Smart Y row of its own (kind "fire", Add's select cell sel0 + 3), added once at the end of every list (removable: fireOff; never while the list is full); due out of combat while the player wears Cozy Fire (by spell id: 7353 Basic Campfire, 7358 Bright Campfire; by the names those ids give only when an aura's id is not readable), stands (our seat tracker: Y's own sit, an eating / drinking aura, the game's sit / stand / jump, a move, a cast, a fight, a mount), is not mounted / on a taxi / in a vehicle / flying / swimming / moving / casting / dead; Y then runs the client's own sit emote command as a secure macro (type macro, the command armed out of combat; mounted / swimming / channeling at the press: never); nothing saved but our list, no macro, binding or CVar written; m190 HOLD TO CAST (the user, 2026-11-24: "give another option in the controller menu to "hold to cast" on a button so that we can have 2 spells per button"; OV.hold below: the app times the press, the Guide button is its marker, the router runs the place's hold text; the probe first); m189 THE 1523 TEST BUILD MERGE: five branches took the next numbers from m186 at once, all kept, their notes below as each wrote them: feat/stream-smooth's m187 (the saved-settings pack only after a change), fix/lbrb-wheels' m187 (the friendly bumper: lbmap swap / fb), fix/ltrt-stancebar's m187 + m188 (the router follows the game's Stance / Possess Bar; the LT / RT macro fixes: the press log, the over-macro marks) and feat/fight-castbar's m187 + m188 (the cast bar in a Top-screen fight: ctcb / cc; the B rule and the game's swing timer: fightSw / gsw); the app reads m189 as all of them (each read is a field of its own, none keyed on one number); nothing else changed; m187 THE SAVED-SETTINGS PACK ONLY AFTER A CHANGE (stream smoothness, a tester's "stutters every few seconds" while streaming, the user's pick 2026-11-23): m51's svkeep serialized and sorted ALL of both saved tables every 5 s whatever happened - a few ms each time inside the PC's game, a hitch at 120 fps (8 ms a frame). Now the 5 s tick packs only when something may have changed since the last pack: a tap from the app (TapPad's landed count, WC.pad.rx.n: every room's action is one), a mouse click in the game (GLOBAL_MOUSE_UP), a fight's end (the work a fight queued), a new world or a spec change; never in a fight (it waits for the fight's end, then packs); and once every 30 s out of combat whatever happened (the net for a write by any other route); send(true) (login, a reset) is unchanged, and so is the "only when the text changed" rule. Nothing of the game's is written (no CVar, binding, macro); m187 THE FRIENDLY BUMPER (fix/lbrb-wheels, a tester 2026-11-23 with the game's target bumpers swapped: "LB ... is now target enemy for me"): the lbmap document follows GamepadSwapTargetModifiers (read only) - the party-target buttons are read under the FRIENDLY bumper's modifier (RB while swapped; LB's when no GamePadEmulate* CVar names RB), its tap is that bumper's binding, the document says swap / fb ("LB" / "RB") and OV.lbmap.last.fb tells Hub's party frames the word; a change of the swap CVar resends it (the CVAR_UPDATE filter is case-blind now); nothing of the game's is written; m188 THE LT / RT MACRO FIXES (the tester, 2026-11-23: "couldn't use any macros on LT or RT with a face button, kept saying invalid target or cant cast when moving"; the user's picks: "Re-read the controller", "Say what was pressed", "Show what's on top", and "In combat wins" - the fight order is kept): (1) GAME_PAD_CONNECTED / GAME_PAD_DISCONNECTED / GAME_PAD_CONFIGS_CHANGED wire every routed button again and GAME_PAD_ACTIVE_CHANGED does when the triggers' button numbers differ from the ones wired (R.padEvent, R.trWired; Party mode's pad too; out of combat, a fight waits for PLAYER_REGEN_ENABLED; read only); (2) each routed key-down's facecast also says the two triggers as the snippet read them (tr: "L1R0", "-" = no button number, "none" = no controller state), the press's way (path: slotfight / slotmacro / native / command / room / none) and om (one of ours ran over the player's own macro on that slot); a slotfight names its bar now (not "ours"); (3) the padmap's combat and command views carry um (the slot holds the player's own macro under our In combat entry / command: Home and the Controller room mark it); m187 THE ROUTER FOLLOWS THE GAME'S STANCE / POSSESS BAR (the tester, 2026-11-23: "couldn't use any macros on LT or RT with a face button, kept saying invalid target or cant cast when moving"; the user's question: a WoW setting for LT + RT): the game's Gamepad settings Stance Bar / Possess Bar move that bar to the LT / RT / LT + RT layer at once, and the router kept its last wiring until a form change or a fight's end - now GAMEPAD_STANCE_BAR_OVERRIDE_CHANGED / GAMEPAD_POSSESS_BAR_OVERRIDE_CHANGED and CVAR_UPDATE for GamepadStanceBarOverride / GamepadPossessBarOverride / GamepadUseCompactActionBar wire every routed button again (R.rewireAll: out of combat; in a fight at PLAYER_REGEN_ENABLED; read only, nothing written), and each routed press's facecast says its layer (lay: bare / lt / rt / ltrt), the bar it clicked (bar: page<N> / stance / possess / override / ours / room / none) and that button's slot (OV.pressAt; the app's PressLog); (feat/fight-castbar's follow-up may take m187 too: the integration renumbers); m188 THE B RULE AND THE GAME'S SWING TIMER (the user, 2026-11-23: "The controller bar top grow is working off of being in combat again instead of our combat ruls where we press B and it grows back downwards"; the swing pick "Keep ours on the bottom"): WC.padMap.fightSw - the router's own switch (fightNow.now: the fight or an attack / auto-repeat armed, nothing given back by B over every router button), read by ActionBar nbar14's Wings so B hands them back in a fight too; WC.padMap.gameSwingOn + dpadState `gsw` - the game's own swing timer shown (Edit Mode's account setting ShowSwingTimer, read-only, out of combat, kept), so the Wings and the app's strip keep the swing in one place; nothing written; m187 THE CAST BAR IN A TOP-SCREEN FIGHT (the user's ruling 2026-11-23: "When the controller moves to the top, the cast bar should still show across the top of the bottom screen. We can add a setting ... to have the cast bar be on the top or the bottom. If its on the top we should really just turn back on the cast bar for the top screen dynamically ... Same thing with the swing timer"): a second per-character flag beside ctop, WowCompanionSpellsDB.ctcb[name-realm] = 1 (Top screen) / 0 (Bottom screen, the default; none = off), set by Book b77's page-3 codes 24 off / 25 on, read ONLY by ActionBar nbar13 (the Wings' swing lines and the fight's word to Hub hub76, which shows the game's own casting bar for the fight) - display only, no binding, no attribute, nothing secure: remembered at once, in a fight too; `cc` in dpadState says it (nil while no key, as `ct`); the Layouts reset clears it with ctop; m186 START WITH THE TOOLBAR OFF (issue 588, the user's ruling 2026-11-23, reversing m38's Q7 "(a) Follow toolbar switch"): Start opens Home's pause wheel whether the DS WoW toolbar is on or off, by the same rules (R.startWanted: the Game Menu, the game's radial, a guest and "Game's wheel" over a game window keep it the game's / the guest's), and menuArm works with it off too; start.why is never "toolbar" now (the app reads m186+ as "Start follows the settings with the toolbar off"); and (issue 555's side finding) svkeep leaves out smartModel, Smart Y's 10 s reload estimate, so it no longer sends the table every 10 s; m185 THE WINGS' PARTY LAYER (ActionBar nbar12, the user's ruling C 2026-11-22: "It should stay at the top in party mode"): PM.sendCfg keeps the partycfg it sent (PM.cfgLast) and the party export hands it out (WC.padMap.party.cfgLast) - the top-screen Wings draw Party mode's spells from it in a fight, never calling cfg() / PM.resolve there (the spellbook walk); a table of ours, read only; (m184, the D-pad order, shipped in test build 1518 and is WITHDRAWN here: the user had the D-pad swap removed - 1519 rebuilds on m183's content, no rbp, and takes the next tag); m183 THE 1515 MERGE INTO MOVABLE HOME (feat/home-docks onto test build 1515's sticky
+--   m225 PODS PAUSE PARTY MODE (feat/single-next; the user's pick 2026-12-07 "Show where uncovered"): in single screen mode a pod room's capture (Quests "pad:quests", the Map "pad:map" / "map", Bags "bags": PM.POD_HOLDERS) only suspends Party mode, as a prompt does (PM.takerNow / PM.podHolds) - it is on again when the pod lets go; two screens unchanged; m224 THE APP DRAWS THE TOP WINGS (Book b99's fourth-page code 33 and its value, ActionBar nbar45; the user's pick 2026-12-05 "App draws both"): R.appWings(on) - a lease (R.AW_TTL 900 s, held through a fight), in memory only, display only - said back in dpadState's `aw`; ActionBar hides its own top Wings' look while it holds (WC.padMap.appWingsOn); m223 (int/1586): ONE tag over fix/edge-now's m222 / m221 (the edge word, the edges at once) and feat/cd-numbers' m221 (cooldown numbers, Book b98's codes 35 / 36 -> ActionBar nbar42's WC.cdnSet; ActionBar now nbar44): both branches' code and notes kept whole; m222 THE EDGE WORD (fix/edge-now round 2; the user approved "one extra burst of about 5-10 ms", not the 15-40 ms of a whole build): at a fight's edge (R.edgeEmit: the REGEN pair, the auto-attack / repeat switch, the B give-back) the edge's frame sends only Sink.lua sink11's edge word (WC.edgeWord: sw = the router's switch, the padmap's `fight`; pc = the fight, its `combat`), and the padmap follows as the padmap job at the TOP priority (Spells s21: a sure slice a frame), flushed past the throttle when sent (WC.pushNow); m221 THE EDGES AT ONCE (fix/edge-now; the user, 2026-12-05: "Edges go at once"; 1585 measured 260-400 ms from the band's start to "padmap fight 1"): the fight's edge padmap (R.edgeEmit: the REGEN pair, the auto-attack / auto-repeat switch, the B give-back in and out of a fight) is built WHOLE (emit) in the edge's own frame through Sink.lua sink9's edge lane (WC.edgeNow), the log flushed whole with it; a waiting padmap job is dropped (its force kept), a running one sends nothing (OV.pmGen); every other padmap stays the job; m221 COOLDOWN NUMBERS (the user, 2026-12-05: "We need to add a setting to show cooldown numbers on both the tap to cast bar and action bar. My preference is that it hides but others may want it"): Book b98's fourth-page codes 35 off / 36 on = the app's Settings > Controller > Buttons "Cooldown numbers" (off by default) - R.cdNumbers, IN MEMORY ONLY (no saved variable, binding, attribute or CVar), handed at once to ActionBar nbar42 (WC.cdnSet); `cn` in dpadState says it (1 / 0), a /reload says 0 and the app sends it again; m220 THE FRAME BUDGET (the stutter work, 2026-12-04; the 1579 lab: PadMap/after 29-39 calls over 10 ms a window out of a fight, 6-14 in one, the fight start's handler 13-17 ms): the padmap is built and encoded as a job (OV.pmJob, Spells j1's WC.spellsJob: slot by slot, at most its budget a frame) for soon(), the fight's edge (R.edgeEmit) and every event / ticker resend (routerCheck, the B give-back, the face swap, Smart Y, the quest item, fishing); an action's own answer stays a plain emit, which wins over an older job; the mount / item copies and the Macros grid encoded only when their kept lists change (OV.pmLists / OV.pmMemo); routerMacrosSoon is a job and the start-attack walk is kept like m218's macro walk (R.saWalk / R.saKept, by the slot / macro generation R.mtGen and the room's form), so the fight's start reads no action slot when nothing changed; the fight's start reads no game window (routerBind: only the game menu counts then); WC.padMap.later; the documents are byte for byte the same; m219 THE int/1577 MERGE (test build 1577): fix/combat-edge-stutter's m218 OV.lc and fix/addon-frame-budget's OV.fbList kept the same mount / item lists twice: ONE cache now (OV.fbList; m218's refresh rules: their own events or 60 s of age, never rebuilt in a fight or the second after one, OV.fbHold), collectPadMap, extraList and R.edgeEmit's padmap read it; fb1's party ride is a snapshot rider; m218 THE FIGHT'S EDGE, LIGHTER (issue 657, fix/combat-edge-stutter: one padmap per edge, collected the frame after (R.edgeEmit), no soon() at an edge; the mount / item lists kept (OV.lc); the fight start's 360-slot macro walk kept (R.mtScan); lbmap once per UPDATE_BINDINGS burst); m217 THE int/1552 MERGE (test build 1552): fix/pet-call-first's m215 / m216 (Smart Y pets and the party pet tile: Call Pet first) and feat/single-layout-polish's m215 (the Wings' fade) both took m215, both kept as each wrote them (the pet branch's first), one tag above every branch's; nothing else changed; m216 THE PARTY PET TILE LIKE SMART Y (the user, 2026-12-01: "Yes, same as Smart Y: Call Pet first after login; Revive only once the game says dead"): with no pet out the pet tile offers Call Pet (its cell's wc-pgone, PM.petGoneSpell), Revive Pet only while Smart Y's session belief OV.petM says dead; m151's kept petDeadBy no longer read (dropped once); the entry carries k = "call" / "revive"; m215 CALL PET FIRST (the user on test build 1550, 2026-12-01: "revive pet gets an error when I log in and my pet hasnet been called yet"): Smart Y's pet belief is this session's only and moves only on what the game says (a dead pet unit, its "your pet is dead" answer to Call Pet): after a login or a /reload with no pet out, Y offers Call Pet, then Revive Pet once the game says dead (OV.petMind, at "m215 CALL PET FIRST" below); m211's stored petNoneBy no longer read (dropped); m215 THE WINGS' FADE (Book b93; the user, 2026-12-01: "When a menu opens the Wings fade out, not lift"): R.menu, the app's word that one of its menus is up over the game in single screen mode (menuFade, in memory only, display only), read by ActionBar nbar40 (menuUp: only while single screen mode is on), said in dpadState's `mu`; nothing else changed; m214 THE int/1549 MERGE (test build 1549): feat/smarty-pets' m210 / m211 (in 1548), feat/smarty-thresholds' m212, fix/radial-icons' m213 (and its own "m210 THE PICKED SPELL" below) and feat/single-layout-editor's m210 (the Wings' place: Book b92's page-4 codes 22-27, were 20-25) all kept as each wrote them, one tag above every branch's; nothing else changed; m210 SINGLE SCREEN MODE'S LAYOUT EDITOR (Book b91; the user, 2026-11-30: "give me a home layout and combat layout to configure by hand"): R.wp, the Wings' place for single screen mode (six values 0-39, 20 = ActionBar's own), set by Book b91's fourth-page codes 22-27 (int/1549: were 20-25) (wingsSet), in memory only, said in dpadState's `wp`, read by ActionBar nbar37 (wingsPlace); nothing else changed; m213 THE CHOSEN ICON (Radial q10): a radial command wears the icon chosen for its radial in the Controller room (OV.srShown: the icon, with `sid` only when one of the radial's spells wears it - else the icon alone, no state), else its first spell; m210 THE PICKED SPELL ON A RADIAL'S BUTTON (Radial q9; the user: "My spell radials show books instead of the picked spell icon on the action bars and tap to cast"): a spell radial's command on a button (its view: cmdSlot, slotAt; the padmap's slots) and on the cast bar (castBarCmd) carries the spell its radial shows (`sid`, OV.srShown: the last cast from its wheel, else its first) and wears that spell's icon (`i`); an In-combat entry over it keeps it in its Otherwise (`o.sid`); padMapFightSpells lists those spells (their states by spell id); display only, nothing written; m212 SMART Y'S % MISSING (the user: "On smart y food and water i want to be able to adjust the % missing"): the Food and Water rows each carry their own "% missing" (10 - 90 in steps of 10; the default 20 = the old "under 80 %" rule), set from the list by the row's pick, Or's cell (28, on Food / Water the % mode) and a select cell (sel0 + n = (n + 1) * 10 %), kept per character in the list's entry (foodAt / drinkAt); Water by the real mana when readable, Food by the health model when health is secret (each hidden hit 6 % of the max, the fight's hits once more at its end, half at most); read only, nothing protected (at "m212 SMART Y'S % MISSING" below); m211 THE PET ROWS ON TOP (the user's picks, 2026-11-30): a Hunter's list gets Revive Pet then Call Pet at its TOP (once; moved or removed: the player's choice kept), and the game's "no pet" answer to a pet spell (UI_ERROR_MESSAGE, read only) holds Call Pet until a pet is seen out again (at "m211 NO PET" below); m210 SMART Y'S PET ROWS (the user, a hunter, 2026-11-30: "I dont see the revive pet in my smart y list, I also want the call pet to be an option if my pet is alive and not summoned"): two kind rows, "revive" (Revive Pet, due when the pet is dead) and "callpet" (Call Pet, due when it is alive but not out), a Hunter's list only (added once at its end, removable, Add brings them back by select cells sel0 + 4 / + 5); armed out of combat, cast by name with no unit, never mounted at the press (at "m210 SMART Y'S PET ROWS" below); m209 MANNERS' MODULE CHOOSER PUT AWAY (the user on test 1545: "After updating manners there is a top screen window that is popping up", gone in a fight; a new install too): Manners 1.12.5+ opens its options window MannersOptions on the module chooser once per profile, 1 s after the login (Modules.lua, moduleWelcome1125); while that window is up BECAUSE of the chooser (MannersAPI:ModuleWelcomeOpen()), out of combat, it is closed the way its own Done and Esc close it (MannersAPI:DismissModuleWelcome(), then Hide on the plain window); a window the player opened is left alone (at "m209 MANNERS" below); m208 A SWAP MOVES ONLY THE TAB'S OWN SPELLS (the 1.0.39 report; the user's ruling 2026-11-27: "a swap moves ONLY the spells of the tab it's done on. In combat moves only the In combat spells; Out of combat moves only the Out of combat spells"): move takes the tab's layer ("combat": the fight-layer entries alone, no game cursor; "normal": the bar and our commands, the fight layer stays put), moveFormFight swaps a chosen form's own entries; m207 THE D-PAD'S IN-COMBAT SPELLS FROM THE ATTACK'S START (the 1.0.40 report: an attack started with X switched X / Y and Home's D-pad picture, but the D-pad cast its Out of combat spell until the fight began): a D-pad position with an In-combat spell (any page / set, a form's own too) is the router's on its bare key out of combat (R.ftPos, routerBind's m41 own-set), so it switches on the attack's start (wc-pre) as A / X / Y; m206 THE FIRE AT THE LOOK (test 1536, 2026-11-26; the user: "The immediate cast after the hold is delayed and feels like shit. It should just happen"): the router button's clock count says two words the moment they happen (OV.hold.looked) - facecast hk "look" at its FIRST look (dt = the seconds since the keep: the app's ring and the top ring fill to where the need-th look can first come, the clock's real phase) and hk "ready" at the need-th (the app lets the kept press go at once: the hold casts in the next frame, not at F); padMap.holdLookAt(pos) gives both times to the top bar; a kept press's release that ran the TAP tells the top bar (WC.holdTapped: its casting look shown at the fill goes quietly). Words and display only: no attribute, no binding, no CVar, no saved data; m205 THE 1535 MERGE (test build 1535, 2026-11-26: fix/druid-combat-forms and fix/hold-tweaks both took m204, both kept, their notes below as each wrote them, the Druid's first): the router's form lookup for the layer of the press (fown) and the hold's fire mark (wc-axl / wc-axr / wc-hmc, the keep word's mk, holdSecs = the ring's full point R, fireSecs = F) are untouched by each other - a kept press's hold text is the place's hold whatever the form, its tap the form's own text for that layer; nothing else changed; m204 PER-FORM IN-COMBAT SETS ON EVERY LAYER (a Druid's field report, forwarded 2026-11-26: "in combat bindings do not work. Regardless of which tab I'm on for each form changing them on one form changes it on everything", then "per form Z+R stays the caster bar in combat ... I tried assigning per form stuff to the bare set and those bindings persisted in the combat keybindings page but still don't seem to appear when combat starts"): (1) a form's own In-combat set is no longer the bare set only - formFightBy[name-realm][form][key] keys a trigger set's place by set * 10 + position (ZL 21-28, ZR 31-38, ZL + ZR 41-48; the bare set keeps 1-8, so saved sets stand), putCombatForm / clearCombatForm / formFight take the set (none = the bare set), putFight with a form keys by its set, and B is a place like any other on a trigger set (never on the bare one); the router reads "wc-ff-<form index>-<key>" for the layer the press is on (a state driver on [form:N] gives the form, in fights too), the chord flip (OV.fbSnip) reads the same, runs again when the form changes, and a WoW Defaults binding under a form's own entry flips too (OV.fbPlan); a form with nothing of its own on a place keeps the caster's fight text there, as before; (2) a bare Y with a form's own fight text casts it - a target no longer opens the target radial in its place (the caster's Y fight spell or Smart Y on arms the radial); (3) the padmap's ff entries carry `b` (the set; none = the bare set). Out of combat only, nothing of the player's written; m204 THE RING AND THE CAST AGREE (fix/hold-tweaks, 1535; the user on test 1533, 2026-11-26: "The hold to cast is triggering when releasing before the hold completes. The normal hold time to cast should be about half what it currently is"): our clock's need-th look can come (need - 1) x 0.2 s after the keep (the game's throttle may run out in the keep's own frame), so a release before F ran the hold while the ring (filling to F) was not full; holdSecs is now THE RING'S FULL POINT R = (need - 1) x 0.2 - f - 0.010 (OV.hold.ringSecs: Normal 0.373 s at 60 fps, was F 0.678) - before it the router always runs the tap; the app's launcher holds a release from R on down for the game to F (where the hold casts, as held on); ActionBar's ring and the Bind box's hold time follow it; fireSecs (F + the bump) stays the launcher's fire point (the SHORT check, m203); THE FIRE'S MARK (the user's pick "Cast at the fill"): the app's launcher writes a code on a FREE trigger's analog axis (below the game's trigger button; GetGamePadState's mapped axes, read in the router's PRE): 3 while an A / X / Y / D-pad press is held ("armed"), 6 + the control (A 0, X 1, Y 2, Up 3, Right 4, Down 5, Left 6) in the write that lets a kept press go at its ring's full point R - the router runs the hold on that up when it carries its own control's code (wc-hmc) OR its clock has the looks (as before: so a fire without the mark, at F, still casts); a release before R carries neither (no look can have come, the launcher never marks a player's up) and stays the tap; at the keep the router notes whether the armed code reached it (wc-hm) and the keep word says it (mk): only then does the app fire at R, else at F as m204 first did. The triggers' axis numbers (wc-axl / wc-axr, C_GamePad.AxisIndexToConfigName) and the code (wc-hmc) are put on the router's buttons out of combat; nothing else is written; holdRestore (Book b89: the Bind box's Undo of a hold placed by a long press puts the place's old hold entry back); m203 THE int/1533 REVIEW, ROUND 2 (test build 1533, 2026-11-26): THE BUMP IN A FIGHT TOO - the app sends its session bump only out of a fight, so after a SHORT fire in a fight our fire point (the ring, the only one in single screen mode) stayed up to 0.1 s ahead of the cast until the fight's end; we now see a SHORT ourselves (a kept press's release that ran the tap ONE look short, hn = need - 1, at or after the moment the need-th look was due: the keep's frozen F less one frame and 10 ms - the launcher's early fire whose up beat a late look, as the app's HoldRelease.short() counts it) and step our bump as the app steps its own (+1, up to 3; OV.hold.shortSeen, the keep's F frozen in OV.hold.keptAt by the keep word), in memory only; the app's own steps still win out of a fight (it sends them while hold.hb differs: Book b88's fourth-page codes, now 11-14); a /reload in a fight still starts at 0 until the fight's end; nothing else changed; m202 THE int/1533 REVIEW, THE RING FILLS WHEN THE HOLD CASTS (test build 1533, 2026-11-25; the user: "I also want this to cast right when the hold bar is filled"): after a SHORT fire (the launcher let a kept press go before the n-th look and the router ran the tap) the app lets every later kept press go 34 ms later, up to 102 ms, for the rest of its session - our fire point now holds that bump too (OV.hold.bump, 0-3 steps, in memory only: Book b87's fourth-page codes 2-5, WC.padMap.holdBump; the padmap's hold.hb says what it has, so the app sends it again after a /reload), so holdSecs = F + the bump and ActionBar's ring (the only one in single screen mode) is full when the hold casts, not up to 0.1 s before; nothing else changed; m201 THE 1533 MERGE OF feat/single-screen (test build 1533, 2026-11-25: hold to cast round 1533 and single screen mode ship together): both branches' notes below, hold to cast's m199 first, then single screen mode's m200 and its own m199 (the two m199s are the two branches' - m201 is above both); the hold's keep word / holdkeep, holdSecs and the fire's `ok` and single screen mode's `ss`, R.singleOn's lease (SS_TTL) and its soon() at a lapse are untouched by each other; the tap channel's codes are Book b86's (page 3's 32-39 the preview, page 4 the mode); nothing else changed; m199 HOLD TO CAST ROUND 1533, THE FIRE AT THE THRESHOLD (the user on test 1532, 2026-11-25: "I also want this to cast right when the hold bar is filled, not when its released"; "When the ability is casting it should show the ability with a golden ring, a great example of this is raptor strikes normal behavior ... with instant cast abilities if I dont instantly get a [gcd] then [don't] linger on it"): (1) THE KEEP WORD - a kept key-down now says so, facecast { hk = "keep", kind = "holdkeep", pos, lay, key, t, need, hid } with a push (both post-click hooks; no `down`, so the press log ignores it, nothing else runs on it): DS Forever's launcher writes that press's RELEASE to the game at its fire point while the button is still held, so the release path below runs the hold text in the secure click exactly as before, the moment the ring fills; a tap (released before) and every press with no hold are untouched; (2) the clock's REAL need (`cn` = its wc-hn) and the game's longest recent frame (`ft`: our plain frame's OnUpdate, the longest elapsed over two 1 s buckets, 17 / 20 / 25 / 34 / 50 ms, raised at once, lowered 5 s after the last long frame, shown only while the holdmap says on) in the holdmap and the padmap's hold; holdSecs = the fire point F = cn x (0.2 s + ft) + ft + 10 ms (Normal 0.678 s at 60 fps; 0.710 s with ft unknown); (3) the rel word's hn (the looks counted), need and sl (the seconds from the need-th look to the release: an insecure OnAttributeChanged hook on our own router buttons, made out of combat, notes when wc-hk-t reaches the need); (4) holdcast's new states: "q" (the hold spell is CURRENT at the fire: queued for the next swing - Raptor Strike, Heroic Strike, Cleave, Maul - or waiting for its target / ground cursor; the follow waits up to 30 s, the queue's end (CURRENT_SPELL_CAST_CHANGED / PLAYER_SWING with it no longer current) is "ok" when its SUCCEEDED came, else "fail" 0.2 s later), "gcd" (gl = the GCD the fire started, seconds left: the first SPELL_UPDATE_COOLDOWN that shows it), "none" (0.15 s after the fire no GCD, no cast, not current: the takeover goes at once; a spell with a cast time waits up to 0.5 s for its START); OV.hold.spellOf split out of follow. Reads only: no new secure attribute, CVar, binding or macro; m199's FIX PASS (two reviews of round 1533): the fired hold's first words (q / gcd) are said AFTER the press's rel word (both post-click hooks: Home starts the takeover of a release before the fire point on that word, a q before it was lost); a hold that WENT OFF with no cast is ok only with a GCD of its own, else none (an instant off the GCD whose SUCCEEDED beat the none check, a next-swing ability that landed); ft's buckets go on to 67 / 84 / 100 / 134 ms (no cap at 50: a sustained 12 fps took the tap) and the frame meter runs whenever a hold exists on either tab (no loading screen), so ft is current at a fight's first press; m200 THE SINGLE SCREEN LEASE SAID (the review of single screen mode, 2026-11-25: "the lease runs out and the Wings and top cast bar are missing in the next fight"): R.singleOn sends the padmap (soon()) when it lets a lapsed lease go, so the app hears `ss` 0 at once and sends the mode again before the next fight (the app also renews a lease it did not send at once: SingleTop); nothing else changed; m199 SINGLE SCREEN MODE (the user, 2026-11-25: "a single screen mode where the game shifts to the top screen when a button is pushed"; the pick for "While playing": in fights the Wings and our top cast bar, the cast bar out of fights too): the app's mode set by Book b86's fourth page (0 off / 1 on), IN MEMORY ONLY (R.single, a lease of SS_TTL s renewed by the app, gone at a /reload; never in WowCompanionSpellsDB); while on, combatTopOn / combatCastTopOn answer true for ActionBar (the Wings, our top bar in fights) and single() is ActionBar nbar25's word (our bar for every cast); `ss` in dpadState says it (1 / 0); the padmap's ct / cc keep saying the SAVED flags; m198 EDIT HOME'S TOP-SCREEN PREVIEW (the user on test 1530, 2026-11-25: "When choosing the top screen options in combat it should also display the top screen ui so that its easy to visualize. Likewise the party mode should show a full party on the top screen"): Book b85's page-3 codes 32-39 set the preview Edit Home asks for (R.editPreview / WC.padMap.preview(), `pv` in the dpad state) - in memory only, display only, refused in a fight, dropped when one starts, a PV_TTL lease; read by ActionBar nbar23, Hub hub79, Trail prd25 (at "m198 EDIT HOME'S TOP-SCREEN PREVIEW" below); m197 THE 1531 MERGE OF feat/hold-cast's REBUILD (the user on test 1529, 2026-11-24: "When I use ours it feels baggy because of how its delayed for the normal spell buttons", then "Yes, rebuild it that way"; test 1531 = the 1530 build (int/1529) with feat/hold-cast's rebuild merged in): m194 / m195 (the router keeps the press, the hold clock counts it, the release decides; the hold spell's state, its cast followed, WC.padMapKept) and m196 (the 1530 merge) both kept, their notes below as each wrote them; the holds stay per tab (Out of combat / In combat), none in Party mode or room mode, never on B; the 1531 follow-up: Smart Y's Sit by the fire knows WoW Forever's camp buff, Campfire Nearby (spell 1283391; OV.FIRE_IDS); the 1531 audit: Smart Y's fight buff on a Y with a hold is worked out for the kept press too (its tap casts it at the release, a hold leaves it for the next press: wc-hs-cb), and Y's sit / Manners' post-clicks follow the press that acted (OV.hold.edge: a kept Y's release); m195 THE HOLD SPELL TAKES THE BUTTON (the user on test 1529, 2026-11-24: "When casting a hold spell its not clear, I think it needs to take over the main spell circle until the [GCD] completes following it or if its canceled for whatever reason. Also they look like they are ready to cast in conditions that they are not like when mana is low or its out of range"; "after like .25s of holding I want a charge up circle to appear around the little hold icon"; "that also needs to appear on the top screen ui"): (1) the hold spells of both tabs ride WC.padMapFightSpells, so ActionBar's hudS.fs carries their usable / not enough mana / range state by spell id (the badges' tints, read-only, in fights too); (2) a kept press's release that ran its hold (OV.hold.fired) is followed through the player's own cast events for that spell (UNIT_SPELLCAST_START / CHANNEL_START / SUCCEEDED / FAILED / INTERRUPTED / CHANNEL_STOP, read only): `holdcast` { pos, lay, st = cast / ok / fail, d = the cast's seconds left } to the app and WC.holdCast to the top bar, which keep the hold spell on the button until its cast and the GCD after it end (fail: at once); (3) WC.padMapKept(pos): the router button at [pos] keeps a press now (its wc-hk; a read, for the top bar's charge ring); m194 HOLD TO CAST IN THE GAME (the user on test 1529, 2026-11-24: "When I use ours it feels baggy because of how its delayed for the normal spell buttons"; the pick "Yes, rebuild it that way"; after 1529's m191-m193): the app's launcher gate, its Guide marker and the probe are gone - every press reaches the game as it is made; the router KEEPS the press of a place whose tab has a hold text (nothing acts on the key-down), the hold clock (a secure state driver the game looks at every 0.2 s, in fights too) counts while it is kept, and the click acts on the RELEASE: OV.hold.ticks() looks (Short 2 / Normal 3 / Long 4, Book b82's page-3 codes 29-31) or more = the hold text, else the press the snippet worked out (the tap); every other press acts on the key-down exactly as before; the padmap's hold says n and lk; no hold where a game binding sits; facecast hk; m196 THE 1530 MERGE OF TEST 1529 (m194 and m195 are feat/hold-cast's rebuild of hold to cast, made meanwhile on its branch, so this merge sits above them; the user on test 1529, 2026-11-24: "Where's my edit mode tabs?"; test 1529 = int/1528b, the 1530 build = int/1529 (Edit Home tabs, performance, the sign-in Menu) with it merged in): both sides took m192 for feat/hold-cast's Bind follow-up (a hold only on a button that has something), and test 1529's m193 (per-tab holds, never on B) came on top; the code is one (the same follow-up on both sides); all notes kept below as each wrote them (1529's m192 after 1528b's); nothing else changed; m193 THE 1528b MERGE OF feat/hold-cast's PER-TAB HOLDS (the user on test 1528: "Wait the hold buttons are showing on my out of combat bar? It should be seperate"; and "I want to remove the hold option on B it conflicts too hard and does weird shit"): a hold belongs to its tab (the store's normal / combat; Party mode none), holdAt / holdTab read the tab on show, test 1528's flat holds move onto In combat at their read, and B (position 7) never takes a hold (ack hold false "b"); m192 THE 1528b TEST BUILD MERGE: feat/hold-cast's follow-up (the user, 2026-11-24: "You should only be able to bind a hold on a button that has something already"): OV.hold.has / holdOk = a place takes a hold only with a press of its own or as a base face, the hold place refuses an empty one (ack hold false "empty"), OV.hold.sweep drops a hold whose button has nothing any more (out of combat, once the bars are loaded); the app's Hold spell touch is Book b80's page-3 code 28; nothing else changed; m192 THE 1529 TEST BUILD MERGE: feat/hold-cast's Bind follow-up (a hold only on a button that has something: OV.hold.has, putHold refuses "empty", holdOk, OV.hold.sweep at the login / once the bars are loaded) came without a tag of its own over m190, merged into the 1528 merge's m191; the hold chooser's touch is Book b80's page-3 code 28 (26 on its branch, which is feat/top-castbar's swing off); nothing else changed; m191 THE 1528 TEST BUILD MERGE: three branches took m190 at once, all kept, their notes below as each wrote them: feat/top-castbar's m190 (the swing with our top cast bar: ctsw / `cs`), feat/smarty-campfire's m190 (Smart Y's Sit by the fire row: kind "fire", fireOff) and feat/hold-cast's m190 (hold to cast: holdBy, the router's hold texts, the holdmap, holdcd, `h` / hold.on); the app reads m191 as all of them (each read is a field of its own, none keyed on one number); nothing else changed; m190 THE SWING WITH OUR TOP CAST BAR (the user, 2026-11-24: our own cast bar above the HUD with the swing over it): this character's ctsw flag (Book b78's page-3 codes 26 / 27, `cs` in dpadState, combatCastSwingOn for ActionBar nbar18; the Layouts reset clears it); m188's read of the game's own swing timer (`gsw`, gameSwingOn) removed; m190 SIT BY THE FIRE (the user, 2026-11-24: "I want to add a smart y option to sit when the player has the nearby campfire buff"): a Smart Y row of its own (kind "fire", Add's select cell sel0 + 3), added once at the end of every list (removable: fireOff; never while the list is full); due out of combat while the player wears Cozy Fire (by spell id: 7353 Basic Campfire, 7358 Bright Campfire; by the names those ids give only when an aura's id is not readable), stands (our seat tracker: Y's own sit, an eating / drinking aura, the game's sit / stand / jump, a move, a cast, a fight, a mount), is not mounted / on a taxi / in a vehicle / flying / swimming / moving / casting / dead; Y then runs the client's own sit emote command as a secure macro (type macro, the command armed out of combat; mounted / swimming / channeling at the press: never); nothing saved but our list, no macro, binding or CVar written; m190 HOLD TO CAST (the user, 2026-11-24: "give another option in the controller menu to "hold to cast" on a button so that we can have 2 spells per button"; OV.hold below: the app times the press, the Guide button is its marker, the router runs the place's hold text; the probe first); m189 THE 1523 TEST BUILD MERGE: five branches took the next numbers from m186 at once, all kept, their notes below as each wrote them: feat/stream-smooth's m187 (the saved-settings pack only after a change), fix/lbrb-wheels' m187 (the friendly bumper: lbmap swap / fb), fix/ltrt-stancebar's m187 + m188 (the router follows the game's Stance / Possess Bar; the LT / RT macro fixes: the press log, the over-macro marks) and feat/fight-castbar's m187 + m188 (the cast bar in a Top-screen fight: ctcb / cc; the B rule and the game's swing timer: fightSw / gsw); the app reads m189 as all of them (each read is a field of its own, none keyed on one number); nothing else changed; m187 THE SAVED-SETTINGS PACK ONLY AFTER A CHANGE (stream smoothness, a tester's "stutters every few seconds" while streaming, the user's pick 2026-11-23): m51's svkeep serialized and sorted ALL of both saved tables every 5 s whatever happened - a few ms each time inside the PC's game, a hitch at 120 fps (8 ms a frame). Now the 5 s tick packs only when something may have changed since the last pack: a tap from the app (TapPad's landed count, WC.pad.rx.n: every room's action is one), a mouse click in the game (GLOBAL_MOUSE_UP), a fight's end (the work a fight queued), a new world or a spec change; never in a fight (it waits for the fight's end, then packs); and once every 30 s out of combat whatever happened (the net for a write by any other route); send(true) (login, a reset) is unchanged, and so is the "only when the text changed" rule. Nothing of the game's is written (no CVar, binding, macro); m187 THE FRIENDLY BUMPER (fix/lbrb-wheels, a tester 2026-11-23 with the game's target bumpers swapped: "LB ... is now target enemy for me"): the lbmap document follows GamepadSwapTargetModifiers (read only) - the party-target buttons are read under the FRIENDLY bumper's modifier (RB while swapped; LB's when no GamePadEmulate* CVar names RB), its tap is that bumper's binding, the document says swap / fb ("LB" / "RB") and OV.lbmap.last.fb tells Hub's party frames the word; a change of the swap CVar resends it (the CVAR_UPDATE filter is case-blind now); nothing of the game's is written; m188 THE LT / RT MACRO FIXES (the tester, 2026-11-23: "couldn't use any macros on LT or RT with a face button, kept saying invalid target or cant cast when moving"; the user's picks: "Re-read the controller", "Say what was pressed", "Show what's on top", and "In combat wins" - the fight order is kept): (1) GAME_PAD_CONNECTED / GAME_PAD_DISCONNECTED / GAME_PAD_CONFIGS_CHANGED wire every routed button again and GAME_PAD_ACTIVE_CHANGED does when the triggers' button numbers differ from the ones wired (R.padEvent, R.trWired; Party mode's pad too; out of combat, a fight waits for PLAYER_REGEN_ENABLED; read only); (2) each routed key-down's facecast also says the two triggers as the snippet read them (tr: "L1R0", "-" = no button number, "none" = no controller state), the press's way (path: slotfight / slotmacro / native / command / room / none) and om (one of ours ran over the player's own macro on that slot); a slotfight names its bar now (not "ours"); (3) the padmap's combat and command views carry um (the slot holds the player's own macro under our In combat entry / command: Home and the Controller room mark it); m187 THE ROUTER FOLLOWS THE GAME'S STANCE / POSSESS BAR (the tester, 2026-11-23: "couldn't use any macros on LT or RT with a face button, kept saying invalid target or cant cast when moving"; the user's question: a WoW setting for LT + RT): the game's Gamepad settings Stance Bar / Possess Bar move that bar to the LT / RT / LT + RT layer at once, and the router kept its last wiring until a form change or a fight's end - now GAMEPAD_STANCE_BAR_OVERRIDE_CHANGED / GAMEPAD_POSSESS_BAR_OVERRIDE_CHANGED and CVAR_UPDATE for GamepadStanceBarOverride / GamepadPossessBarOverride / GamepadUseCompactActionBar wire every routed button again (R.rewireAll: out of combat; in a fight at PLAYER_REGEN_ENABLED; read only, nothing written), and each routed press's facecast says its layer (lay: bare / lt / rt / ltrt), the bar it clicked (bar: page<N> / stance / possess / override / ours / room / none) and that button's slot (OV.pressAt; the app's PressLog); (feat/fight-castbar's follow-up may take m187 too: the integration renumbers); m188 THE B RULE AND THE GAME'S SWING TIMER (the user, 2026-11-23: "The controller bar top grow is working off of being in combat again instead of our combat ruls where we press B and it grows back downwards"; the swing pick "Keep ours on the bottom"): WC.padMap.fightSw - the router's own switch (fightNow.now: the fight or an attack / auto-repeat armed, nothing given back by B over every router button), read by ActionBar nbar14's Wings so B hands them back in a fight too; WC.padMap.gameSwingOn + dpadState `gsw` - the game's own swing timer shown (Edit Mode's account setting ShowSwingTimer, read-only, out of combat, kept), so the Wings and the app's strip keep the swing in one place; nothing written; m187 THE CAST BAR IN A TOP-SCREEN FIGHT (the user's ruling 2026-11-23: "When the controller moves to the top, the cast bar should still show across the top of the bottom screen. We can add a setting ... to have the cast bar be on the top or the bottom. If its on the top we should really just turn back on the cast bar for the top screen dynamically ... Same thing with the swing timer"): a second per-character flag beside ctop, WowCompanionSpellsDB.ctcb[name-realm] = 1 (Top screen) / 0 (Bottom screen, the default; none = off), set by Book b77's page-3 codes 24 off / 25 on, read ONLY by ActionBar nbar13 (the Wings' swing lines and the fight's word to Hub hub76, which shows the game's own casting bar for the fight) - display only, no binding, no attribute, nothing secure: remembered at once, in a fight too; `cc` in dpadState says it (nil while no key, as `ct`); the Layouts reset clears it with ctop; m186 START WITH THE TOOLBAR OFF (issue 588, the user's ruling 2026-11-23, reversing m38's Q7 "(a) Follow toolbar switch"): Start opens Home's pause wheel whether the DS WoW toolbar is on or off, by the same rules (R.startWanted: the Game Menu, the game's radial, a guest and "Game's wheel" over a game window keep it the game's / the guest's), and menuArm works with it off too; start.why is never "toolbar" now (the app reads m186+ as "Start follows the settings with the toolbar off"); and (issue 555's side finding) svkeep leaves out smartModel, Smart Y's 10 s reload estimate, so it no longer sends the table every 10 s; m185 THE WINGS' PARTY LAYER (ActionBar nbar12, the user's ruling C 2026-11-22: "It should stay at the top in party mode"): PM.sendCfg keeps the partycfg it sent (PM.cfgLast) and the party export hands it out (WC.padMap.party.cfgLast) - the top-screen Wings draw Party mode's spells from it in a fight, never calling cfg() / PM.resolve there (the spellbook walk); a table of ours, read only; (m184, the D-pad order, shipped in test build 1518 and is WITHDRAWN here: the user had the D-pad swap removed - 1519 rebuilds on m183's content, no rbp, and takes the next tag); m183 THE 1515 MERGE INTO MOVABLE HOME (feat/home-docks onto test build 1515's sticky
+--   m226 EVERY PLACEMENT THROUGH THE GATE (fix/1047-freeze: WC.slotPlace / WC.slotPickup, the automatic ones by OV.gateLater, the padmap's pg) (older notes as above)
                                 -- realm key, Safety k12): every Home store here (rbm, ctop) is still read and written ONLY under whoKey() = WC.charKey(), which is nil
                                 -- while the add-on ASKS (one name holding settings under 2+ realms) and while the Spells table is unseen: nothing read, nothing
                                 -- written, `ct` absent; the answer (Book b76's third page 9 / 10-19, WC.charKeyPick) locks the key and the next padmap says that
@@ -390,10 +394,16 @@ end
 -- Journal, not the bags): the character's collected mounts it may show (shouldHideOnChar off), by name; and its ITEMS: every bag item with a
 -- use (C_Item.GetItemSpell), once each, by name. Read-only; both travel in the padmap doc, so the app counts the very same list.
 local MAX_MOUNTS, MAX_ITEMS = 80, 80
-local function mountList()
+-- m218 (issue 657, the fight's edge stutter) + fb1 (fix/addon-frame-budget), ONE CACHE since m219: the two lists (and the Macros grid's)
+-- are KEPT (OV.fbList, below the overlay) and built again only when their own events said they changed or they are OV.FB_LIST_MAX_S old,
+-- and only out of a fight and not in the second after one (OV.fbMay): the padmap a fight's edge sends (R.edgeEmit), a loot's, a
+-- modifier's read the kept ones instead of walking the whole mount journal and every bag slot. mountList() / itemList() are the cache;
+-- (true) is the cache's own read. Read only, as before
+local function mountList(raw)
+    if raw ~= true then return OV.fbList("mounts", mountList) end
     local out = {}
     local ok, ids = CALL(function() return C_MountJournal.GetMountIDs() end)
-    if not ok or type(ids) ~= "table" then return out end
+    if not ok or type(ids) ~= "table" then return out, true end         -- m218: not read: tried again next time (dirty kept)
     for _, id in ipairs(ids) do
         if type(id) == "number" and WC.isPlain(id) then
             local okm, name, spellID, icon, _, _, _, _, _, _, hide, collected = CALL(function() return C_MountJournal.GetMountInfoByID(id) end)
@@ -407,7 +417,8 @@ local function mountList()
     while #out > MAX_MOUNTS do table.remove(out) end
     return out
 end
-local function itemList()
+local function itemList(raw)
+    if raw ~= true then return OV.fbList("items", itemList) end
     local out, seen = {}, {}
     local okn, nb = CALL(function() return NUM_BAG_SLOTS end)
     local last = (okn and type(nb) == "number" and nb or 4) + 1                          -- + the reagent bag
@@ -468,18 +479,20 @@ end
 function WC.collectPadMap()
     local page = shownPage or gamePage()
     local doc = { page = page, pages = PAGES, combat = fighting() or nil, fight = fightNow.sw or nil, sets = {} }
+    if type(WC.slotGate) == "table" and type(WC.slotGate.doc) == "function" then doc.pg = WC.slotGate.doc() end    -- m226
     for set = 1, SETS do
         local row = { set = set, slots = {} }
         for pos = 1, POSITIONS do
             if fixed(set, pos) then
                 row.slots[pos] = { pos = pos, kind = "fixed", n = word(FIXED[pos]), cf = faceRef(pos), h = OV.hold.ref(OV.hold.at("f" .. pos)),
-                                   hc = OV.hold.ref(OV.hold.at("f" .. pos, "combat")) }
+                                   hc = OV.hold.ref(OV.hold.at("f" .. pos, "combat")), al = OV.alert.ref("f" .. pos) }   -- m230: its alerts
             else
                 local s = storage(page, set, pos)
                 local slot = OV.view(set, pos, s)                     -- m43: a binding, a command, the bar; a fight spell over it
                 slot.pos = pos
                 slot.h = OV.hold.ref(OV.hold.at(s))                       -- m190: the place's hold spell (Out of combat)
                 slot.hc = OV.hold.ref(OV.hold.at(s, "combat"))            -- m190: In combat's
+                slot.al = OV.alert.ref(s)                                 -- m230: In combat's skill alerts (m its press, a its hold)
                 row.slots[pos] = slot
             end
         end
@@ -557,9 +570,9 @@ function WC.collectPadMap()
     doc.binds = bindList and bindList() or {}
     doc.sticks = OV.stk.doc()                                            -- m150: L3 / R3 of the bare set and ZL
     doc.mounts, doc.items = {}, {}
-    for _, m in ipairs(mountList()) do doc.mounts[#doc.mounts + 1] = { id = m.id, n = m.n, i = m.i } end
+    for _, m in ipairs(mountList()) do doc.mounts[#doc.mounts + 1] = { id = m.id, n = m.n, i = m.i } end    -- m219: the one kept list
     for _, it in ipairs(itemList()) do doc.items[#doc.items + 1] = { id = it.id, n = it.n, i = it.i } end
-    doc.macs = OV.macList and OV.macList() or nil                      -- m177: the chooser's Macros grid (PadTabCtl p57)
+    doc.macs = OV.macList and OV.fbList("macs", OV.macList) or nil      -- m177: the chooser's Macros grid (PadTabCtl p57)
     if doc.macs and #doc.macs == 0 then doc.macs = nil end
     return doc
 end
@@ -572,7 +585,8 @@ local function emit(force)
     local key = WC.encode(doc)
     if key == lastKey and not force then return false end
     lastKey = key
-    WC.send(WC.encode({ type = "padmap", v = PV, m = doc }))
+    local out = { type = "padmap", v = PV, m = doc }
+    WC.send(WC.encodeWith and WC.encodeWith(out, { m = key }) or WC.encode(out))     -- fb1: the key spliced in, not encoded again
     return true
 end
 
@@ -769,6 +783,44 @@ end
 -- per-slot macro text, "wc-mt-<slot>") and runs the command's text. The player's own bar slot underneath is never touched (what a PC
 -- shows); Clear takes the overlay off. Kept only in our SavedVariables; nothing of it exists while the add-on is off.
 OV = {}                                 -- (one name: the main chunk's locals are counted, Lua's 200)
+-- m219 THE KEPT LISTS, ONE CACHE (int/1577: m218's OV.lc from fix/combat-edge-stutter and fb1's OV.fbList from fix/addon-frame-budget
+-- kept the same mount / item lists twice; now only this one): mountList() / itemList() / the Macros grid's OV.macList are read again
+-- only when (a) their own events said they changed (OV.FB_LIST_EV: the journal's for the mounts, the bags' for the items,
+-- UPDATE_MACROS / OV.macWatch for the macros, PLAYER_ENTERING_WORLD all) or (b) they are OV.FB_LIST_MAX_S old - and in either case
+-- only while OV.fbMay(): out of a fight and not in the second after one (OV.fbHold, set at PLAYER_REGEN_ENABLED). A list never read
+-- yet is read at once. collectPadMap (R.edgeEmit's padmap too) and extraList read it. A failed read stays dirty. The rows are read only.
+-- m226 (fix/1047-freeze): the automatic placements wait for the placement gate's safe moment (Spells.lua s19 WC.slotGate.later)
+function OV.gateLater(key, fn)
+    local g = WC.slotGate
+    if type(g) == "table" and type(g.later) == "function" then return g.later(key, fn) end
+    pcall(fn)
+    return true
+end
+OV.FB_LIST_MAX_S = 60
+OV.fbLists = { mounts = {}, items = {}, macs = {} }
+OV.fbHold = -1e9
+function OV.fbNow() return SN(GetTime) or 0 end
+function OV.fbMay() return not fighting() and OV.fbNow() >= OV.fbHold end
+function OV.fbList(k, read)
+    local c = OV.fbLists[k]
+    local now = OV.fbNow()
+    if c.v and not ((c.dirty or now - (c.at or 0) >= OV.FB_LIST_MAX_S) and OV.fbMay()) then return c.v end
+    local ok, v, failed = pcall(read, true)
+    v = ok and type(v) == "table" and v or {}
+    c.v, c.dirty, c.at = v, (not ok) or failed == true, now
+    OV.fbReads = (OV.fbReads or 0) + 1
+    return v
+end
+OV.FB_LIST_EV = { NEW_MOUNT_ADDED = "mounts", MOUNT_JOURNAL_USABILITY_CHANGED = "mounts", COMPANION_LEARNED = "mounts",
+                  COMPANION_UNLEARNED = "mounts", COMPANION_UPDATE = "mounts", BAG_UPDATE_DELAYED = "items",
+                  GET_ITEM_INFO_RECEIVED = "items", UPDATE_MACROS = "macs", PLAYER_ENTERING_WORLD = "all" }
+OV.fbListF = CreateFrame("Frame")
+for e in pairs(OV.FB_LIST_EV) do pcall(function() OV.fbListF:RegisterEvent(e) end) end
+OV.fbListF:SetScript("OnEvent", function(_, e)
+    local k = OV.FB_LIST_EV[e]
+    if k == "all" then for _, c in pairs(OV.fbLists) do c.dirty = true end
+    elseif k then OV.fbLists[k].dirty = true end
+end)
 -- m150 THE STICKS' STATE (functions before WC.padMap, below): the four chords; per chord the losses (n, at), a re-take seen by the check
 -- (pending), "taken" (no longer bound), the last read (st "ok" / nil, cx the gamepad context's read when it differs); `who` = whose
 OV.stk = { chord = { PADLSTICK = 9, PADRSTICK = 10, ["SHIFT-PADLSTICK"] = 9, ["SHIFT-PADRSTICK"] = 10 },
@@ -1232,10 +1284,23 @@ OV.hold.TICK = [=[
     local again = false
     for p = 1, 8 do
         local rb = self:GetFrameRef("wc-hb-" .. p)
-        if rb and rb:GetAttribute("wc-hk") then
+        if rb and rb:GetAttribute("wc-hk") and not rb:GetAttribute("wc-hk-d") then        -- m226: a double tap's keep has no looks
             local n = (rb:GetAttribute("wc-hk-t") or 0) + 1
             rb:SetAttribute("wc-hk-t", n)
-            if n < need then again = true end
+            if n < (rb:GetAttribute("wc-hk-n") or need) then again = true end                -- m226: its own hold time
+        end
+        -- m234: a double tap's window, open since its first press's release: one look counted, shut at the place's own looks
+        -- m237 (test 1641: "The touble tap for the skill isnt working" - the second tap reached the game 0.25 s after the release, the
+        -- window shut at 0.2: the release's own "tick" counts a look at once): shut one look LATER (300 ms = 0.4 - 0.6 s in the game)
+        if rb and rb:GetAttribute("wc-dt-o") then
+            local n = (rb:GetAttribute("wc-dt-t") or 0) + 1
+            if n > (rb:GetAttribute("wc-dt-w") or 2) then
+                rb:SetAttribute("wc-dt-o", nil)
+                rb:SetAttribute("wc-dt-t", nil)
+            else
+                rb:SetAttribute("wc-dt-t", n)
+                again = true
+            end
         end
     end
     if again then self:SetAttribute("state-wchold", "tick") end
@@ -1266,6 +1331,58 @@ function OV.hold.setTicks(n)
     soon()
     return true
 end
+-- m226 BUTTON MODES (the user, 2026-12-06: "I want to set eat main button to trigger on tap or release like with the jump, I want an
+-- option to change hold to cast to be double tap to cast and then a option to set the hold or double tap gap time"): a place's own three
+-- settings live on its hold entry (per character, per tab, as the hold itself): fm "r" / "p" = its main action on the release / on the
+-- press (none: as before - the game's Jump on the press, m225, every other kept press on its release); dt = the second action on a
+-- DOUBLE TAP (none: on a hold); hn = the hold's own looks 2-6 (none: Settings' hold time); dw = the double tap's window in ms (none:
+-- OV.hold.DW_DEF; the app's launcher times it: secure code has no clock). Set out of combat only (the router's numbers are secure
+-- attributes, armed there); nothing written but our own saved data
+OV.hold.HN_MIN, OV.hold.HN_MAX = 2, 6
+OV.hold.DW = { 150, 200, 250, 300, 350, 400, 500, 600, 800, 1000 }
+OV.hold.DW_DEF = 300
+-- the router's number for entry [e]: main (0 as before, 1 on the release, 2 on the press) + 4 x double tap + 8 x the hold's looks (0 =
+-- Settings'); 0 = nothing of its own (no attribute)
+function OV.hold.modeCode(e)
+    if type(e) ~= "table" then return 0 end
+    local m = (e.fm == "r" and 1) or (e.fm == "p" and 2) or 0
+    local d = e.dt and 1 or 0
+    local t = (type(e.hn) == "number" and e.hn >= OV.hold.HN_MIN and e.hn <= OV.hold.HN_MAX) and e.hn or 0
+    return m + 4 * d + 8 * t
+end
+-- the double tap's window of entry [e] (ms)
+function OV.hold.dwOf(e)
+    local w = type(e) == "table" and tonumber(e.dw) or nil
+    for _, v in ipairs(OV.hold.DW) do if v == w then return w end end
+    return OV.hold.DW_DEF
+end
+-- m234 THE DOUBLE TAP TIMED IN THE GAME (1637 "Double tap still isnt working": the launcher's code on a trigger's axis never reached the
+-- game - every device read "L9:0/R10:0/c-"): the router's own window in the hold clock's 0.2 s looks, ceil(window / 200), 1-5 (300 ms =
+-- 2 looks: shut 0.2 - 0.4 s after the release). The router's number carries it as 64 x the looks (only with a double tap)
+OV.hold.LOOK_MS = 200
+function OV.hold.dwLooks(e)
+    local n = math.ceil(OV.hold.dwOf(e) / OV.hold.LOOK_MS)
+    return (n < 1 and 1) or (n > 5 and 5) or n
+end
+function OV.hold.routerCode(e)
+    local x = OV.hold.modeCode(e)
+    if math.floor(x / 4) % 2 == 1 then x = x + 64 * OV.hold.dwLooks(e) end
+    return x
+end
+-- the place's settings as the documents carry them (the padmap's h / hc, the holdmap's md): fm, dt, hn, dw (nil = as before)
+function OV.hold.modeRef(e, r)
+    if type(e) ~= "table" or type(r) ~= "table" then return r end
+    r.fm = (e.fm == "r" or e.fm == "p") and e.fm or nil
+    r.dt = e.dt and 1 or nil
+    r.hn = (OV.hold.modeCode(e) >= 8) and e.hn or nil
+    r.dw = (e.dw ~= nil) and OV.hold.dwOf(e) or nil
+    return r
+end
+-- the hold's looks of the press kept on router button [b] now (its own, else the clock's)
+function OV.hold.needOf(b)
+    local n = b and TN(function() return b:GetAttribute("wc-hk-n") end) or nil
+    return n or OV.hold.need() or OV.hold.ticks()
+end
 -- the store's key for a place: its slot; the base set's X / Y / B / A by position ("f5" .. "f8")
 function OV.hold.key(page, set, pos)
     if set == 1 and type(pos) == "number" and pos >= FIRST_RESERVED and pos <= 8 then return "f" .. pos end
@@ -1282,7 +1399,7 @@ function OV.hold.at(k, tab)
     return (type(e) == "table" and type(e.n) == "string" and OV.ftKind(e) ~= "bind") and e or nil
 end
 -- what the documents carry for an entry (OV.ftRef: a spell by its id; a whole-button thing by `t` / `key`), or nil
-function OV.hold.ref(e) return e and OV.ftRef(e) or nil end
+function OV.hold.ref(e) return e and OV.hold.modeRef(e, OV.ftRef(e)) or nil end      -- m226: and its own settings
 -- the router's hold text: a spell as the fight spells ("/cast <the exact rank>", the attack lines first for a harmful one while Start
 -- attack on cast is on), a whole-button thing its fight text; nil = nothing to run
 function OV.hold.body(e) return e and OV.ftBody(e, attackOn()) or nil end
@@ -1473,7 +1590,11 @@ do
     f:SetScript("OnEvent", function(_, e, a1)
         local n = type(a1) == "string" and a1:lower() or ""
         if e == "CVAR_UPDATE" and not (n:find("gamepademulate", 1, true) or n:find("gamepadswaptargetmodifiers", 1, true)) then return end
-        pcall(C_Timer.After, 2, function() pcall(OV.lbmap.send) end)
+        -- m218: ONE send for a burst (the router's own 10-20 override bindings at a fight's edge each fire UPDATE_BINDINGS: each made its
+        -- own 2 s timer, and they all sent in one frame two seconds after the pull)
+        if OV.lbmap.q then return end
+        OV.lbmap.q = true
+        pcall(C_Timer.After, 2, function() OV.lbmap.q = nil; pcall(OV.lbmap.send) end)
     end)
 end
 
@@ -1613,6 +1734,11 @@ local function capHolder()
     return ok and type(st) == "table" and type(st.holder) == "string" and st.holder or nil
 end
 local ANCHORS = { top = "TopCenteredAnchor", left = "LeftCenteredAnchor", right = "RightCenteredAnchor", bottom = "BottomCenteredAnchor" }
+-- m233 THE TRIGGER READ, SAID (fix/trig-code-mid; 1636: "Button lights, nothing casts", mk=0 on every fire): read only. At a hold /
+-- double tap place's key-down and at a kept press's release the router writes what it read on the two triggers' axes into "wc-ax" -
+-- "L<axis number>:<the value x 255, one decimal>/R<...>/c<the whole code read, - none>/h<this button's fire code wc-hmc>", "-"
+-- for a trigger with no axis number, ":?" for no value; with neither axis number the first eight axes ("/a<v>,<v>,...")
+-- - and the facecast / keep word carries it (the app's WCHOLD "ax ..." line). No CVar, binding, config or macro is written. (Inline twice in PRE below: one literal)
 -- the secure pre-click snippet (restricted Lua; runs before the button's own click, on the key-down AND the key-up)
 local PRE = [=[
     -- m194 HOLD TO CAST IN THE GAME: the release of a KEPT press decides it here, and the click acts on this release
@@ -1636,17 +1762,92 @@ local PRE = [=[
         end
     end
     if held and down == false then
+    do
+        local ax1, ax2 = self:GetAttribute("wc-axl"), self:GetAttribute("wc-axr")
+        local gq = GetGamePadState and GetGamePadState()
+        local gv = gq and gq.axes
+        local w, cd = "none", nil
+        if gv then
+            w = ""
+            for j = 1, 2 do
+                local i = (j == 1) and ax1 or ax2
+                local v = i and gv[i]
+                local sx = "-"
+                if i and type(v) ~= "number" then sx = i .. ":?" elseif i then
+                    local x = v * 255
+                    sx = i .. ":" .. (floor(x * 10 + 0.5) / 10)
+                    local c = floor(x + 0.5)
+                    if not cd and c > 0 and x - c < 0.35 and c - x < 0.35 then cd = c end
+                end
+                w = w .. ((j == 1) and "L" or "/R") .. sx
+            end
+            w = w .. "/c" .. (cd or "-") .. "/h" .. (self:GetAttribute("wc-hmc") or "-")
+            if not ax1 and not ax2 then
+                w = w .. "/a"
+                for k = 1, 8 do
+                    local v = gv[k]
+                    if type(v) == "number" then w = w .. ((k > 1) and "," or "") .. (floor(v * 2550 + 0.5) / 10) end
+                end
+            end
+        end
+        self:SetAttribute("wc-ax", w)
+    end
         self:SetAttribute("wc-hk", nil)
         local ck = self:GetFrameRef("wc-hclk")
-        local need = (ck and ck:GetAttribute("wc-hn")) or 3
+        local need = self:GetAttribute("wc-hk-n") or (ck and ck:GetAttribute("wc-hn")) or 3     -- m226: the place's own hold time first
+        -- m226: a DOUBLE TAP kept for its main on the release: the launcher's code alone decides (its second press inside the window),
+        -- never the looks; a main that ran ON THE PRESS: this release adds nothing to a tap
+        local dbl = self:GetAttribute("wc-hk-d")
+        local pre = self:GetAttribute("wc-hk-p")
+        self:SetAttribute("wc-hk-d", nil)
+        self:SetAttribute("wc-hk-p", nil)
         local hmc = self:GetAttribute("wc-hmc")
-        local fired = hmc ~= nil and (mkL == hmc or mkR == hmc)       -- m204: the launcher's fire at the ring's full point
+        -- m204: the launcher's fire at the ring's full point (m234: never a double tap's - it has no hold; the router times it)
+        local fired = hmc ~= nil and not dbl and (mkL == hmc or mkR == hmc)
         self:SetAttribute("wc-hkf", fired or nil)
-        if fired or (self:GetAttribute("wc-hk-t") or 0) >= need then
+        -- m225 JUMP ON THE PRESS: the key-down already pressed the game's Jump button; this release lets it go (its up), then as below
+        local jup = nil
+        if self:GetAttribute("wc-hk-j") then
+            jup = "/click " .. self:GetAttribute("wc-at") .. " " .. (self:GetAttribute("wc-mb") or "LeftButton") .. " 0"
+            self:SetAttribute("wc-hk-j", nil)
+        end
+        local hkb = self:GetAttribute("wc-hk-b")
+        self:SetAttribute("wc-hk-b", nil)
+        if hkb and (fired or (self:GetAttribute("wc-hk-t") or 0) >= need) then
+            -- m232: B's hold = Back. In a fight today's first B: A / X / Y (and the D-pad) given back, the attack stopped (the target
+            -- stays), pet recall's /petfollow with it, a game window open at the pull closed first; in Party mode: its own B (off)
+            local txt = held
+            if hkb == "fight" then
+                for _, p in ipairs(newtable(1, 2, 3, 4, 5, 6, 8)) do
+                    local f = self:GetFrameRef("wc-face-" .. p)
+                    if f then f:SetAttribute("wc-given", true) end
+                end
+                txt = "/stopattack"
+                if (self:GetAttribute("wc-petf") or self:GetAttribute("wc-prc")) and SecureCmdOptionParse
+                    and SecureCmdOptionParse("[@pet,exists,nodead] 1") == "1"
+                    and SecureCmdOptionParse("[@pettarget,exists,nodead] 1") == "1" then txt = "/petfollow\n" .. txt end
+                local pc = self:GetAttribute("wc-pull-close")
+                if pc then txt = "/click " .. pc .. "\n" .. txt; self:SetAttribute("wc-pull-close", nil) end
+            end
+            self:SetAttribute("wc-kind", hkb == "fight" and "bstop" or "native")
+            self:SetAttribute("type", "macro")
+            self:SetAttribute("macrotext", txt)
+            self:SetAttribute("unit", nil)
+        elseif fired or (not dbl and (self:GetAttribute("wc-hk-t") or 0) >= need) then
             self:SetAttribute("wc-kind", "slothold")
             self:SetAttribute("type", "macro")
-            self:SetAttribute("macrotext", held)
+            self:SetAttribute("macrotext", jup and (jup .. "\n" .. held) or held)
             self:SetAttribute("unit", nil)
+        elseif jup then
+            -- m225: the tap of a jump is its up alone (it jumped at the press: never a second jump)
+            self:SetAttribute("wc-kind", "native")
+            self:SetAttribute("type", "macro")
+            self:SetAttribute("macrotext", jup)
+        elseif pre then
+            -- m226: the main ran on the key-down (On press): the tap's release runs nothing more
+            self:SetAttribute("wc-kind", "none")
+            self:SetAttribute("type", nil)
+            self:SetAttribute("macrotext", nil)
         else
             -- the tap: what the press worked out, pressed and let go now (the game's own button gets both its edges)
             local kd = self:GetAttribute("wc-hs-kind")
@@ -1668,8 +1869,23 @@ local PRE = [=[
         self:SetAttribute("useOnKeyDown", false)
         self:SetAttribute("wc-hk-u", true)
         self:SetAttribute("wc-hk-r", true)
+        -- m234: a double tap's main on the release: this release opens its window (the hold clock counts it shut)
+        if dbl and not fired then
+            self:SetAttribute("wc-dt-o", held)
+            self:SetAttribute("wc-dt-t", 0)
+            if ck then ck:SetAttribute("state-wchold", "tick") end
+        end
         return
     end
+    -- m234: a double tap's main ON THE PRESS: its release opens its window (the hold clock counts it shut)
+    if down == false and self:GetAttribute("wc-dt-a") then
+        self:SetAttribute("wc-dt-o", self:GetAttribute("wc-dt-a"))
+        self:SetAttribute("wc-dt-t", 0)
+        self:SetAttribute("wc-dt-a", nil)
+        local dck = self:GetFrameRef("wc-hclk")
+        if dck then dck:SetAttribute("state-wchold", "tick") end
+    end
+    if down then self:SetAttribute("wc-dt-a", nil) end
     -- any other edge: the button acts on the press again (a kept press's release put it on the release), nothing said as released
     if self:GetAttribute("wc-hk-u") then
         self:SetAttribute("useOnKeyDown", nil)
@@ -1678,6 +1894,9 @@ local PRE = [=[
     if self:GetAttribute("wc-hk-r") then self:SetAttribute("wc-hk-r", nil) end
     -- a kept press whose release never came here (its key went elsewhere: a window, a loading screen, the app's focus): this starts clean
     if held and down then self:SetAttribute("wc-hk", nil) end
+    if down then self:SetAttribute("wc-hk-j", nil) end                -- m225: a jump kept by a lost press, gone with it
+    if down then self:SetAttribute("wc-hk-p", nil); self:SetAttribute("wc-hk-d", nil); self:SetAttribute("wc-hk-b", nil) end      -- m226 / m232: so are its settings' marks
+    if down then self:SetAttribute("wc-ax", nil) end                  -- m233: this press's trigger read only
     if down then
         local lt, rt = false, false
         local trs = "none"                                          -- m188: the two triggers as read ("none" = no controller state)
@@ -1727,7 +1946,7 @@ local PRE = [=[
         -- the live slot's ("wc-ht-<slot>": the slot under the press on the layer read just above, as the fight spells read it). With one,
         -- the press is worked out as always and then KEPT (the end of this branch): its release decides. Only the key's real press
         -- (down == true); never B, never in room / Party mode (that press is the room's)
-        local htxt = nil
+        local htxt, hx = nil, 0                                         -- m226: hx = the place's own settings (OV.hold.modeCode)
         if down == true and dest and mode ~= "room" and not pdest and self:GetAttribute("wc-role") ~= "back" then   -- never B
             local hh = self:GetFrameRef("wc-hdr")
             local hp = self:GetAttribute("wc-pos")
@@ -1736,11 +1955,17 @@ local PRE = [=[
                 -- back, Combat controls on), else Out of combat's
                 local hsw = (self:GetAttribute("wc-state") == "fight" or self:GetAttribute("wc-pre")) and not self:GetAttribute("wc-given")
                 local sfx = (hsw and hh:GetAttribute("wc-hcc")) and "c" or ""
-                if anchor == "top" and hp and hp >= 5 then htxt = hh:GetAttribute("wc-hf" .. sfx .. "-" .. hp) end
+                if anchor == "top" and hp and hp >= 5 then
+                    htxt = hh:GetAttribute("wc-hf" .. sfx .. "-" .. hp)
+                    if htxt then hx = hh:GetAttribute("wc-hfx" .. sfx .. "-" .. hp) or 0 end
+                end
                 if not htxt then
                     local hb = self:GetFrameRef("wc-btn-" .. anchor .. "-" .. at)
                     local hid = hb and hb.GetID and hb:GetID()
-                    if hid and hid > 0 then htxt = hh:GetAttribute("wc-ht" .. sfx .. "-" .. hid) end
+                    if hid and hid > 0 then
+                        htxt = hh:GetAttribute("wc-ht" .. sfx .. "-" .. hid)
+                        if htxt then hx = hh:GetAttribute("wc-htx" .. sfx .. "-" .. hid) or 0 end
+                    end
                 end
             end
             -- m194: two of the game's own holds keep their button (it acts on the press, as without a hold): the bare A while mounted,
@@ -1758,7 +1983,27 @@ local PRE = [=[
         local rearmed = false
         local bmacro = nil
         local petf = nil
-        if role == "back" and not htxt then                             -- m190: a hold on B is the hold spell alone (no give-back)
+        -- m232 B BOUND (the user, 2026-12-09: "I want to add an option to bind B in combat and Party mode, and when something gets bound
+        -- to it, back becomes the hold button, and it cannot be changed"): a bare B whose binding is live is KEPT as a hold's press - its
+        -- tap casts the binding at the release, its hold is Back: in a fight (the fight layer live: not given back; Combat controls on)
+        -- today's Back (the give-back and /stopattack, decided at the release: "wc-hk-b" fight); in Party mode its B (Party mode off: the
+        -- party pad's own B, "wc-hk-b" party). Only the key's real press; never in a room, never with a trigger; the hold clock as any
+        local bkeep, bcast = nil, nil
+        if role == "back" and down == true and not lt and not rt then
+            local hb = self:GetFrameRef("wc-hdr")
+            if pdest then
+                local pp = self:GetFrameRef("wc-ppad")
+                local pb = pp and pp:GetAttribute("wc-party") and pp:GetAttribute("wc-ps-b")
+                if pb and not pp:GetAttribute("wc-pmenu") then bkeep = "party"; bcast = pb end
+            elseif bare and mode ~= "room" and on and hb and hb:GetAttribute("wc-hcc") then
+                local g8 = self:GetFrameRef("wc-face-8") or self:GetFrameRef("wc-face-5")
+                if not (g8 and g8:GetAttribute("wc-given")) then
+                    bcast = hb:GetAttribute("wc-bbf")
+                    if bcast then bkeep = "fight" end
+                end
+            end
+        end
+        if role == "back" and not htxt and not bkeep then                             -- m190: a hold on B is the hold spell alone (no give-back)
             -- m165 B: PET FOLLOW (the user, 2026-11-16: "I want a pet class specific option where pressing B in the out of combat home menu
             -- basically stops the pet attacking"): out of combat, on the rest layout (no fight state, or A / X / Y given back: read BEFORE
             -- this press's own give-back below), a bare B with nothing of ours holding (no room mode, no Party mode) also runs the game's
@@ -2030,7 +2275,112 @@ local PRE = [=[
             self:SetAttribute("typerelease", nil)
         end
         -- m133 FBSNIP: the chord flip (OV.fbSnip) is put here, below
+        if bkeep then
+            -- m232: B's keep - the tap (its binding) waits as the press worked out; the hold (Back) is decided at the release
+            self:SetAttribute("wc-hs-kind", "bcast")
+            if bkeep == "party" then
+                local pp = self:GetFrameRef("wc-ppad")
+                self:SetAttribute("wc-hs-type", "spell"); self:SetAttribute("wc-hs-spell", bcast)
+                self:SetAttribute("wc-hs-unit", (pp and pp:GetAttribute("wc-u")) or "player")
+                self:SetAttribute("wc-hs-text", nil)
+                self:SetAttribute("wc-hk", "/click " .. pdest .. " " .. (self:GetAttribute("wc-key") or "PAD2") .. " 1")
+            else
+                self:SetAttribute("wc-hs-type", "macro"); self:SetAttribute("wc-hs-text", bcast)
+                self:SetAttribute("wc-hs-spell", nil); self:SetAttribute("wc-hs-unit", nil)
+                self:SetAttribute("wc-hk", "/stopattack")
+            end
+            self:SetAttribute("wc-hs-item", nil)
+            self:SetAttribute("wc-hk-b", bkeep)
+            self:SetAttribute("wc-kind", "holdkeep")
+            self:SetAttribute("wc-hk-t", 0)
+            self:SetAttribute("wc-hk-n", nil)
+            self:SetAttribute("wc-hk-d", nil)
+            self:SetAttribute("type", nil)
+            self:SetAttribute("macrotext", nil)
+            self:SetAttribute("pressAndHoldAction", nil)
+            self:SetAttribute("typerelease", nil)
+            local ga = GetGamePadState and GetGamePadState()
+            local gx = ga and ga.axes
+            local arm = false
+            if gx then
+                for j = 1, 2 do
+                    local i = (j == 1) and self:GetAttribute("wc-axl") or self:GetAttribute("wc-axr")
+                    local v = i and gx[i]
+                    if type(v) == "number" then
+                        local x = v * 255
+                        local c = floor(x + 0.5)
+                        if x - c < 0.35 and c - x < 0.35 and (c == 3 or (c >= 6 and c <= 13)) then arm = true end
+                    end
+                end
+            end
+            self:SetAttribute("wc-hm", arm or nil)
+            local ck = self:GetFrameRef("wc-hclk")
+            if ck then ck:SetAttribute("state-wchold", "tick") end
+            return false
+        end
         if htxt then
+    do
+        local ax1, ax2 = self:GetAttribute("wc-axl"), self:GetAttribute("wc-axr")
+        local gq = GetGamePadState and GetGamePadState()
+        local gv = gq and gq.axes
+        local w, cd = "none", nil
+        if gv then
+            w = ""
+            for j = 1, 2 do
+                local i = (j == 1) and ax1 or ax2
+                local v = i and gv[i]
+                local sx = "-"
+                if i and type(v) ~= "number" then sx = i .. ":?" elseif i then
+                    local x = v * 255
+                    sx = i .. ":" .. (floor(x * 10 + 0.5) / 10)
+                    local c = floor(x + 0.5)
+                    if not cd and c > 0 and x - c < 0.35 and c - x < 0.35 then cd = c end
+                end
+                w = w .. ((j == 1) and "L" or "/R") .. sx
+            end
+            w = w .. "/c" .. (cd or "-") .. "/h" .. (self:GetAttribute("wc-hmc") or "-")
+            if not ax1 and not ax2 then
+                w = w .. "/a"
+                for k = 1, 8 do
+                    local v = gv[k]
+                    if type(v) == "number" then w = w .. ((k > 1) and "," or "") .. (floor(v * 2550 + 0.5) / 10) end
+                end
+            end
+        end
+        self:SetAttribute("wc-ax", w)
+    end
+            -- m226 THE PLACE'S OWN SETTINGS (hx, WC.padMap.holdMode): its main action on the release (1) / on the press (2) / as before
+            -- (0: the game's own Jump - the bare A, the top anchor's first bar - on the press, m225, every other on the release); a
+            -- second action on a double tap (4); its own hold time (8 x the looks)
+            -- m234: + the double tap's window in the clock's looks (64 x)
+            local hm, hd, hn, hw = hx % 4, floor(hx / 4) % 2, floor(hx / 8) % 8, floor(hx / 64)
+            local nat = self:GetAttribute("wc-kind") == "native"
+            local onPress = hm == 2 or (hm == 0 and nat and anchor == "top" and at == 1 and self:GetAttribute("wc-pos") == 8)
+            if hd == 1 then
+                -- m234 THE DOUBLE TAP TIMED HERE (the user's pick 2026-12-10 "Both actions"): this key-down inside the window the same
+                -- place's first press opened at its release (the hold clock shuts it) = the SECOND ACTION, on this key-down, never kept
+                -- (one press, one action); the first press's own main already ran. Any other press: as below, and its release opens
+                -- the window
+                self:SetAttribute("wc-dt-w", (hw >= 1) and hw or 2)
+                local op = self:GetAttribute("wc-dt-o")
+                self:SetAttribute("wc-dt-o", nil)
+                self:SetAttribute("wc-dt-t", nil)
+                if op and op == htxt then
+                    self:SetAttribute("wc-kind", "slothold")
+                    self:SetAttribute("type", "macro")
+                    self:SetAttribute("macrotext", htxt)
+                    self:SetAttribute("unit", nil)
+                    self:SetAttribute("pressAndHoldAction", nil)
+                    self:SetAttribute("typerelease", nil)
+                    return
+                end
+            end
+            if hd == 1 and onPress then
+                -- m226 DOUBLE TAP, THE MAIN ON THE PRESS: never kept - the press acts as worked out above, at once; m234: its release
+                -- opens the window (the edge below this branch)
+                self:SetAttribute("wc-dt-a", htxt)
+                return
+            end
             -- m194 THE KEEP: nothing acts on this key-down. What the press worked out waits on the button for its release; the hold
             -- clock counts from 0 (its state set to "tick" here, so the driver's next look is a change and runs its snippet)
             self:SetAttribute("wc-hs-kind", self:GetAttribute("wc-kind"))
@@ -2042,6 +2392,8 @@ local PRE = [=[
             self:SetAttribute("wc-kind", "holdkeep")
             self:SetAttribute("wc-hk-t", 0)
             self:SetAttribute("wc-hk", htxt)
+            self:SetAttribute("wc-hk-n", (hn >= 2) and hn or nil)              -- m226: its own hold time (none: the clock's)
+            self:SetAttribute("wc-hk-d", (hd == 1) or nil)                     -- m226: a double tap kept for its main on the release
             -- m204: the launcher's armed code reached us with this key-down (the app may fire at the ring's full point: the keep word's mk)
             local ga = GetGamePadState and GetGamePadState()
             local gx = ga and ga.axes
@@ -2053,13 +2405,24 @@ local PRE = [=[
                     if type(v) == "number" then
                         local x = v * 255
                         local c = floor(x + 0.5)
-                        if x - c < 0.35 and c - x < 0.35 and (c == 3 or (c >= 6 and c <= 12)) then arm = true end
+                        if x - c < 0.35 and c - x < 0.35 and (c == 3 or (c >= 6 and c <= 13)) then arm = true end
                     end
                 end
             end
             self:SetAttribute("wc-hm", arm or nil)
+            -- m226: a double tap's keep counts no looks (the launcher's code decides its release): the clock is not started for it
+            if hd == 1 then return false end
             local ck = self:GetFrameRef("wc-hclk")
             if ck then ck:SetAttribute("state-wchold", "tick") end
+            -- m225 JUMP ON THE PRESS (the user: "I want that button to still fire immidiatly when pressed"), m226 ANY MAIN ON THE PRESS
+            -- (the place's own setting): what the press worked out acts on THIS key-down, exactly as with no hold (the game's own
+            -- button: "/click <it> LeftButton 1", its up at the release); the press stays kept, so its release decides the hold as
+            -- always. Any other kept press acts on nothing here
+            if onPress then
+                if nat then self:SetAttribute("wc-hk-j", true) end
+                self:SetAttribute("wc-hk-p", true)
+                return
+            end
             return false
         end
     elseif self:GetAttribute("wc-kind") == "native" then
@@ -2158,7 +2521,7 @@ local function padIndex(name)
 end
 -- m204 THE FIRE'S MARK: the mapped state's axis number (1-based, as GetGamePadState's axes) of the left ([side] "l") / right ("r")
 -- trigger, by the client's own axis names (C_GamePad.AxisIndexToConfigName, 0-based); nil when it has none
-OV.hold.MARK_CTL = { PAD1 = 0, PAD3 = 1, PAD4 = 2, PADDUP = 3, PADDRIGHT = 4, PADDDOWN = 5, PADDLEFT = 6 }
+OV.hold.MARK_CTL = { PAD1 = 0, PAD3 = 1, PAD4 = 2, PADDUP = 3, PADDRIGHT = 4, PADDDOWN = 5, PADDLEFT = 6, PAD2 = 7 }   -- m232: B (bound)
 function OV.hold.trigAxis(side)
     local gp = C_GamePad
     if type(gp) ~= "table" or type(gp.AxisIndexToConfigName) ~= "function" then return nil end
@@ -2285,6 +2648,11 @@ R.linkAll = function()
             if p ~= 7 then pcall(SecureHandlerSetFrameRef, OV.hold.ck, "wc-hb-" .. p, o) end
             pcall(SecureHandlerSetFrameRef, o, "wc-hclk", OV.hold.ck)
         end
+        -- m232: B keeps a press only while it is bound (in a fight / Party mode): counted on the clock as any kept press
+        if R.bbtn then
+            pcall(SecureHandlerSetFrameRef, OV.hold.ck, "wc-hb-7", R.bbtn)
+            pcall(SecureHandlerSetFrameRef, R.bbtn, "wc-hclk", OV.hold.ck)
+        end
     end
 end
 local function routerSetup(b, pos)
@@ -2355,7 +2723,8 @@ local function routerMake(pos, name, role, why)
                                     at = TS(function() return b:GetAttribute("wc-at") end), holder = capHolder(),
                                     pf = (down and TB(function() return b:GetAttribute("wc-pf") end)) or nil,     -- m165
                                     lay = lay, bar = bar, slot = slot, tr = tr, path = path, om = om,
-                                    hn = hx and hx.hn, need = hx and hx.need, sl = hx and hx.sl }))
+                                    hn = hx and hx.hn, need = hx and hx.need, sl = hx and hx.sl,
+                                    ax = (down or hk == "rel") and TS(function() return b:GetAttribute("wc-ax") end) or nil }))   -- m233
             end)
             -- m206: a kept press's release that ran the tap: the top bar's casting look from the fill goes quietly
             if hk == "rel" and TS(function() return b:GetAttribute("wc-kind") end) ~= "slothold" and type(WC.holdTapped) == "function" then pcall(WC.holdTapped, pos) end
@@ -2365,7 +2734,7 @@ local function routerMake(pos, name, role, why)
             if down then pcall(OV.hold.fired, b, pos) end
         end)
         -- m199: when the clock's count on this button reaches its need (the rel word's slack; insecure, read only, our own button)
-        if pos ~= 7 then pcall(function() b:HookScript("OnAttributeChanged", function(_, name, value) if name == "wc-hk-t" then pcall(OV.hold.looked, pos, value) end end) end) end
+        pcall(function() b:HookScript("OnAttributeChanged", function(_, name, value) if name == "wc-hk-t" then pcall(OV.hold.looked, pos, value) end end) end)   -- m232: B too (bound)
         made = b
     end)
     return ok and made or nil
@@ -2548,22 +2917,32 @@ local function routerAct(name) return "CLICK " .. name .. ":LeftButton" end
 -- to a deleted macro reads as macro id 0) gets nothing: the press stays a /click, as before.
 R.mt = {}
 R.ft = {}                                                           -- m43: the fight spells' texts set on the header
-local function routerMacros()
+-- m218 (issue 657): the 360-slot walk's answer (slot -> its named macro's text) is KEPT (R.mtScan) and walked again only when the game said
+-- a slot or a macro changed (ACTIONBAR_SLOT_CHANGED / UPDATE_MACROS / PLAYER_ENTERING_WORLD clear R.mtClean, PadMap's event handler) -
+-- and only by the fight's-start call ([kept] = true); every other call walks as before and refreshes it (routerMacrosSoon keeps it current
+-- out of combat). Every attribute below is still compared and set in the pull frame, before the lockdown, exactly as before
+local function routerMacros(kept)
     if inCombat() then return false end
     local hdr = R.hdr
     if not hdr then return false end
     local want = {}
-    for slot = 1, LAST_ACTION_SLOT do
-        local ok, kind = CALL(function() return GetActionInfo(slot) end)
-        if ok and kind == "macro" then
-            local mname = TS(function() return GetActionText(slot) end)
-            local mi = mname and TN(function() return GetMacroIndexByName(mname) end)
-            if mi and mi > 0 then
-                local okm, n, _, body = CALL(function() return GetMacroInfo(mi) end)
-                if okm and n == mname and WC.isPlain(body) and type(body) == "string" and body ~= "" and #body <= 1023 then want[slot] = body end
+    if not (kept == true and R.mtClean and R.mtScan) then
+        local scan = {}
+        for slot = 1, LAST_ACTION_SLOT do
+            local ok, kind = CALL(function() return GetActionInfo(slot) end)
+            if ok and kind == "macro" then
+                local mname = TS(function() return GetActionText(slot) end)
+                local mi = mname and TN(function() return GetMacroIndexByName(mname) end)
+                if mi and mi > 0 then
+                    local okm, n, _, body = CALL(function() return GetMacroInfo(mi) end)
+                    if okm and n == mname and WC.isPlain(body) and type(body) == "string" and body ~= "" and #body <= 1023 then scan[slot] = body end
+                end
             end
         end
+        R.mtScan, R.mtClean = scan, true
+        R.mtWalks = (R.mtWalks or 0) + 1
     end
+    for slot, body in pairs(R.mtScan) do want[slot] = body end
     -- m41: the overlay's command on a slot (its text, run by the router's snippet); it wins over the slot's own macro
     for slot, e in pairs(OV.db()) do
         local c = type(e) == "table" and OV.byKey(e.k)
@@ -2684,14 +3063,25 @@ local function routerMacros()
                 for k, e in pairs(OV.hold.db(false, tab)) do
                     local body = OV.hold.at(k, tab) and OV.hold.body(e) or nil
                     if body and #body <= 1023 then
-                        if type(k) == "number" then wantH["wc-ht" .. sfx .. "-" .. k] = body
-                        elseif type(k) == "string" and k:match("^f[5-8]$") then wantH["wc-hf" .. sfx .. "-" .. k:sub(2)] = body end
+                        -- m226: the place's own settings beside its text ("wc-htx-<slot>" / "wc-hfx-<pos>"; none = as before)
+                        local x = OV.hold.routerCode(e)                 -- m234: + the double tap's window looks
+                        if type(k) == "number" then
+                            wantH["wc-ht" .. sfx .. "-" .. k] = body
+                            if x ~= 0 then wantH["wc-htx" .. sfx .. "-" .. k] = x end
+                        elseif type(k) == "string" and k:match("^f[5-8]$") then
+                            wantH["wc-hf" .. sfx .. "-" .. k:sub(2)] = body
+                            if x ~= 0 then wantH["wc-hfx" .. sfx .. "-" .. k:sub(2)] = x end
+                        end
                     end
                 end
             end
         end
         if combatOn() then wantH["wc-hcc"] = true end
     end
+    -- m232 B BOUND IN A FIGHT: the bare B's In combat binding (faceBy[7], any kind but a game binding) as the router runs it; with
+    -- Combat controls on ("wc-hcc", the same switch: set for it too)
+    local bb = combatOn() and OV.bBody() or nil
+    if bb then wantH["wc-bbf"] = bb; wantH["wc-hcc"] = true end
     R.ht = R.ht or {}
     for k in pairs(R.ht) do
         if wantH[k] == nil then pcall(function() hdr:SetAttribute(k, nil) end); R.ht[k] = nil; changed = true end
@@ -2705,7 +3095,7 @@ local mtQueued = false
 routerMacrosSoon = function()
     if mtQueued then return end
     mtQueued = true
-    C_Timer.After(0.3, function() mtQueued = false; pcall(routerMacros) end)
+    C_Timer.After(0.3, function() mtQueued = false; pcall(routerMacros); pcall(OV.faceMacFix) end)   -- m229: the faces' macro texts too
 end
 -- m34 the key a binding takes for set / pos: the game's own key for that place (GAMEPADACTIONBUTTONn), with ZL: "SHIFT-" + it
 local function bindChord(set, pos)
@@ -3118,8 +3508,15 @@ local function swapStore()
     if type(db.faceSwap) ~= "table" then db.faceSwap = {} end
     return db.faceSwap
 end
+-- m232: B's In combat binding (the bare B, faceBy[7]) as the router's text, or nil
+function OV.bBody()
+    local e = faceStore()[7]
+    if type(e) ~= "table" or type(e.n) ~= "string" or OV.ftKind(e) == "bind" then return nil end
+    local b = OV.ftBody(e, attackOn())
+    return (type(b) == "string" and #b <= 1023) and b or nil
+end
 faceRef = function(pos)
-    local c = FACE[pos] and faceStore()[pos]
+    local c = (FACE[pos] or pos == 7) and faceStore()[pos]                -- m232: B's binding too
     if type(c) ~= "table" or type(c.n) ~= "string" then return nil end
     if OV.ftKind(c) ~= "spell" then return OV.ftRef(c) end              -- m141: a fight-layer command / item / mount (`t`, `key`)
     if c.pet then return OV.petRef(c) end                               -- m163a: a pet's spell by its own id (the pet out or not)
@@ -3261,7 +3658,8 @@ faceSetup = function()
                                                         at = TS(function() return b:GetAttribute("wc-at") end),
                                                         holder = capHolder(), lay = lay, bar = bar, slot = slot,
                                                         tr = tr, path = path, om = om,
-                                                        hn = hx and hx.hn, need = hx and hx.need, sl = hx and hx.sl }))
+                                                        hn = hx and hx.hn, need = hx and hx.need, sl = hx and hx.sl,
+                                    ax = (down or hk == "rel") and TS(function() return b:GetAttribute("wc-ax") end) or nil }))   -- m233
                                     WC.push()
                                 end)
                                 -- m190: a hold spell ran (the top bar's flash); m199 (the fix pass): after the press's own word, so the
@@ -3514,6 +3912,7 @@ function OV.macWatch()
     local sig = table.concat(parts, ",")
     if sig == OV.mlSig then return false end
     OV.mlSig = sig
+    if OV.fbLists then OV.fbLists.macs.dirty = true end                -- fb1: a macro's look moved: the Macros grid's list read again
     pcall(OV.cdStale)
     soon()                                                              -- the padmap (deduped: sent only when it changed)
     return true
@@ -3783,7 +4182,7 @@ end
 
 -- place what the cursor holds, then read the slot back: true only when it now holds what was meant (PlaceAction answers nothing itself)
 local function place(s, kind, id)
-    CALL(function() return PlaceAction(s) end)
+    CALL(function() return (WC.slotPlace or PlaceAction)(s) end)
     CALL(function() return ClearCursor() end)
     local now = readSlot(s)
     return now.kind == kind and now.id == id
@@ -3848,7 +4247,7 @@ local function attackOne(s)
     slots[s] = { id = now.id, n = now.n }                               -- written BEFORE the change
     CALL(function() return ClearCursor() end)
     CALL(function() return PickupMacro(mi) end)
-    CALL(function() return PlaceAction(s) end)
+    CALL(function() return (WC.slotPlace or PlaceAction)(s) end)
     CALL(function() return ClearCursor() end)
     local after = readSlot(s)
     if after.sa and after.n == now.n then return "made" end
@@ -3887,7 +4286,7 @@ local function attackBack(s)
         else
             CALL(function() return C_Spell.PickupSpell(rec.id) end)
         end
-        CALL(function() return PlaceAction(s) end)
+        CALL(function() return (WC.slotPlace or PlaceAction)(s) end)
         CALL(function() return ClearCursor() end)
         local after = readSlot(s)
         if after.kind ~= "spell" or after.sa or after.id ~= rec.id then return false end
@@ -4139,6 +4538,41 @@ R.menuFade = function(on)
     return true
 end
 R.menuUp = function() return R.menu.on == true and R.singleOn() end
+-- m221 COOLDOWN NUMBERS (Book b98's fourth-page codes 35 off / 36 on; the user, 2026-12-05: "We need to add a setting to show cooldown
+-- numbers on both the tap to cast bar and action bar. My preference is that it hides but others may want it"): the app's Settings >
+-- Controller > Buttons "Cooldown numbers", OFF by default. IN MEMORY ONLY - no saved variable, no binding, no attribute, no CVar (never
+-- the game's countdownForCooldowns); a /reload says 0 and the app sends it again from `cn`. Display only: handed at once to ActionBar
+-- nbar42 (WC.cdnSet), whose bar (the Nintendo bar and its Wings) draws the numbers
+R.cdn = { on = false }
+R.cdNumbers = function(on)
+    if type(on) ~= "boolean" then return false end
+    if R.cdn.on ~= on then R.cdn.on = on; soon() end
+    local f = rawget(WC, "cdnSet")
+    if type(f) == "function" then pcall(f, on) end
+    return true
+end
+-- m224 THE APP DRAWS THE TOP WINGS (Book b99's fourth-page code 33, the next column 1 / 0; the user's pick 2026-12-05 "App draws both":
+-- the top half of the slide and the bottom half as ONE piece, the same icons on both screens): the app's own layer over the game draws
+-- the top screen's Wings with the band's art, and ActionBar nbar45 hides its own Wings' look while this holds (WC.padMap.appWingsOn;
+-- display only: the Wings frames take no mouse, no secure template). IN MEMORY ONLY - no saved variable, no binding, no CVar; a LEASE
+-- the app renews (R.AW_TTL: a gone app = the add-on's Wings again), never ended inside a fight (the Wings would jump mid-fight); a
+-- /reload says 0 and the app sends it again from `aw`
+R.AW_TTL = 900
+R.aw = { on = false, at = 0 }
+R.appWings = function(on)
+    if type(on) ~= "boolean" then return false end
+    local s = R.aw
+    if s.on ~= on then s.on = on; soon() end
+    s.at = on and R.pvNow() or 0
+    return true
+end
+R.appWingsOn = function()
+    local s = R.aw
+    if s.on ~= true then return false end
+    local t = R.pvNow()
+    if (t - s.at > R.AW_TTL or t < s.at) and not R.pvFight() then s.on, s.at = false, 0; soon(); return false end
+    return true
+end
 R.singleOn = function()
     local s = R.single
     if s.on ~= true then return false end
@@ -4188,7 +4622,7 @@ local function zlClean()
         local s, c = storage(1, 4, d.pos), commandBy(d.key)
         if s and c and dpadOurs(s, c) then
             CALL(function() return ClearCursor() end)
-            CALL(function() return PickupAction(s) end)
+            CALL(function() return (WC.slotPickup or PickupAction)(s) end)
             CALL(function() return ClearCursor() end)
             if readSlot(s).kind == "none" then undone[#undone + 1] = d.side else failed = true end
         end
@@ -4238,6 +4672,8 @@ dpadState = function()
              ss = R.singleOn() and 1 or 0,                                        -- m199: single screen mode (the app's, in memory only)
              wp = table.concat(R.wp, ","),                                        -- m210: the Wings' place for single screen mode (in memory only)
              mu = R.menuUp() and 1 or 0,                                          -- m215: the Wings faded out for an app menu (in memory only)
+             cn = R.cdn.on and 1 or 0,                                            -- m221: the cooldown numbers (the app's, in memory only)
+             aw = R.appWingsOn() and 1 or 0,                                      -- m224: the app draws the top Wings (a lease, in memory only)
              aside = (want == true and R.aside) or nil, undone = type(z) == "table" and #z.undone > 0 and z.undone or nil }
 end
 
@@ -4389,7 +4825,7 @@ local CLEAN = (function()
     end
     local function clearSlot(s)
         CALL(function() return ClearCursor() end)
-        CALL(function() return PickupAction(s) end)
+        CALL(function() return (WC.slotPickup or PickupAction)(s) end)
         CALL(function() return ClearCursor() end)
         return readSlot(s).kind == "none"
     end
@@ -4404,7 +4840,7 @@ local CLEAN = (function()
             if not bslot and e.back then local b = bookByName()[e.back]; bslot = b and b.slot end
             if bslot then
                 OV.pick(bslot)                                          -- m163
-                CALL(function() return PlaceAction(s) end)
+                CALL(function() return (WC.slotPlace or PlaceAction)(s) end)
                 CALL(function() return ClearCursor() end)
                 local now = readSlot(s)
                 if now.kind == "spell" and not now.sa then return "back" end
@@ -4719,7 +5155,7 @@ function OV.rkRun(top)
             if bslot then
                 CALL(function() return ClearCursor() end)
                 CALL(function() return C_SpellBook.PickupSpellBookItem(bslot, BANK_PLAYER) end)
-                CALL(function() return PlaceAction(c.s) end)
+                CALL(function() return (WC.slotPlace or PlaceAction)(c.s) end)
                 CALL(function() return ClearCursor() end)
                 local ok, kind, id = CALL(function() return GetActionInfo(c.s) end)
                 done = ok and kind == "spell" and id == top
@@ -5335,6 +5771,54 @@ function OV.macRename(old, new, general)
     if n > 0 then soon() end
     return n
 end
+-- m229 A MACRO'S EDIT REACHES EVERY COPY (fix/macro-save; the user on 1.0.49: "I changed a macro and its using the old ability on it,
+-- like it didn't save" - edited in the Macros room, pressed on the game's own bar, the OLD spell cast). Our buttons that run a player's
+-- macro run a COPY of its text, set out of combat: the router's per-slot "wc-mt-<slot>" (m26; m218 KEEPS that 360-slot walk until the
+-- game says a slot or a macro changed), the fight layer's / forms' / holds' texts (routerMacros), the base A / X / Y's own
+-- "wc-fight-macro" (faceSetup - NOT set again on a text edit before m229: only a login, a rename, a rank-up or the settings did) and the
+-- sticks' lines (OV.stk.arm). The room's body write (Spells s20) calls this right after its ONE EditMacro, inside the player's own press
+-- and out of combat: the kept walk is dropped and every copy set again NOW - never waiting on UPDATE_MACROS reaching us. In a fight
+-- (never from the room: its writes are refused there) the walk is dropped and the faces wait for the fight's end. Our own attributes
+-- only: no macro, binding or CVar write. Returns { r = the bar slots whose copy is [name]'s text now, f = faces holding it, s = sticks
+-- holding it, t = how many macros answer to [name] (a twin: every by-name read finds the FIRST) } for the room's log line; nil in a fight
+function OV.macEdited(name)
+    R.mtClean = false
+    if inCombat() then face.pending = true return nil end
+    pcall(routerMacros)
+    local out = { r = 0, f = 0, s = 0, t = 0 }
+    if type(name) ~= "string" then return out end
+    local body = OV.macBody(name)
+    for _, b in pairs(R.mt) do if body and b == body then out.r = out.r + 1 end end
+    for _, e in pairs(faceStore()) do if type(e) == "table" and e.t == "macro" and e.n == name then out.f = out.f + 1 end end
+    for _, e in pairs(OV.stk.db()) do if type(e) == "table" and e.t == "macro" and e.n == name then out.s = out.s + 1 end end
+    local m = macroCounts()
+    local g = (m.general and m.general.max) or 120
+    local function count(i)
+        local ok, n = CALL(function() return GetMacroInfo(i) end)
+        if ok and n == name then out.t = out.t + 1 end
+    end
+    for i = 1, (m.general and m.general.n) or 0 do count(i) end
+    for i = g + 1, g + ((m.char and m.char.n) or 0) do count(i) end
+    if out.f > 0 then pcall(faceSetup) end
+    if out.s > 0 then pcall(OV.stk.arm) end
+    pcall(OV.macWatch)
+    soon()
+    return out
+end
+-- m229: a base A / X / Y holding a macro whose text is not the one on its button now (the text edited anywhere: the game's own window too)
+-- is set again (faceSetup, out of combat); run with the router's walk (routerMacrosSoon: UPDATE_MACROS and the bar's events)
+function OV.faceMacFix()
+    if inCombat() then return false end
+    for pos, e in pairs(faceStore()) do
+        local b = face.buttons[pos]
+        if b and type(e) == "table" and e.t == "macro" and OV.ftKind(e) == "macro" then
+            local want = OV.ftBody(e, false)
+            local okA, have = pcall(function() return b:GetAttribute("wc-fight-macro") end)
+            if want and okA and have ~= nil and have ~= want then pcall(faceSetup) return true end
+        end
+    end
+    return false
+end
 -- m190 HOLD TO CAST: a hold entry for [kind] / [v] (a spell from a book slot, an item / a mount by id, a macro by name, a command by
 -- key; never a binding: a press cannot hold a key binding) -> entry, or nil + why
 function OV.hold.entry(kind, v)
@@ -5364,8 +5848,255 @@ function OV.hold.entry(kind, v)
     end
     return nil, "unknown"
 end
+-- m230 THE SKILL ALERT (feat/ctl-skill-gear; the user, 2026-12-09: "in the combat version of those skill settings, I want to add a skill
+-- alert, that has all of the variable settings (for how it looks, color or intensity) that basically visually alerts the player when the
+-- skill is ready, and usable (or if its used for buffs then it should flash if they enter combat and its missing since we cant see buffs
+-- in combat)"). Per character, per place, In combat only: WowCompanionSpellsDB.alertBy[name-realm][key] = { m = look, a = look } (m the
+-- place's In combat press, a its hold / double tap), look = { st 1 glow / 2 pulse / 3 flash / 4 outline, c 1-6 the colour, i 1-3 the
+-- intensity, sp 1-3 the speed, b 1 = a buff's check (else ready) }. Set out of combat by the Controller room (Book b108's code 37 then 20 /
+-- 21 and the op: OV.alert.OPS). What it reads is plain or NeverSecret only: the shown buttons' own usable / cooling states (ActionBar's
+-- buttonState, the app's hud), and for a buff's check the player's buffs read OUT of combat (a fight's auras are secret): the last read
+-- before the fight is what the fight starts with, and the buff's own cast in the fight clears it (the cast's event id, plain). Nothing
+-- of the game's is written: our own saved data only (no CVar, binding or macro)
+OV.alert = { aur = {}, aurN = {}, miss = {}, sent = nil }
+OV.alert.OPS = "0 off, 1 on, 2-5 style, 6-11 colour, 12-14 intensity, 15-17 speed, 18 ready, 19 buff missing"
+OV.alert.DEF = { st = 2, c = 1, i = 2, sp = 2 }        -- m235: Pulse by default (the user on test 1637: "the pulse should be the default not the glow")
+function OV.alert.db(create)
+    local k = whoKey()
+    if not k then return {} end
+    if type(_G.WowCompanionSpellsDB) ~= "table" then
+        if not create then return {} end
+        _G.WowCompanionSpellsDB = {}
+    end
+    local db = _G.WowCompanionSpellsDB
+    if type(db.alertBy) ~= "table" then if not create then return {} end db.alertBy = {} end
+    if type(db.alertBy[k]) ~= "table" then if not create then return {} end db.alertBy[k] = {} end
+    return db.alertBy[k]
+end
+-- a look as saved, checked (nil = none / bad)
+function OV.alert.clean(v)
+    if type(v) ~= "table" then return nil end
+    local function n(x, lo, hi, d) x = tonumber(x); return (x and x >= lo and x <= hi) and math.floor(x) or d end
+    return { st = n(v.st, 1, 4, 1), c = n(v.c, 1, 6, 1), i = n(v.i, 1, 3, 2), sp = n(v.sp, 1, 3, 2), b = (v.b == 1 or v.b == true) and 1 or nil }
+end
+-- the place's looks for the documents: { m = look, a = look } or nil
+function OV.alert.ref(k)
+    if k == nil then return nil end
+    local e = OV.alert.db(false)[k]
+    if type(e) ~= "table" then return nil end
+    local m, a = OV.alert.clean(e.m), OV.alert.clean(e.a)
+    if not m and not a then return nil end
+    return { m = m, a = a }
+end
+-- op [op] on look [v] (nil = none): the new look, or nil (off)
+function OV.alert.apply(v, op)
+    op = tonumber(op)
+    if op == nil then return v, false end
+    if op == 0 then return nil, true end
+    local o = OV.alert.clean(v) or OV.alert.clean(OV.alert.DEF)
+    if op == 1 then return o, true end
+    if op >= 2 and op <= 5 then o.st = op - 1
+    elseif op >= 6 and op <= 11 then o.c = op - 5
+    elseif op >= 12 and op <= 14 then o.i = op - 11
+    elseif op >= 15 and op <= 17 then o.sp = op - 14
+    elseif op == 18 then o.b = nil
+    elseif op == 19 then o.b = 1
+    else return v, false end
+    return o, true
+end
+-- the spell id the place casts on its In combat press ([w] 1) or its hold / double tap ([w] 2), or nil (a command, a binding, an item ...)
+function OV.alert.spellOf(k, w)
+    local e
+    if w == 2 then e = OV.hold.at(k, "combat")
+    elseif type(k) == "string" then
+        local pos = tonumber(k:sub(2))
+        e = pos and faceStore()[pos] or nil
+        if type(e) ~= "table" or type(e.n) ~= "string" then e = nil end
+    elseif type(k) == "number" then
+        e = OV.ftAt(k)
+        if not e then
+            local sl = readSlot(k)
+            if sl.kind == "spell" and type(sl.id) == "number" then return sl.id end
+            if sl.kind == "macro" and sl.n then local m = OV.macSpell(sl.n); return m and m.id or nil end
+            return nil
+        end
+    end
+    if not e then return nil end
+    local t = OV.ftKind(e)
+    if t == "spell" then return type(e.id) == "number" and e.id or nil end
+    if t == "macro" then local m = OV.macSpell(e.n); return m and m.id or nil end
+    return nil
+end
+-- every look of this character with its spell now: { [spellId] = look } (a spell set on two places: the first one's)
+function OV.alert.bySpell()
+    local out = {}
+    for k, e in pairs(OV.alert.db(false)) do
+        if type(e) == "table" then
+            for w, side in ipairs({ "m", "a" }) do
+                local v = OV.alert.clean(e[side])
+                if v then
+                    local ok, id = pcall(OV.alert.spellOf, k, w)
+                    if ok and type(id) == "number" and out[id] == nil then out[id] = v end
+                end
+            end
+        end
+    end
+    return out
+end
+-- m231 EACH BUTTON ITS OWN (the user's pick, 2026-12-09: "Each button its own"): the looks by PLACE on [page] (the game's page now by
+-- default): { [set * 10 + pos] = { m = look, a = look, id = the press's spell, ida = the hold's } } - the top bar and the app draw a
+-- place's own look on its own button (a spell on two places: each its own); the by-spell list stays for the buffs' check and the
+-- tap-to-cast bar (not a controller place)
+function OV.alert.places(page)
+    page = page or gamePage()
+    local out, db = {}, OV.alert.db(false)
+    if not next(db) then return out end
+    for set = 1, SETS do
+        for pos = 1, POSITIONS do
+            local k = OV.hold.key(page, set, pos)
+            local e = k ~= nil and db[k] or nil
+            if type(e) == "table" then
+                local m, a = OV.alert.clean(e.m), OV.alert.clean(e.a)
+                if m or a then
+                    local ok1, id = pcall(OV.alert.spellOf, k, 1)
+                    local ok2, ida = pcall(OV.alert.spellOf, k, 2)
+                    out[set * 10 + pos] = { m = m, a = a, id = ok1 and id or nil, ida = ok2 and ida or nil }
+                end
+            end
+        end
+    end
+    return out
+end
+-- out of combat: the player's buffs now (ids and names, plain there); a fight keeps the last read
+function OV.alert.readAuras()
+    if fighting() then return end
+    local any = false                                    -- only while a buff's check is set (UNIT_AURA is frequent)
+    for _, e in pairs(OV.alert.db(false)) do
+        if type(e) == "table" and ((type(e.m) == "table" and e.m.b == 1) or (type(e.a) == "table" and e.a.b == 1)) then any = true break end
+    end
+    if not any then OV.alert.aur, OV.alert.aurN = {}, {} return end
+    local ids, names = {}, {}
+    for i = 1, 80 do
+        local ok, a = CALL(function() return C_UnitAuras.GetAuraDataByIndex("player", i, "HELPFUL") end)
+        if not ok or type(a) ~= "table" then break end
+        local id = SN(function() return a.spellId end)
+        local n = TS(function() return a.name end)
+        if id then ids[id] = true end
+        if n then names[n] = true end
+    end
+    OV.alert.aur, OV.alert.aurN = ids, names
+end
+-- a fight's start: every buff check whose spell the last read did not have is missing (until its own cast or the fight's end)
+function OV.alert.fightStart()
+    local miss = {}
+    for id, v in pairs(OV.alert.bySpell()) do
+        if v.b == 1 then
+            local n = TS(function() return C_Spell.GetSpellName(id) end)
+            if not OV.alert.aur[id] and not (n and OV.alert.aurN[n]) then miss[id] = true end
+        end
+    end
+    OV.alert.miss, OV.alert.fight = miss, true
+    OV.alert.send()
+end
+function OV.alert.cast(id)
+    if type(id) ~= "number" or not next(OV.alert.miss) then return end
+    local n = TS(function() return C_Spell.GetSpellName(id) end)
+    local hit = false
+    for m in pairs(OV.alert.miss) do
+        if m == id or (n and TS(function() return C_Spell.GetSpellName(m) end) == n) then OV.alert.miss[m] = nil; hit = true end
+    end
+    if hit then OV.alert.send() end
+end
+-- the app's word: { type "salert", a = { { id, st, c, i, sp, b } ... }, ms = { missing ids }, f = 1 in a fight } - sent when it changes
+function OV.alert.send(force)
+    local a, ms = {}, {}
+    for id, v in pairs(OV.alert.bySpell()) do a[#a + 1] = { id = id, st = v.st, c = v.c, i = v.i, sp = v.sp, b = v.b } end
+    table.sort(a, function(x, y) return x.id < y.id end)
+    for id in pairs(OV.alert.miss) do ms[#ms + 1] = id end
+    table.sort(ms)
+    local pl = {}                                                    -- m231: the places of the page now, each its own look
+    for key, v in pairs(OV.alert.places()) do
+        pl[#pl + 1] = { s = math.floor(key / 10), p = key % 10, id = v.id, ida = v.ida, m = v.m, a = v.a }
+    end
+    table.sort(pl, function(x, y) return x.s * 10 + x.p < y.s * 10 + y.p end)
+    local doc = { type = "salert", v = PV, a = a, ms = ms, pl = pl, f = OV.alert.fight or nil }
+    local key = WC.encode(doc)
+    if key == OV.alert.sent and not force then return end
+    OV.alert.sent = key
+    WC.send(key)
+    WC.push()
+end
+OV.alert.ev = CreateFrame("Frame")
+for _, e in ipairs({ "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PLAYER_ENTERING_WORLD", "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR" }) do
+    pcall(function() OV.alert.ev:RegisterEvent(e) end)
+end
+pcall(function() OV.alert.ev:RegisterUnitEvent("UNIT_AURA", "player") end)
+pcall(function() OV.alert.ev:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player") end)
+OV.alert.ev:SetScript("OnEvent", function(_, ev, _, _, spellID)
+    pcall(function()
+        if ev == "PLAYER_REGEN_DISABLED" then OV.alert.fightStart()
+        elseif ev == "PLAYER_REGEN_ENABLED" then OV.alert.miss, OV.alert.fight = {}, nil; OV.alert.readAuras(); OV.alert.send()
+        elseif ev == "UNIT_AURA" then OV.alert.readAuras()
+        elseif ev == "UNIT_SPELLCAST_SUCCEEDED" then OV.alert.cast(SN(function() return spellID end))
+        elseif ev == "ACTIONBAR_PAGE_CHANGED" or ev == "UPDATE_BONUS_ACTIONBAR" then OV.alert.send()     -- m231: the page's places
+        elseif ev == "PLAYER_ENTERING_WORLD" then OV.alert.readAuras(); C_Timer.After(3, function() pcall(OV.alert.send, true) end) end
+    end)
+end)
 WC.padMap = {
     version = 1,
+    -- m230 THE SKILL ALERT: the app's op [op] (OV.alert.OPS) on the look of place (page, set, pos)'s side [w] (1 its In combat press, 2
+    -- its hold / double tap), In combat only, out of combat only; answer padack "alert"
+    alertSet = function(page, set, pos, w, op)
+        if inCombat() then ack("alert", false, "combat") return false, "combat" end
+        local k = OV.hold.key(page, set, pos)
+        if k == nil or (pos == 7 and (k ~= "f7" or w == 2)) or not whoKey() then ack("alert", false, "no slot") return false, "no slot" end   -- m232: the bare B's binding (its press only)
+        w = (w == 2) and 2 or 1
+        if w == 2 and not OV.hold.at(k, "combat") then ack("alert", false, "none") return false, "none" end
+        local side = (w == 2) and "a" or "m"
+        local cur = OV.alert.db(false)[k]
+        local nv, ok = OV.alert.apply(type(cur) == "table" and cur[side] or nil, op)
+        if not ok then ack("alert", false, "bad value") return false, "bad value" end
+        local t = OV.alert.db(nv ~= nil)
+        if nv ~= nil or type(t[k]) == "table" then
+            t[k] = type(t[k]) == "table" and t[k] or {}
+            t[k][side] = nv
+            if t[k].m == nil and t[k].a == nil then t[k] = nil end
+        end
+        ack("alert", true, nil, type(k) == "number" and k or nil)
+        pcall(OV.alert.readAuras)
+        soon(); pcall(OV.alert.send)
+        return true
+    end,
+    -- m230: the controller's A / Right ([dir] 1) or Left (-1) on the skill page's alert row [row] (PadTabCtl p71: "aon" on / off, "ast"
+    -- the style, "acol" the colour, "aint" the intensity, "aspd" the speed, "atrig" Ready / Buff missing) of side [w]: the next value
+    -- round, then [alertSet] (a row other than "aon" on an alert that is off turns it on with that value)
+    alertStep = function(page, set, pos, w, row, dir, wrap)
+        if inCombat() then ack("alert", false, "combat") return false, "combat" end
+        local k = OV.hold.key(page, set, pos)
+        if k == nil then ack("alert", false, "no slot") return false, "no slot" end
+        w = (w == 2) and 2 or 1
+        local cur = OV.alert.db(false)[k]
+        local v = type(cur) == "table" and OV.alert.clean(cur[(w == 2) and "a" or "m"]) or nil
+        local base = v or OV.alert.clean(OV.alert.DEF)
+        dir = (dir == -1) and -1 or 1
+        -- m236 (feat/ctl-sheet-choices): Left / Right stop at the row's ends (wrap: A, the next round)
+        local function rnd(x, n) if wrap == false then return math.max(1, math.min(n, x + dir)) end return ((x - 1 + dir) % n) + 1 end
+        local op
+        if row == "aon" and wrap == false then op = dir < 0 and 0 or 1
+        elseif row == "atrig" and wrap == false then op = dir < 0 and 18 or 19
+        elseif row == "aon" then op = v and 0 or 1
+        elseif row == "ast" then op = 1 + (v and rnd(base.st, 4) or base.st)
+        elseif row == "acol" then op = 5 + (v and rnd(base.c, 6) or base.c)
+        elseif row == "aint" then op = 11 + (v and rnd(base.i, 3) or base.i)
+        elseif row == "aspd" then op = 14 + (v and rnd(base.sp, 3) or base.sp)
+        elseif row == "atrig" then op = (v and base.b ~= 1) and 19 or ((v and base.b == 1) and 18 or 19)
+        else ack("alert", false, "bad value") return false, "bad value" end
+        return WC.padMap.alertSet(page, set, pos, w, op)
+    end,
+    -- m230: { [spellId] = look } now (ActionBar's top bar), and whether a buff's check says [id] is missing in this fight
+    alertSpells = function() return OV.alert.bySpell() end,
+    alertPlaces = function(page) return OV.alert.places(page) end,          -- m231: each button its own
+    alertMissing = function(id) return OV.alert.miss[id] == true end,
     -- m190 HOLD TO CAST: a place's hold spell / thing (out of combat; this character; only while the probe said the marker works).
     -- [kind] / [v] as OV.hold.entry. Answer: padack "hold" / "unhold"
     putHold = function(page, set, pos, kind, v, tab)
@@ -5381,6 +6112,8 @@ WC.padMap = {
         local e, why = OV.hold.entry(kind, v)
         if not e then ack("hold", false, why) return false, why end
         e.page, e.set, e.pos = page, set, pos
+        local was = OV.hold.db(false, tab)[k]                           -- m226: a new second action keeps the place's own settings
+        if type(was) == "table" then e.fm, e.dt, e.hn, e.dw = was.fm, was.dt, was.hn, was.dw end
         OV.hold.db(true, tab)[k] = e
         pcall(routerMacros); pcall(routerBind, "hold")
         ack("hold", true, nil, type(k) == "number" and k or nil)
@@ -5413,6 +6146,74 @@ WC.padMap = {
         soon(); pcall(OV.hold.tick, true)
         return true
     end,
+    -- [col] the app's value (Book b101's fourth-page code 37, then this column): 1 / 2 = the main action On release / On press, 3 / 4 = the
+    -- second action on a Hold / a Double tap, 5-9 = the hold's looks 2-6, 10-19 = the double tap's window (OV.hold.DW). The place's hold
+    -- entry on tab [tab] (a place with no hold has no second action: refused "none"). Answer: padack "holdmode"
+    holdMode = function(page, set, pos, tab, col)
+        if inCombat() then ack("holdmode", false, "combat") return false, "combat" end
+        tab = tab == "combat" and "combat" or "normal"
+        local k = OV.hold.key(page, set, pos)
+        local e = k ~= nil and OV.hold.at(k, tab) or nil
+        if not e then ack("holdmode", false, "none") return false, "none" end
+        col = tonumber(col)
+        -- LT + RT (set 4): both triggers held, none free for the launcher's code - no double tap there (the coordinator, 2026-12-07)
+        if col == 4 and set == 4 then ack("holdmode", false, "ltrt") return false, "ltrt" end
+        if col == 1 then e.fm = "r"
+        elseif col == 2 then e.fm = "p"
+        elseif col == 3 then e.dt = nil
+        elseif col == 4 then e.dt = true
+        elseif col and col >= 5 and col <= 9 then e.hn = col - 3
+        elseif col and col >= 10 and col <= 19 then e.dw = OV.hold.DW[col - 9]
+        else ack("holdmode", false, "bad value") return false, "bad value" end
+        pcall(routerMacros)
+        ack("holdmode", true, nil, type(k) == "number" and k or nil)
+        soon(); pcall(OV.hold.tick, true)
+        return true
+    end,
+    -- the controller's A on chip [which] (1 the main, 2 the second action, 3 the time; PadTabCtl's chips): the place's NEXT value, as
+    -- the app's own chips step it (ButtonModes) - the main On press <-> On release (as before: the Jump on the press), Hold <-> Double
+    -- tap, the hold's looks round 2-6 (from Settings') or the double tap's window round OV.hold.DW (from 300 ms); then [holdMode]
+    holdModeStep = function(page, set, pos, tab, which, dir)
+        if inCombat() then ack("holdmode", false, "combat") return false, "combat" end
+        tab = tab == "combat" and "combat" or "normal"
+        local k = OV.hold.key(page, set, pos)
+        local e = k ~= nil and OV.hold.at(k, tab) or nil
+        if not e then ack("holdmode", false, "none") return false, "none" end
+        local col
+        if which == 1 then
+            local fs = faceStore()
+            local jump = set == 1 and pos == 8 and not (tab == "combat" and type(fs[8]) == "table" and fs[8].n)
+            local press = e.fm == "p" or (e.fm == nil and jump)
+            col = press and 1 or 2
+            if dir then col = dir < 0 and 2 or 1 end                      -- m236 (feat/ctl-sheet-choices): Left On press, Right On release
+        elseif which == 2 then col = e.dt and 3 or 4
+            if dir then col = dir < 0 and 3 or 4 end                      -- Left Hold, Right Double tap
+        elseif which == 3 then
+            if e.dt then
+                local w, i = OV.hold.dwOf(e), 1
+                for j, v in ipairs(OV.hold.DW) do if v == w then i = j end end
+                if dir then col = 9 + math.max(1, math.min(#OV.hold.DW, i + dir))
+                else col = 9 + (i % #OV.hold.DW) + 1 end
+            else
+                local n = (type(e.hn) == "number" and e.hn >= OV.hold.HN_MIN and e.hn <= OV.hold.HN_MAX) and e.hn or OV.hold.ticks()
+                if dir then n = math.max(OV.hold.HN_MIN, math.min(OV.hold.HN_MAX, n + dir))
+                else
+                    n = n + 1
+                    if n > OV.hold.HN_MAX then n = OV.hold.HN_MIN end
+                end
+                col = n + 3
+            end
+        else ack("holdmode", false, "bad value") return false, "bad value" end
+        return WC.padMap.holdMode(page, set, pos, tab, col)
+    end,
+    -- the top screen's ring for the press at router position [pos] on layer [set] (1 bare .. 4 LT + RT): true = a double tap (no ring),
+    -- else false and the place's own ring point R in seconds (its own looks, else the clock's: holdSecs) - from the last holdmap's md
+    placeRing = function(pos, set)
+        local m = (OV.hold.mdNow or {})[(OV.hold.LAYN[set or 1] or "bare") .. ":" .. tostring(pos)]
+        if type(m) == "table" and m.d == 1 then return true end
+        return false, OV.hold.ringSecs(type(m) == "table" and m.n or nil)
+    end,
+    ringSecsOf = function(n) return OV.hold.ringSecs(n) end,
     holdTab = function() return OV.hold.tabNow() end,                    -- the tab whose holds would fire now (the top bar's badges)
     holdOk = function(page, set, pos) return OV.hold.has(page, set, pos) end,            -- the place may take a hold (it has a press)
     holdOn = function() return OV.hold.usable() end,
@@ -5423,7 +6224,7 @@ WC.padMap = {
     holdTicksNow = function() return OV.hold.ticks() end,
     holdSecs = function() return OV.hold.ringSecs() end,               -- m204: the ring's full point R (was m199's F): the tap below it
     fireSecs = function() return OV.hold.fireSecs() end,               -- m204: the launcher's fire point F (+ the bump)
-    holdLookAt = function(pos) return OV.hold.lookAt[pos], OV.hold.needAt[pos], OV.hold.need() or 3 end,   -- m206: the clock's first / need-th look
+    holdLookAt = function(pos) local k = OV.hold.keptAt[pos]; return OV.hold.lookAt[pos], OV.hold.needAt[pos], (type(k) == "table" and k.n) or OV.hold.need() or 3 end,   -- m226: its own need   -- m206: the clock's first / need-th look
     holdBump = function(k) return OV.hold.setBump(k) end,              -- m202: Book b88's fourth-page codes 11-14 (the app's session bump)
     emit = function(force) if emit(force) then WC.push() end end,
     showPage = function(page)
@@ -5438,7 +6239,8 @@ WC.padMap = {
     page = function() return shownPage or gamePage() end,
     slotAt = function(page, set, pos)
         if BINDS.STICK[pos] then return OV.stk.view(set, pos) end      -- m150: L3 / R3 (no bar slot)
-        if fixed(set, pos) then return { kind = "fixed", n = word(FIXED[pos]), pos = pos, face = FACE[pos] or nil, cf = faceRef(pos),
+        if fixed(set, pos) then return { kind = "fixed", n = word(FIXED[pos]), pos = pos, face = (FACE[pos] or pos == 7) or nil, cf = faceRef(pos),
+                                         bk = (pos == 7) or nil,             -- m232: B - its hold is Back, locked
                                          h = OV.hold.ref(OV.hold.at("f" .. pos)), hc = OV.hold.ref(OV.hold.at("f" .. pos, "combat")) } end   -- m190: its holds
         local s = storage(page, set, pos)
         local v = OV.view(set, pos, s)                                 -- m41 / m43: the overlay's command, its fight spell
@@ -5521,6 +6323,7 @@ WC.padMap = {
     macList = function() return OV.macList() end,                   -- m177: the chooser's Macros grid (PadTabCtl p57)
     macroRenamed = function(old, new, general) return OV.macRename(old, new, general) end,       -- m163 (the Macros room)
     macroDeleted = function(name, general) return OV.macRename(name, nil, general) end,
+    macroEdited = function(name) return OV.macEdited(name) end,                                 -- m229 (the Macros room's body write)
     putItem = function(page, set, pos, itemID)
         if BINDS.STICK[pos] then return OV.stk.putThing(set, pos, "item", itemID) end        -- m157: L3 / R3
         local s, why = target(page, set, pos)
@@ -5557,7 +6360,7 @@ WC.padMap = {
             local okm, _, spellID = CALL(function() return C_MountJournal.GetMountInfoByID(mountID) end)
             if okm and type(spellID) == "number" then CALL(function() return C_Spell.PickupSpell(spellID) end) end
         end
-        CALL(function() return PlaceAction(s) end)
+        CALL(function() return (WC.slotPlace or PlaceAction)(s) end)
         CALL(function() return ClearCursor() end)
         local now = readSlot(s)
         local ok = now.mount == mountID
@@ -5649,10 +6452,10 @@ WC.padMap = {
         local a, b = readSlot(fs), readSlot(ts)
         if a.kind == "none" then ack("move", false, "empty", fs) return false, "empty" end
         CALL(function() return ClearCursor() end)
-        CALL(function() return PickupAction(fs) end)
-        CALL(function() return PlaceAction(ts) end)
+        CALL(function() return (WC.slotPickup or PickupAction)(fs) end)
+        CALL(function() return (WC.slotPlace or PlaceAction)(ts) end)
         local okC, held = CALL(function() return GetCursorInfo() end)
-        if okC and held ~= nil then CALL(function() return PlaceAction(fs) end) end
+        if okC and held ~= nil then CALL(function() return (WC.slotPlace or PlaceAction)(fs) end) end
         CALL(function() return ClearCursor() end)
         local a2, b2 = readSlot(fs), readSlot(ts)
         local function same(x, y) return x.kind == y.kind and x.id == y.id and x.n == y.n end
@@ -5689,7 +6492,7 @@ WC.padMap = {
         end
         local was = readSlot(s)
         CALL(function() return ClearCursor() end)
-        CALL(function() return PickupAction(s) end)
+        CALL(function() return (WC.slotPickup or PickupAction)(s) end)
         CALL(function() return ClearCursor() end)
         local ok = readSlot(s).kind == "none"
         if ok and was.kind == "combat" then dropIfUnused(was.id, s) end
@@ -5763,10 +6566,11 @@ WC.padMap = {
     -- THE BASE FACE BUTTONS IN FIGHTS: a spell for bare X / Y / A (B stays the game's Back); no macro, the companion's secure header
     putCombatFace = function(pos, bookSlot)
         if inCombat() then ack("cface", false, "combat") return false, "combat" end
-        if not FACE[pos] then ack("cface", false, "not a face button") return false, "not a face button" end
+        if not FACE[pos] and pos ~= 7 then ack("cface", false, "not a face button") return false, "not a face button" end   -- m232: B
         local id, name, pet = bookSpell(bookSlot)
         if not name then ack("cface", false, "bad spell") return false, "bad spell" end
         faceStore()[pos] = { id = id, n = name, lo = (not pet) and OV.rkMark(id, name, faceStore()[pos]) or nil, pet = pet or nil }   -- m163   -- m143 / m144
+        if pos == 7 then pcall(routerMacros); pcall(OV.hold.tick, true) end       -- m232: B's text on the header
         local ok, why = faceSetup()
         ack("cface", ok and true or false, not ok and (why or "refused") or nil)
         soon()
@@ -5774,8 +6578,9 @@ WC.padMap = {
     end,
     clearCombatFace = function(pos)
         if inCombat() then ack("uncface", false, "combat") return false, "combat" end
-        if not FACE[pos] then ack("uncface", false, "not a face button") return false, "not a face button" end
+        if not FACE[pos] and pos ~= 7 then ack("uncface", false, "not a face button") return false, "not a face button" end   -- m232
         faceStore()[pos] = nil
+        if pos == 7 then pcall(routerMacros); pcall(OV.hold.tick, true) end
         local ok, why = faceSetup()
         ack("uncface", ok and true or false, not ok and (why or "refused") or nil)
         soon()
@@ -5852,6 +6657,10 @@ WC.padMap = {
     wingsPlace = function() return R.wp end,                            -- m210: ActionBar nbar37 reads it (single screen mode only)
     menuFade = function(on) return R.menuFade(on) end,                  -- m215: Book b93's fourth-page code 28, then the value
     menuUp = function() return R.menuUp() end,                          -- m215: ActionBar nbar40 reads it (single screen mode only)
+    cdNumbers = function(on) return R.cdNumbers(on) end,                -- m221: Book b98's fourth-page codes 35 / 36
+    cdNumbersOn = function() return R.cdn.on == true end,               -- m221: the switch as held now
+    appWings = function(on) return R.appWings(on) end,                  -- m224: Book b99's fourth-page code 33 and its value
+    appWingsOn = function() return R.appWingsOn() end,                  -- m224: the app's top Wings held now (ActionBar nbar45 reads it)
     SS_TTL = R.SS_TTL,
     zlClean = function() return zlClean() end,
     -- m45: the m23 class starter "suggestion" is gone (the user: remove it): nothing is ever suggested; empty means empty
@@ -5933,14 +6742,14 @@ WC.padMap = {
     -- too; their WoW Defaults (Interact / Inspect / Jump, the form bar's slots) stay. A binding has no chord there (the game keeps the
     -- face keys; a form has no keys of its own): refused, "fixed" / "form"
     putFight = function(page, set, pos, kind, v, form)
-        local faceAt = form == nil and set == 1 and FACE[pos] == true
+        local faceAt = form == nil and set == 1 and (FACE[pos] == true or pos == 7)       -- m232: the bare B's binding too
         local s, why
         if form ~= nil or faceAt then
             if inCombat() then ack("fight", false, "combat") return false, "combat" end
             if form ~= nil and not OV.formOf(form) then ack("fight", false, "no form") return false, "no form" end
             -- m204: a form's place on any set (OV.ffKey: B only off the bare set); a base face: 5 / 6 / 8
             if form ~= nil and not OV.ffKey(set, pos) then ack("fight", false, "reserved") return false, "reserved" end
-            if type(pos) ~= "number" or pos < 1 or pos > 8 or (pos == 7 and form == nil) then ack("fight", false, "reserved") return false, "reserved" end
+            if type(pos) ~= "number" or pos < 1 or pos > 8 then ack("fight", false, "reserved") return false, "reserved" end
             if kind == "bind" then
                 why = form ~= nil and "form" or "fixed"
                 ack("fight", false, why) return false, why
@@ -5989,6 +6798,7 @@ WC.padMap = {
             return true
         elseif faceAt then                                              -- m141: the base X / Y / A's fight action
             faceStore()[pos] = e
+            if pos == 7 then pcall(routerMacros); pcall(OV.hold.tick, true) end   -- m232: B's text on the header
             local ok, fwhy = faceSetup()
             ack("fight", ok and true or false, not ok and (fwhy or "refused") or nil)
             soon()
@@ -6013,7 +6823,7 @@ WC.padMap = {
             local was = readSlot(s)
             CALL(function() return ClearCursor() end)
             OV.pick(bslot)                                              -- m163: a pet slot from the pet's book
-            CALL(function() return PlaceAction(s) end)
+            CALL(function() return (WC.slotPlace or PlaceAction)(s) end)
             CALL(function() return ClearCursor() end)
             local ok = readSlot(s).kind == "spell"
             if ok then OV.off(s); attackAfter(s, was) end                 -- a command there gives way, as a spell put does
@@ -6052,12 +6862,12 @@ WC.padMap = {
         CALL(function() return ClearCursor() end)
         if oitem then
             CALL(function() if type(PickupItem) == "function" then return PickupItem(oitem) end return C_Item.PickupItem(oitem) end)
-            CALL(function() return PlaceAction(s) end)
+            CALL(function() return (WC.slotPlace or PlaceAction)(s) end)
         elseif oslot then
             OV.pick(oslot)                                              -- m163
-            CALL(function() return PlaceAction(s) end)
+            CALL(function() return (WC.slotPlace or PlaceAction)(s) end)
         else
-            CALL(function() return PickupAction(s) end)
+            CALL(function() return (WC.slotPickup or PickupAction)(s) end)
         end
         CALL(function() return ClearCursor() end)
         local after = readSlot(s)
@@ -6073,15 +6883,34 @@ WC.padMap = {
 -- ---------------------------------------------------------------- events
 
 local f = CreateFrame("Frame")
+-- m218 (issue 657) THE PADMAP AT A FIGHT'S EDGE, ONCE AND A FRAME LATER: the edge collected the whole padmap up to three times IN its frame
+-- (faceUpdate's emit(true), the fight end's attack emit, m25's emit(false)), each walking the mount journal and the bags, and soon()
+-- collected it again 0.3 s later. Now the edge asks for ONE document (R.edgeEmit: forced when any of them was), collected the next frame;
+-- everything secure (routerState / routerMacros / routerBind / faceUpdate / faceSetup / attackApply: bindings and attributes, which the
+-- lockdown forbids from the frame after PLAYER_REGEN_DISABLED on) stays in the edge frame, in the same order as before
+R.edgeEmit = function(force)
+    if force then R.edgeForce = true end
+    if R.edgeQueued then return end
+    R.edgeQueued = true
+    C_Timer.After(0, function()
+        R.edgeQueued = false
+        local fo = R.edgeForce == true
+        R.edgeForce = nil
+        R.edgeEmits = (R.edgeEmits or 0) + 1
+        local okE, sent = pcall(emit, fo)
+        if okE and sent then WC.push() end
+    end)
+end
 f:SetScript("OnEvent", function(_, e, a1, a2)
     local trig = nil
+    if e == "ACTIONBAR_SLOT_CHANGED" or e == "UPDATE_MACROS" or e == "PLAYER_ENTERING_WORLD" then R.mtClean = false end   -- m218
     if e == "PLAYER_REGEN_DISABLED" then
         -- FIRST: the lockdown begins right after. The router binds again (rooms let go now; a game window keeps it aside)
         fightNow.on = true                                                -- m48: before anything below emits
         R.pv = nil                                                        -- m198: Edit Home's preview gone at once (the fight's own padmap says pv 0)
         face.fight = true; face.given = false; face.givenSet = true; trig = "fight"
         pcall(routerState, "fight")
-        pcall(routerMacros)                                               -- m26: the slots' macro texts as the fight starts
+        pcall(routerMacros, true)                                         -- m26: the slots' macro texts as the fight starts (m218: the kept walk)
         pcall(routerBind, "fight", true)
     elseif e == "PLAYER_REGEN_ENABLED" then
         fightNow.on = false
@@ -6095,18 +6924,24 @@ f:SetScript("OnEvent", function(_, e, a1, a2)
     end
     if trig and not (face.aa or face.ar or face.fight) then face.given = false; face.givenSet = true end   -- all over: nothing stays given back
     if trig then
+        local edge = e == "PLAYER_REGEN_DISABLED" or e == "PLAYER_REGEN_ENABLED"
         local ok, changed = pcall(faceUpdate, trig)
-        if ok and changed then pcall(emit, true); WC.push() end                   -- the padmap at once (`armed` for Home's bar)
+        -- the padmap at once (`armed` for Home's bar); m218: at a fight's edge the frame after (R.edgeEmit), with the rest below
+        if ok and changed then if edge then R.edgeEmit(true) else pcall(emit, true); WC.push() end end
         if e == "PLAYER_REGEN_ENABLED" and face.pending then pcall(faceSetup) end
-        if e == "PLAYER_REGEN_ENABLED" and attackDB().pending then pcall(attackApply); pcall(emit, true); WC.push() end
+        if e == "PLAYER_REGEN_ENABLED" and attackDB().pending then OV.gateLater("attack", function() pcall(attackApply); R.edgeEmit(true) end) end
         -- m25: the padmap at a fight's start / end (Cast's page hides in fights); sent only if not yet. m48: ALWAYS (not only while the
-        -- room bar is wanted): its `combat` is what Home's D-pad picture follows
-        if e == "PLAYER_REGEN_DISABLED" or e == "PLAYER_REGEN_ENABLED" then
-            local okE, sent = pcall(emit, false)
-            if okE and sent then WC.push() end
+        -- room bar is wanted): its `combat` is what Home's D-pad picture follows. m218: one document for the edge, the next frame
+        if edge then R.edgeEmit(false) end
+        if e == "PLAYER_REGEN_ENABLED" then OV.gateLater("zl", zlClean) end             -- m25: a login in a fight does it after
+        if e == "PLAYER_REGEN_ENABLED" and CLEAN.autoPending() then OV.gateLater("clean", function() pcall(CLEAN.auto, "fight end") end) end   -- m45: deferred by a fight
+        if e == "PLAYER_REGEN_ENABLED" then
+            -- m218: the kept mount / item lists wait a second after the fight (the edge's padmap reads them as kept), then a padmap
+            -- with them built again if they changed meanwhile
+            -- with them built again if they changed meanwhile: R.fs's soon(), 0.75 s + 0.3 s after this
+            OV.fbHold = OV.fbNow() + 1.0                                  -- m219: the one list cache (OV.fbList)
         end
-        if e == "PLAYER_REGEN_ENABLED" then pcall(zlClean) end             -- m25: a login in a fight does it after
-        if e == "PLAYER_REGEN_ENABLED" and CLEAN.autoPending() then pcall(CLEAN.auto, "fight end") end   -- m45: deferred by a fight
+        if edge then pcall(routerMacrosSoon); return end                  -- m218: no soon() at an edge (R.edgeEmit is its padmap)
     elseif e == "SPELLS_CHANGED" and not trig then
     elseif e == "SPELL_UPDATE_COOLDOWN" then
         pcall(faceCooldowns)
@@ -6130,20 +6965,20 @@ f:SetScript("OnEvent", function(_, e, a1, a2)
             pcall(attackAdopt)                                                -- m36: once per character
             pcall(attackRefresh)
             pcall(faceSetup)
-            pcall(zlClean)                                                    -- m25: once per character (ZL+ZR DS Bar commands)
-            pcall(C_Timer.After, 3, function() if not inCombat() then local ok, did = pcall(zlClean); if ok and did then pcall(emit, true); WC.push() end end end)
+            OV.gateLater("zl", zlClean)                                       -- m25: once per character (ZL+ZR DS Bar commands)
+            pcall(C_Timer.After, 3, function() if not inCombat() then OV.gateLater("zl3", function() local ok, did = pcall(zlClean); if ok and did then pcall(emit, true); WC.push() end end) end end)
             -- m16: does the game take key changes now? (a login or a reload only, not every loading screen)
             if a1 or a2 then
                 -- m40: the m16 login probe is retired (it changed a key binding for a moment: SetBinding)
             -- m45: no clean-up list any more (no button): our own old macros go by themselves, a few seconds after the login
-            pcall(C_Timer.After, 6, function() pcall(CLEAN.auto, "login") end)
-            pcall(C_Timer.After, 8, function() if WC.svKeep then pcall(WC.svKeep.fix181); pcall(WC.svKeep.send, true) end end)   -- m51
+            pcall(C_Timer.After, 6, function() OV.gateLater("clean", function() pcall(CLEAN.auto, "login") end) end)
+            pcall(C_Timer.After, 8, function() if WC.svKeep then OV.gateLater("fix181", WC.svKeep.fix181); pcall(WC.svKeep.send, true) end end)   -- m51
                 -- m18: the read-only key probe, once per PadMap version
                 pcall(C_Timer.After, 7, function() if not inCombat() then pcall(keyProbe) end end)
             end
             -- start attack on cast at login (ON by default): the spells placed since are converted; a fight by then waits for its end
             if attackOn() and not PAUSED then                            -- m40: no conversion at login
-                pcall(C_Timer.After, 3, function() pcall(attackApply); pcall(emit, true); WC.push() end)
+                pcall(C_Timer.After, 3, function() OV.gateLater("attack", function() pcall(attackApply); pcall(emit, true); WC.push() end) end)
             end
         end
     end
@@ -6213,7 +7048,9 @@ R.fs:SetScript("OnEvent", function(_, e, a1)
         local ptc = WC.padTabCtl
         if type(ptc) == "table" and type(ptc.isOn) == "function" and type(ptc.sync) == "function" and ptc.isOn() then pcall(ptc.sync) end
     end)
-    pcall(soon)                                                         -- m55: the document's active form (Home's bars show its set)
+    -- m55: the document's active form (Home's bars show its set). m218: at a fight's end the edge's own padmap (R.edgeEmit) has it; this
+    -- one goes once the kept mount / item lists may be built again (OV.fbHold), not while the app's band still moves
+    if e == "PLAYER_REGEN_ENABLED" then C_Timer.After(0.75, function() pcall(soon) end) else pcall(soon) end
     if routerMacrosSoon then pcall(routerMacrosSoon) end                -- m55: a learned form renumbers the forms (out of combat)
     if R.rewireQueued then return end
     R.rewireQueued = true
@@ -6539,6 +7376,15 @@ function OV.smartState()
     local s = { hp = v.hp, hpMax = v.hpMax, hpSrc = v.hpSrc, mp = v.mp, mpMax = v.mpMax, mpSrc = v.mpSrc,
                 level = TN(function() return UnitLevel("player") end) or 0, items = {} }
     s.foodAt, s.drinkAt = OV.sbMiss()                                     -- m212: the Food / Water rows' "% missing"
+    -- fb1 (fix/addon-frame-budget): the bags' food and water, and the Food / Drink auras, are read again only after the bags (or an
+    -- item's info, or the level) and the player's auras changed (OV.fbGen); a health / power tick no longer re-scans every slot
+    local gen = OV.fbGen
+    local bc = OV.fbBags
+    if bc and gen and bc.gen == gen.bag and bc.level == s.level then
+        s.items, s.skipped = bc.items, bc.skipped
+        s.eating, s.drinking = OV.fbEatDrink()
+        return s
+    end
     local count, kinds = {}, {}
     local C = C_Container
     for bag = 0, 5 do
@@ -6562,6 +7408,15 @@ function OV.smartState()
             end
         end
     end
+    if gen then OV.fbBags = { gen = gen.bag, level = s.level, items = s.items, skipped = s.skipped } end
+    s.eating, s.drinking = OV.fbEatDrink()
+    return s
+end
+-- fb1: eating / drinking now (the scan below, unchanged), kept until the player's auras change
+function OV.fbEatDrink()
+    local c, g = OV.fbEat, OV.fbGen
+    if c and g and c.gen == g.aura then return c.eating, c.drinking end
+    local s = {}
     -- eating / drinking now: the player wears the game's Food / Drink aura (by its name)
     local fname = T(function() return (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(OV.SMART_FOOD)) or (GetSpellInfo(OV.SMART_FOOD)) end)
     local dname = T(function() return (C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(OV.SMART_DRINK)) or (GetSpellInfo(OV.SMART_DRINK)) end)
@@ -6572,11 +7427,29 @@ function OV.smartState()
         if an == fname then s.eating = true end
         if an == dname then s.drinking = true end
     end
-    -- m90 (the user's pick 2026-11-05, the game's eating rule: the estimate refilled between hits and never fell under 80 %): after a
-    -- fight in which a hit landed, the food is due until eating starts, the next fight, or FOOD_AFTER_S; the health counts as low then
-    -- m126: no floor here any more: the fight's hits went into the model once (OV.hitDrop, at the fight's end)
-    return s
+    if g then OV.fbEat = { gen = g.aura, eating = s.eating, drinking = s.drinking } end
+    return s.eating, s.drinking
 end
+-- fb1: what OV.smartState's bag scan, OV.fbEatDrink, OV.sbAuras and OV.sbKnown read, by generation: each bumped by the game's own event
+OV.fbGen = { bag = 0, aura = 0, spell = 0 }
+OV.fbGenF = CreateFrame("Frame")
+for _, e in ipairs({ "BAG_UPDATE_DELAYED", "GET_ITEM_INFO_RECEIVED", "PLAYER_LEVEL_UP", "SPELLS_CHANGED", "LEARNED_SPELL_IN_TAB",
+                     "MINIMAP_UPDATE_TRACKING", "PLAYER_ENTERING_WORLD", "UNIT_AURA" }) do
+    pcall(function()
+        if e == "UNIT_AURA" and type(OV.fbGenF.RegisterUnitEvent) == "function" and OV.fbGenF:RegisterUnitEvent(e, "player") ~= false then return end
+        OV.fbGenF:RegisterEvent(e)
+    end)
+end
+OV.fbGenF:SetScript("OnEvent", function(_, e, unit)
+    local g = OV.fbGen
+    if e == "UNIT_AURA" then if unit == "player" then g.aura = g.aura + 1 end return end
+    if e == "BAG_UPDATE_DELAYED" or e == "GET_ITEM_INFO_RECEIVED" then g.bag = g.bag + 1; return end
+    if e == "SPELLS_CHANGED" or e == "LEARNED_SPELL_IN_TAB" or e == "MINIMAP_UPDATE_TRACKING" then g.spell = g.spell + 1; return end
+    g.bag, g.aura, g.spell = g.bag + 1, g.aura + 1, g.spell + 1                  -- a level, a new world: everything
+end)
+-- (OV.smartState) m90 (the user's pick 2026-11-05, the game's eating rule: the estimate refilled between hits and never fell under 80 %):
+-- after a fight in which a hit landed, the food is due until eating starts, the next fight, or FOOD_AFTER_S; the health counts as low
+-- then. m126: no floor here any more: the fight's hits went into the model once (OV.hitDrop, at the fight's end)
 -- m126: a fight's hits off the model's health, once at its end: about 6 % a hit (m89's own figure), at most half; never above what the
 -- model already says (a model that saw the wounds keeps its lower figure)
 OV.HIT_PCT, OV.HIT_CAP = 0.06, 0.5
@@ -7036,20 +7909,29 @@ function OV.smartApply()
     end
 end
 OV.smartF = CreateFrame("Frame")
-WC.registerUnitEvent(OV.smartF, "UNIT_HEALTH", "player", "pet")
-for _, e in ipairs({ "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_AURA", "UNIT_PET" }) do
-    WC.registerUnitEvent(OV.smartF, e, "player")
+-- fb1 (fix/addon-frame-budget): the unit events for the player (and the pet's health) only (RegisterUnitEvent; a client that refuses
+-- it gets the plain registration, the handler below filters as before): every party member's and nameplate's health / power / auras
+-- no longer reach this handler
+OV.SMART_UNITS = { UNIT_HEALTH = { "player", "pet" }, UNIT_MAXHEALTH = { "player" }, UNIT_POWER_UPDATE = { "player" },
+                   UNIT_MAXPOWER = { "player" }, UNIT_AURA = { "player" }, UNIT_PET = { "player" } }
+-- Armada: WC.registerUnitEvent (Safety.lua) is the one unit registration, its plain RegisterEvent fallback included
+for _, e in ipairs({ "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_POWER_UPDATE", "UNIT_MAXPOWER", "UNIT_AURA", "UNIT_PET" }) do
+    local u = OV.SMART_UNITS[e]
+    WC.registerUnitEvent(OV.smartF, e, u[1], u[2])
 end
 for _, e in ipairs({ "BAG_UPDATE_DELAYED",
                      "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "PLAYER_TARGET_CHANGED", "PLAYER_LEVEL_UP",
                      "PLAYER_ENTERING_WORLD", "GET_ITEM_INFO_RECEIVED", "PLAYER_MOUNT_DISPLAY_CHANGED" }) do
-    pcall(function() OV.smartF:RegisterEvent(e) end)
+    pcall(OV.smartF.RegisterEvent, OV.smartF, e)
 end
 OV.smartF:SetScript("OnEvent", function(_, e, unit)
     -- m210: the pet's own health too (its death and its revival move the pet rows); UNIT_PET for the player's pet only
     if (e == "UNIT_HEALTH" or e == "UNIT_MAXHEALTH" or e == "UNIT_POWER_UPDATE" or e == "UNIT_MAXPOWER" or e == "UNIT_AURA")
        and unit ~= "player" and not (e == "UNIT_HEALTH" and unit == "pet") then return end
     if e == "UNIT_PET" and unit ~= "player" then return end
+    -- fb1: Smart Y off: the player's own health / power ticks choose nothing (no food, no drink is armed), so they start no pass
+    if unit == "player" and (e == "UNIT_HEALTH" or e == "UNIT_MAXHEALTH" or e == "UNIT_POWER_UPDATE" or e == "UNIT_MAXPOWER")
+       and not OV.smartOn() then return end
     -- m215: the pet seen dead (or alive) when it happens, in a fight too (read only: the button waits for smartApply out of combat)
     if (e == "UNIT_HEALTH" and unit == "pet") or e == "UNIT_PET" then pcall(OV.petLook) end
     -- m90: a fight's hits (OV.fightHits, counted by the model's UNIT_COMBAT) decide the food after it
@@ -7408,9 +8290,17 @@ end
 -- SB-MIGRATE-END
 -- the self-buffs this character knows (the book's spells, by name): { id, n, i, k = "aura" | "imbue" }, SB_IDS' order; byName for checks
 function OV.sbKnown()
-    local names = {}
-    local ok, list = pcall(function() return type(WC.spellsBindableList) == "function" and WC.spellsBindableList() or {} end)
-    for _, e in ipairs(ok and list or {}) do local n = e.id and OV.sbName(e.id); if n then names[n] = true end end
+    -- fb1: the book's names (a walk of the whole spell book) kept until the book changes (OV.fbGen.spell)
+    local kc, g = OV.fbKnown, OV.fbGen
+    local names
+    if kc and g and kc.gen == g.spell then
+        names = kc.names
+    else
+        names = {}
+        local ok, list = pcall(function() return type(WC.spellsBindableList) == "function" and WC.spellsBindableList() or {} end)
+        for _, e in ipairs(ok and list or {}) do local n = e.id and OV.sbName(e.id); if n then names[n] = true end end
+        if g then OV.fbKnown = { gen = g.spell, names = names } end
+    end
     local out, byName = {}, {}
     for _, id in ipairs(OV.SB_IDS) do
         local n = OV.sbName(id)
@@ -7424,6 +8314,8 @@ function OV.sbKnown()
 end
 -- the player's helpful aura names now
 function OV.sbAuras()
+    local ac, g = OV.fbAuras, OV.fbGen                                    -- fb1: kept until the player's auras change
+    if ac and g and ac.gen == g.aura then return ac.up end
     local up = {}
     for i = 1, 40 do
         local a = T(function() return C_UnitAuras and C_UnitAuras.GetAuraDataByIndex("player", i, "HELPFUL") end)
@@ -7431,6 +8323,7 @@ function OV.sbAuras()
         if type(an) ~= "string" then break end
         up[an] = true
     end
+    if g then OV.fbAuras = { gen = g.aura, up = up } end
     return up
 end
 -- SB-EVAL-BEGIN (pure: tools/test_smarty.py) rows = { { ids } }, byName = known buffs by name, nameOf(id), auras = names up, mh = main hand
@@ -8121,10 +9014,10 @@ do
             CALL(function() return ClearCursor() end)
             if bslot then
                 CALL(function() return C_SpellBook.PickupSpellBookItem(bslot, BANK_PLAYER) end)
-                CALL(function() return PlaceAction(FIX.slot) end)
+                CALL(function() return (WC.slotPlace or PlaceAction)(FIX.slot) end)
                 what = "Earthbind Totem put back"
             else
-                CALL(function() return PickupAction(FIX.slot) end)
+                CALL(function() return (WC.slotPickup or PickupAction)(FIX.slot) end)
                 what = "Lightning Shield taken off (Earthbind Totem not in the book)"
             end
             CALL(function() return ClearCursor() end)
@@ -8273,11 +9166,22 @@ local function partyMode()
                    GroupLootFrame4 = true, StaticPopup1 = true, StaticPopup2 = true, StaticPopup3 = true, StaticPopup4 = true,
                    ReadyCheckFrame = true }
     PM.PROMPT_HOLDERS = { dialogs = true }
-    -- a taker (out of combat): a capture holder that is not a prompt's, or a game window that is not one of PM.PROMPTS
+    -- m225 PODS PAUSE PARTY MODE (the user's pick 2026-12-07, "Show where uncovered": "while a pod is open Party mode pauses (not
+    -- ends)"): in single screen mode (R.singleOn) the rooms that open as pods over the game - Quests ("pad:quests"), the Map ("pad:map",
+    -- Map.lua's own "map") and Bags ("bags") - only SUSPEND Party mode, as a prompt does: the router steps aside while the pod holds,
+    -- Party mode stays on, and the router binds it again when the pod lets go. Two screens: unchanged (a room still ends it)
+    PM.POD_HOLDERS = { ["pad:quests"] = true, ["pad:map"] = true, map = true, bags = true }
+    function PM.podHolds(h)
+        if type(h) ~= "string" or not PM.POD_HOLDERS[h] then return false end
+        local ok, on = pcall(R.singleOn)
+        return ok and on == true
+    end
+    -- a taker (out of combat): a capture holder that is not a prompt's (nor m225's pod in single screen mode), or a game window that is
+    -- not one of PM.PROMPTS
     function PM.takerNow()
         local ok, st = pcall(function() return WC.capture.state() end)
         local h = ok and type(st) == "table" and st.holder or nil
-        return (type(h) == "string" and h ~= "" and not PM.PROMPT_HOLDERS[h]) or windowOpen(PM.PROMPTS) ~= nil
+        return (type(h) == "string" and h ~= "" and not PM.PROMPT_HOLDERS[h] and not PM.podHolds(h)) or windowOpen(PM.PROMPTS) ~= nil
     end
 
     -- PARTY-NAV-BEGIN (pure; tools/test_party.py checks it against its NAV table and against the PARTYPAD snippet's copy)
@@ -8725,6 +9629,8 @@ local function partyMode()
             pcall(SecureHandlerSetFrameRef, h, "wc-pad", f.pad)
             if R.hdr then pcall(SecureHandlerSetFrameRef, h, "wc-hdr", R.hdr) end    -- m133: PARTYFLIP flips the fight layer's chords
         end
+        -- m232: B's binding in Party mode (its tap casts it on the pick: the router reads the pad's "wc-ps-b" / "wc-u")
+        if byPos[7] then pcall(SecureHandlerSetFrameRef, byPos[7], "wc-ppad", f.pad) end
         -- m129: the picks (m130: the party row's cells 0-4) and the roster's driver write the pad through this ref
         PM.eachPick(PM.pickCell)
         if f.cnt then
@@ -9012,6 +9918,7 @@ local function partyMode()
             elseif type(v) == "number" then c.slots[s] = PM.spellObj(v, names, { d = false }) end      -- false: Empty, chosen
         end
         c.yc = type(st.yc) == "number" and PM.spellObj(st.yc, names) or nil
+        c.b = type(st.b) == "number" and PM.spellObj(st.b, names) or nil              -- m232: B's binding (its hold: Party mode off)
         c.touch = type(st.touch) == "number" and PM.spellObj(st.touch, names) or nil
         return c, st, names
     end
@@ -9027,6 +9934,8 @@ local function partyMode()
             pad:SetAttribute("wc-ps-" .. s, (e and e.k and e.n ~= "?") and e.n or nil)            -- not learned: drawn dim, never cast
         end
         pad:SetAttribute("wc-py", (c.yc and c.yc.k) and c.yc.n or nil)
+        pad:SetAttribute("wc-ps-b", (c.b and c.b.k and c.b.n ~= "?") and c.b.n or nil)               -- m232: B bound
+        pcall(OV.hold.tick, true)
         local tn = (c.touch and c.touch.k) and c.touch.n or nil
         PM.touchName = tn
         -- m129: the Touch spell rides the pick cells (a tap on the picked plate; m130: the party row's cells 0-4 themselves)
@@ -9166,7 +10075,7 @@ local function partyMode()
     -- a setting (the Controller room's Party tab; Book's padtab 26-37): slot "a" .. "zry" = id | false (Empty); "yc" = id | false
     -- (Inspect); "touch" = id | false (Target). A spell must be in the chooser. Refused in a fight (secure attributes are locked)
     function PM.put(slot, v)
-        local op = (slot == "yc" or slot == "touch") and slot or "slot"
+        local op = (slot == "yc" or slot == "touch" or slot == "b") and slot or "slot"     -- m232: "b" = B's binding
         local id = type(v) == "number" and v or nil
         if inCombat() then PM.ack(op, false, "combat", slot, id) return false, "combat" end
         local isSlot = false
@@ -9182,6 +10091,7 @@ local function partyMode()
         local st = PM.store()
         if op == "slot" then st.slots[slot] = id or false
         elseif op == "yc" then st.yc = id
+        elseif op == "b" then st.b = id
         else st.touch = id end
         PM.ack(op, true, nil, slot, id)
         PM.apply("set")
@@ -9521,7 +10431,7 @@ local function partyMode()
     -- RIDE THE CORE HEARTBEAT (Chat.lua's pattern): an app restart loses nothing; they land in that snapshot's own push
     PM.RIDE = { heartbeat = true, login = true, zone = true, manual = true }
     if type(WC.snapshot) == "function" and type(hooksecurefunc) == "function" then
-        hooksecurefunc(WC, "snapshot", function(reason)
+        pcall(WC.onSnapshot or function(_, fn) hooksecurefunc(WC, "snapshot", fn) end, "padmap", function(reason)
             if PM.RIDE[reason] then
                 pcall(PM.sendCfg, reason, true)
                 PM.trySend(true, nil)
@@ -9677,9 +10587,29 @@ function OV.hold.tabOf(b)
     return (fighting() and not face.given) and "combat" or "normal"
 end
 function OV.hold.tabNow() return OV.hold.tabOf(face.buttons[6] or face.buttons[8] or face.buttons[5]) end
+-- m232 B BOUND: the bare B keeps its press now (the router's own rule: Party mode on with B's binding and no menu; else a fight's layer
+-- live - not given back, Combat controls on - with B's In combat binding, B carried and not in room mode)
+function OV.hold.bNow()
+    local b = R.bbtn
+    if not b then return false end
+    if OV.pm and OV.pm.on and OV.pm.on() then
+        local pad = OV.pm.f and OV.pm.f.pad
+        return pad ~= nil and TS(function() return pad:GetAttribute("wc-ps-b") end) ~= nil
+            and TB(function() return pad:GetAttribute("wc-pmenu") end) ~= true
+    end
+    if not combatOn() or not OV.bBody() then return false end
+    local key = R.keys[7]
+    if not (key and TS(function() return GetBindingAction(key, true) end) == routerAct(b:GetName())) then return false end
+    if TS(function() return b:GetAttribute("wc-mode") end) == "room" then return false end
+    return OV.hold.tabNow() == "combat"
+end
 function OV.hold.mapNow()
     if OV.hold.loading then return nil, "loading" end
-    if OV.pm and OV.pm.on and OV.pm.on() then return nil, "party" end
+    local bb = OV.hold.bNow()                                           -- m232
+    if OV.pm and OV.pm.on and OV.pm.on() then
+        if bb then return "bare:7", "party" end
+        return nil, "party"
+    end
     -- Book b78 / b82 THE BIND BOX (out of combat, waiting for a controller press): every place but the plain B (its way out) and the
     -- sticks - a press held for the hold time places the box's spell as that button's hold spell (Book's own timing, UNDO.holdPlace); a
     -- short one binds as always
@@ -9692,13 +10622,19 @@ function OV.hold.mapNow()
         end
         return table.concat(all, ","), "box"
     end
-    if next(OV.hold.db(false, "normal")) == nil and next(OV.hold.db(false, "combat")) == nil then return nil, "none" end
+    if next(OV.hold.db(false, "normal")) == nil and next(OV.hold.db(false, "combat")) == nil then
+        if bb then return "bare:7", "on" end
+        return nil, "none"
+    end
     local bars = routerBars()
     local fight = inCombat()
     local air = TB(function() return IsMounted() end) == true or TB(function() return IsFlying() end) == true
         or TB(function() return IsSwimming() end) == true
     local soft = not fight and TB(function() return UnitExists("softinteract") end) == true
     local out = {}
+    -- m226 THE PLACES' OWN SETTINGS for the app's launcher (`md`: "<layer>:<pos>" -> p 1 = its main on the press, d 1 = a double tap,
+    -- w its window in ms, n its own hold time; only a place with a setting of its own)
+    local md, mdw = {}, {}
     for pos = 1, 8 do
         local b = (pos ~= 7) and ((FACE[pos] and face.buttons[pos]) or (pos <= 4 and R.dbtn[pos])) or nil   -- never B
         local key = R.keys[pos]
@@ -9721,12 +10657,26 @@ function OV.hold.mapNow()
                 end
                 if has and anchor == "top" and pos == 8 and air then has = nil end
                 if has and anchor == "top" and pos == 5 and soft then has = nil end
-                if has then out[#out + 1] = lay .. ":" .. pos end
+                if has then
+                    out[#out + 1] = lay .. ":" .. pos
+                    local x = OV.hold.modeCode(has)
+                    if x >= 4 then
+                        -- (as the router decides: as before = the game's Jump on the press - the bare A, its own press, not a fight's)
+                        local jump = anchor == "top" and pos == 8 and not (tab == "combat" and type(faceStore()[8]) == "table" and faceStore()[8].n)
+                        local press = (x % 4 == 2) or (x % 4 == 0 and jump)
+                        local d = math.floor(x / 4) % 2 == 1
+                        local w = d and OV.hold.dwOf(has) or nil
+                        local n = (x >= 8) and has.hn or nil
+                        md[lay .. ":" .. pos] = { p = press and 1 or 0, d = d and 1 or nil, w = w, n = n }
+                        mdw[#mdw + 1] = lay .. ":" .. pos .. "=" .. (press and "p" or "r") .. (d and ("d" .. w) or "") .. (n and ("n" .. n) or "")
+                    end
+                end
             end
         end
     end
+    if bb then out[#out + 1] = "bare:7" end                              -- m232: B's hold is Back (the clock's time, no settings)
     if #out == 0 then return nil, "none" end
-    return table.concat(out, ","), "on"
+    return table.concat(out, ","), "on", next(md) and md or nil, table.concat(mdw, ",")
 end
 -- a hold whose button has nothing any more (its press cleared or moved away, the game's bar emptied - or saved before the rule) is
 -- dropped with it, out of combat, once the bars are loaded (a login's first reads are empty): store, router texts, keys
@@ -9750,16 +10700,18 @@ function OV.hold.sweep()
 end
 function OV.hold.tick(force)
     pcall(OV.hold.sweep)
-    local b, why = OV.hold.mapNow()
+    local b, why, md, mdw = OV.hold.mapNow()
+    OV.hold.mdNow = md or {}                                            -- m226: the places' own settings (the top screen's ring: placeRing)
     -- m199: the frame meter. The fix pass: whenever a hold exists on EITHER tab and no loading screen is up (not only while the holdmap
     -- says on: holds only on In combat are "none" out of combat, and the pull's first presses read a frame time from the last fight)
-    pcall(OV.hold.ftOn, not OV.hold.loading and (next(OV.hold.db(false, "normal")) ~= nil or next(OV.hold.db(false, "combat")) ~= nil))
+    pcall(OV.hold.ftOn, not OV.hold.loading and (next(OV.hold.db(false, "normal")) ~= nil or next(OV.hold.db(false, "combat")) ~= nil
+        or OV.bBody() ~= nil or (OV.pm and OV.pm.f and TS(function() return OV.pm.f.pad:GetAttribute("wc-ps-b") end) ~= nil)))
     local cn, ft = OV.hold.need(), OV.hold.ft
-    local word = (b or "") .. "|" .. why .. "|" .. tostring(cn) .. "|" .. tostring(ft)
+    local word = (b or "") .. "|" .. why .. "|" .. tostring(cn) .. "|" .. tostring(ft) .. "|" .. (mdw or "")      -- m226: md too
     local now = GetTime()
     if force or word ~= OV.hold.sent or now - (OV.hold.sentAt or 0) >= 15 then
         OV.hold.sent, OV.hold.sentAt = word, now
-        WC.send(WC.encode({ type = "holdmap", v = PV, on = b and true or nil, b = b, why = why, cn = cn, ft = ft }))
+        WC.send(WC.encode({ type = "holdmap", v = PV, on = b and true or nil, b = b, why = why, cn = cn, ft = ft, md = md }))
         WC.push()
     end
 end
@@ -9802,8 +10754,8 @@ end
 -- m199 THE FIRE POINT in seconds: F = n x (0.2 + f) + f + 0.010 (n the clock's need, else the stored wish; f the game's longest frame,
 -- 25 ms unknown) - the app's ring fills to it and its launcher lets the kept press go for the game then; the Bind box times to it.
 -- m202: + the app's session bump (OV.hold.bump x 34 ms: the launcher's own F after a SHORT fire)
-function OV.hold.fireSecs()
-    local n = OV.hold.need() or OV.hold.ticks()
+function OV.hold.fireSecs(n)
+    n = n or OV.hold.need() or OV.hold.ticks()                          -- m226: [n] a place's own looks
     local f = OV.hold.ft or 25
     return (n * (200 + f) + f + 10 + 34 * (OV.hold.bump or 0)) / 1000
 end
@@ -9811,8 +10763,8 @@ end
 -- (the game's state driver may look in the keep's own frame, then every 0.2 s and a frame), less a frame and 10 ms: a release before it
 -- is always the tap; from it the app's launcher holds the release down for the game to F (fireSecs), where the hold casts. The bump
 -- does not move it (it holds back LATE looks)
-function OV.hold.ringSecs()
-    local n = OV.hold.need() or OV.hold.ticks()
+function OV.hold.ringSecs(n)
+    n = n or OV.hold.need() or OV.hold.ticks()                          -- m226: [n] a place's own looks
     local f = OV.hold.ft or 25
     return math.max(0, (n - 1) * 200 - f - 10) / 1000
 end
@@ -9915,12 +10867,17 @@ function OV.hold.follow(b, pos, lay)
 end
 -- m199 THE KEEP WORD (a kept key-down, the router's post-click): the launcher lets this press go for the game at its fire point
 function OV.hold.keepSay(b, pos)
-    pcall(OV.hold.keptNow, pos)                                         -- m203: this keep's F, frozen (OV.hold.shortSeen at its release)
-    local okS, _, c = pcall(OV.hold.spellOf, b, pos)
+    pcall(OV.hold.keptNow, pos, b)                                      -- m203: this keep's F, frozen (OV.hold.shortSeen at its release)
+    local okS, e, c = pcall(OV.hold.spellOf, b, pos)
+    -- m226: the press's own hold time (need), and a double tap's keep (dt, its window dw: the launcher holds its release that long)
+    local dt = TB(function() return b:GetAttribute("wc-hk-d") end) == true
     WC.send(WC.encode({ type = "facecast", v = PV, pos = pos, hk = "keep", kind = "holdkeep",
                         lay = OV.LAYW[TS(function() return b:GetAttribute("wc-lay") end) or ""] or "bare", key = R.keys[pos],
-                        t = GetTime(), need = OV.hold.need(), hid = (okS and type(c) == "table" and c.id) or nil, fight = inCombat() or nil,
-                        mk = (TB(function() return b:GetAttribute("wc-hm") end) == true) and 1 or nil }))     -- m204: the armed code reached the router
+                        t = GetTime(), need = OV.hold.needOf(b), hid = (okS and type(c) == "table" and c.id) or nil, fight = inCombat() or nil,
+                        dt = dt and 1 or nil, dw = dt and OV.hold.dwOf(okS and e or nil) or nil,
+                        own = (TN(function() return b:GetAttribute("wc-hk-n") end) and 1) or nil,      -- m226: the place's own hold time
+                        mk = (TB(function() return b:GetAttribute("wc-hm") end) == true) and 1 or nil,      -- m204: the armed code reached the router
+                        ax = TS(function() return b:GetAttribute("wc-ax") end) }))                          -- m233: what it read there
     WC.push()
 end
 -- m199: the clock's count on the router button at [pos] became [n] (its OnAttributeChanged): the need-th look's time (the slack)
@@ -9936,7 +10893,7 @@ function OV.hold.looked(pos, n)
         OV.hold.lookAt[pos] = now
         if dt then pcall(function() WC.send(WC.encode({ type = "facecast", v = PV, pos = pos, hk = "look", key = R.keys[pos], dt = dt })); WC.push() end) end
     end
-    if n == (OV.hold.need() or 3) then
+    if n == ((type(k) == "table" and k.n) or OV.hold.need() or 3) then          -- m226: the press's own hold time
         OV.hold.needAt[pos] = now
         pcall(function() WC.send(WC.encode({ type = "facecast", v = PV, pos = pos, hk = "ready", key = R.keys[pos], dt = dt })); WC.push() end)
     end
@@ -9950,8 +10907,9 @@ end
 -- attribute, no binding); the app's own steps still win out of a fight (it sends them while hold.hb differs). A release before the
 -- need-th look was due is the player's own tap (never a step); two looks short is not the launcher's one-look miss
 OV.hold.keptAt = {}
-function OV.hold.keptNow(pos)
-    OV.hold.keptAt[pos] = { t = GetTime(), f = OV.hold.fireSecs(), ft = OV.hold.ft or 25 }
+function OV.hold.keptNow(pos, b)
+    local n = OV.hold.needOf(b)                                         -- m226: the press's own hold time
+    OV.hold.keptAt[pos] = { t = GetTime(), f = OV.hold.fireSecs(n), ft = OV.hold.ft or 25, n = n }
 end
 function OV.hold.shortSeen(pos, hn, need)
     local k = OV.hold.keptAt[pos]
@@ -9963,7 +10921,7 @@ end
 -- m199: a kept press's release at [pos]: hn = the looks counted, need = the clock's, sl = the seconds since the need-th look (a hold)
 function OV.hold.relInfo(pos, b)
     local hn = TN(function() return b:GetAttribute("wc-hk-t") end)
-    local need = OV.hold.need()
+    local need = OV.hold.needOf(b)                                      -- m226: the press's own hold time
     local at = OV.hold.needAt[pos]
     OV.hold.needAt[pos] = nil
     local sl = (at and hn and need and hn >= need) and math.floor(math.max(0, GetTime() - at) * 1000 + 0.5) / 1000 or nil
@@ -10170,3 +11128,103 @@ do
     end)
     if C_Timer and C_Timer.NewTicker then pcall(C_Timer.NewTicker, 0.25, function() pcall(OV.hold.tick) end) end
 end
+
+-- ---------------------------------------------------------------- THE LT / RT PROBE (TEST BUILDS ONLY; feat/button-modes, 2026-12-07)
+-- The user's ask: "I want a controller setting to basically be able to change all and create from modifiers to bindable buttons" ("just
+-- lt and rt"); their pick: "Probe it on the Thor first". The question: can LT alone or RT alone ever fire a binding, or reach the add-on
+-- as its own press? Started ONLY by the app's test build (Book's fourth-page code 38, sent once a run when the Controller room closes;
+-- a release app never sends it), out of combat. For SECS seconds it logs, as "wcprobe" documents whose `w` starts "WCPROBE LTRT":
+--   * "cvar": the game's emulated modifiers (GamePadEmulateShift / Ctrl / Alt, READ ONLY) and what each chord is bound to now;
+--   * "bind <chord> down|up": a non-saving override binding (SetOverrideBindingClick on our own frame, not a priority one) on each of
+--     PADLTRIGGER / PADRTRIGGER, bare and with SHIFT- / CTRL- / ALT-, onto a plain (insecure) button of ours that only logs;
+--   * "set <chord> ok|no": each override read back (GetBindingAction(chord, true));
+--   * "state lt=0|1 rt=0|1 shift ctrl alt": every change of the controller's mapped state (the triggers' buttons) and the modifiers;
+--   * "event <name> <arg>": the game's own pad / modifier events, if this client has them;
+--   * "end": the overrides cleared (ClearOverrideBindings on our frame; waits for the fight's end when one runs).
+-- It casts nothing, writes no CVar, saved binding or macro; nothing of it outlives the probe or a reload. (All of it in OV.ltrt:
+-- the main chunk has no local left.)
+OV.ltrt = { on = false, n = 0, SECS = 60, KEYS = { "PADLTRIGGER", "PADRTRIGGER" }, MODS = { "", "SHIFT-", "CTRL-", "ALT-" } }
+function OV.ltrt.say(w)
+    OV.ltrt.n = OV.ltrt.n + 1
+    pcall(function() WC.send(WC.encode({ type = "wcprobe", w = "WCPROBE LTRT " .. w, n = OV.ltrt.n, t = GetTime() })); WC.push() end)
+end
+function OV.ltrt.state()
+    local gp = rawget(_G, "C_GamePad")
+    local lt, rt = false, false
+    if type(gp) == "table" and type(gp.GetDeviceMappedState) == "function" then
+        local dev = type(gp.GetActiveDeviceID) == "function" and S(gp.GetActiveDeviceID) or nil
+        local ok, st = pcall(gp.GetDeviceMappedState, dev)
+        local bt = ok and type(st) == "table" and T(function() return st.buttons end) or nil
+        local li, ri = padIndex("PADLTRIGGER"), padIndex("PADRTRIGGER")
+        if type(bt) == "table" then
+            lt = li ~= nil and T(function() return bt[li] end) == true
+            rt = ri ~= nil and T(function() return bt[ri] end) == true
+        end
+    end
+    local function b(v) return v and "1" or "0" end
+    return "lt=" .. b(lt) .. " rt=" .. b(rt) .. " shift=" .. b(TB(function() return IsShiftKeyDown() end) == true)
+        .. " ctrl=" .. b(TB(function() return IsControlKeyDown() end) == true) .. " alt=" .. b(TB(function() return IsAltKeyDown() end) == true)
+end
+function OV.ltrt.stop()
+    if not OV.ltrt.on then return end
+    if inCombat() then OV.ltrt.waitEnd = true return end                  -- overrides change out of combat only: at the fight's end
+    OV.ltrt.on, OV.ltrt.waitEnd = false, nil
+    if OV.ltrt.owner then pcall(ClearOverrideBindings, OV.ltrt.owner); OV.ltrt.owner:SetScript("OnUpdate", nil) end
+    local left = {}
+    for _, k in ipairs(OV.ltrt.KEYS) do
+        for _, m in ipairs(OV.ltrt.MODS) do
+            local a = TS(function() return GetBindingAction(m .. k, true) end)
+            if a and a:find("WowCompanionLtRtProbe", 1, true) then left[#left + 1] = m .. k end
+        end
+    end
+    OV.ltrt.say("end cleared=" .. (#left == 0 and "yes" or ("NO " .. table.concat(left, ","))))
+end
+function OV.ltrt.start(secs)
+    if inCombat() then OV.ltrt.say("refused combat") return false end
+    if OV.ltrt.on then OV.ltrt.untilAt = GetTime() + (OV.ltrt.secs or OV.ltrt.SECS) OV.ltrt.say("again") return true end
+    OV.ltrt.secs = (type(secs) == "number" and secs > 0 and secs <= 300) and secs or OV.ltrt.SECS
+    OV.ltrt.owner = OV.ltrt.owner or CreateFrame("Frame", nil, UIParent)
+    OV.ltrt.on, OV.ltrt.untilAt, OV.ltrt.last = true, GetTime() + OV.ltrt.secs, nil
+    local cv = {}
+    for _, m in ipairs({ "Shift", "Ctrl", "Alt" }) do cv[#cv + 1] = m .. "=" .. tostring((TS(function() return GetCVar("GamePadEmulate" .. m) end))) end
+    OV.ltrt.say("start secs=" .. OV.ltrt.secs .. " idx=" .. R.trNow() .. " cvar " .. table.concat(cv, " "))
+    OV.ltrt.btn = OV.ltrt.btn or {}
+    local i = 0
+    for _, k in ipairs(OV.ltrt.KEYS) do
+        for _, m in ipairs(OV.ltrt.MODS) do
+            i = i + 1
+            local chord = m .. k
+            OV.ltrt.say("was " .. chord .. " = " .. tostring((TS(function() return GetBindingAction(chord, true) end))))
+            local name = "WowCompanionLtRtProbe" .. i
+            local b = OV.ltrt.btn[i]
+            if not b then
+                b = CreateFrame("Button", name, UIParent)
+                b:SetSize(1, 1); b:SetAlpha(0); b:EnableMouse(false)
+                pcall(b.RegisterForClicks, b, "AnyDown", "AnyUp")
+                b:SetScript("OnClick", function(_, _, down) if OV.ltrt.on then OV.ltrt.say("bind " .. chord .. " " .. (down and "down" or "up") .. " " .. OV.ltrt.state()) end end)
+                OV.ltrt.btn[i] = b
+            end
+            pcall(SetOverrideBindingClick, OV.ltrt.owner, false, chord, name, "LeftButton")
+            local a = TS(function() return GetBindingAction(chord, true) end)
+            OV.ltrt.say("set " .. chord .. " " .. ((a and a:find(name, 1, true)) and "ok" or ("no " .. tostring(a))))
+        end
+    end
+    OV.ltrt.owner:SetScript("OnUpdate", function()
+        if not OV.ltrt.on then return end
+        local s = OV.ltrt.state()
+        if s ~= OV.ltrt.last then OV.ltrt.last = s OV.ltrt.say("state " .. s) end
+        if GetTime() >= OV.ltrt.untilAt and not OV.ltrt.waitEnd then OV.ltrt.stop() end
+    end)
+    return true
+end
+OV.ltrt.ef = CreateFrame("Frame")
+do
+    local ef = OV.ltrt.ef
+    for _, e in ipairs({ "GAME_PAD_BUTTON_DOWN", "GAME_PAD_BUTTON_UP", "MODIFIER_STATE_CHANGED", "PLAYER_REGEN_ENABLED" }) do pcall(ef.RegisterEvent, ef, e) end
+    ef:SetScript("OnEvent", function(_, e, a, b)
+        if e == "PLAYER_REGEN_ENABLED" then if OV.ltrt.waitEnd then OV.ltrt.waitEnd = nil; OV.ltrt.stop() end return end
+        if OV.ltrt.on then OV.ltrt.say("event " .. e .. " " .. tostring(a) .. " " .. tostring(b)) end
+    end)
+end
+WC.padMap.ltrtProbe = function(secs) return OV.ltrt.start(secs) end
+WC.padMapLtRt = function() return OV.ltrt end                              -- the off-device tests' handle (read only)

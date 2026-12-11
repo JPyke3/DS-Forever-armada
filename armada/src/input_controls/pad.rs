@@ -9,12 +9,13 @@ use super::{Clock, TapRow, TouchAim, boot_number, integer};
 
 const VERSION: &str = "ap2";
 const ROW: &str = "pause";
-const RENEW: u32 = 18;
-const RELEASE: u32 = 19;
-const ROOM: u32 = 36;
-const TOOL: u32 = 37;
-const WHEEL: u32 = 38;
-const CLOSE: u32 = 39;
+const RENEW: u32 = 40;
+const RELEASE: u32 = 41;
+const ROOM: u32 = 42;
+const TOOL: u32 = 43;
+const WHEEL: u32 = 44;
+const CLOSE: u32 = 45;
+const COLUMNS: u32 = 60;
 const EVENT_AGE: Duration = Duration::from_secs(2);
 const RENEW_EVERY: Duration = Duration::from_secs(2);
 const MAX_EVENTS: usize = 16;
@@ -180,7 +181,7 @@ impl PadLayout {
             return None;
         }
         let row = TapRow::parse(pad, ROW).ok()?;
-        if row.columns != 40 || row.aim(CLOSE).is_err() {
+        if row.columns != COLUMNS || row.aim(CLOSE).is_err() {
             return None;
         }
         Some(Self(row))

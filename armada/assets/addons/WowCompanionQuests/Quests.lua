@@ -24,7 +24,11 @@ local WC = _G.WowCompanion
 if type(WC) ~= "table" or type(WC.S) ~= "function" or type(WC.send) ~= "function" then return end
 local S, SN, CALL = WC.S, WC.SN, WC.CALL
 
-local QV = "q76"    -- bump on every change; q76 THE PLAYER'S OWN PICK IS TOLD (issue 650, the user's ruling 2026-12-02 "Manual track wins": when the player tracks / focuses a quest themselves, Polestar's focus sync stops re-pushing its step until the Polestar row is picked again): a change of the game's focus that no code of ours made (no super-track tag of ours) and that q73 counts as the player's (a quest just tracked as Manual, or no quest event near it) goes into the quests document as pk = {q, n}; a report only, nothing set or tapped; no cell, no row, no CVar / binding / macro; q75 THE PLAYER'S TRACKING WINS (issue 650, 1.0.45: "unable to keep a quest tracked longer than a few moments"; tracking from the game's quest log "does nothing", from the Map view it "reverts back to zero quests tracked"): OPS.watch puts a MANUAL watch on (AddQuestWatch(id, Enum.QuestWatchType.Manual), as the game's own Track; the bare call made an Automatic one, the kind the game takes back by itself; a build refusing the type gets the plain call); q73's hold no longer takes a tracker change (QUEST_WATCH_LIST_CHANGED) for the game's auto-track, and a focus that moves to a quest the player just tracked (added, Manual) is the player's own choice: the hold ends, nothing is set back over it; q72's unfocus on the GAME's untrack acts only when the quest's watch at the last look was Manual (the player's own), never when the game took an Automatic watch back; no cell, no row, no CVar / binding / macro; q74 THE int/1549 TAG (test build 1549): q73's file exactly as fix/untrack-unfocus wrote it, one tag above every branch's; no code changed; q73 THE PICK STAYS THE FOCUS (the user, 2026-11-30: "For some reason my game is struggling with focusing the quests that I am trying to focus"): the game super-tracks a quest on its own on an objective update or an accept (PolestarFocusSync's note), so the app's pick jumped back; the quest the app made the focus (OPS.track, any room, the default push, the Polestar sync) is kept: a change of the game's focus to ANOTHER quest that comes within KEEP_LOG_S of a quest event (QUEST_LOG_UPDATE, QUEST_ACCEPTED, QUEST_WATCH_LIST_CHANGED, QUEST_TURNED_IN, QUEST_REMOVED, UNIT_QUEST_LOG_CHANGED) is the game's and the pick is set again (checked KEEP_AFTER_S after the change), at most KEEP_MAX times a minute; a change with no quest event near it is the player's own (a click in the game) and ends the hold, as do an unfocus, an untrack, a quest out of the log; never a change to none (a turn-in's order), never while a route pin of ours stands (Map.lua owns those flips) or the player's own pin is tracked; WC.focusKeep is read only by the tests; no cell, no row, no CVar / binding / macro; q72 UNTRACKING THE FOCUSED QUEST UNFOCUSES IT (the user, 2026-11-30: "When untracking a quest it shiuld not remain focused."): an unwatch of the quest the game super-tracks (the app's X / Untrack from Home, the Map room, the Quests room: OPS.unwatch; or the game itself: QUEST_WATCH_LIST_CHANGED) clears the game's focus too, and a route pin of ours standing for that quest goes without giving the quest its super-track back (WC.routeWp.clear(false): its saved copy goes with it, so a reload or a crash brings nothing back); the compass, the route and the app follow the game's focus, so all of them let go at once; the app's default focus then picks the next tracked quest. Never a pin of the player's own, never the app's custom pin (Map.lua cpin, no super-track), never a quest that left the log; the unwatch answer carries unf = 1 when it did; no cell, no row, no CVar / binding / macro; q71 SELECT STAYS OFF THE GAME UNDER THE PAUSE WHEEL (feat/exit-now, the user 2026-11-24: the pause wheel's power button on Select / Minus, Edit on X; the branch changed this file without a bump, numbered in the 1528 test build): the radial guest's extra keys gain PADBACK, so Select never reaches the game while the pause or consumables wheel holds (X, a face button, is held already); nothing else changed; q70 THE WHEEL'S CONFIRMED RUNS LAND (the user on test 1505: Abandon Pet "Nothing after Yes"; the log: "ask Release: yes", party:35, qact:26 qact:26, then no answer at all): a run id goes in as two base-8 digit taps (33 - digit), and an id whose two digits are the SAME (0, 9, 18, 27, 36, 45, 54, 63 = Abandon Pet's 7,7) taps one cell twice; TapPad's REPEAT guard (pad5b, 0.25 s: the tap's own second press) dropped the second, so the run never started and nothing answered. The app now spaces such a pair (PlayerMenu.RUN_GAP_MS); here a first digit that waits in vain answers "Tap lost" (RUN_WAIT), a pair split by a new menu read answers "Menu changed" (never another entry), and Abandon Pet (63) is resolved again AT THE RUN from the pet out now and the pet the menu named (name + GUID, kept past a re-read for ABANDON_TTL), checked again (no fight, the same pet, still abandonable), every refusal answered ("In combat", "No pet", "Another pet", "Cannot abandon", "Menu gone"); the app shows the reason; q69 THE PET'S RENAME (the user on test 1502: "renaming my pet is still grayed out"): the game's own Rename entry on the pet's menu had no run here (WC.pmenu.actFor had no rename, so the row went greyed: not the game's state, not a protected call); it now runs: a hunter's pet the game lets rename (the menu's CanShow = PetCanBeAbandoned(), and PetCanBeRenamed() where this build has it), out of combat, opens Chat's borrowed field (WC.chatField, chat22) with the pet's name, max 12 (RENAME_PET's maxLetters); the app's keyboard types it and Done hands it here, where the name goes to C_PetInfo.PetRename(name) as the game's PETRENAMECONFIRM OnAccept does (PetRename() on a build without it), after the same checks again (no fight, the same pet by GUID, still renameable); never StaticPopup_Show("RENAME_PET") or any menu code; a pet the game will not rename (already renamed) or a fight greys the row with its reason (`wy`: "Can't rename this pet" / "Not in combat"); run id 62 (RENAME_OFF, fixed: the two base-8 digits reach 63 at most, so the menu's own entries now stop at 61) closes the field (the app's B); the field closes itself after RENAME_TTL; the app asks every `cf` entry (Abandon Pet, Uninvite, Promote) in its own Yes / No pop-up now (nothing here changed for it); q68 q68 ABANDON PET (the user, 2026-11-19: "I dont have a way to permanently abandon a pet"): the pet's wheels (Party mode's pet slot, the target wheel on your pet) gain Abandon Pet next to Dismiss Pet - a hunter's pet only (the game's own test for its PET menu entry: PetCanBeAbandoned() and PetHasActionBar(), the player a HUNTER), never a taming quest's beast or a demon; it does what the game's RELEASE_PET popup does on OK: C_PetInfo.PetAbandon() (PetAbandon() on a build without it), NOT protected in this client (PetInfoDocumentation: no IsProtectedFunction / HasRestrictions), so a plain call from our run, never Blizzard's popup or menu code; the app asks first (cf "Abandon <name>? Permanent.", A again = yes, B = no); refused in a fight (the row greyed and the run refuses), and the run refuses when the pet out is not the one the menu named (its name and GUID); its run id is FIXED (63, WC.pmenu.ABANDON_ID: the game's entries take 0..62), so a stale id from an older menu can never land on it; the game's own greyed Abandon entry hidden on the pet's menu (ours leads); no cell, no row, no CVar / binding / macro; q67 THE 1489 TEST BUILD MERGE: fix/bugs-b's q66 (Dismiss Pet for any live pet, #461) and fix/target-invite's q66 (Invite / Whisper / Add Friend by the game's full Name-Realm, here q66b), both kept; q66 DISMISS FOR ANY PET (#461, the player on 1.0.32: "when doing quest to obtain pet for hunter i cant dismiss pet or remove bear from me. only was i was able to remove boar and cat was to die an reset ui"; the user approved the fix 2026-11-18 for test build 1489): a Taming the Beast quest's beast is a temporary pet and a low-level hunter does not know Dismiss Pet (2641), so q56's Dismiss row (shown only with the spell known) and q61's hidden game Dismiss left no way to let it go; the pet's wheel now offers Dismiss Pet for ANY live pet out (as the game's own pet frame does: a warlock's demon too), and pfocus col 6 is the game's own secure /petdismiss (the game picks: the Dismiss Pet spell for a pet that can be abandoned, else its plain dismiss) instead of "/cast Dismiss Pet"; no new cell, no new row; q66b THE TARGET WHEEL'S INVITE BY THE FULL NAME (the user, 2026-11-18: "inviting other players from the wheel is not working"; the log: "pick Invite" -> "menu run: done", no invite): the run called C_PartyInfo.InviteUnit with UnitName's bare name (the realm dropped), so another realm's player was never found; Invite / Uninvite / Add Friend / Whisper now pass the name the game's own /invite uses (GetUnitName(unit, true): "Name-Realm" for another realm, "Name" for yours), read at the pick, and the run's answer says whom (`to`); the menu document carries that full name too (`fnm`, read with the menu) so the app's Whisper opens the Chat room to Name-Realm (the Chat room's own name rules decide, else the bare nm); q65 THE QUEST ITEM BY TAP (the user, 2026-11-17: "make the quest item usable by tap out of combat"): pfocus grows one cell (col 30, no new pad row); the app taps the quest's qpick column then it, and the cell's PreClick - out of combat only - sets type "item" / item "item:<id>" (the quest's item, the tracker's read, in the bags) on our own secure button for that one click, its PostClick empties it again; in a fight nothing is touched or used ("In combat"); no macro, no binding, never UseQuestLogSpecialItem from add-on code; questack "useitem"; q64 THE QUEST'S ITEM (the user, 2026-11-17: "I didnt want the rewards on the quests in the home page I think that adds way too much clutter, just in the actual full quest views. one thing that does make sense though on the home screen quests is showing the Icon for if there is a usable quest Item that needs to be used for the quest"): each quest carries si (the item the game's tracker shows beside it: id, icon, charges, its cooldown as seconds left; GetQuestLogSpecialItemInfo / GetQuestLogSpecialItemCooldown by log index, nothing selected or used), shown while not complete or showItemWhenComplete; BAG_UPDATE_COOLDOWN asks for the document while one is in the log; q63 THE QUEST'S REWARDS (the user, 2026-11-17: "The quests don't show rewards at all anywhere"): each quest carries rw (money, XP, honor, the fixed items, the choose-one items, the spells; WC.questRewards, read by questID only - nothing selected), cached per quest and read again on QUEST_LOG_UPDATE / PLAYER_LEVEL_UP / a late item name (GET_ITEM_INFO_RECEIVED); rwMode "ignored" drops them when every quest answers alike; each new reward item's tooltip once in {"type":"qrtip"}, two a second, never in a fight; q62 THE PET'S AUTOCAST ON ITS WHEELS (the user, 2026-11-16: "hunters need to be able to visually see when their pets abilities are active like growl, and a way to turn it off from those radials"): the pet's abilities that may cast themselves (GetPetActionInfo autoCastAllowed) join the pet's wheel (Party mode's pet slot, the target wheel on your pet) after the q56 rows, each with its state (au) and slot (as); A = its cast (pfocus 10-19, type pet = the pet bar's left-click), X / a long press = its autocast toggle (pfocus 20-29, the game's own /petautocasttoggle on OUR button = the pet bar's right-click); pfocus grows to 30 cells (no new pad row), its pet cells built again out of combat when the pet's abilities change, a toggle cell naming another pet's spell never offered; {"type":"petauto"} on PET_BAR_UPDATE / PET_BAR_UPDATE_COOLDOWN / UNIT_PET / the pet's health, only when it changes; q61 (the user on build 1462: "holding on the pet bar does not open the pet inspect"): WC.pmenu.ctx("pet") reads the game's PET menu (Party mode's pet slot, PadMap m157 col 7), not the PARTY one, and its own Dismiss is hidden (our Dismiss Pet row leads it); q60 (the user, 2026-11-13: "I dont like the res pet being in the player radial, thats silly, I just want it to be done when touching a dead pet slot in the party mode section."): Revive Pet off every wheel (WC.pmenu.PET drops it, pfocus col 7 left empty; petSeen / petLast and their pet-event frame removed, the radial alone used them); Smart Res's tap on the dead pet slot stays the one Revive Pet; q59 (review of 1.0.30 code 1454, ActionBar cb2b): WC.questsSoon, the coalesced quests document on demand, so a pad row registered mid-session (the lazy castbar row) reaches Home's pad copy at once; q58 THE 1.0.30 TEST BUILD MERGE (code 1453): feat/bags-actions's q56b next to q57, both kept; q56b: WC.questNeedItems, read only - the item ids QuestieDB's item objectives name and the game's item objectives' words for every quest in the log, for the Bags Destroy picker (the user's pick 2026-11-13: Suggested never offers "items a tracked quest objective needs"); q55: the target wheel's Trade = the game's own /trade on a secure cell (pfocus col 4; the user: "opening trade still not working" - InitiateTrade(guid) from add-on code answered nothing); q54: the re-read after a run says again = 1 (the user: Trade "doesn't work" - the app took the re-read for a new Y press and opened the wheel again); q53: the menu is read AS THE GAME OPENS IT (UnitPopupManager:OpenMenu): its entries by menu:AssembleMenuEntries(contextData), and the contextData the entries test (name / surname by UnitNameUnmodified, playerLocation, accountInfo, isMobile, fromTargetFrame) - the user on test25: "so many options are still not showing up things like trade"; an entry whose test needed a missing field hid itself; q52: the target radial on a PARTY member reads that member's own menu (party1..4: the game's party entries want the party unit; the user on test24: "showing half of it blank for my party members"); Inspect / Set Focus in the radial always act on the target; q51: the TARGET's menu for the app's target radial (src "radial"; the user, 2026-11-07: "Instead of that menu opening a drop down I want to design a radial for it"): which = SELF / PARTY / PLAYER / ENEMY_PLAYER / TARGET by the unit; Invite, Duel, Add Friend as plain calls; Inspect = the secure "/inspect" (pfocus col 2: the game's own slash command, no taint); Set Focus on the target = pfocus col 3; q50: the party menu's Trade passes the member's GUID (this build's InitiateTrade); the app shows it, so a stale build is visible. q49: the player menu for a PARTY unit (Party mode, PARTY_BUILD.md 1.6); q57: THE PET'S WHEEL, TWO HOLES (the user, 2026-11-13: "The pet inspect radial should include some of the pet actions like dismiss or feed pet."): Revive Pet also on the wheel of YOURSELF as the target (UnitIsUnit target / player), and the pet's name kept from the game's pet events (UNIT_PET / PET_BAR_UPDATE / PLAYER_ENTERING_WORLD / UNIT_NAME_UPDATE), not only from a menu read, so its body offers Revive after a login with no menu opened; q56: THE PET'S WHEEL CARRIES ITS ACTIONS (the user, 2026-11-13: "The pet inspect radial should include some of the pet actions like dismiss or feed pet."; the picker: Feed Pet, Dismiss Pet, Revive / Mend Pet, Train pet): the pet's menu (Party mode's pet cell, unit "pet"; the target wheel on your pet) gains our own rows first - Feed Pet (greyed in a fight), Dismiss Pet, Mend Pet (alive) or Revive Pet (dead), Beast Training - each only when the character knows the spell, each a plain /cast on our own secure pfocus cells 5-9 (set up out of combat; the game opens its own training window); Revive Pet alone on your own wheel with no pet out and on your dead pet's body (its name as last seen); each row carries its spell's icon (`ic`); the re-read after a pfocus cell says again = 1 (q54's rule: the wheel is never opened again by it); q55: the target wheel's Trade = the game's own /trade on a secure cell (pfocus col 4; the user: "opening trade still not working" - InitiateTrade(guid) from add-on code answered nothing); q54: the re-read after a run says again = 1 (the user: Trade "doesn't work" - the app took the re-read for a new Y press and opened the wheel again); q53: the menu is read AS THE GAME OPENS IT (UnitPopupManager:OpenMenu): its entries by menu:AssembleMenuEntries(contextData), and the contextData the entries test (name / surname by UnitNameUnmodified, playerLocation, accountInfo, isMobile, fromTargetFrame) - the user on test25: "so many options are still not showing up things like trade"; an entry whose test needed a missing field hid itself; q52: the target radial on a PARTY member reads that member's own menu (party1..4: the game's party entries want the party unit; the user on test24: "showing half of it blank for my party members"); Inspect / Set Focus in the radial always act on the target; q51: the TARGET's menu for the app's target radial (src "radial"; the user, 2026-11-07: "Instead of that menu opening a drop down I want to design a radial for it"): which = SELF / PARTY / PLAYER / ENEMY_PLAYER / TARGET by the unit; Invite, Duel, Add Friend as plain calls; Inspect = the secure "/inspect" (pfocus col 2: the game's own slash command, no taint); Set Focus on the target = pfocus col 3; q50: the party menu's Trade passes the member's GUID (this build's InitiateTrade); the app shows it, so a stale build is visible. q49: the player menu for a PARTY unit (Party mode, PARTY_BUILD.md 1.6)
+local QV = "q85"    -- bump on every change; q85 THE ONE DUNGEON JOURNAL (feat/dungeon-journal; the user, 2026-12-10: "also it needs their pictures- same thing in the journal tab- which should be named dungeon journal, everything in there needs a facelift its missing boss pictures and icons"): WC.djt also goes out while the map guest is taken (the Map room's Dungeons button opens the same Dungeon Journal), its header rows carry the dungeon's icon file id, its boss rows the boss's npc id, its portrait picture's path inside the AddOns folder (the journal's own baked portrait, read by the app from the player's install) and an icon file id, its item rows their icon file ids; still read only; q84 THE DUNGEON JOURNAL TAB (feat/dj-pad; the user, 2026-12-08: "I want to add the dungeon journal page as a tab to the quest room"; picks: Boss loot, Dungeon quests, Current dungeon first, Mirror DJ's own tabs): WC.djt below - while the quests room shows and the DungeonJournal add-on is loaded, {"type":"djt"} (its dungeons, the current one, its page buttons' words) and one {"type":"djtd"} per dungeon (bosses and drops, quests and rewards, a quest's map spot), read at runtime from the player's own install, nothing of it shipped; its items' tooltips as qrtip on the app's ask (WC.djt.tips); read only; q83 THE QUESTIE TAB (feat/questie-tab; the user, 2026-12-08: "I want to add a tab to the quests room for questie where I can veiw the quest chains and my complete quests and stuff."; their picks, all four: Quest chains, Completed quests, Available here, Zone progress): WC.qie below - while the quests room shows (the quests guest is held) and QuestieDB is loaded, the tab's documents: {"type":"qie"} (zone progress, the completed list's and the chains' page counts), {"type":"qiedone"} pages (this character's completed quests, C_QuestLog.GetAllCompletedQuestIDs) and {"type":"qiechain"} pages (the chains of the log's, the map's available and the completed quests, QuestieDB's preQuestSingle / preQuestGroup / nextQuestInChain), built in slices (sliced, calm) and sent one page a frame; the background index also keeps each quest's zone, prerequisites and whether this character can take it (WC.qie.seen); qdbavail's entries name their giver (gn); read only: no cell, no row, no CVar / binding / macro, nothing saved; q82 q82 THE DUNGEON ATLAS BACK (test 1613; the user's words: "Start the atlas", after they picked "Rework the atlas so those names are read from the player's own game files at runtime"): feat/dungeon-atlas's q77 (the qdbdq dungeon quests) is back, its dungeons now QuestieDB's own zone ids (Map.lua dg2's WC.dungeon.AREAS, a set: no map id); q81 (1610 without the atlas) and q79 (feat/quest-item-status) as their notes say
+--   q79 EVERY QUEST ITEM SAYS WHERE IT STANDS (feat/quest-item-status; the user, 2026-12-08, on test 1609: "I have a bunch of quest Items that don't have a quest name listed. Does that mean there's no quest active for it? Can we make that more clear somehow?"): WC.questsForItem now answers a status too (its second value: "log" / "start" / "notlog" / "done" / "none"; Bags sends it as the row's qst) and its list says more: the quest the item begins is listed even when it is in the log (ws = "log") or already done (ws = "done"), marked st; with QuestieDB installed and no quest of the log matched, the item's relatedQuests out of the log are listed (nl, up to QFI_NOTLOG_MAX, each dn when C_QuestLog.IsQuestFlaggedCompleted says done, the title the game's else QuestieDB's); nothing known at all = "none" (the app's grey "No quest in your log uses this"), never claimed in a fight (no tooltip read there: no status); read only, cached per quest-log change as q77; no cell, no row, no CVar / binding / macro; q78 THE 1609 TEST BUILD MERGE: fix/player-menu-move and feat/bags-trash each took q77; both kept, their notes below
+--   q77 THE LEADER'S UNINVITE / PROMOTE ON SECURE CELLS (fix/player-menu-move; the user, 2026-12-07: "I tried to remove someone from the group and promote someone in the context menu and it didnt work when I was the leader"): the player menu's Uninvite and Promote to Leader were plain calls from our tap's handler (C_PartyInfo.UninviteUnit / UninviteUnit with the full name, the bare global PromoteToLeader(unit)); they now run as the game's own unit menu runs them, from a secure click: pfocus grows to 33 cells (col 31 Uninvite, col 32 Promote; no new pad row), at rest with no action; the cell's PreClick, out of combat only, writes type "macro" with the game's own slash command for the menu's player (the /uninvite of GetUnitName(unit, true), the /promote of the unit), checked against the GUID the menu was read for; the PostClick empties the cell, answers pmenurun (who, or "Not in combat" / "Menu changed") and reads the menu again; the entries still ask first (cf) and are greyed in a fight ("Not in combat"); an assistant's promote is not this entry; no macro saved, no binding, no CVar; q76 THE PLAYER'S OWN PICK IS TOLD (issue 650, the user's ruling 2026-12-02 "Manual track wins": when the player tracks / focuses a quest themselves, Polestar's focus sync stops re-pushing its step until the Polestar row is picked again): a change of the game's focus that no code of ours made (no super-track tag of ours) and that q73 counts as the player's (a quest just tracked as Manual, or no quest event near it) goes into the quests document as pk = {q, n}; a report only, nothing set or tapped; no cell, no row, no CVar / binding / macro; q75 THE PLAYER'S TRACKING WINS (issue 650, 1.0.45: "unable to keep a quest tracked longer than a few moments"; tracking from the game's quest log "does nothing", from the Map view it "reverts back to zero quests tracked"): OPS.watch puts a MANUAL watch on (AddQuestWatch(id, Enum.QuestWatchType.Manual), as the game's own Track; the bare call made an Automatic one, the kind the game takes back by itself; a build refusing the type gets the plain call); q73's hold no longer takes a tracker change (QUEST_WATCH_LIST_CHANGED) for the game's auto-track, and a focus that moves to a quest the player just tracked (added, Manual) is the player's own choice: the hold ends, nothing is set back over it; q72's unfocus on the GAME's untrack acts only when the quest's watch at the last look was Manual (the player's own), never when the game took an Automatic watch back; no cell, no row, no CVar / binding / macro; q74 THE int/1549 TAG (test build 1549): q73's file exactly as fix/untrack-unfocus wrote it, one tag above every branch's; no code changed; q73 THE PICK STAYS THE FOCUS (the user, 2026-11-30: "For some reason my game is struggling with focusing the quests that I am trying to focus"): the game super-tracks a quest on its own on an objective update or an accept (PolestarFocusSync's note), so the app's pick jumped back; the quest the app made the focus (OPS.track, any room, the default push, the Polestar sync) is kept: a change of the game's focus to ANOTHER quest that comes within KEEP_LOG_S of a quest event (QUEST_LOG_UPDATE, QUEST_ACCEPTED, QUEST_WATCH_LIST_CHANGED, QUEST_TURNED_IN, QUEST_REMOVED, UNIT_QUEST_LOG_CHANGED) is the game's and the pick is set again (checked KEEP_AFTER_S after the change), at most KEEP_MAX times a minute; a change with no quest event near it is the player's own (a click in the game) and ends the hold, as do an unfocus, an untrack, a quest out of the log; never a change to none (a turn-in's order), never while a route pin of ours stands (Map.lua owns those flips) or the player's own pin is tracked; WC.focusKeep is read only by the tests; no cell, no row, no CVar / binding / macro; q72 UNTRACKING THE FOCUSED QUEST UNFOCUSES IT (the user, 2026-11-30: "When untracking a quest it shiuld not remain focused."): an unwatch of the quest the game super-tracks (the app's X / Untrack from Home, the Map room, the Quests room: OPS.unwatch; or the game itself: QUEST_WATCH_LIST_CHANGED) clears the game's focus too, and a route pin of ours standing for that quest goes without giving the quest its super-track back (WC.routeWp.clear(false): its saved copy goes with it, so a reload or a crash brings nothing back); the compass, the route and the app follow the game's focus, so all of them let go at once; the app's default focus then picks the next tracked quest. Never a pin of the player's own, never the app's custom pin (Map.lua cpin, no super-track), never a quest that left the log; the unwatch answer carries unf = 1 when it did; no cell, no row, no CVar / binding / macro; q71 SELECT STAYS OFF THE GAME UNDER THE PAUSE WHEEL (feat/exit-now, the user 2026-11-24: the pause wheel's power button on Select / Minus, Edit on X; the branch changed this file without a bump, numbered in the 1528 test build): the radial guest's extra keys gain PADBACK, so Select never reaches the game while the pause or consumables wheel holds (X, a face button, is held already); nothing else changed; q70 THE WHEEL'S CONFIRMED RUNS LAND (the user on test 1505: Abandon Pet "Nothing after Yes"; the log: "ask Release: yes", party:35, qact:26 qact:26, then no answer at all): a run id goes in as two base-8 digit taps (33 - digit), and an id whose two digits are the SAME (0, 9, 18, 27, 36, 45, 54, 63 = Abandon Pet's 7,7) taps one cell twice; TapPad's REPEAT guard (pad5b, 0.25 s: the tap's own second press) dropped the second, so the run never started and nothing answered. The app now spaces such a pair (PlayerMenu.RUN_GAP_MS); here a first digit that waits in vain answers "Tap lost" (RUN_WAIT), a pair split by a new menu read answers "Menu changed" (never another entry), and Abandon Pet (63) is resolved again AT THE RUN from the pet out now and the pet the menu named (name + GUID, kept past a re-read for ABANDON_TTL), checked again (no fight, the same pet, still abandonable), every refusal answered ("In combat", "No pet", "Another pet", "Cannot abandon", "Menu gone"); the app shows the reason; q69 THE PET'S RENAME (the user on test 1502: "renaming my pet is still grayed out"): the game's own Rename entry on the pet's menu had no run here (WC.pmenu.actFor had no rename, so the row went greyed: not the game's state, not a protected call); it now runs: a hunter's pet the game lets rename (the menu's CanShow = PetCanBeAbandoned(), and PetCanBeRenamed() where this build has it), out of combat, opens Chat's borrowed field (WC.chatField, chat22) with the pet's name, max 12 (RENAME_PET's maxLetters); the app's keyboard types it and Done hands it here, where the name goes to C_PetInfo.PetRename(name) as the game's PETRENAMECONFIRM OnAccept does (PetRename() on a build without it), after the same checks again (no fight, the same pet by GUID, still renameable); never StaticPopup_Show("RENAME_PET") or any menu code; a pet the game will not rename (already renamed) or a fight greys the row with its reason (`wy`: "Can't rename this pet" / "Not in combat"); run id 62 (RENAME_OFF, fixed: the two base-8 digits reach 63 at most, so the menu's own entries now stop at 61) closes the field (the app's B); the field closes itself after RENAME_TTL; the app asks every `cf` entry (Abandon Pet, Uninvite, Promote) in its own Yes / No pop-up now (nothing here changed for it); q68 q68 ABANDON PET (the user, 2026-11-19: "I dont have a way to permanently abandon a pet"): the pet's wheels (Party mode's pet slot, the target wheel on your pet) gain Abandon Pet next to Dismiss Pet - a hunter's pet only (the game's own test for its PET menu entry: PetCanBeAbandoned() and PetHasActionBar(), the player a HUNTER), never a taming quest's beast or a demon; it does what the game's RELEASE_PET popup does on OK: C_PetInfo.PetAbandon() (PetAbandon() on a build without it), NOT protected in this client (PetInfoDocumentation: no IsProtectedFunction / HasRestrictions), so a plain call from our run, never Blizzard's popup or menu code; the app asks first (cf "Abandon <name>? Permanent.", A again = yes, B = no); refused in a fight (the row greyed and the run refuses), and the run refuses when the pet out is not the one the menu named (its name and GUID); its run id is FIXED (63, WC.pmenu.ABANDON_ID: the game's entries take 0..62), so a stale id from an older menu can never land on it; the game's own greyed Abandon entry hidden on the pet's menu (ours leads); no cell, no row, no CVar / binding / macro; q67 THE 1489 TEST BUILD MERGE: fix/bugs-b's q66 (Dismiss Pet for any live pet, #461) and fix/target-invite's q66 (Invite / Whisper / Add Friend by the game's full Name-Realm, here q66b), both kept; q66 DISMISS FOR ANY PET (#461, the player on 1.0.32: "when doing quest to obtain pet for hunter i cant dismiss pet or remove bear from me. only was i was able to remove boar and cat was to die an reset ui"; the user approved the fix 2026-11-18 for test build 1489): a Taming the Beast quest's beast is a temporary pet and a low-level hunter does not know Dismiss Pet (2641), so q56's Dismiss row (shown only with the spell known) and q61's hidden game Dismiss left no way to let it go; the pet's wheel now offers Dismiss Pet for ANY live pet out (as the game's own pet frame does: a warlock's demon too), and pfocus col 6 is the game's own secure /petdismiss (the game picks: the Dismiss Pet spell for a pet that can be abandoned, else its plain dismiss) instead of "/cast Dismiss Pet"; no new cell, no new row; q66b THE TARGET WHEEL'S INVITE BY THE FULL NAME (the user, 2026-11-18: "inviting other players from the wheel is not working"; the log: "pick Invite" -> "menu run: done", no invite): the run called C_PartyInfo.InviteUnit with UnitName's bare name (the realm dropped), so another realm's player was never found; Invite / Uninvite / Add Friend / Whisper now pass the name the game's own /invite uses (GetUnitName(unit, true): "Name-Realm" for another realm, "Name" for yours), read at the pick, and the run's answer says whom (`to`); the menu document carries that full name too (`fnm`, read with the menu) so the app's Whisper opens the Chat room to Name-Realm (the Chat room's own name rules decide, else the bare nm); q65 THE QUEST ITEM BY TAP (the user, 2026-11-17: "make the quest item usable by tap out of combat"): pfocus grows one cell (col 30, no new pad row); the app taps the quest's qpick column then it, and the cell's PreClick - out of combat only - sets type "item" / item "item:<id>" (the quest's item, the tracker's read, in the bags) on our own secure button for that one click, its PostClick empties it again; in a fight nothing is touched or used ("In combat"); no macro, no binding, never UseQuestLogSpecialItem from add-on code; questack "useitem"; q64 THE QUEST'S ITEM (the user, 2026-11-17: "I didnt want the rewards on the quests in the home page I think that adds way too much clutter, just in the actual full quest views. one thing that does make sense though on the home screen quests is showing the Icon for if there is a usable quest Item that needs to be used for the quest"): each quest carries si (the item the game's tracker shows beside it: id, icon, charges, its cooldown as seconds left; GetQuestLogSpecialItemInfo / GetQuestLogSpecialItemCooldown by log index, nothing selected or used), shown while not complete or showItemWhenComplete; BAG_UPDATE_COOLDOWN asks for the document while one is in the log; q63 THE QUEST'S REWARDS (the user, 2026-11-17: "The quests don't show rewards at all anywhere"): each quest carries rw (money, XP, honor, the fixed items, the choose-one items, the spells; WC.questRewards, read by questID only - nothing selected), cached per quest and read again on QUEST_LOG_UPDATE / PLAYER_LEVEL_UP / a late item name (GET_ITEM_INFO_RECEIVED); rwMode "ignored" drops them when every quest answers alike; each new reward item's tooltip once in {"type":"qrtip"}, two a second, never in a fight; q62 THE PET'S AUTOCAST ON ITS WHEELS (the user, 2026-11-16: "hunters need to be able to visually see when their pets abilities are active like growl, and a way to turn it off from those radials"): the pet's abilities that may cast themselves (GetPetActionInfo autoCastAllowed) join the pet's wheel (Party mode's pet slot, the target wheel on your pet) after the q56 rows, each with its state (au) and slot (as); A = its cast (pfocus 10-19, type pet = the pet bar's left-click), X / a long press = its autocast toggle (pfocus 20-29, the game's own /petautocasttoggle on OUR button = the pet bar's right-click); pfocus grows to 30 cells (no new pad row), its pet cells built again out of combat when the pet's abilities change, a toggle cell naming another pet's spell never offered; {"type":"petauto"} on PET_BAR_UPDATE / PET_BAR_UPDATE_COOLDOWN / UNIT_PET / the pet's health, only when it changes; q61 (the user on build 1462: "holding on the pet bar does not open the pet inspect"): WC.pmenu.ctx("pet") reads the game's PET menu (Party mode's pet slot, PadMap m157 col 7), not the PARTY one, and its own Dismiss is hidden (our Dismiss Pet row leads it); q60 (the user, 2026-11-13: "I dont like the res pet being in the player radial, thats silly, I just want it to be done when touching a dead pet slot in the party mode section."): Revive Pet off every wheel (WC.pmenu.PET drops it, pfocus col 7 left empty; petSeen / petLast and their pet-event frame removed, the radial alone used them); Smart Res's tap on the dead pet slot stays the one Revive Pet; q59 (review of 1.0.30 code 1454, ActionBar cb2b): WC.questsSoon, the coalesced quests document on demand, so a pad row registered mid-session (the lazy castbar row) reaches Home's pad copy at once; q58 THE 1.0.30 TEST BUILD MERGE (code 1453): feat/bags-actions's q56b next to q57, both kept; q56b: WC.questNeedItems, read only - the item ids QuestieDB's item objectives name and the game's item objectives' words for every quest in the log, for the Bags Destroy picker (the user's pick 2026-11-13: Suggested never offers "items a tracked quest objective needs"); q55: the target wheel's Trade = the game's own /trade on a secure cell (pfocus col 4; the user: "opening trade still not working" - InitiateTrade(guid) from add-on code answered nothing); q54: the re-read after a run says again = 1 (the user: Trade "doesn't work" - the app took the re-read for a new Y press and opened the wheel again); q53: the menu is read AS THE GAME OPENS IT (UnitPopupManager:OpenMenu): its entries by menu:AssembleMenuEntries(contextData), and the contextData the entries test (name / surname by UnitNameUnmodified, playerLocation, accountInfo, isMobile, fromTargetFrame) - the user on test25: "so many options are still not showing up things like trade"; an entry whose test needed a missing field hid itself; q52: the target radial on a PARTY member reads that member's own menu (party1..4: the game's party entries want the party unit; the user on test24: "showing half of it blank for my party members"); Inspect / Set Focus in the radial always act on the target; q51: the TARGET's menu for the app's target radial (src "radial"; the user, 2026-11-07: "Instead of that menu opening a drop down I want to design a radial for it"): which = SELF / PARTY / PLAYER / ENEMY_PLAYER / TARGET by the unit; Invite, Duel, Add Friend as plain calls; Inspect = the secure "/inspect" (pfocus col 2: the game's own slash command, no taint); Set Focus on the target = pfocus col 3; q50: the party menu's Trade passes the member's GUID (this build's InitiateTrade); the app shows it, so a stale build is visible. q49: the player menu for a PARTY unit (Party mode, PARTY_BUILD.md 1.6); q57: THE PET'S WHEEL, TWO HOLES (the user, 2026-11-13: "The pet inspect radial should include some of the pet actions like dismiss or feed pet."): Revive Pet also on the wheel of YOURSELF as the target (UnitIsUnit target / player), and the pet's name kept from the game's pet events (UNIT_PET / PET_BAR_UPDATE / PLAYER_ENTERING_WORLD / UNIT_NAME_UPDATE), not only from a menu read, so its body offers Revive after a login with no menu opened; q56: THE PET'S WHEEL CARRIES ITS ACTIONS (the user, 2026-11-13: "The pet inspect radial should include some of the pet actions like dismiss or feed pet."; the picker: Feed Pet, Dismiss Pet, Revive / Mend Pet, Train pet): the pet's menu (Party mode's pet cell, unit "pet"; the target wheel on your pet) gains our own rows first - Feed Pet (greyed in a fight), Dismiss Pet, Mend Pet (alive) or Revive Pet (dead), Beast Training - each only when the character knows the spell, each a plain /cast on our own secure pfocus cells 5-9 (set up out of combat; the game opens its own training window); Revive Pet alone on your own wheel with no pet out and on your dead pet's body (its name as last seen); each row carries its spell's icon (`ic`); the re-read after a pfocus cell says again = 1 (q54's rule: the wheel is never opened again by it); q55: the target wheel's Trade = the game's own /trade on a secure cell (pfocus col 4; the user: "opening trade still not working" - InitiateTrade(guid) from add-on code answered nothing); q54: the re-read after a run says again = 1 (the user: Trade "doesn't work" - the app took the re-read for a new Y press and opened the wheel again); q53: the menu is read AS THE GAME OPENS IT (UnitPopupManager:OpenMenu): its entries by menu:AssembleMenuEntries(contextData), and the contextData the entries test (name / surname by UnitNameUnmodified, playerLocation, accountInfo, isMobile, fromTargetFrame) - the user on test25: "so many options are still not showing up things like trade"; an entry whose test needed a missing field hid itself; q52: the target radial on a PARTY member reads that member's own menu (party1..4: the game's party entries want the party unit; the user on test24: "showing half of it blank for my party members"); Inspect / Set Focus in the radial always act on the target; q51: the TARGET's menu for the app's target radial (src "radial"; the user, 2026-11-07: "Instead of that menu opening a drop down I want to design a radial for it"): which = SELF / PARTY / PLAYER / ENEMY_PLAYER / TARGET by the unit; Invite, Duel, Add Friend as plain calls; Inspect = the secure "/inspect" (pfocus col 2: the game's own slash command, no taint); Set Focus on the target = pfocus col 3; q50: the party menu's Trade passes the member's GUID (this build's InitiateTrade); the app shows it, so a stale build is visible. q49: the player menu for a PARTY unit (Party mode, PARTY_BUILD.md 1.6)
+--   q77 THE BAG ITEM'S QUESTS (bags-trash1, the user 2026-12-07: "when looking at a quest Item I want to be able to see what quest that its for (and that quest needs to be color coded so I know if its a low level quest"): WC.questsForItem(id, name, bag, slot, startQid), read only, for the Bags room's tooltip - the quests in the log the item is for (its tooltip's quest-title lines, the tracker item, the item objectives' words, QuestieDB's item objectives / relatedQuests / startQuest when installed) and the quest it begins, each { id, t, lv, tv }; indexed once per quest-log change; no tooltip read in a fight; no screen read, no cell, no row, no CVar / binding / macro; q76 THE PLAYER'S OWN PICK IS TOLD (issue 650, the user's ruling 2026-12-02 "Manual track wins": when the player tracks / focuses a quest themselves, Polestar's focus sync stops re-pushing its step until the Polestar row is picked again): a change of the game's focus that no code of ours made (no super-track tag of ours) and that q73 counts as the player's (a quest just tracked as Manual, or no quest event near it) goes into the quests document as pk = {q, n}; a report only, nothing set or tapped; no cell, no row, no CVar / binding / macro; q75 THE PLAYER'S TRACKING WINS (issue 650, 1.0.45: "unable to keep a quest tracked longer than a few moments"; tracking from the game's quest log "does nothing", from the Map view it "reverts back to zero quests tracked"): OPS.watch puts a MANUAL watch on (AddQuestWatch(id, Enum.QuestWatchType.Manual), as the game's own Track; the bare call made an Automatic one, the kind the game takes back by itself; a build refusing the type gets the plain call); q73's hold no longer takes a tracker change (QUEST_WATCH_LIST_CHANGED) for the game's auto-track, and a focus that moves to a quest the player just tracked (added, Manual) is the player's own choice: the hold ends, nothing is set back over it; q72's unfocus on the GAME's untrack acts only when the quest's watch at the last look was Manual (the player's own), never when the game took an Automatic watch back; no cell, no row, no CVar / binding / macro; q74 THE int/1549 TAG (test build 1549): q73's file exactly as fix/untrack-unfocus wrote it, one tag above every branch's; no code changed; q73 THE PICK STAYS THE FOCUS (the user, 2026-11-30: "For some reason my game is struggling with focusing the quests that I am trying to focus"): the game super-tracks a quest on its own on an objective update or an accept (PolestarFocusSync's note), so the app's pick jumped back; the quest the app made the focus (OPS.track, any room, the default push, the Polestar sync) is kept: a change of the game's focus to ANOTHER quest that comes within KEEP_LOG_S of a quest event (QUEST_LOG_UPDATE, QUEST_ACCEPTED, QUEST_WATCH_LIST_CHANGED, QUEST_TURNED_IN, QUEST_REMOVED, UNIT_QUEST_LOG_CHANGED) is the game's and the pick is set again (checked KEEP_AFTER_S after the change), at most KEEP_MAX times a minute; a change with no quest event near it is the player's own (a click in the game) and ends the hold, as do an unfocus, an untrack, a quest out of the log; never a change to none (a turn-in's order), never while a route pin of ours stands (Map.lua owns those flips) or the player's own pin is tracked; WC.focusKeep is read only by the tests; no cell, no row, no CVar / binding / macro; q72 UNTRACKING THE FOCUSED QUEST UNFOCUSES IT (the user, 2026-11-30: "When untracking a quest it shiuld not remain focused."): an unwatch of the quest the game super-tracks (the app's X / Untrack from Home, the Map room, the Quests room: OPS.unwatch; or the game itself: QUEST_WATCH_LIST_CHANGED) clears the game's focus too, and a route pin of ours standing for that quest goes without giving the quest its super-track back (WC.routeWp.clear(false): its saved copy goes with it, so a reload or a crash brings nothing back); the compass, the route and the app follow the game's focus, so all of them let go at once; the app's default focus then picks the next tracked quest. Never a pin of the player's own, never the app's custom pin (Map.lua cpin, no super-track), never a quest that left the log; the unwatch answer carries unf = 1 when it did; no cell, no row, no CVar / binding / macro; q71 SELECT STAYS OFF THE GAME UNDER THE PAUSE WHEEL (feat/exit-now, the user 2026-11-24: the pause wheel's power button on Select / Minus, Edit on X; the branch changed this file without a bump, numbered in the 1528 test build): the radial guest's extra keys gain PADBACK, so Select never reaches the game while the pause or consumables wheel holds (X, a face button, is held already); nothing else changed; q70 THE WHEEL'S CONFIRMED RUNS LAND (the user on test 1505: Abandon Pet "Nothing after Yes"; the log: "ask Release: yes", party:35, qact:26 qact:26, then no answer at all): a run id goes in as two base-8 digit taps (33 - digit), and an id whose two digits are the SAME (0, 9, 18, 27, 36, 45, 54, 63 = Abandon Pet's 7,7) taps one cell twice; TapPad's REPEAT guard (pad5b, 0.25 s: the tap's own second press) dropped the second, so the run never started and nothing answered. The app now spaces such a pair (PlayerMenu.RUN_GAP_MS); here a first digit that waits in vain answers "Tap lost" (RUN_WAIT), a pair split by a new menu read answers "Menu changed" (never another entry), and Abandon Pet (63) is resolved again AT THE RUN from the pet out now and the pet the menu named (name + GUID, kept past a re-read for ABANDON_TTL), checked again (no fight, the same pet, still abandonable), every refusal answered ("In combat", "No pet", "Another pet", "Cannot abandon", "Menu gone"); the app shows the reason; q69 THE PET'S RENAME (the user on test 1502: "renaming my pet is still grayed out"): the game's own Rename entry on the pet's menu had no run here (WC.pmenu.actFor had no rename, so the row went greyed: not the game's state, not a protected call); it now runs: a hunter's pet the game lets rename (the menu's CanShow = PetCanBeAbandoned(), and PetCanBeRenamed() where this build has it), out of combat, opens Chat's borrowed field (WC.chatField, chat22) with the pet's name, max 12 (RENAME_PET's maxLetters); the app's keyboard types it and Done hands it here, where the name goes to C_PetInfo.PetRename(name) as the game's PETRENAMECONFIRM OnAccept does (PetRename() on a build without it), after the same checks again (no fight, the same pet by GUID, still renameable); never StaticPopup_Show("RENAME_PET") or any menu code; a pet the game will not rename (already renamed) or a fight greys the row with its reason (`wy`: "Can't rename this pet" / "Not in combat"); run id 62 (RENAME_OFF, fixed: the two base-8 digits reach 63 at most, so the menu's own entries now stop at 61) closes the field (the app's B); the field closes itself after RENAME_TTL; the app asks every `cf` entry (Abandon Pet, Uninvite, Promote) in its own Yes / No pop-up now (nothing here changed for it); q68 q68 ABANDON PET (the user, 2026-11-19: "I dont have a way to permanently abandon a pet"): the pet's wheels (Party mode's pet slot, the target wheel on your pet) gain Abandon Pet next to Dismiss Pet - a hunter's pet only (the game's own test for its PET menu entry: PetCanBeAbandoned() and PetHasActionBar(), the player a HUNTER), never a taming quest's beast or a demon; it does what the game's RELEASE_PET popup does on OK: C_PetInfo.PetAbandon() (PetAbandon() on a build without it), NOT protected in this client (PetInfoDocumentation: no IsProtectedFunction / HasRestrictions), so a plain call from our run, never Blizzard's popup or menu code; the app asks first (cf "Abandon <name>? Permanent.", A again = yes, B = no); refused in a fight (the row greyed and the run refuses), and the run refuses when the pet out is not the one the menu named (its name and GUID); its run id is FIXED (63, WC.pmenu.ABANDON_ID: the game's entries take 0..62), so a stale id from an older menu can never land on it; the game's own greyed Abandon entry hidden on the pet's menu (ours leads); no cell, no row, no CVar / binding / macro; q67 THE 1489 TEST BUILD MERGE: fix/bugs-b's q66 (Dismiss Pet for any live pet, #461) and fix/target-invite's q66 (Invite / Whisper / Add Friend by the game's full Name-Realm, here q66b), both kept; q66 DISMISS FOR ANY PET (#461, the player on 1.0.32: "when doing quest to obtain pet for hunter i cant dismiss pet or remove bear from me. only was i was able to remove boar and cat was to die an reset ui"; the user approved the fix 2026-11-18 for test build 1489): a Taming the Beast quest's beast is a temporary pet and a low-level hunter does not know Dismiss Pet (2641), so q56's Dismiss row (shown only with the spell known) and q61's hidden game Dismiss left no way to let it go; the pet's wheel now offers Dismiss Pet for ANY live pet out (as the game's own pet frame does: a warlock's demon too), and pfocus col 6 is the game's own secure /petdismiss (the game picks: the Dismiss Pet spell for a pet that can be abandoned, else its plain dismiss) instead of "/cast Dismiss Pet"; no new cell, no new row; q66b THE TARGET WHEEL'S INVITE BY THE FULL NAME (the user, 2026-11-18: "inviting other players from the wheel is not working"; the log: "pick Invite" -> "menu run: done", no invite): the run called C_PartyInfo.InviteUnit with UnitName's bare name (the realm dropped), so another realm's player was never found; Invite / Uninvite / Add Friend / Whisper now pass the name the game's own /invite uses (GetUnitName(unit, true): "Name-Realm" for another realm, "Name" for yours), read at the pick, and the run's answer says whom (`to`); the menu document carries that full name too (`fnm`, read with the menu) so the app's Whisper opens the Chat room to Name-Realm (the Chat room's own name rules decide, else the bare nm); q65 THE QUEST ITEM BY TAP (the user, 2026-11-17: "make the quest item usable by tap out of combat"): pfocus grows one cell (col 30, no new pad row); the app taps the quest's qpick column then it, and the cell's PreClick - out of combat only - sets type "item" / item "item:<id>" (the quest's item, the tracker's read, in the bags) on our own secure button for that one click, its PostClick empties it again; in a fight nothing is touched or used ("In combat"); no macro, no binding, never UseQuestLogSpecialItem from add-on code; questack "useitem"; q64 THE QUEST'S ITEM (the user, 2026-11-17: "I didnt want the rewards on the quests in the home page I think that adds way too much clutter, just in the actual full quest views. one thing that does make sense though on the home screen quests is showing the Icon for if there is a usable quest Item that needs to be used for the quest"): each quest carries si (the item the game's tracker shows beside it: id, icon, charges, its cooldown as seconds left; GetQuestLogSpecialItemInfo / GetQuestLogSpecialItemCooldown by log index, nothing selected or used), shown while not complete or showItemWhenComplete; BAG_UPDATE_COOLDOWN asks for the document while one is in the log; q63 THE QUEST'S REWARDS (the user, 2026-11-17: "The quests don't show rewards at all anywhere"): each quest carries rw (money, XP, honor, the fixed items, the choose-one items, the spells; WC.questRewards, read by questID only - nothing selected), cached per quest and read again on QUEST_LOG_UPDATE / PLAYER_LEVEL_UP / a late item name (GET_ITEM_INFO_RECEIVED); rwMode "ignored" drops them when every quest answers alike; each new reward item's tooltip once in {"type":"qrtip"}, two a second, never in a fight; q62 THE PET'S AUTOCAST ON ITS WHEELS (the user, 2026-11-16: "hunters need to be able to visually see when their pets abilities are active like growl, and a way to turn it off from those radials"): the pet's abilities that may cast themselves (GetPetActionInfo autoCastAllowed) join the pet's wheel (Party mode's pet slot, the target wheel on your pet) after the q56 rows, each with its state (au) and slot (as); A = its cast (pfocus 10-19, type pet = the pet bar's left-click), X / a long press = its autocast toggle (pfocus 20-29, the game's own /petautocasttoggle on OUR button = the pet bar's right-click); pfocus grows to 30 cells (no new pad row), its pet cells built again out of combat when the pet's abilities change, a toggle cell naming another pet's spell never offered; {"type":"petauto"} on PET_BAR_UPDATE / PET_BAR_UPDATE_COOLDOWN / UNIT_PET / the pet's health, only when it changes; q61 (the user on build 1462: "holding on the pet bar does not open the pet inspect"): WC.pmenu.ctx("pet") reads the game's PET menu (Party mode's pet slot, PadMap m157 col 7), not the PARTY one, and its own Dismiss is hidden (our Dismiss Pet row leads it); q60 (the user, 2026-11-13: "I dont like the res pet being in the player radial, thats silly, I just want it to be done when touching a dead pet slot in the party mode section."): Revive Pet off every wheel (WC.pmenu.PET drops it, pfocus col 7 left empty; petSeen / petLast and their pet-event frame removed, the radial alone used them); Smart Res's tap on the dead pet slot stays the one Revive Pet; q59 (review of 1.0.30 code 1454, ActionBar cb2b): WC.questsSoon, the coalesced quests document on demand, so a pad row registered mid-session (the lazy castbar row) reaches Home's pad copy at once; q58 THE 1.0.30 TEST BUILD MERGE (code 1453): feat/bags-actions's q56b next to q57, both kept; q56b: WC.questNeedItems, read only - the item ids QuestieDB's item objectives name and the game's item objectives' words for every quest in the log, for the Bags Destroy picker (the user's pick 2026-11-13: Suggested never offers "items a tracked quest objective needs"); q55: the target wheel's Trade = the game's own /trade on a secure cell (pfocus col 4; the user: "opening trade still not working" - InitiateTrade(guid) from add-on code answered nothing); q54: the re-read after a run says again = 1 (the user: Trade "doesn't work" - the app took the re-read for a new Y press and opened the wheel again); q53: the menu is read AS THE GAME OPENS IT (UnitPopupManager:OpenMenu): its entries by menu:AssembleMenuEntries(contextData), and the contextData the entries test (name / surname by UnitNameUnmodified, playerLocation, accountInfo, isMobile, fromTargetFrame) - the user on test25: "so many options are still not showing up things like trade"; an entry whose test needed a missing field hid itself; q52: the target radial on a PARTY member reads that member's own menu (party1..4: the game's party entries want the party unit; the user on test24: "showing half of it blank for my party members"); Inspect / Set Focus in the radial always act on the target; q51: the TARGET's menu for the app's target radial (src "radial"; the user, 2026-11-07: "Instead of that menu opening a drop down I want to design a radial for it"): which = SELF / PARTY / PLAYER / ENEMY_PLAYER / TARGET by the unit; Invite, Duel, Add Friend as plain calls; Inspect = the secure "/inspect" (pfocus col 2: the game's own slash command, no taint); Set Focus on the target = pfocus col 3; q50: the party menu's Trade passes the member's GUID (this build's InitiateTrade); the app shows it, so a stale build is visible. q49: the player menu for a PARTY unit (Party mode, PARTY_BUILD.md 1.6); q57: THE PET'S WHEEL, TWO HOLES (the user, 2026-11-13: "The pet inspect radial should include some of the pet actions like dismiss or feed pet."): Revive Pet also on the wheel of YOURSELF as the target (UnitIsUnit target / player), and the pet's name kept from the game's pet events (UNIT_PET / PET_BAR_UPDATE / PLAYER_ENTERING_WORLD / UNIT_NAME_UPDATE), not only from a menu read, so its body offers Revive after a login with no menu opened; q56: THE PET'S WHEEL CARRIES ITS ACTIONS (the user, 2026-11-13: "The pet inspect radial should include some of the pet actions like dismiss or feed pet."; the picker: Feed Pet, Dismiss Pet, Revive / Mend Pet, Train pet): the pet's menu (Party mode's pet cell, unit "pet"; the target wheel on your pet) gains our own rows first - Feed Pet (greyed in a fight), Dismiss Pet, Mend Pet (alive) or Revive Pet (dead), Beast Training - each only when the character knows the spell, each a plain /cast on our own secure pfocus cells 5-9 (set up out of combat; the game opens its own training window); Revive Pet alone on your own wheel with no pet out and on your dead pet's body (its name as last seen); each row carries its spell's icon (`ic`); the re-read after a pfocus cell says again = 1 (q54's rule: the wheel is never opened again by it); q55: the target wheel's Trade = the game's own /trade on a secure cell (pfocus col 4; the user: "opening trade still not working" - InitiateTrade(guid) from add-on code answered nothing); q54: the re-read after a run says again = 1 (the user: Trade "doesn't work" - the app took the re-read for a new Y press and opened the wheel again); q53: the menu is read AS THE GAME OPENS IT (UnitPopupManager:OpenMenu): its entries by menu:AssembleMenuEntries(contextData), and the contextData the entries test (name / surname by UnitNameUnmodified, playerLocation, accountInfo, isMobile, fromTargetFrame) - the user on test25: "so many options are still not showing up things like trade"; an entry whose test needed a missing field hid itself; q52: the target radial on a PARTY member reads that member's own menu (party1..4: the game's party entries want the party unit; the user on test24: "showing half of it blank for my party members"); Inspect / Set Focus in the radial always act on the target; q51: the TARGET's menu for the app's target radial (src "radial"; the user, 2026-11-07: "Instead of that menu opening a drop down I want to design a radial for it"): which = SELF / PARTY / PLAYER / ENEMY_PLAYER / TARGET by the unit; Invite, Duel, Add Friend as plain calls; Inspect = the secure "/inspect" (pfocus col 2: the game's own slash command, no taint); Set Focus on the target = pfocus col 3; q50: the party menu's Trade passes the member's GUID (this build's InitiateTrade); the app shows it, so a stale build is visible. q49: the player menu for a PARTY unit (Party mode, PARTY_BUILD.md 1.6)
+--   q77 THE DUNGEON ATLAS'S QUESTS (feat/dungeon-atlas): the background index also groups the quests of the atlas's dungeon areas (Map.lua's WC.dungeon.AREAS, by QuestieDB's zoneOrSort) and sends them once in {"type":"qdbdq"} (WC.qdbDungeonQuests); QuestieDB read only, nothing set; no cell, no row, no CVar / binding / macro (older notes as above)
 
 local function say(s)
     if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage("|cffffd100WowCompanion|r " .. s) end
@@ -767,6 +771,178 @@ WC.questNeedItems = function()
     end
     return out
 end
+-- q77 THE BAG ITEM'S QUESTS (bags-trash1; the user, 2026-12-07: "when looking at a quest Item I want to be able to see what quest that its
+-- for (and that quest needs to be color coded so I know if its a low level quest"): READ ONLY, for the Bags room's tooltip.
+-- WC.questsForItem(id, name, bag, slot, startQid) -> { { id, t = title, lv = the game's difficulty level, tv = trivial }, ... }: the quests
+-- the item is for, from the game's own data only - the item's tooltip lines of the quest-title kind (Enum.TooltipDataLineType.QuestTitle,
+-- matched to the log by title), the quest whose tracker item it is (GetQuestLogSpecialItemInfo), the log's item objectives (the item's name
+-- in the objective's own words), QuestieDB when it is installed (the quest's item objectives, the item's relatedQuests / startQuest) and the
+-- quest the item begins (startQid: C_Container.GetContainerItemQuestInfo). A quest out of the log is listed only for the quest the item
+-- begins (its title and level from the game or QuestieDB). The log's index is built once per quest-log change (QUEST_LOG_UPDATE /
+-- QUEST_ACCEPTED / QUEST_REMOVED / QUEST_TURNED_IN / PLAYER_LEVEL_UP); the tooltip is never read in a fight. Nothing known = an empty
+-- list. No screen read, no cell, no row, no CVar / binding / macro.
+-- q79 (the user, 2026-12-08: "I have a bunch of quest Items that don't have a quest name listed. Does that mean there's no quest active
+-- for it? Can we make that more clear somehow?"): the second value is the item's STATUS, so the app never shows a blank -
+--   "log"    a quest of the log uses it (the entries above);
+--   "start"  it begins a quest: that entry has st, and ws = "log" when the quest is in the log, "done" when the game flags it completed
+--            (C_QuestLog.IsQuestFlaggedCompleted, read only), nil when not taken yet;
+--   "notlog" no quest of the log matched, but QuestieDB (installed) names quests for it (the item's relatedQuests): entries { id, t, nl },
+--            up to QFI_NOTLOG_MAX, each dn when the game flags it completed;
+--   "done"   as "notlog", every one of them done;
+--   "none"   nothing at all (without QuestieDB: no quest of the log, no quest it begins; with it: QuestieDB knows none either).
+-- In a fight (no tooltip read) "none" is never claimed: no status, asked again after it.
+do
+    local QFI_NOTLOG_MAX = 4            -- q79: QuestieDB's quests out of the log listed for one item, at most
+    local qfi = { dirty = true, log = {}, byTitle = {}, ids = {}, words = {}, cache = {} }
+    function qfi.add(map, k, qid)
+        local l = map[k]
+        if not l then l = {}; map[k] = l end
+        l[#l + 1] = qid
+    end
+    function qfi.build()
+        qfi.dirty = false
+        qfi.log, qfi.byTitle, qfi.ids, qfi.words, qfi.cache = {}, {}, {}, {}, {}
+        local okN, nEntries = CALL(function() return C_QuestLog.GetNumQuestLogEntries() end)
+        if not (okN and type(nEntries) == "number") then return end
+        local have = qdbReady()
+        for i = 1, math.min(nEntries, 100) do
+            local ok, info = CALL(function() return C_QuestLog.GetInfo(i) end)
+            local qid = ok and type(info) == "table" and not TB(function() return info.isHeader end) and TN(function() return info.questID end)
+            if qid then
+                local e = { id = qid, t = TS(function() return info.title end) or TS(function() return C_QuestLog.GetTitleForQuestID(qid) end),
+                            lv = TN(function() return C_QuestLog.GetQuestDifficultyLevel(qid) end) or TN(function() return info.level end),
+                            tv = TB(function() return C_QuestLog.IsQuestTrivial(qid) end) or nil }
+                qfi.log[qid] = e
+                if e.t then qfi.byTitle[e.t:lower()] = qid end
+                local okI, link = CALL(function() return GetQuestLogSpecialItemInfo(i) end)
+                local item = okI and type(link) == "string" and WC.isPlain(link) and tonumber(link:match("item:(%d+)")) or nil
+                if item then qfi.add(qfi.ids, item, qid) end
+                if have then
+                    local qo = qdbCall(qdb.Q, "objectives", qid)
+                    if type(qo) == "table" and type(qo[3]) == "table" then
+                        for _, c in ipairs(qo[3]) do if type(c) == "table" and type(c[1]) == "number" then qfi.add(qfi.ids, c[1], qid) end end
+                    end
+                end
+                local okO, objs = CALL(function() return C_QuestLog.GetQuestObjectives(qid) end)
+                for _, o in ipairs(okO and type(objs) == "table" and objs or {}) do
+                    if TS(function() return o.type end) == "item" then
+                        local t = TS(function() return o.text end)
+                        if t then qfi.words[#qfi.words + 1] = { w = t:lower(), q = qid } end
+                    end
+                end
+            end
+        end
+    end
+    -- the quest titles the item's own tooltip names (the game's line kind; none on a build without the kind)
+    function qfi.tipTitles(bag, slot)
+        local out = {}
+        if type(bag) ~= "number" or type(slot) ~= "number" or not (C_TooltipInfo and C_TooltipInfo.GetBagItem) then return out end
+        local kind = SN(function() return Enum.TooltipDataLineType.QuestTitle end)
+        if type(kind) ~= "number" then return out end
+        local ok, data = CALL(function() return C_TooltipInfo.GetBagItem(bag, slot) end)
+        local lines = ok and type(data) == "table" and S(function() return data.lines end)
+        for _, ln in ipairs(type(lines) == "table" and lines or {}) do
+            if type(ln) == "table" and SN(function() return ln.type end) == kind then
+                local t = TS(function() return ln.leftText end)
+                if t then out[#out + 1] = t end
+            end
+        end
+        return out
+    end
+    -- q79: a quest out of the log: its title (the game's, else QuestieDB's), its level (the same), whether the game flags it done
+    function qfi.title(qid)
+        local t = TS(function() return C_QuestLog.GetTitleForQuestID(qid) end)
+        if not t and qdbReady() then
+            local v = qdbCall(qdb.Q, "name", qid)
+            if type(v) == "string" and v ~= "" then t = v end
+        end
+        return t
+    end
+    function qfi.level(qid)
+        local lv = TN(function() return C_QuestLog.GetQuestDifficultyLevel(qid) end)
+        if not lv and qdbReady() then
+            local v = qdbCall(qdb.Q, "questLevel", qid)
+            if type(v) == "number" and v > 0 then lv = v end
+        end
+        return lv
+    end
+    function qfi.done(qid) return S(function() return C_QuestLog.IsQuestFlaggedCompleted(qid) end) == true end
+    function qfi.find(id, name, bag, slot, startQid)
+        local out, seen = {}, {}
+        local function put(qid, e)
+            if seen[qid] or not (e and e.t) then return end
+            seen[qid] = true
+            out[#out + 1] = { id = qid, t = e.t, lv = e.lv, tv = e.tv }
+        end
+        local function inLog(qid) if type(qid) == "number" then put(qid, qfi.log[qid]) end end
+        for _, t in ipairs(qfi.tipTitles(bag, slot)) do
+            local qid = qfi.byTitle[t:lower()]
+            if qid then inLog(qid) elseif not seen[t] then seen[t] = true; out[#out + 1] = { t = t } end
+        end
+        for _, qid in ipairs(qfi.ids[id] or {}) do inLog(qid) end
+        local rel = nil
+        if qdbReady() then
+            rel = qdbCall(qdb.I, "relatedQuests", id)
+            if type(rel) == "table" then for _, qid in ipairs(rel) do inLog(qid) end else rel = nil end
+        end
+        local n = type(name) == "string" and name ~= "" and name:lower() or nil
+        if n then for _, w in ipairs(qfi.words) do if w.w:find(n, 1, true) then inLog(w.q) end end end
+        -- the quest the item begins: its title and level from the game, else QuestieDB; q79: labelled as begun (st) wherever it stands -
+        -- in the log (ws "log", the log's own entry), done (ws "done"), or not taken yet
+        local sq = startQid
+        if type(sq) ~= "number" and qdbReady() then sq = qdbCall(qdb.I, "startQuest", id) end
+        if type(sq) == "number" and sq > 0 then
+            local e = qfi.log[sq]
+            if e then
+                local had = false
+                for _, q in ipairs(out) do if q.id == sq then q.st = true; q.ws = "log"; had = true end end
+                if not had then seen[sq] = true; out[#out + 1] = { id = sq, t = e.t, lv = e.lv, tv = e.tv, st = true, ws = "log" } end
+            elseif not seen[sq] then
+                seen[sq] = true
+                local done = qfi.done(sq)
+                out[#out + 1] = { id = sq, t = qfi.title(sq), lv = (not done) and qfi.level(sq) or nil, st = true, ws = done and "done" or nil }
+            end
+        end
+        local logged, starts = false, false
+        for _, q in ipairs(out) do if q.st then starts = true else logged = true end end
+        -- q79: no quest of the log matched: the quests QuestieDB names for the item, out of the log (grey in the app), done or not
+        local notlog, alldone = 0, true
+        if not logged and rel then
+            for _, qid in ipairs(rel) do
+                if notlog >= QFI_NOTLOG_MAX then break end
+                if type(qid) == "number" and qid > 0 and not seen[qid] then
+                    seen[qid] = true
+                    notlog = notlog + 1
+                    local done = qfi.done(qid)
+                    if not done then alldone = false end
+                    out[#out + 1] = { id = qid, t = qfi.title(qid), nl = true, dn = done or nil }
+                end
+            end
+        end
+        local st = logged and "log" or starts and "start" or notlog > 0 and (alldone and "done" or "notlog") or "none"
+        return out, st
+    end
+    WC.questsForItem = function(id, name, bag, slot, startQid)
+        if type(id) ~= "number" then return {}, nil end
+        if qfi.dirty then qfi.build() end
+        local fight = InCombatLockdown()
+        local key = table.concat({ id, name or "", bag or "", slot or "", startQid or "" }, ":")
+        local got = qfi.cache[key]
+        if got then return got[1], got[2] end
+        local list, st = qfi.find(id, name, (not fight) and bag or nil, (not fight) and slot or nil, startQid)
+        if fight then
+            if st == "none" then st = nil end               -- q79: no tooltip read in a fight, so "none" is not known there
+        else
+            qfi.cache[key] = { list, st }                   -- a fight's answer (no tooltip read) is asked again after it
+        end
+        return list, st
+    end
+    local fr = CreateFrame("Frame")
+    for _, e in ipairs({ "QUEST_LOG_UPDATE", "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN", "PLAYER_LEVEL_UP" }) do
+        pcall(fr.RegisterEvent, fr, e)
+    end
+    pcall(fr.SetScript, fr, "OnEvent", function() qfi.dirty = true end)
+end
 WC.questieReset = function() qdb.ok = nil; qdb.cache = {}; for k in pairs(mapSize) do mapSize[k] = nil end end
 
 -- ---------------------------------------------------------------- emission
@@ -1281,9 +1457,23 @@ local function pinsIndexBody(st)
     st.phaseTo("quests")
     local Q = qdb.Q
     local availBy, gMaps, DBS = {}, {}, { N, O }
+    local dqA, dqBy = type(WC.dungeon) == "table" and type(WC.dungeon.AREAS) == "table" and WC.dungeon.AREAS or nil, {}
     local qids = (type(Q) == "table" and type(Q.GetAllIds) == "function") and Q.GetAllIds() or {}
+    -- q83 THE QUESTIE TAB: each quest's zone, prerequisites and whether this character can take it (WC.qie.seen, below)
+    local qieSeen = type(WC.qie) == "table" and type(WC.qie.seen) == "function" and WC.qie.seen or nil
+    if qieSeen then pcall(WC.qie.begin) end
     for i = 1, #qids do
         local qid = qids[i]
+        if qieSeen then pcall(qieSeen, qid) end
+        -- q77 THE DUNGEON ATLAS'S QUESTS: a quest whose zone (zoneOrSort) is one of the atlas's dungeon areas (Map.lua's WC.dungeon.AREAS)
+        if dqA then
+            local z = qdbCall(Q, "zoneOrSort", qid)
+            if type(z) == "number" and dqA[z] then
+                local t = dqBy[z]
+                if not t then t = {}; dqBy[z] = t end
+                if #t < 40 then t[#t + 1] = qid end
+            end
+        end
         local sb = qdbCall(Q, "startedBy", qid)
         if type(sb) == "table" then
             local seen = {}
@@ -1308,7 +1498,7 @@ local function pinsIndexBody(st)
     st.phaseTo("release")
     pcall(N.InvalidateCache)
     pcall(O.InvalidateCache)
-    return { npcBy = npcBy, nodeBy = nodeBy, kinds = kinds, bits = bits, availBy = availBy }
+    return { npcBy = npcBy, nodeBy = nodeBy, kinds = kinds, bits = bits, availBy = availBy, dqBy = dqBy }
 end
 
 -- ONE map's pair of documents
@@ -1532,7 +1722,7 @@ local function availBuild(m)
                 if best then
                     v.shown = true
                     out[#out + 1] = { i = qid, n = qdbCall(qdb.Q, "name", qid), lv = v[2], x = best[1], y = best[2], f = v[1], g = gid,
-                                      o = isObj and 1 or nil }
+                                      o = isObj and 1 or nil, gn = qdbCall(isObj and qdb.O or qdb.N, "name", gid) }   -- q83: gn
                 end
             end
         end
@@ -1778,20 +1968,53 @@ local function pinsStart()
         pins.npcBy, pins.nodeBy, pins.kinds, pins.bits = res.npcBy, res.nodeBy, res.kinds, res.bits
         pins.availBy = res.availBy or {}
         pins.state = "ready"
+        pins.dqBy = res.dqBy or {}
+        pcall(WC.qdbDungeonQuests)
         pinsNext()
         availSend()
+        if type(WC.qie) == "table" then pcall(WC.qie.ready) end      -- q83: the Questie tab, when the quests room shows
     end)
     return "indexing"
 end
 WC.questiePins = { start = pinsStart, reset = pinsReset, state = function() return pins.state end }   -- for the harness
+-- q77 THE DUNGEON ATLAS'S QUESTS (feat/dungeon-atlas; the user, 2026-12-07: "Add QuestieDB quests per dungeon when present"): once the
+-- index is built, ONE document {"type":"qdbdq","v":QV,"a":{"<area>":[[quest, name, quest level, required level], ...]}} for the atlas's
+-- dungeon areas (at most 40 quests an area), read from QuestieDB only (nothing of the game's, nothing set); the app keeps it for the
+-- Map room's Dungeons pages. Nothing without QuestieDB (the index never runs)
+WC.qdbDungeonQuests = function()
+    local Q = qdb.Q
+    if type(Q) ~= "table" or type(pins.dqBy) ~= "table" then return false end
+    local a = {}
+    for z, qs in pairs(pins.dqBy) do
+        local l = {}
+        for _, qid in ipairs(qs) do
+            local nm = qdbCall(Q, "name", qid)
+            if type(nm) == "string" then
+                local ql, rl = qdbCall(Q, "questLevel", qid), qdbCall(Q, "requiredLevel", qid)
+                l[#l + 1] = { qid, nm, type(ql) == "number" and ql or 0, type(rl) == "number" and rl or 0 }
+            end
+        end
+        if l[1] then a[tostring(z)] = l end
+    end
+    pcall(function() WC.send(WC.encode({ type = "qdbdq", v = QV, a = a })); WC.push() end)
+    return true
+end
 
 local pf = CreateFrame("Frame")
-pf:SetScript("OnEvent", function(_, ev)
+pf.fbRun = function(ev)
     if ev == "PLAYER_ENTERING_WORLD" then pins.sent = nil end     -- a loading screen: send the current map again
     pinsNext()
     availSend(ev == "PLAYER_ENTERING_WORLD")                      -- q31: the map's available quests (sent when they changed)
     local okA, sentA = pcall(areasSend, nil, ev == "PLAYER_ENTERING_WORLD")   -- q33: the objective areas of the new map
     if okA and sentA then pcall(WC.push) end
+end
+-- fb10 (fix/addon-frame-budget): ZONE_CHANGED fires on every sub-zone and door; the zone events coalesced, one pass 0.5 s after
+-- the first (the loading screen's PLAYER_ENTERING_WORLD at once, as before)
+pf:SetScript("OnEvent", function(_, ev)
+    if ev == "PLAYER_ENTERING_WORLD" then pf.fbRun(ev) return end
+    if pf.fbQ then return end
+    pf.fbQ = true
+    C_Timer.After(0.5, function() pf.fbQ = false; pf.fbRun(ev) end)
 end)
 for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS" }) do
     pcall(function() pf:RegisterEvent(e) end)
@@ -1823,7 +2046,7 @@ pcall(function() qf:RegisterEvent("PLAYER_ENTERING_WORLD") end)
 -- also call snapshot() and are usually deduped, and riding those would buy a flush each.
 local RIDE = { heartbeat = true, login = true, zone = true, manual = true }
 if type(WC.snapshot) == "function" then
-    hooksecurefunc(WC, "snapshot", function(reason)
+    pcall(WC.onSnapshot or function(_, fn) hooksecurefunc(WC, "snapshot", fn) end, "quests", function(reason)
         if RIDE[reason] then emitQuests(true) end
         if reason == "heartbeat" then pcall(pinsBeat); pcall(areasBeat) end   -- q22 / q33: the current map's documents again
     end)
@@ -2391,6 +2614,9 @@ local function holdGuest(id)
     local g = guest[id]
     g.want = true
     sync()
+    if id == "quests" and type(WC.qie) == "table" then pcall(WC.qie.shown) end     -- q83: the Questie tab's documents
+    -- q84: the Dungeon Journal tab's documents; q85: the Map room's Dungeons too (the one Dungeon Journal)
+    if (id == "quests" or id == "map") and type(WC.djt) == "table" then pcall(WC.djt.shown) end
     if g.held then return answer(id, "hold", true, "already held") end
     if g.pending then return answer(id, "hold", true, "pending") end
     local ok, why = takeFor(id)
@@ -2636,14 +2862,13 @@ function WC.pmenu.actFor(key, text, unit, src)
                                      if C_FriendList and type(C_FriendList.AddFriend) == "function" then C_FriendList.AddFriend(who) else AddFriend(who) end
                                      return who
                                  end } end
-        if k:find("promote") then return { fn = function() PromoteToLeader(unit) end, cf = (text or "Promote to Party Leader") .. "?" } end
-        if k:find("uninvite") or k:find("removefromgroup") or k == "kick" then
-            return { fn = function()
-                         local who = full()
-                         if C_PartyInfo and type(C_PartyInfo.UninviteUnit) == "function" then C_PartyInfo.UninviteUnit(who) else UninviteUnit(who) end
-                         return who
-                     end, cf = (text or "Uninvite") .. "?" }
-        end
+        -- q77 THE LEADER'S ACTIONS ON SECURE CELLS (the user, 2026-12-07: "I tried to remove someone from the group and promote someone
+        -- in the context menu and it didnt work when I was the leader"): Promote / Uninvite were plain calls from our tap's handler
+        -- (PromoteToLeader(unit), C_PartyInfo.UninviteUnit(name)); now they run the way the game's own unit menu does them, from a
+        -- secure click: pfocus cols 31 / 32 (WC.pmenu.LEAD), their PreClick writes the game's own slash command for this menu's player
+        -- (out of combat only). Promote to Leader only: an assistant's promote is not this entry
+        if k:find("promote") and not k:find("assist") then return WC.pmenu.leadAct("promote", text) end
+        if k:find("uninvite") or k:find("removefromgroup") or k == "kick" then return WC.pmenu.leadAct("kick", text) end
         return nil                                          -- the self-only entries below are never offered for another unit
     end
     if k:find("pvp") then
@@ -2846,7 +3071,35 @@ end
 WC.pmenu.AUTO = { cast = 10, tog = 20, n = 10 }
 -- q65: pfocus col 30 = the quest item by tap (WC.pmenu.qiInit below); the row's cells = 31
 WC.pmenu.QITEM = 30
-WC.pmenu.NCOLS = 31
+-- q77: pfocus cols 31 / 32 = the leader's Uninvite / Promote to Leader (WC.pmenu.leadInit below); the row's cells = 33
+WC.pmenu.LEAD = { kick = 31, promote = 32 }
+WC.pmenu.NCOLS = 33
+-- the entry: its secure cell, the game's question first (the app's Yes / No), greyed in a fight (the cell's PreClick cannot write then)
+function WC.pmenu.leadAct(op, text)
+    local a = { sc = WC.pmenu.LEAD[op], cf = (text or (op == "kick" and "Uninvite" or "Promote to Party Leader")) .. "?" }
+    if TB(function() return InCombatLockdown() end) == true then a.en = 0; a.wy = "Not in combat" end
+    return a
+end
+-- the macro line the cell runs for the menu's player (P.leadUnit, still the same GUID): the game's own slash commands, which call
+-- what its unit menu calls - Uninvite: UninviteUnit with the full name (GetUnitName(unit, true): the game's GetFullPlayerName),
+-- Promote: PromoteToLeader with the unit. nil, why when it cannot be said
+function WC.pmenu.leadLine(op)
+    local P = WC.pmenu
+    local u = P.leadUnit
+    local g = type(u) == "string" and TS(function() return UnitGUID(u) end) or nil
+    if not g or g ~= P.leadGuid then return nil, "Menu changed" end
+    local function slash(key, dflt)
+        local v = rawget(_G, key)
+        return (type(v) == "string" and v:sub(1, 1) == "/" and WC.isPlain(v) and not v:find("%s")) and v or dflt
+    end
+    if op == "kick" then
+        local who = P.fullName(u)
+        if not who then return nil, "No name" end
+        return slash("SLASH_UNINVITE1", "/uninvite") .. " " .. who, who
+    end
+    if not u:match("^party%d$") and not u:match("^raid%d+$") and u ~= "target" then return nil, "Not available here" end
+    return slash("SLASH_PROMOTE1", "/promote") .. " " .. u, TS(function() return (UnitName(u)) end)
+end
 WC.pmenu.auto = { want = {}, frozen = {}, cast = {}, sig = nil, last = nil, soon = false, dirty = false, on = {} }
 function WC.pmenu.autoScan()
     local A = WC.pmenu.auto
@@ -2971,6 +3224,7 @@ function WC.pmenu.read(unit, src, again)
     local ctx = P.ctx(unit)
     src = (src == "party" or src == "radial") and src or nil       -- q51: "radial" = the app's target radial
     P.lastUnit, P.lastSrc = ctx.unit, src                    -- q49: a run / a focus re-reads THIS menu
+    P.leadUnit, P.leadGuid = ctx.unit, ctx.guid              -- q77: whom the leader's cells act on (checked again at the click)
     local menu, shape = nil, "none"
     local mgr = _G.UnitPopupManager
     if type(mgr) == "table" and type(mgr.GetMenu) == "function" then
@@ -2998,7 +3252,9 @@ function WC.pmenu.read(unit, src, again)
                         if act ~= "hide" then
                             local live = call(e, "IsEnabled", true) == true
                             if sub then row.sub = walk(sub, depth + 1); row.en = live and 1 or 0
-                            elseif type(act) == "table" and act.sc then row.sc = act.sc; row.scr = act.scr; row.en = live and 1 or 0
+                            elseif type(act) == "table" and act.sc then
+                                row.sc = act.sc; row.scr = act.scr; row.en = live and 1 or 0
+                                row.cf = act.cf; if act.en == 0 then row.en = 0 end; row.wy = act.wy     -- q77: a secure entry may ask first / grey
                             elseif type(act) == "table" then
                                 P.list[#P.list + 1] = act; row.i = #P.list - 1; row.cf = act.cf; row.ap = act.ap; row.en = live and 1 or 0
                                 if act.en == 0 then row.en = 0 end; row.wy = act.wy          -- q69: our own greying, with its reason
@@ -3102,8 +3358,55 @@ if WC.pad and type(WC.pad.secureRow) == "function" then
         end
         return true
     end
+    -- q77 THE LEADER'S CELLS (cols 31 kick / 32 promote): at rest NO action (a stray tap does nothing). The PreClick - out of combat
+    -- only, the q65 pattern - writes type "macro" and the game's own slash command for the menu's player (WC.pmenu.leadLine) on our own
+    -- button for that one click, so the secure template runs it on this hardware click; the PostClick empties the cell and answers
+    -- guestack "pmenurun" (who, or why not: "Not in combat", "Menu changed"), then the menu is read again. No macro saved, no binding.
+    -- (fields of WC.pmenu, not locals: the main chunk is at Lua's 200-local limit)
+    WC.pmenu.leadArm = nil
+    function WC.pmenu.leadClear(btn)
+        if TB(function() return InCombatLockdown() end) == true then return end
+        pcall(btn.SetAttribute, btn, "type", nil)
+        pcall(btn.SetAttribute, btn, "macrotext", nil)
+    end
+    function WC.pmenu.leadPre(btn)
+        if WC.pmenu.leadArm then return end                      -- the tap's second edge: the first decided
+        local op = btn.wcLead
+        if TB(function() return InCombatLockdown() end) == true then WC.pmenu.leadArm = { why = "Not in combat" }; return end
+        local line, who = WC.pmenu.leadLine(op)
+        if not line then WC.pmenu.leadArm = { why = who }; return end
+        if not pcall(function() btn:SetAttribute("type", "macro"); btn:SetAttribute("macrotext", line) end) then
+            WC.pmenu.leadArm = { why = "Refused" }; WC.pmenu.leadClear(btn); return
+        end
+        local arm = { ok = true, to = who }
+        WC.pmenu.leadArm = arm
+        C_Timer.After(1, function() if WC.pmenu.leadArm == arm then WC.pmenu.leadArm = nil; WC.pmenu.leadClear(btn) end end)   -- a release that never came
+    end
+    function WC.pmenu.leadPost(btn, _, down)
+        if down then return end
+        local a = WC.pmenu.leadArm
+        WC.pmenu.leadArm = nil
+        WC.pmenu.leadClear(btn)
+        if not a then return end
+        gack(nil, "pmenurun", a.ok == true, a.why, a.to)
+        if a.ok then C_Timer.After(0.3, function() pcall(WC.pmenu.read, WC.pmenu.lastUnit, WC.pmenu.lastSrc, true) end) end
+    end
+    function WC.pmenu.leadInit(btn, col)
+        local op = (col == WC.pmenu.LEAD.kick and "kick") or (col == WC.pmenu.LEAD.promote and "promote") or nil
+        if not op then return false end
+        btn.wcLead = op
+        btn:SetAttribute("type", nil)
+        btn:SetAttribute("macrotext", nil)
+        if not btn.wcLeadHooked then
+            btn.wcLeadHooked = true
+            btn:HookScript("PreClick", function(...) return WC.pmenu.leadPre(...) end)
+            btn:HookScript("PostClick", function(...) return WC.pmenu.leadPost(...) end)
+        end
+        return true
+    end
     function WC.pmenu.focusInit(btn, col)
         if WC.pmenu.qiInit(btn, col) then return end
+        if WC.pmenu.leadInit(btn, col) then return end
         if WC.pmenu.autoInit(btn, col) then return end
         if col == 2 then btn:SetAttribute("type", "macro"); btn:SetAttribute("macrotext", "/inspect"); return end
         if col == 4 then btn:SetAttribute("type", "macro"); btn:SetAttribute("macrotext", "/trade"); return end     -- q55
@@ -3116,6 +3419,7 @@ if WC.pad and type(WC.pad.secureRow) == "function" then
     end
     function WC.pmenu.focusClick(col)
         if col == WC.pmenu.QITEM then return end            -- q65: its answer is the PostClick's
+        if col == WC.pmenu.LEAD.kick or col == WC.pmenu.LEAD.promote then return end    -- q77: the PostClick answers and re-reads
         if col >= WC.pmenu.AUTO.cast then
             C_Timer.After(0.2, function() WC.pmenu.autoSoon(0) end)
             C_Timer.After(0.8, function() WC.pmenu.autoSoon(0) end)       -- a late PET_BAR_UPDATE
@@ -3282,6 +3586,652 @@ if WC.pad then
     -- a new UI scale moves every cell: re-publish the geometry at once, not at the next change
     WC.pad.onLayout(function() soon() end)
 end
+
+-- ---------------------------------------------------------------- q83 THE QUESTIE TAB (feat/questie-tab)
+-- The user, 2026-12-08: "I want to add a tab to the quests room for questie where I can veiw the quest chains and my complete quests and
+-- stuff."; their picks (all four): Quest chains (a quest's whole chain: the done steps ticked, the current one lit, the next ones after
+-- it), Completed quests (every quest this character turned in, by zone, with a count), Available here (the map's quests not done yet:
+-- q31's qdbavail, which now names the giver) and Zone progress (per zone, the quests done out of the quests this character can take).
+-- QuestieDB stays a SOFT dependency: without it the add-on says {"type":"qie","ok":false} and the app shows no tab. Nothing of QuestieDB
+-- ships in the app; everything comes from the player's own install at runtime. READ ONLY: the game's completed-quest list
+-- (C_QuestLog.GetAllCompletedQuestIDs, else GetQuestsCompleted), the log, titles (C_QuestLog.GetTitleForQuestID, else QuestieDB's name),
+-- area names (C_Map.GetAreaInfo, else the zone map's name); no cell, no pad row, no CVar / binding / macro, nothing saved.
+-- WHEN: the quests guest taken (the room shows) - WC.qie.shown from holdGuest - and, while it holds, a turn-in / an accepted / a dropped
+-- quest (SOON_S later). One build at a time, in slices (sliced, calm: it waits out a fight), and only when something changed or the last
+-- complete send is AGAIN_S old (an app made again has no pages). The documents, one a frame:
+--   {"type":"qie","v":QV,"ok":true,"set":n,"st":"indexing"}                        QuestieDB is there, its index not built yet
+--   {"type":"qie","v":QV,"ok":true,"set":n,"n":done pages,"c":chain pages,"t":completed count,"hm":player's uiMap,"hn":its name,
+--    "z":[ [zone, done, total, level, uiMap], ...],"zn":{"<zone>":"name"}}            zone progress (zone = QuestieDB's area id)
+--   {"type":"qiedone","v":QV,"set":n,"p":k,"q":[ [id, title, zone, level, chain], ...]}  PAGE rows (zone 0 = other, chain 0 = none)
+--   {"type":"qiechain","v":QV,"set":n,"p":k,"c":[ [ [id, title, level, st], ...], ...]}   CHAIN_PAGE chains (chain k = its place, from 1);
+--                                                                                       st 2 done, 1 in the log, 0 not yet
+WC.qie = (function()
+    local M = { V = "qie1", PAGE = 120, CHAIN_PAGE = 20, CHAIN_MAX = 300, STEPS = 25, DONE_MAX = 3000, AGAIN_S = 20, SOON_S = 1.5,
+                set = 0, at = -1000, busy = false, sig = nil, docs = nil, gen = 0, dirty = false }
+    local PRE = { "preQuestSingle", "preQuestGroup" }
+    local idx = nil
+    function M.begin()
+        idx = { zone = {}, pre = {}, nxt = {}, bad = {}, rep = {}, tot = {}, lvs = {}, lvn = {} }
+        local okP, me = pcall(playerFacts)
+        M.me = okP and me or nil
+    end
+    local function push(t, k, v)
+        local l = t[k]
+        if not l then l = {}; t[k] = l end
+        for _, x in ipairs(l) do if x == v then return end end
+        l[#l + 1] = v
+    end
+    -- one quest of QuestieDB (the background index's quests pass): its zone, its links, whether this character can take it
+    function M.seen(qid)
+        if not idx then M.begin() end
+        local Q, me = qdb.Q, M.me
+        local bad = false
+        if me then
+            local races = qdbCall(Q, "requiredRaces", qid)
+            if type(races) == "number" and races > 0 and me.rbit and not hasBit(races, me.rbit) then bad = true end
+            local classes = qdbCall(Q, "requiredClasses", qid)
+            if not bad and type(classes) == "number" and classes > 0 and me.cbit and not hasBit(classes, me.cbit) then bad = true end
+        end
+        if bad then idx.bad[qid] = true end
+        for _, k in ipairs(PRE) do
+            for _, p in ipairs(idList(qdbCall(Q, k, qid))) do
+                if type(p) == "number" and p > 0 and p ~= qid then push(idx.pre, qid, p); push(idx.nxt, p, qid) end
+            end
+        end
+        local nq = qdbCall(Q, "nextQuestInChain", qid)
+        if type(nq) == "number" and nq > 0 and nq ~= qid then push(idx.nxt, qid, nq); push(idx.pre, nq, qid) end
+        local z = qdbCall(Q, "zoneOrSort", qid)
+        if type(z) == "number" and z > 0 then
+            idx.zone[qid] = z
+            local sf, qf = qdbCall(Q, "specialFlags", qid), qdbCall(Q, "questFlags", qid)
+            local rep = (type(sf) == "number" and sf % 2 == 1) or (type(qf) == "number" and hasBit(qf, 4096))
+            if rep then idx.rep[qid] = true end
+            if not bad and not rep then
+                idx.tot[z] = (idx.tot[z] or 0) + 1
+                local ql = qdbCall(Q, "questLevel", qid)
+                if type(ql) == "number" and ql > 0 then idx.lvs[z] = (idx.lvs[z] or 0) + ql; idx.lvn[z] = (idx.lvn[z] or 0) + 1 end
+            end
+        end
+    end
+    local function title(qid)
+        local t = TS(function() return C_QuestLog.GetTitleForQuestID(qid) end)
+        if t and t ~= "" then return t end
+        local n = qdbCall(qdb.Q, "name", qid)
+        if type(n) == "string" and n ~= "" then return n end
+    end
+    local function level(qid)
+        local ql = qdbCall(qdb.Q, "questLevel", qid)
+        return (type(ql) == "number" and ql > 0) and ql or 0
+    end
+    local function completed()
+        local out = {}
+        local okA, a = pcall(function() return C_QuestLog.GetAllCompletedQuestIDs() end)
+        if okA and type(a) == "table" then
+            for i = 1, #a do local q = a[i]; if WC.isPlain(q) and type(q) == "number" and q > 0 then out[#out + 1] = q end end
+        else
+            local okB, b = pcall(GetQuestsCompleted)
+            if okB and type(b) == "table" then for q, v in pairs(b) do if v and type(q) == "number" and q > 0 then out[#out + 1] = q end end end
+        end
+        table.sort(out)
+        return out
+    end
+    local function logSet()
+        local set, list = {}, {}
+        local n = TN(function() return C_QuestLog.GetNumQuestLogEntries() end) or 0
+        for i = 1, n do
+            local okI, info = CALL(function() return C_QuestLog.GetInfo(i) end)
+            if okI and type(info) == "table" and not info.isHeader and type(info.questID) == "number" and WC.isPlain(info.questID) then
+                set[info.questID] = true; list[#list + 1] = info.questID
+            end
+        end
+        return set, list
+    end
+    local function availList()
+        local a = pins.alast and pins.alast[playerMap() or -1]
+        local out = {}
+        if a and a.doc and type(a.doc.q) == "table" then for _, q in ipairs(a.doc.q) do if type(q.i) == "number" then out[#out + 1] = q.i end end end
+        return out
+    end
+    local function areaName(z)
+        local n = TS(function() local i = C_Map.GetAreaInfo(z); return type(i) == "table" and i.name or i end)
+        if n and n ~= "" then return n end
+        local m = qdb.area2map and qdb.area2map[z]
+        if m then
+            n = TS(function() return C_Map.GetMapInfo(m).name end)
+            if n and n ~= "" then return n end
+        end
+    end
+    local function send(d) pcall(function() WC.send(WC.encode(d)); WC.push() end) end
+    local function held()
+        local g = guest.quests
+        return g and (g.held or g.pending) and true or false
+    end
+    -- the chain through quest x: back along the prerequisites (a done one first), then on along the quests it opens (done, in the log,
+    -- on this map, then the first one this character can take), STEPS at most, each quest once
+    local function chainOf(x, done, log, here)
+        local seq, seen = { x }, { [x] = true }
+        local cur = x
+        while #seq < M.STEPS do
+            local best = nil
+            for _, p in ipairs(idx.pre[cur] or {}) do
+                if not seen[p] and not idx.bad[p] then
+                    if done[p] then best = p; break end
+                    best = best or p
+                end
+            end
+            if not best then break end
+            table.insert(seq, 1, best); seen[best] = true; cur = best
+        end
+        cur = x
+        while #seq < M.STEPS do
+            local best, rank = nil, 9
+            for _, n in ipairs(idx.nxt[cur] or {}) do
+                if not seen[n] and not idx.bad[n] then
+                    local r = done[n] and 1 or (log[n] and 2) or (here[n] and 3) or 4
+                    if r < rank then best, rank = n, r end
+                end
+            end
+            if not best then break end
+            seq[#seq + 1] = best; seen[best] = true; cur = best
+        end
+        return seq
+    end
+    -- the whole build, in slices (sliced: st.pause yields once QDB_SCAN_MS of work ran this frame)
+    local function body(st)
+        if not idx then error("no index") end
+        local pause = st.pause
+        local doneIds = completed()
+        local done = {}
+        for _, q in ipairs(doneIds) do done[q] = true end
+        local log, logList = logSet()
+        local hereList = availList()
+        local here = {}
+        for _, q in ipairs(hereList) do here[q] = true end
+        -- 1. the completed quests (those with a name: the game's hidden flags have none)
+        local rows, named = {}, {}
+        for _, q in ipairs(doneIds) do
+            if #rows >= M.DONE_MAX then break end
+            local t = title(q)
+            if t then
+                local r = { q, t, idx.zone[q] or 0, level(q), 0 }
+                rows[#rows + 1] = r; named[q] = r
+            end
+            pause()
+        end
+        -- 2. the chains: the log's quests first, then the map's available ones, then the completed ones
+        local order = {}
+        table.sort(logList)
+        for _, q in ipairs(logList) do order[#order + 1] = q end
+        for _, q in ipairs(hereList) do order[#order + 1] = q end
+        for _, r in ipairs(rows) do order[#order + 1] = r[1] end
+        local inChain, chains = {}, {}
+        for _, x in ipairs(order) do
+            if #chains >= M.CHAIN_MAX then break end
+            if inChain[x] == nil and not idx.bad[x] then
+                local seq = chainOf(x, done, log, here)
+                if #seq >= 2 then
+                    chains[#chains + 1] = seq
+                    for _, q in ipairs(seq) do if not inChain[q] then inChain[q] = #chains end end
+                else
+                    inChain[x] = 0
+                end
+            end
+            pause()
+        end
+        for _, r in ipairs(rows) do local c = inChain[ r[1] ]; if c and c > 0 then r[5] = c end end
+        local steps = {}
+        for k, seq in ipairs(chains) do
+            local s = {}
+            for _, q in ipairs(seq) do
+                local r = named[q]
+                s[#s + 1] = { q, r and r[2] or title(q) or "", r and r[4] or level(q), done[q] and 2 or (log[q] and 1) or 0 }
+            end
+            steps[k] = s
+            pause()
+        end
+        -- 3. the zones: done out of the quests this character can take there (none repeatable)
+        local doneZ = {}
+        for _, q in ipairs(doneIds) do
+            local z = idx.zone[q]
+            if z and not idx.rep[q] and not idx.bad[q] then doneZ[z] = (doneZ[z] or 0) + 1 end
+        end
+        local zones, zn = {}, {}
+        for z, tot in pairs(idx.tot) do
+            local nm = areaName(z)
+            if nm then
+                zn[tostring(z)] = nm
+                local lv = (idx.lvn[z] or 0) > 0 and math.floor(idx.lvs[z] / idx.lvn[z] + 0.5) or 0
+                zones[#zones + 1] = { z, math.min(doneZ[z] or 0, tot), tot, lv, (qdb.area2map and qdb.area2map[z]) or 0 }
+            end
+            pause()
+        end
+        table.sort(zones, function(a, b) if a[4] ~= b[4] then return a[4] < b[4] end return zn[tostring(a[1])] < zn[tostring(b[1])] end)
+        for _, r in ipairs(rows) do
+            local z = r[3]
+            if z > 0 and not zn[tostring(z)] then
+                local nm = areaName(z)
+                if nm then zn[tostring(z)] = nm else r[3] = 0 end
+            end
+        end
+        pcall(qdb.Q.InvalidateCache)
+        return { rows = rows, steps = steps, zones = zones, zn = zn }
+    end
+    -- what the tab shows depends on: the completed list, the log, the map's available quests, the level
+    local function sig()
+        local n = 0
+        pcall(function() n = #(C_QuestLog.GetAllCompletedQuestIDs() or {}) end)
+        local _, logList = logSet()
+        table.sort(logList)
+        return table.concat({ n, table.concat(logList, ","), table.concat(availList(), ","),
+                              TN(function() return UnitLevel("player") end) or 0, playerMap() or 0 }, "|")
+    end
+    local function stamp()
+        if M.set == 0 then                                -- unique across sessions, as the pins' set (q23)
+            local okT, t = pcall(GetServerTime)
+            if not (okT and type(t) == "number") then okT, t = pcall(time) end
+            M.set = (okT and type(t) == "number") and (math.floor(t) % 1000000) * 1000 or 0
+        end
+        M.set = M.set + 1
+        return M.set
+    end
+    -- the kept documents, one a frame (the header first)
+    local function sendAll(list)
+        local gen = M.gen
+        local k = 0
+        local function step()
+            if gen ~= M.gen then return end
+            k = k + 1
+            if not list[k] then M.at = GetTime(); return end
+            pcall(function() WC.send(list[k]); WC.push() end)
+            C_Timer.After(0, step)
+        end
+        step()
+    end
+    local function build()
+        if M.busy then M.dirty = true; return end
+        M.busy = true
+        local gen = M.gen
+        local s = sig()
+        sliced({ calm = true }, body, function(res, err)
+            M.busy = false
+            if gen ~= M.gen then return end
+            if not res then
+                send({ type = "qie", v = QV, ok = true, set = M.set, err = tostring(err):sub(1, 200) })
+                return
+            end
+            local set = stamp()
+            local pm = playerMap()
+            local list = {}
+            local nd = math.ceil(#res.rows / M.PAGE)
+            local nc = math.ceil(#res.steps / M.CHAIN_PAGE)
+            list[1] = WC.encode({ type = "qie", v = QV, ok = true, set = set, n = nd, c = nc, t = #res.rows, z = res.zones, zn = res.zn,
+                                  hm = pm or 0, hn = pm and TS(function() return C_Map.GetMapInfo(pm).name end) or nil })
+            for p = 1, nd do
+                local q = {}
+                for i = (p - 1) * M.PAGE + 1, math.min(p * M.PAGE, #res.rows) do q[#q + 1] = res.rows[i] end
+                list[#list + 1] = WC.encode({ type = "qiedone", v = QV, set = set, p = p, q = q })
+            end
+            for p = 1, nc do
+                local c = {}
+                for i = (p - 1) * M.CHAIN_PAGE + 1, math.min(p * M.CHAIN_PAGE, #res.steps) do c[#c + 1] = res.steps[i] end
+                list[#list + 1] = WC.encode({ type = "qiechain", v = QV, set = set, p = p, c = c })
+            end
+            M.docs, M.sig = list, s
+            sendAll(list)
+            if M.dirty then M.dirty = false; if held() then C_Timer.After(M.SOON_S, function() pcall(M.want) end) end end
+        end)
+    end
+    -- the room wants the tab's documents: built again when something changed, else the kept ones again when AGAIN_S passed
+    function M.want()
+        if not qdbReady() then send({ type = "qie", v = QV, ok = false }); return "off" end
+        if pins.state ~= "ready" then
+            if pins.state == nil then pcall(pinsStart) end
+            send({ type = "qie", v = QV, ok = true, set = M.set, st = "indexing" })
+            return "indexing"
+        end
+        if M.busy then M.dirty = true; return "busy" end
+        if M.docs and M.sig == sig() then
+            if GetTime() - M.at < M.AGAIN_S then return "kept" end
+            M.gen = M.gen + 1
+            sendAll(M.docs)
+            return "again"
+        end
+        M.gen = M.gen + 1
+        build()
+        return "build"
+    end
+    function M.shown() return M.want() end
+    -- the background index is ready: the tab's documents if the room shows
+    function M.ready() if held() then return M.want() end end
+    -- a turn-in, a quest taken or dropped while the room shows: again, SOON_S later (coalesced)
+    local soonAt = nil
+    local function soon()
+        if not held() or soonAt then return end
+        soonAt = GetTime()
+        C_Timer.After(M.SOON_S, function() soonAt = nil; if held() then pcall(M.want) end end)
+    end
+    M.soon = soon
+    local okF, ef = pcall(CreateFrame, "Frame")
+    if okF and ef then
+        for _, e in ipairs({ "QUEST_TURNED_IN", "QUEST_ACCEPTED", "QUEST_REMOVED" }) do pcall(ef.RegisterEvent, ef, e) end
+        ef:SetScript("OnEvent", function() pcall(soon) end)
+    end
+    M.reset = function() idx = nil; M.set, M.at, M.busy, M.sig, M.docs, M.dirty = 0, -1000, false, nil, nil, false; M.gen = M.gen + 1 end
+    M.index = function() return idx end                   -- for the harness
+    return M
+end)()
+
+-- ---------------------------------------------------------------- q84 THE DUNGEON JOURNAL TAB (feat/dj-pad, its second part)
+-- The user, 2026-12-08: "I want to add the dungeon journal page as a tab to the quest room"; their picks, all four: Boss loot (a dungeon,
+-- then a boss, its drops), Dungeon quests (each dungeon's quests and rewards; A shows the quest on the map as the journal does), Current
+-- dungeon first (the tab opens on the dungeon the player is in, else their level's dungeons) and Mirror DJ's own tabs (its pages, in its
+-- order). The third-party add-on DungeonJournal (folder ForeverDungeonJournal, All Rights Reserved) is a SOFT dependency read at RUNTIME:
+-- its namespace's dungeon table (ForeverDungeonJournal_NS.DB) and its window's page buttons (mapTab / bossesTab / questsTab: their own
+-- words, in their own order on the screen). NOTHING of it ships in the app: every name, word and number comes from the player's own
+-- install while the game runs. Without it: {"type":"djt","ok":false} and the app shows no tab. READ ONLY: no cell, no row of its own,
+-- no CVar / binding / macro, nothing saved, nothing of the journal's changed.
+-- WHEN: the quests guest taken (the room shows) - WC.djt.shown from holdGuest - again only when the AGAIN_S passed or the dungeon /
+-- level / done quests changed. The documents, one a frame:
+--   {"type":"djt","v":QV,"ok":true,"set":n,"n":dungeons,"cur":k,"why":"here"|"level"|"","plv":level,"tabs":[ [key, words], ...],
+--    "d":[ [name, lo, hi, place, bosses, quests, icon], ...]}                   k = a dungeon's place in d (1-based), 0 = none
+--   {"type":"djtd","v":QV,"set":n,"k":k,"b":[ [boss, level, [ [item, name, slot, quality, icon], ...], npc, portrait, pic ], ...],
+--    "q":[ [id, name, level, objective, st, faction, [ [item, name, quality, icon], ...], rewards words, spot], ...]}
+-- q85: icon / pic = a game icon's file id (GetFileIDFromPath, C_Item.GetItemInfoInstant), 0 = none; npc = the boss's npc id, 0 = none;
+-- portrait = the journal's own baked picture of the boss as a path inside Interface/AddOns ("<its folder>/Media/.../<n>", no
+-- extension; the add-on's own path strings, never a name of ours), or "" (none): the app reads that file from the player's install
+--    st 2 done, 1 in the log, 0 not yet; spot = {m = uiMap, x, y, c = continent, wx, wy, t = its words} or absent
+-- Each list capped (D_MAX dungeons, B_MAX bosses, L_MAX drops, Q_MAX quests, R_MAX rewards), each text cut at TXT characters.
+-- THE ITEMS' TOOLTIPS: the app asks for one dungeon's (the pause row's columns 16-19 + 28-39, Radial pr6: two taps, WC.djt.tips(k)): its
+-- drops' and rewards' game tooltips go out as the reward tooltips do (q63's {"type":"qrtip"}, read by Interact's WC.tipOf), the
+-- current dungeon's by themselves after the documents.
+WC.djt = (function()
+    local M = { V = "djt1", D_MAX = 48, B_MAX = 30, L_MAX = 40, Q_MAX = 40, R_MAX = 8, TXT = 240, AGAIN_S = 20,
+                set = 0, at = -1000, sig = nil, docs = nil, gen = 0, order = nil }
+    local function ns()
+        local n = rawget(_G, "ForeverDungeonJournal_NS")
+        if type(n) ~= "table" then return nil end
+        local ok, db = pcall(function() return n.DB end)
+        if ok and type(db) == "table" then return n, db end
+    end
+    local function str(v) if type(v) == "string" and v ~= "" then return v:sub(1, M.TXT) end end
+    local function num(v) if type(v) == "number" and v == v then return v end end
+    local function held()
+        local g = guest.quests
+        return g and (g.held or g.pending) and true or false
+    end
+    local function range(lv)
+        local a, b = tostring(lv or ""):match("^%s*(%d+)%s*%-%s*(%d+)")
+        if a then return tonumber(a), tonumber(b) end
+        local one = tonumber(tostring(lv or ""):match("(%d+)"))
+        return one or 0, one or 0
+    end
+    -- its page buttons in its own order on the screen (left to right) and its own words; none found = its documented three
+    local function tabs()
+        local f = rawget(_G, "ForeverDungeonJournalFrame")
+        local out = {}
+        for _, k in ipairs({ "map", "bosses", "quests" }) do
+            local b = type(f) == "table" and f[k .. "Tab"] or nil
+            if type(b) == "table" then
+                local words = TS(function() return b:GetText() end)
+                local x = TN(function() return b:GetLeft() end)
+                out[#out + 1] = { k, words or "", x or #out }
+            end
+        end
+        if #out == 0 then return { { "map", "" }, { "bosses", "" }, { "quests", "" } } end
+        table.sort(out, function(a, b) return a[3] < b[3] end)
+        for _, t in ipairs(out) do t[3] = nil end
+        return out
+    end
+    local function questSt(id)
+        if type(id) ~= "number" then return 0 end
+        local okD, d = pcall(function() return C_QuestLog.IsQuestFlaggedCompleted(id) end)
+        if okD and d == true then return 2 end
+        local okL, i = pcall(function() return C_QuestLog.GetLogIndexForQuestID(id) end)
+        if okL and type(i) == "number" and i > 0 then return 1 end
+        return 0
+    end
+    local function spot(m)
+        if type(m) ~= "table" then return nil end
+        local map, x, y = num(m.mapID), num(m.x), num(m.y)
+        if not (map and x and y) then return nil end
+        local s = { m = map, x = x, y = y, t = str(m.label) }
+        if type(WC.zoneRect) == "function" and type(WC.mapToWorld) == "function" then
+            local okR, r = pcall(WC.zoneRect, map)
+            if okR and type(r) == "table" then
+                local okW, wx, wy = pcall(WC.mapToWorld, r, x, y)
+                if okW and num(wx) and num(wy) then s.c, s.wx, s.wy = r.continent, wx, wy end
+            end
+        end
+        return s
+    end
+    -- q85: a game icon's file id from its path (0: none / not a game file)
+    local function fileId(path)
+        if type(path) ~= "string" or path == "" then return 0 end
+        local ok, fid = pcall(GetFileIDFromPath, path)
+        return (ok and num(fid) and fid > 0) and fid or 0
+    end
+    -- q85: an item's icon file id (the game's own: its instant info, then its icon call)
+    local function itemIcon(id)
+        local ok, _, _, _, _, icon = pcall(function() return C_Item.GetItemInfoInstant(id) end)
+        if ok and num(icon) then return icon end
+        if ok and type(icon) == "string" then return fileId(icon) end
+        local ok2, ic = pcall(function() return C_Item.GetItemIconByID(id) end)
+        if ok2 and num(ic) then return ic end
+        local ok3, ic3 = pcall(GetItemIcon, id)
+        if ok3 and num(ic3) then return ic3 end
+        return 0
+    end
+    local function items(list, withSlot)
+        local out = {}
+        if type(list) ~= "table" then return out end
+        for _, it in ipairs(list) do
+            if #out >= (withSlot and M.L_MAX or M.R_MAX) then break end
+            if type(it) == "table" and num(it[1]) then
+                if withSlot then out[#out + 1] = { it[1], str(it[2]) or "", str(it[3]) or "", num(it[4]) or 1, itemIcon(it[1]) }
+                else out[#out + 1] = { it[1], str(it[2]) or "", num(it[3]) or 1, itemIcon(it[1]) } end
+            end
+        end
+        return out
+    end
+    -- q85: a texture path inside Interface\AddOns as "<folder>/<...>" (forward slashes, no extension); nil for anything else
+    local function addonRel(path)
+        if type(path) ~= "string" then return nil end
+        local rest = path:gsub("/", "\\"):match("^[Ii][Nn][Tt][Ee][Rr][Ff][Aa][Cc][Ee]\\[Aa][Dd][Dd][Oo][Nn][Ss]\\(.+)$")
+        if not rest or rest:find("%.%.") then return nil end
+        rest = rest:gsub("\\", "/"):gsub("%.[Tt][Gg][Aa]$", ""):gsub("%.[Bb][Ll][Pp]$", "")
+        return rest:sub(1, 200)
+    end
+    -- q85: the boss's portrait as the journal itself picks it (read only): its own icon (a game icon -> pic; a picture of its add-on ->
+    -- portrait), its chest / recipe / trash marks (game icons), else its baked portrait of the boss's display id (the boss's, else its
+    -- npc's: the journal's static table, then the display ids it saved for itself)
+    local function portraitOf(n, bo)
+        local npc = num(bo.npcID) or num(bo.portraitNpcID) or 0
+        if type(bo.customIcon) == "string" then
+            local rel = addonRel(bo.customIcon)
+            if rel then return npc, rel, 0 end
+            return npc, nil, fileId(bo.customIcon)
+        end
+        if bo.recipeTab then return npc, nil, fileId("Interface\\Icons\\INV_Scroll_05") end
+        if bo.lootChest then return npc, nil, fileId("Interface\\Icons\\INV_Box_01") end
+        if bo.trash then return npc, nil, fileId("Interface\\Icons\\INV_Misc_Bag_10") end
+        if not n then return npc, nil, 0 end
+        local baked = rawget(n, "BAKED_PORTRAITS")
+        if type(baked) ~= "table" then return npc, nil, 0 end
+        local cands = { num(bo.displayID) }
+        if npc > 0 then
+            local st = rawget(n, "STATIC_DISPLAY_IDS")
+            if type(st) == "table" then cands[#cands + 1] = num(st[npc]) end
+            local db = rawget(_G, "ForeverDungeonJournalDB")
+            if type(db) == "table" and type(db.displayIDs) == "table" then cands[#cands + 1] = num(db.displayIDs[npc]) end
+        end
+        for i = 1, 3 do
+            local did = cands[i]
+            if did and baked[did] then
+                local path
+                local fn = rawget(n, "BakedPortraitPath")
+                if type(fn) == "function" then local okP, p = pcall(fn, nil, did); if okP and type(p) == "string" then path = p end end
+                if path then
+                    -- the larger picture where the journal has one (its own "128" folder beside the base path)
+                    if baked[did] == 2 and not path:find("\\128\\") then
+                        local base = path:match("^(.*\\)[^\\]+$")
+                        if base then path = base .. "128\\" .. did end
+                    end
+                    local rel = addonRel(path)
+                    if rel then return npc, rel, 0 end
+                end
+            end
+        end
+        return npc, nil, 0
+    end
+    -- the dungeons in level order (then name), at most D_MAX
+    local function dungeons(db)
+        local list = {}
+        for name, d in pairs(db) do
+            if type(name) == "string" and type(d) == "table" then
+                local lo, hi = range(d.level)
+                list[#list + 1] = { name = name, d = d, lo = lo, hi = hi }
+            end
+        end
+        table.sort(list, function(a, b) if a.lo ~= b.lo then return a.lo < b.lo end return a.name < b.name end)
+        while #list > M.D_MAX do table.remove(list) end
+        return list
+    end
+    -- the dungeon the player is in (the instance's name), else the first one their level fits
+    local function current(list, plv)
+        local okI, iname, itype = pcall(GetInstanceInfo)
+        if okI and type(iname) == "string" and (itype == "party" or itype == "raid") then
+            for k, e in ipairs(list) do if e.name == iname or e.name:lower() == iname:lower() then return k, "here" end end
+        end
+        for k, e in ipairs(list) do if plv > 0 and e.lo > 0 and plv >= e.lo and plv <= e.hi then return k, "level" end end
+        return 0, ""
+    end
+    local function detail(set, k, e)
+        local d = e.d
+        local b = {}
+        local okB, bosses = pcall(function() return d.bosses end)
+        if okB and type(bosses) == "table" then
+            local lvs = nil
+            local n = ns()
+            if n then local okL, bl = pcall(function() return n.BOSS_LEVELS end); if okL and type(bl) == "table" then lvs = bl[e.name] end end
+            for _, bo in ipairs(bosses) do
+                if #b >= M.B_MAX then break end
+                if type(bo) == "table" and str(bo.name) then
+                    local okP, npc, portrait, pic = pcall(portraitOf, n, bo)
+                    if not okP then npc, portrait, pic = 0, nil, 0 end
+                    b[#b + 1] = { str(bo.name), tonumber(type(lvs) == "table" and lvs[bo.name] or nil) or 0, items(bo.loot, true),
+                                  npc or 0, portrait or "", pic or 0 }
+                end
+            end
+        end
+        local q = {}
+        local okQ, quests = pcall(function() return d.quests end)
+        if okQ and type(quests) == "table" then
+            for _, qu in ipairs(quests) do
+                if #q >= M.Q_MAX then break end
+                if type(qu) == "table" and str(qu.name) then
+                    q[#q + 1] = { num(qu.id) or 0, str(qu.name), num(qu.level) or 0, str(qu.objective) or "", questSt(qu.id),
+                                  str(qu.faction) or "", items(qu.rewardItems, false), str(qu.rewards) or "", spot(qu.startMap) }
+                end
+            end
+        end
+        return { type = "djtd", v = QV, set = set, k = k, b = b, q = q }
+    end
+    local function stamp()
+        if M.set == 0 then
+            local okT, t = pcall(GetServerTime)
+            if not (okT and type(t) == "number") then okT, t = pcall(time) end
+            M.set = (okT and type(t) == "number") and (math.floor(t) % 1000000) * 1000 or 0
+        end
+        M.set = M.set + 1
+        return M.set
+    end
+    local function sig(plv)
+        local okI, iname = pcall(GetInstanceInfo)
+        local n = 0
+        pcall(function() n = #(C_QuestLog.GetAllCompletedQuestIDs() or {}) end)
+        local logN = TN(function() return C_QuestLog.GetNumQuestLogEntries() end) or 0
+        return table.concat({ tostring(okI and iname or ""), plv, n, logN }, "|")
+    end
+    local function sendAll(list)
+        local gen = M.gen
+        local k = 0
+        local function step()
+            if gen ~= M.gen then return end
+            k = k + 1
+            if not list[k] then M.at = GetTime(); if M.cur and M.cur > 0 then pcall(M.tips, M.cur) end; return end
+            pcall(function() WC.send(list[k]); WC.push() end)
+            C_Timer.After(0, step)
+        end
+        step()
+    end
+    -- the room wants the tab's documents
+    function M.want()
+        local n, db = ns()
+        if not db then
+            M.docs, M.order = nil, nil
+            pcall(function() WC.send(WC.encode({ type = "djt", v = QV, ok = false })); WC.push() end)
+            return "off"
+        end
+        local plv = TN(function() return UnitLevel("player") end) or 0
+        local s = sig(plv)
+        if M.docs and M.sig == s then
+            if GetTime() - M.at < M.AGAIN_S then return "kept" end
+            M.gen = M.gen + 1
+            sendAll(M.docs)
+            return "again"
+        end
+        M.gen = M.gen + 1
+        local list = dungeons(db)
+        local cur, why = current(list, plv)
+        local set = stamp()
+        local d = {}
+        for _, e in ipairs(list) do
+            local nb, nq = 0, 0
+            pcall(function() nb = #(e.d.bosses or {}) end)
+            pcall(function() nq = #(e.d.quests or {}) end)
+            local icon = 0
+            pcall(function() icon = fileId(e.d.icon) end)
+            d[#d + 1] = { e.name, e.lo, e.hi, str(e.d.location) or "", nb, nq, icon }
+        end
+        local docs = { WC.encode({ type = "djt", v = QV, ok = true, set = set, n = #list, cur = cur, why = why, plv = plv, tabs = tabs(), d = d }) }
+        -- the current dungeon's page first, then the rest in order
+        local orderK = {}
+        if cur > 0 then orderK[1] = cur end
+        for k = 1, #list do if k ~= cur then orderK[#orderK + 1] = k end end
+        for _, k in ipairs(orderK) do
+            local okD, doc = pcall(detail, set, k, list[k])
+            if okD and doc then docs[#docs + 1] = WC.encode(doc) end
+        end
+        M.docs, M.sig, M.order, M.cur = docs, s, list, cur
+        sendAll(docs)
+        return "build"
+    end
+    function M.shown() return M.want() end
+    -- the item tooltips of dungeon [k] (its drops, then its quests' rewards), queued as the reward tooltips are (q63)
+    function M.tips(k)
+        local e = M.order and M.order[k]
+        if not e then return false end
+        local ids = {}
+        pcall(function()
+            for _, bo in ipairs(e.d.bosses or {}) do for _, it in ipairs(bo.loot or {}) do if num(it[1]) then ids[#ids + 1] = it[1] end end end
+            for _, qu in ipairs(e.d.quests or {}) do for _, it in ipairs(qu.rewardItems or {}) do if num(it[1]) then ids[#ids + 1] = it[1] end end end
+        end)
+        local fresh = {}
+        for _, id in ipairs(ids) do
+            if not tipSeen[id] then
+                if tipSeenN >= TIP_KEEP then tipSeen, tipSeenN = {}, 0 end
+                tipSeen[id] = true; tipSeenN = tipSeenN + 1
+                fresh[#fresh + 1] = id
+            end
+        end
+        -- this dungeon's first: before anything already waiting
+        for i = #fresh, 1, -1 do table.insert(tipWant, 1, fresh[i]) end
+        if #tipWant > 0 and not tipRunning then tipRunning = true; C_Timer.After(0.2, tipTick) end
+        return true
+    end
+    M.reset = function() M.set, M.at, M.sig, M.docs, M.order, M.cur = 0, -1000, nil, nil, nil, nil; M.gen = M.gen + 1 end
+    return M
+end)()
 
 SLASH_WCQ1 = "/wcq"
 SlashCmdList["WCQ"] = function(arg)

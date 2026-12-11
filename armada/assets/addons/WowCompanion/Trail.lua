@@ -212,7 +212,7 @@ end
 -- "we need to make a way to basically edit the UI locations on the top screen from our UI menu"): the bar's place and size are the layout's (TapPad pad22 WC.lay.get("compass"): its top-centre at (dx, 4 + dy)
 -- 1080-line pixels from the screen's top-centre, scale s % of the frame: C.place); C.lay is the piece Hub's editor gathers. The target
 -- bar follows it until the target bar is moved itself (Hub uf23).
-WC.compass = { V = "cp46" }
+WC.compass = { V = "cp47" }
 do
     local C = WC.compass
     local PI = math.pi
@@ -1735,7 +1735,13 @@ do
     function C.pathTarget(me)
         local PN, PA = WC.pnav, C.PA
         local now = (type(GetTime) == "function" and GetTime()) or 0
-        if type(PN) ~= "table" or not (PN.active or C.psHold) or type(PN.legs) ~= "table" or not num(PN.legsAt) or now - PN.legsAt > PA.STALE_S then
+        -- cp47 (Map.lua cd1): also while a ghost with Polestar holding its corpse run (the red way back, whoever set it)
+        local gh = false
+        if type(PN) == "table" and type(PN.ghostHeld) == "function" then
+            local okH, h = pcall(PN.ghostHeld)
+            gh = okH and h == true
+        end
+        if type(PN) ~= "table" or not (PN.active or C.psHold or gh) or type(PN.legs) ~= "table" or not num(PN.legsAt) or now - PN.legsAt > PA.STALE_S then
             PA.st, C.paWhy = {}, "off"
             return nil
         end
@@ -2671,15 +2677,28 @@ do
     end
 
     -- ---------------------------------------------------------------- the record
-    local function hashOf(rec)
-        local parts = { tostring(rec.comb), tostring(rec.me and rec.me.lv), tostring(rec.me and rec.me.map) }
+    -- fb10 (fix/addon-frame-budget): the same values as the old string hash (combat, level, map; each mob's fields; the pulls),
+    -- compared one by one against a flat copy of the last record's (no strings built every scan). True = the same as last time.
+    local HV, HF = { n = 0, i = 0, same = true }, { "n", "ct", "lv", "c", "r", "cb", "om", "a", "b", "rk", "qi", "dd", "td", "sx",
+                                                   "cl", "br", "mk" }
+    local function hv(v)
+        local i = HV.i + 1
+        HV.i = i
+        if HV.same and (i > HV.n or HV[i] ~= v) then HV.same = false end
+        HV[i] = v
+    end
+    local function sameAsLast(rec)
+        HV.i, HV.same = 0, true
+        hv(rec.comb); hv(rec.me and rec.me.lv); hv(rec.me and rec.me.map)
         for _, m in ipairs(rec.m) do
-            parts[#parts + 1] = table.concat({ m.s, tostring(m.n), tostring(m.ct), tostring(m.lv), tostring(m.c), tostring(m.r),
-                tostring(m.cb), tostring(m.om), tostring(m.a), tostring(m.b), tostring(m.rk), tostring(m.qi), tostring(m.dd),
-                tostring(m.td), tostring(m.sx), tostring(m.cl), tostring(m.br), tostring(m.mk) }, ",")
+            hv("m"); hv(m.s)
+            for _, k in ipairs(HF) do hv(m[k]) end
         end
-        for _, p in ipairs(rec.pl or {}) do parts[#parts + 1] = "pl" .. p.s .. "," .. p.t end
-        return table.concat(parts, ";")
+        if rec.pl then for _, p in ipairs(rec.pl) do hv("pl"); hv(p.s); hv(p.t) end end
+        local same = HV.same and HV.i == HV.n
+        for j = HV.i + 1, HV.n do HV[j] = nil end
+        HV.n = HV.i
+        return same
     end
 
     function A.scan()
@@ -2718,9 +2737,9 @@ do
             if f then rec.me.f = math.floor(f * 1000 + 0.5) / 1000 end
         end
         if #A.pulls > 0 then rec.pl = A.pulls; A.pulls = {} end
-        local h = hashOf(rec)
-        if h ~= A.hash or not A.fullAt or t - A.fullAt >= A.FULL_S then
-            A.hash, A.fullAt = h, t
+        local same = sameAsLast(rec)
+        if not same or not A.hash or not A.fullAt or t - A.fullAt >= A.FULL_S then
+            A.hash, A.fullAt = true, t
             A.q = A.q + 1
             rec.q = A.q
             A.pending, A.pendingFull = rec, true
@@ -3964,10 +3983,10 @@ end
 -- prd23 (the user's pick 11-23, "Centre the rows"): with our HUD bars off (P.wanted false: P.tick returns before it reads Party mode,
 -- so P.partyOn kept its last word) P.cxFor reads Party mode live (P.partyModeOn), so P.partyGeo still carries ActionBar nbar15's
 -- shift and Hub's rows and Select tab fade to the centre alone; none of Trail's frames move (P.cx is left as it is).
-WC.prd = { V = "prd26", cx = 0, PET_FADE_S = 0.2, PET_SIDE_GAP = 12, PARTY_GAP = 8, AURA_UP = 22, LIFT_MARGIN = 8, lift = 0, petSide = "under", auraUp = false, partyRoomPx = 0, PICK_S = 0.1, PICK_PAD = 4, PICK_PX = 2, PICK_GOLD = { 1, 0.82, 0 }, PET_W = 0.6, PET_HH = 8, PET_PH = 4, PET_BAR_GAP = 1, PET_GAP = 17, PET_ICON = 36, PET_IGAP = 10,
+WC.prd = { V = "prd27", cx = 0, PET_FADE_S = 0.2, PET_SIDE_GAP = 12, PARTY_GAP = 8, AURA_UP = 22, LIFT_MARGIN = 8, lift = 0, petSide = "under", auraUp = false, partyRoomPx = 0, PICK_S = 0.1, PICK_PAD = 4, PICK_PX = 2, PICK_GOLD = { 1, 0.82, 0 }, PET_W = 0.6, PET_HH = 8, PET_PH = 4, PET_BAR_GAP = 1, PET_GAP = 17, PET_ICON = 36, PET_IGAP = 10,
            PET_DEAD_RGB = { 0.5, 0.5, 0.5 }, petDrop = 0, CPH = 5, CP_GAP = 4, TRAVEL = 14, OUT_S = 0.45, vis = 0, dy = 0, ENERGY_S = 10, RAGE_S = 30, SEL_S = 4, W_DEF = 280, W_MIN = 180, W_MAX = 400, W_STEP = 20,
            S_DEF = 100, S_MIN = 70, S_MAX = 160, S_STEP = 10, sel = "y", FILL_ATLAS = { "UI-HUD-CoolDownManager-Bar-c60", "UI-HUD-CoolDownManager-Bar" }, HEALTH_RGB = { 0.12, 0.86, 0.12 }, LAG_S = 0.3, HEAL_RGB = { 0.47, 1, 0.47, 0.55 }, LAG_RGB = { 1, 0.86, 0.76 }, Y_DEF = -350, Y_MIN = -470, Y_MAX = -170, STEP = 10, W = 280, HH = 15, PH = 9, BAR_GAP = 8, ICON = 26, IGAP = 4,
-           ROW_GAP = 20, BG_W = 132, BG_H = 19, Y_SHIFT = -50, BG = { "UI-HUD-CoolDownManager-Bar-BG-c60", "UI-HUD-CoolDownManager-Bar-BG" }, REST = 0.92, BUFF_MAX = 6, DEBUFF_MAX = 4, BUFF_DUR = 300, HOLD_S = 2, FADE_S = 1.5, IN_S = 0.25, FULL = 0.99, POLL_S = 0.1, AURA_S = 0.5,
+           ROW_GAP = 20, BG_W = 132, BG_H = 19, Y_SHIFT = -50, BG = { "UI-HUD-CoolDownManager-Bar-BG-c60", "UI-HUD-CoolDownManager-Bar-BG" }, REST = 0.92, BUFF_MAX = 6, MINE_MAX = 5, OTHER_MAX = 5, DEBUFF_MAX = 4, BUFF_DUR = 300, HOLD_S = 2, FADE_S = 1.5, IN_S = 0.25, FULL = 0.99, POLL_S = 0.1, AURA_S = 0.5,
            alpha = 0, shown = false, why = "off" }
 -- (the names Hub's hub15 row reads: y, on, min, max, step, def, nudge; hub16 adds w / s and their ranges, sel and select)
 WC.prd.min, WC.prd.max, WC.prd.step, WC.prd.def = WC.prd.Y_MIN, WC.prd.Y_MAX, WC.prd.STEP, WC.prd.Y_DEF
@@ -4814,6 +4833,12 @@ do
     -- BUFF_MAX) and the debuffs (HARMFUL with a duration, at most DEBUFF_MAX, the game's dispel-type border); the seconds under each
     -- icon (the game's text binding), the swipe, the stacks, the pandemic glow. Built with the bars (P.build); nil on a client without
     -- the container (the old row then, as before)
+    -- prd27 (the user on 1.0.49: "more than half the time my rapid fire is not appearing in the buffs"): prd20's buffs were ONE group of
+    -- at most BUFF_MAX (6) HELPFUL auras of BUFF_DUR or less from anyone, in the game's Default order: in a group the paladin's blessings
+    -- (5 min), a shout, HoTs and procs filled those six before a 15 s self-buff cast mid-fight, so Rapid Fire was cut more often than not.
+    -- Now two groups (the game's own filter strings, "!" negating, so no aura is in both): "mine" = HELPFUL|PLAYER, at most MINE_MAX,
+    -- first; "buffs" = HELPFUL|!PLAYER, at most OTHER_MAX, after it. 5 + 5 = the buffs' two lines (156 px a line at W 280: 5 icons).
+    -- Still the game's container: in a fight it fills the buttons itself, nothing is read here.
     -- prd26 (the 1.0.38 report: "buffs and debuffs appear on the same side of the resource bar"): prd20's ONE container flowed both
     -- groups from the left; the debuffs are their own container again ("hdeb", P.dbox), from the bar's RIGHT edge growing left, as the
     -- old row put them. Nothing can count the auras in a fight (secret), so the two sides split the bar's width once, out of combat:
@@ -4834,8 +4859,11 @@ do
             key = "hud", parent = parent, unit = "player", w = u(P.W), h = u(2 * (P.ICON + 18)), anchor = "TOPLEFT", grow = "Right",
             line = u(bl), look = look,
             groups = {
-                { key = "buffs", filter = "HELPFUL", max = P.BUFF_MAX, cand = { maxDuration = P.BUFF_DUR },
+                -- prd27: YOUR OWN short buffs first, in their own slots (Rapid Fire, procs, trinkets), then everyone else's
+                { key = "mine", filter = "HELPFUL|PLAYER", max = P.MINE_MAX, cand = { maxDuration = P.BUFF_DUR },
                   layout = { elementSpacing = step, lineSpacing = u(18) } },
+                { key = "buffs", filter = "HELPFUL|!PLAYER", max = P.OTHER_MAX, cand = { maxDuration = P.BUFF_DUR },
+                  layout = { elementSpacing = step, lineSpacing = u(18), groupSpacing = step } },
             },
         })
         P.dbox = nil
