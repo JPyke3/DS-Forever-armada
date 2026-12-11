@@ -17,11 +17,13 @@ use crate::companion::{controller, focus::button as press, icons::LiveIcons};
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, EDGE, GOLD, MUTED, SERIF, TEXT as INK};
 use crate::terrain_view::TerrainView;
+use crate::world::{Docs, World};
 
 mod bag_actions;
 mod calendar;
 pub(crate) mod chat;
 mod inventory;
+mod journal;
 pub(crate) mod portrait;
 mod records;
 
@@ -31,6 +33,8 @@ type Pane<'a> = Element<'a, Message>;
 pub enum Message {
     Chat(chat::Message),
     Quest(QuestKey),
+    Journal(journal::Message),
+    JournalPortraitsLoaded(journal::PortraitResult),
     BagQuery(String),
     BagToggle(u64),
     BagItem(Option<(u64, usize)>),
@@ -50,6 +54,7 @@ pub enum Message {
 pub struct RoomState {
     pub(crate) chat: chat::State,
     quest: Option<QuestKey>,
+    journal: journal::State,
     bags: inventory::BagState,
     character_page: usize,
     character_section: usize,
@@ -63,10 +68,11 @@ pub struct RoomState {
 }
 
 impl RoomState {
-    pub(crate) fn new(live_icons: Rc<LiveIcons>) -> Self {
+    pub(crate) fn new(live_icons: Rc<LiveIcons>, addons: PathBuf) -> Self {
         Self {
             chat: chat::State::default(),
             quest: None,
+            journal: journal::State::new(addons),
             bags: Default::default(),
             character_page: 0,
             character_section: 0,
@@ -80,10 +86,12 @@ impl RoomState {
         }
     }
 
-    pub fn update(&mut self, message: Message) -> Task<Message> {
+    pub fn update(&mut self, message: Message, docs: &Docs) -> Task<Message> {
         match message {
             Message::Chat(message) => return self.chat.update(message),
             Message::Quest(quest) => self.quest = Some(quest),
+            Message::Journal(message) => return self.journal.update(message, docs),
+            Message::JournalPortraitsLoaded(result) => self.journal.finish_portraits(result),
             Message::BagQuery(query) => {
                 self.bags.query = query;
                 self.bags.item = None;
@@ -121,6 +129,25 @@ impl RoomState {
         Task::none()
     }
 
+    pub(crate) fn poll_journal(&mut self, room: &str, docs: &Docs) -> Task<Message> {
+        if self.journal.is_open(room) {
+            self.journal.poll(docs)
+        } else {
+            Task::none()
+        }
+    }
+
+    pub(crate) fn back_journal(&mut self, room: &str, docs: &Docs) -> Option<Task<Message>> {
+        self.journal
+            .is_open(room)
+            .then(|| self.journal.update(journal::Message::Back, docs))
+    }
+
+    pub(crate) fn leave_room(&mut self, room: &str) {
+        self.journal.close();
+        self.dismiss_detail(room);
+    }
+
     pub(crate) fn follow_bag_cursor(&mut self) {
         self.bags.item = None;
         self.bags.hide_cursor = false;
@@ -153,7 +180,7 @@ impl RoomState {
 
 pub fn view<'a>(
     room: &str,
-    fields: &'a Value,
+    world: &'a World,
     assets: &'a Path,
     state: &'a RoomState,
     map: &'a TerrainView,
@@ -162,7 +189,11 @@ pub fn view<'a>(
     bag_controls: Option<&'a crate::input_controls::InputControls>,
 ) -> Pane<'a> {
     let art = state.art(assets);
+    let fields = &world.fields;
     let contents = match room.to_ascii_lowercase().as_str() {
+        "map" | "quests" if state.journal.is_open(room) => {
+            journal::view(room, &world.docs, &art, &state.journal)
+        }
         "map" => map_room(&fields["map"], map),
         "character" => inventory::character(fields, &art, state),
         "bags" => inventory::bags(fields, &art, &state.bags, bag_controls),
@@ -178,6 +209,11 @@ pub fn view<'a>(
         .height(Fill)
         .into()
 }
+
+const ITEM_QUALITY: [&str; 9] = [
+    "#9d9d9d", "#ffffff", "#1eff00", "#0070dd", "#a335ee", "#ff8000", "#e6cc80", "#00ccff",
+    "#00ccff",
+];
 
 static MARKUP: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
@@ -752,6 +788,8 @@ fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
     let page = column![
         row![heading(tr("Quests")).size(22)]
             .push_maybe(total.map(note))
+            .push(iced::widget::horizontal_space())
+            .push(journal::door("Dungeon Journal"))
             .spacing(9)
             .align_y(iced::Alignment::Center),
     ]
@@ -982,13 +1020,18 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
 }
 
 fn map_room<'a>(place: &Value, map: &'a TerrainView) -> Pane<'a> {
-    if place.is_null() || place["ok"].as_bool() == Some(false) {
-        return panel(note(tr("Waiting for map data"))).height(Fill).into();
-    }
     let title = or(word(&place["subzone"]), || word(&place["zone"]));
-    let mut page = column![].spacing(4);
-    if !title.is_empty() {
-        page = page.push(heading(title));
+    let header = Row::new()
+        .push_maybe((!title.is_empty()).then(|| heading(title)))
+        .push(iced::widget::horizontal_space())
+        .push(journal::door("Dungeons"))
+        .spacing(9)
+        .align_y(iced::Alignment::Center);
+    let mut page = column![header].spacing(4).height(Fill);
+    if place.is_null() || place["ok"].as_bool() == Some(false) {
+        return page
+            .push(panel(note(tr("Waiting for map data"))).height(Fill))
+            .into();
     }
     page = page.push(
         panel(map.view(1.0).map(Message::Map))
