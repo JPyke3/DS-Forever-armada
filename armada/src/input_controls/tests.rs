@@ -1524,3 +1524,131 @@ fn bag_controller_uses_are_fresh_single_dispatches_scoped_to_the_room_and_item()
         "expired requests never reach the secure cell"
     );
 }
+
+fn aura_fixture() -> (Fixture, Value, Value) {
+    let mut f = Fixture::new();
+    let mut live = hub();
+    let pad = &mut live["hub"]["pad"];
+    pad["popupTop"] = json!(120);
+    pad["rows"]["aurapick"] = json!(42);
+    pad["sizes"]["aurapick"] = json!(40);
+    pad["rows"]["auracancel"] = json!(43);
+    pad["sizes"]["auracancel"] = json!(40);
+    let report = json!({"type":"auras","v":"a10","now":10,"pad":pad,
+        "b":[{"id":71,"n":"Spirit","slot":13,"me":true,"exp":50},
+             {"id":72,"n":"Gift","slot":14,"me":false}],
+        "d":[{"id":73,"slot":15,"me":true,"n":"Rot"}],
+        "e":[{"slot":16,"i":99}]});
+    f.observe(live.clone());
+    f.observe(report.clone());
+    (f, live, report)
+}
+
+fn aura_ack() -> Value {
+    json!({"type":"auraack","op":"pick","id":71,"n":"Spirit","ok":true,"secs":5})
+}
+
+#[test]
+fn aura_removal_waits_for_the_matching_pick_then_posts_cancel_once() {
+    let (mut f, _, report) = aura_fixture();
+    let auras = crate::world::Auras::parse(report.as_object().unwrap());
+    f.controls.remove_buff_at(&auras, 71, f.now);
+    assert_eq!(coordinates(&f.receive()), (438., 96., 444., 98.));
+    f.controls.remove_buff_at(&auras, 71, f.now);
+    f.observe(aura_ack()); // published before the tap
+    f.advance(seconds(1));
+    f.controls.advance_aura_at(Some(&auras), f.now);
+    assert!(f.taps.try_recv().is_err());
+    f.observe_at(aura_ack(), f.now.wall);
+    f.controls.advance_aura_at(Some(&auras), f.now);
+    assert_eq!(coordinates(&f.receive()), (360., 98., 366., 100.));
+    f.advance(seconds(1));
+    f.observe_at(aura_ack(), f.now.wall);
+    f.controls.advance_aura_at(Some(&auras), f.now);
+    assert!(f.taps.try_recv().is_err());
+    f.observe_at(
+        json!({"type":"auraack","op":"cancel","id":71,"n":"Spirit","ok":false,"why":"still there"}),
+        f.now.wall,
+    );
+    assert_eq!(f.controls.aura_status(), "still there");
+}
+
+#[test]
+fn aura_rejects_foreign_missing_or_unsafe_cells_and_expired_buffs() {
+    let (mut f, _, report) = aura_fixture();
+    let auras = crate::world::Auras::parse(report.as_object().unwrap());
+    for id in [72, 73, 16, 99] {
+        f.controls.remove_buff_at(&auras, id, f.now);
+    }
+    for key in ["slot", "me", "n"] {
+        let mut invalid = report.clone();
+        invalid["b"][0][key] = Value::Null;
+        f.observe(invalid.clone());
+        let auras = crate::world::Auras::parse(invalid.as_object().unwrap());
+        f.controls.remove_buff_at(&auras, 71, f.now);
+    }
+    for (path, value) in [
+        ("/b/0/slot", json!(1)),
+        ("/b/0/slot", json!(14)),
+        ("/b/0/exp", json!(11)),
+        ("/pad/rows/auracancel", Value::Null),
+        ("/pad/x", json!(361)),
+    ] {
+        let mut invalid = report.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        f.observe(invalid.clone());
+        let auras = crate::world::Auras::parse(invalid.as_object().unwrap());
+        f.controls.remove_buff_at(&auras, 71, f.now);
+    }
+    f.observe(report);
+    f.advance(FRESH_TIME);
+    f.observe(hub());
+    f.controls.remove_buff_at(&auras, 71, f.now);
+    assert!(f.controls.pending.is_none());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn aura_interruption_or_wrong_ack_never_sends_cancel() {
+    for case in [
+        "wrong id",
+        "wrong name",
+        "refused",
+        "late",
+        "combat",
+        "lock",
+        "gone",
+        "moved",
+        "reboot",
+        "gap",
+        "back",
+    ] {
+        let (mut f, mut live, mut report) = aura_fixture();
+        let auras = crate::world::Auras::parse(report.as_object().unwrap());
+        f.controls.remove_buff_at(&auras, 71, f.now);
+        f.receive();
+        f.advance(seconds(1));
+        let mut ack = aura_ack();
+        match case {
+            "wrong id" => ack["id"] = json!(72),
+            "wrong name" => ack["n"] = json!("Gift"),
+            "refused" => ack["ok"] = json!(false),
+            "late" => f.advance(seconds(5)),
+            "combat" => live["hub"]["combat"] = json!(true),
+            "lock" => report["lock"] = json!(true),
+            "gone" => report["b"] = json!([]),
+            "moved" => live["hub"]["pad"]["x"] = json!(362),
+            "reboot" => live["hub"]["boot"] = json!(13),
+            "gap" => f.controls.invalidate_log(),
+            "back" => f.controls.leave_auras(),
+            _ => unreachable!(),
+        }
+        f.observe_at(ack, f.now.wall);
+        f.observe_at(live, f.now.wall);
+        f.observe_at(report.clone(), f.now.wall);
+        let auras = crate::world::Auras::parse(report.as_object().unwrap());
+        f.controls.advance_aura_at(Some(&auras), f.now);
+        assert!(f.controls.pending.is_none(), "{case}");
+        assert!(f.taps.try_recv().is_err(), "{case}");
+    }
+}
