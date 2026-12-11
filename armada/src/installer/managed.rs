@@ -268,6 +268,15 @@ impl Root {
         Ok(())
     }
 
+    pub fn installed_build(&self) -> Result<BuildRecord> {
+        self.ensure_settled()?;
+        let record = self
+            .existing(None, true)?
+            .expect("an update requires an installed build record");
+        self.require_executable()?;
+        Ok(record)
+    }
+
     pub fn require_executable(&self) -> Result<()> {
         let flavor = self.directory(Path::new(FLAVOR), false)?;
         let relative = ClientPath::parse("Wow-arm64.exe")?;

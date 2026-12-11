@@ -74,6 +74,7 @@ pub(super) enum Operation {
     Install,
     Update,
     Play,
+    PlayAnyway,
 }
 
 impl Operation {
@@ -82,8 +83,12 @@ impl Operation {
             Self::Check => "Checking WoW Forever",
             Self::Install => "Installing WoW Forever",
             Self::Update => "Updating WoW Forever",
-            Self::Play => "Preparing WoW Forever",
+            Self::Play | Self::PlayAnyway => "Preparing WoW Forever",
         }
+    }
+
+    pub(super) fn plays_existing(self) -> bool {
+        matches!(self, Self::Play | Self::PlayAnyway)
     }
 }
 
@@ -100,7 +105,7 @@ impl Request {
         Self {
             root,
             operation,
-            play: operation == Operation::Play,
+            play: operation.plays_existing(),
             missing_folder: None,
         }
     }
@@ -264,6 +269,7 @@ pub(super) enum Outcome {
 pub(super) enum SetupError {
     Failure(String),
     UpdateRequired(String),
+    UpdateCheckFailed(String),
 }
 
 impl From<String> for SetupError {
@@ -343,7 +349,9 @@ pub(super) fn setup(
     };
     send(Event::Stage(Step::Build));
     let mut checked_build = None;
-    if matches!(request.operation, Operation::Check | Operation::Play)
+    if request.operation == Operation::PlayAnyway {
+        crate::installer::validate_managed_install(&game.root)?;
+    } else if matches!(request.operation, Operation::Check | Operation::Play)
         && game.root.join(".ds-streamed").is_file()
     {
         match crate::installer::update_available(
@@ -361,7 +369,7 @@ pub(super) fn setup(
                 )));
             }
             UpdateCheck::Unavailable(error) => {
-                eprintln!("Could not check for a new build: {error}")
+                return Err(SetupError::UpdateCheckFailed(error));
             }
         }
     }

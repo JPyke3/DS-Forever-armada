@@ -9,7 +9,10 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
 use super::http::{FetchError, Span, Spool, Transport};
-use super::{Cancellation, Error, Key, UpdateCheck, check_update, invalid, run, tact};
+use super::{
+    Cancellation, Error, Key, UpdateCheck, check_update, invalid, run, tact,
+    validate_managed_install,
+};
 
 const EXE: &str = "_forever_/Wow-arm64.exe";
 const DLL: &str = "_forever_/Utils/Voice.dll";
@@ -302,6 +305,7 @@ fn read_only_update_check_compares_build_keys_and_never_offers_a_downgrade() {
     first.run(&root, false, &cancel, |_| {}).unwrap();
     let original = fs::read(root.join(".build.info")).unwrap();
     first.requests.lock().unwrap().clear();
+    validate_managed_install(&root).unwrap();
     let UpdateCheck::Current(checked) =
         check_update(&root, "us", &cancel, &first, None, || {}).unwrap()
     else {
@@ -332,6 +336,7 @@ fn read_only_update_check_compares_build_keys_and_never_offers_a_downgrade() {
     assert_eq!(fs::read(root.join(EXE)).unwrap(), b"old wow");
 
     fs::create_dir(root.join(".dsf-update")).unwrap();
+    assert!(validate_managed_install(&root).is_err());
     assert!(check_update(&root, "us", &cancel, &first, Some(checked), || {}).is_err());
     assert!(root.join(".dsf-update").is_dir());
     assert_eq!(first.requests.lock().unwrap().len(), 2);

@@ -19,6 +19,8 @@ use super::{
     Action, CheckState, Checks, Edit, Field, Launcher, Message, Overlay, Page, Region, Step,
 };
 
+const UPDATE_CHECK_WARNING: &str = "The installed version may be too old to connect.";
+
 #[derive(Clone, Copy)]
 struct Layout {
     scale: f32,
@@ -193,6 +195,7 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
         Page::Working | Page::Opening { .. } => Vec::new(),
         Page::Failed(_) => vec![Action::Retry, Action::Choose],
         Page::UpdateRequired(_) => vec![Action::Update, Action::Choose],
+        Page::UpdateCheckFailed => vec![Action::Retry, Action::PlayAnyway],
     }
 }
 
@@ -336,6 +339,13 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             column![
                 body_text(error, layout),
                 buttons(launcher, &[Action::Update, Action::Choose], layout),
+            ],
+        ),
+        Page::UpdateCheckFailed => (
+            "Update check failed",
+            column![
+                body_text(UPDATE_CHECK_WARNING, layout),
+                buttons(launcher, &[Action::Retry, Action::PlayAnyway], layout),
             ],
         ),
     };
@@ -628,6 +638,7 @@ fn control<'a>(
         Action::Retry => "Try again",
         Action::CancelSetup => "Cancel",
         Action::Play => "Play",
+        Action::PlayAnyway => "Play anyway",
         Action::Menu => "Menu",
         Action::Back => "Back",
         Action::Graphics => "Graphics",
@@ -833,6 +844,11 @@ fn checks(
                     }
                     CheckState::Idle => ("◆", colors.muted, title),
                     CheckState::Running => ("›", colors.accent, title),
+                    CheckState::Failed if status.context == Context::UpdateCheckFailed => (
+                        "!",
+                        Color::from_rgb8(255, 99, 68),
+                        "Client build (update check failed)",
+                    ),
                     CheckState::Failed => ("!", Color::from_rgb8(255, 99, 68), title),
                 }
             } else {
@@ -859,6 +875,7 @@ fn checks(
         Context::BattleNet { busy: false } => "Enter your Battle.net login on the upper screen.",
         Context::BattleNet { busy: true } => "Opening Armada’s password storage…",
         Context::Failed => "See the upper screen for error details.",
+        Context::UpdateCheckFailed => UPDATE_CHECK_WARNING,
         Context::UpdateRequired => "Update WoW Forever on the upper screen.",
         _ => &model.status,
     };
@@ -878,6 +895,7 @@ fn checks(
             row(shortcuts.iter().copied().map(|shortcut| {
                 let (label, kind) = match shortcut {
                     Shortcut::Play => ("Play", skin::Button::Red),
+                    Shortcut::PlayAnyway => ("Play anyway", skin::Button::Bronze),
                     Shortcut::BattleNet => ("Battle.net login", skin::Button::Bronze),
                     Shortcut::ChooseFolder => ("Choose folder", skin::Button::Bronze),
                     Shortcut::Retry => ("Try again", skin::Button::Red),

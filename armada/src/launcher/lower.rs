@@ -33,6 +33,7 @@ pub(super) enum SignIn {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub(super) enum Shortcut {
     Play,
+    PlayAnyway,
     BattleNet,
     ChooseFolder,
     Retry,
@@ -48,6 +49,7 @@ pub(super) enum Context {
     Opening,
     Failed,
     UpdateRequired,
+    UpdateCheckFailed,
 }
 
 impl Context {
@@ -56,6 +58,7 @@ impl Context {
             Self::Ready => &[Shortcut::Play, Shortcut::BattleNet],
             Self::Folder => &[Shortcut::ChooseFolder],
             Self::Failed => &[Shortcut::Retry],
+            Self::UpdateCheckFailed => &[Shortcut::Retry, Shortcut::PlayAnyway],
             _ => &[],
         }
     }
@@ -411,5 +414,24 @@ mod tests {
         assert!(!overlay.accepts(press));
         let later_ready = Status { epoch: 13, ..ready };
         assert!(!later_ready.accepts(press));
+
+        let check_failed = Status {
+            context: Context::UpdateCheckFailed,
+            ..ready
+        };
+        let play_anyway = Press {
+            shortcut: Shortcut::PlayAnyway,
+            ..play
+        };
+        assert!(check_failed.accepts(play_anyway));
+        assert!(!check_failed.accepts(play));
+        assert!(!ready.accepts(play_anyway));
+        assert!(
+            !Status {
+                context: Context::UpdateRequired,
+                ..check_failed
+            }
+            .accepts(play_anyway)
+        );
     }
 }
