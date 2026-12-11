@@ -51,7 +51,7 @@ pub(crate) fn prepare_art_cancellable(
     let parent = pack.parent().expect("cache location has a parent");
     let canonical_parent = private_cache_parent(parent, &root)?;
 
-    progress("Preparing local game art…");
+    progress("Preparing the game’s local art…");
     let control = HarvestControl {
         deadline: Instant::now() + HARVEST_TIMEOUT,
         cancelled,

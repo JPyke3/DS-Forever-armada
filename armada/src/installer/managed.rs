@@ -100,7 +100,7 @@ pub(super) struct BuildRecord {
     pub build: Key,
     cdn: Key,
     pub manifest: Key,
-    region: String,
+    pub region: String,
     version: String,
     numeric_version: [u64; 4],
     pub bytes: Vec<u8>,
@@ -277,7 +277,7 @@ impl Root {
         Ok(())
     }
 
-    pub fn existing(&self, region: &str, update: bool) -> Result<Option<BuildRecord>> {
+    pub fn existing(&self, region: Option<&str>, update: bool) -> Result<Option<BuildRecord>> {
         if !update {
             self.ensure_settled()?;
         }
@@ -290,7 +290,7 @@ impl Root {
         match (&streamed, record) {
             (Some(_), Some(bytes)) => {
                 let record = BuildRecord::parse(bytes)?;
-                if record.region != region {
+                if region.is_some_and(|region| record.region != region) {
                     return Err(invalid(format!(
                         "This WoW Forever install is managed for {}; updates cannot switch regions.",
                         record.region.to_ascii_uppercase()

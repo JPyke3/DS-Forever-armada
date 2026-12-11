@@ -23,7 +23,10 @@ use crate::platform::{self, PadButton, PadInput};
 use crate::skin::ButtonArt;
 
 use lower::{Context, LowerWindow, Press, Shortcut, SignIn, Snapshot, Status};
-use session::{Event, Opening, Operation, Outcome, Paths, Request, SetupError, Step};
+use session::{
+    ArtHarvest, Event, MISSING_SAVED_FOLDER, Opening, Operation, Outcome, Paths, Preparation,
+    Request, SetupError, Step,
+};
 
 const WINDOW_SIZE: Size = Size::new(960.0, 720.0);
 
@@ -243,6 +246,8 @@ struct Launcher {
     ready_game: Option<Game>,
     saved_for: Option<PathBuf>,
     last_request: Option<Request>,
+    checked_build: Option<crate::installer::CheckedBuild>,
+    art_harvest: Option<ArtHarvest>,
     active: Option<Active>,
     login: Login,
     checks: Checks,
@@ -308,6 +313,8 @@ impl Launcher {
             ready_game: None,
             saved_for: None,
             last_request: None,
+            checked_build: None,
+            art_harvest: None,
             active: None,
             login: Login::Discover,
             checks: Checks {
@@ -329,27 +336,7 @@ impl Launcher {
                 .ask_folder("Choose an existing managed WoW Forever installation before updating.");
             return (launcher, windows);
         }
-        let play =
-            !options.choose && (options.game_root.is_some() || options.download || options.update);
-        let operation = if options.download {
-            Operation::Install
-        } else if options.update {
-            Operation::Update
-        } else if play {
-            Operation::Play
-        } else {
-            Operation::Check
-        };
-        let request = Request {
-            root: if options.download {
-                launcher.paths.game()
-            } else {
-                root
-            },
-            operation,
-            play,
-            missing_ok: configured.is_none(),
-        };
+        let request = Request::startup(&options, configured, launcher.paths.game());
         let setup = launcher.begin(request);
         (launcher, Task::batch([windows, setup]))
     }
@@ -529,7 +516,7 @@ impl Launcher {
                 Task::none()
             }
             Message::Tick => {
-                let mut tasks = vec![self.poll_worker()];
+                let mut tasks = vec![self.poll_worker(), self.poll_art()];
                 match self.lower.as_mut().map(LowerWindow::poll) {
                     Some(Ok(presses)) => {
                         for press in presses {
@@ -671,11 +658,14 @@ impl Launcher {
         match action {
             Action::Install => self.begin(Request::new(self.paths.game(), Operation::Install)),
             Action::Choose => {
+                let root = self.ready_game.as_ref().map(|game| &game.root).or_else(|| {
+                    self.last_request.as_ref().and_then(|request| {
+                        (request.missing_folder == Some(MISSING_SAVED_FOLDER))
+                            .then_some(&request.root)
+                    })
+                });
                 self.open_overlay(Overlay::Folder {
-                    path: self
-                        .ready_game
-                        .as_ref()
-                        .map_or_else(String::new, |game| game.root.display().to_string()),
+                    path: root.map_or_else(String::new, |root| root.display().to_string()),
                     error: None,
                 });
                 self.focus = Some(Action::Edit(Field::Folder));
@@ -690,6 +680,15 @@ impl Launcher {
                 self.login = Login::Manual;
                 self.show(Page::Ready);
                 Task::none()
+            }
+            Action::Update if matches!(self.page, Page::UpdateRequired(_)) => {
+                let root = self
+                    .last_request
+                    .as_ref()
+                    .map(|request| request.root.clone());
+                root.map_or_else(Task::none, |root| {
+                    self.begin(Request::new(root, Operation::Update))
+                })
             }
             Action::Update => self.begin_ready(Operation::Update),
             Action::Retry => self
@@ -910,7 +909,13 @@ impl Launcher {
     fn begin_ready(&mut self, operation: Operation) -> Task<Message> {
         self.ready_game
             .as_ref()
-            .map(|game| Request::new(game.root.clone(), operation))
+            .map(|game| {
+                let mut request = Request::new(game.root.clone(), operation);
+                if operation == Operation::Play {
+                    request.missing_folder = Some(MISSING_SAVED_FOLDER);
+                }
+                request
+            })
             .map_or_else(Task::none, |request| self.begin(request))
     }
 
@@ -929,6 +934,13 @@ impl Launcher {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, events) = mpsc::channel();
+        let mut preparation = Preparation {
+            checked_build: self.checked_build.take(),
+            harvest: self.art_harvest.take(),
+        };
+        if request.operation != Operation::Play {
+            preparation.harvest = None;
+        }
         self.last_request = Some(request.clone());
         self.active = Some(Active {
             request: request.clone(),
@@ -957,6 +969,7 @@ impl Launcher {
                     settings,
                     &login,
                     monitor_count,
+                    preparation,
                     &cancel,
                     &send,
                 );
@@ -998,6 +1011,29 @@ impl Launcher {
             .is_some_and(|active| active.cancel.load(Ordering::Relaxed))
     }
 
+    fn poll_art(&mut self) -> Task<Message> {
+        if self.art_harvest.as_ref().is_some_and(ArtHarvest::finished) {
+            self.art_harvest = None;
+            let pack = self
+                .ready_game
+                .as_ref()
+                .and_then(|game| crate::art::cached_art(&game.root));
+            return self.set_art(pack);
+        }
+        Task::none()
+    }
+
+    fn set_art(&mut self, pack: Option<PathBuf>) -> Task<Message> {
+        self.checks.art_ready = pack.is_some();
+        if self.art == pack {
+            return Task::none();
+        }
+        self.art = pack;
+        self.scene.set_art(self.art.as_deref());
+        self.button_art = ButtonArt::load(self.art.as_deref(), 1.0);
+        crate::skin::load_fonts(self.art.as_deref())
+    }
+
     fn session_event(&mut self, event: Event) -> Task<Message> {
         match event {
             Event::Stage(step) => {
@@ -1009,13 +1045,7 @@ impl Launcher {
                 self.checks.status = message;
             }
             Event::Progress(_) => {}
-            Event::Art(pack) => {
-                self.checks.art_ready = pack.is_some();
-                self.art.clone_from(&pack);
-                self.scene.set_art(pack.as_deref());
-                self.button_art = ButtonArt::load(pack.as_deref(), 1.0);
-                return crate::skin::load_fonts(pack.as_deref());
-            }
+            Event::Art(pack) => return self.set_art(pack),
             Event::Opening(opening) => {
                 if let Some(active) = &mut self.active {
                     active.opening = Some(opening);
@@ -1072,15 +1102,24 @@ impl Launcher {
         }
         self.checks.progress = None;
         match result {
-            Ok(Outcome::Missing) => self.ask_folder(""),
-            Ok(Outcome::Ready(game, saved_for)) => {
-                self.login = if saved_for.as_ref() == Some(&game.executable) {
+            Ok(Outcome::Missing(detail)) => {
+                self.ready_game = None;
+                self.ask_folder(detail);
+            }
+            Ok(Outcome::Ready {
+                game,
+                saved_login,
+                checked_build,
+            }) => {
+                self.checked_build = checked_build;
+                self.art_harvest = ArtHarvest::start(&self.paths, &game.root);
+                self.login = if saved_login.as_ref() == Some(&game.executable) {
                     Login::Saved(game.executable.clone())
                 } else {
                     Login::Manual
                 };
                 self.ready_game = Some(game);
-                self.saved_for = saved_for;
+                self.saved_for = saved_login;
                 self.checks.state = CheckState::Idle;
                 self.checks.step = Step::Addons;
                 self.show(Page::Ready);
@@ -1100,8 +1139,7 @@ impl Launcher {
                         eprintln!("{message}");
                         self.show(Page::Failed(message));
                     }
-                    SetupError::UpdateRequired(game, message) => {
-                        self.ready_game = Some(game);
+                    SetupError::UpdateRequired(message) => {
                         self.show(Page::UpdateRequired(message));
                     }
                 }

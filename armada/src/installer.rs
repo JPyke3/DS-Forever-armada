@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use http::{Cdn, Curl, Transport};
 use managed::{BuildRecord, Destination, Root};
@@ -442,12 +443,27 @@ pub fn install(
     run(root, region, update, cancel, &progress, &Curl).map_err(|error| error.to_string())
 }
 
-pub fn update_available(
+pub(crate) struct CheckedBuild {
+    root: PathBuf,
+    region: String,
+    build_info: Vec<u8>,
+    checked: Instant,
+}
+
+pub(crate) enum UpdateCheck {
+    Current(CheckedBuild),
+    Available(String),
+    Unavailable(String),
+}
+
+pub(crate) fn update_available(
     root: &Path,
     region: &str,
     cancel: &AtomicBool,
-) -> std::result::Result<Option<String>, String> {
-    check_update(root, region, cancel, &Curl).map_err(|error| error.to_string())
+    previous: Option<CheckedBuild>,
+    checking: impl FnOnce(),
+) -> std::result::Result<UpdateCheck, String> {
+    check_update(root, region, cancel, &Curl, previous, checking).map_err(|error| error.to_string())
 }
 
 fn check_update(
@@ -455,18 +471,48 @@ fn check_update(
     region: &str,
     requested: &AtomicBool,
     transport: &dyn Transport,
-) -> Result<Option<String>> {
+    previous: Option<CheckedBuild>,
+    checking: impl FnOnce(),
+) -> Result<UpdateCheck> {
     let region = region_name(region)?;
     let cancel = Cancellation::new(requested);
     cancel.check()?;
     let root = Root::open(root, true)?;
     root.ensure_settled()?;
     let before = root
-        .existing(&region, true)?
+        .existing(None, true)?
         .expect("an update requires an installed build record");
     root.require_executable()?;
-    let target = http::target(transport, &region, &cancel)?;
-    Ok(before.has_update(&target).then_some(target.version))
+    if before.region != region {
+        return Ok(UpdateCheck::Unavailable(format!(
+            "This WoW Forever install is managed for {}; updates cannot switch regions.",
+            before.region.to_ascii_uppercase()
+        )));
+    }
+    if let Some(previous) = previous
+        && previous.root == root.path
+        && previous.region == region
+        && previous.build_info == before.bytes
+        && previous.checked.elapsed() < Duration::from_secs(120)
+    {
+        return Ok(UpdateCheck::Current(previous));
+    }
+    checking();
+    let target = match http::target(transport, &region, &cancel) {
+        Ok(target) => target,
+        Err(Error::Cancelled) => return Err(Error::Cancelled),
+        Err(error) => return Ok(UpdateCheck::Unavailable(error.to_string())),
+    };
+    Ok(if before.has_update(&target) {
+        UpdateCheck::Available(target.version)
+    } else {
+        UpdateCheck::Current(CheckedBuild {
+            root: root.path,
+            region,
+            build_info: before.bytes,
+            checked: Instant::now(),
+        })
+    })
 }
 
 fn region_name(region: &str) -> Result<String> {
@@ -491,7 +537,7 @@ fn run(
     let cancel = Cancellation::new(requested);
     cancel.check()?;
     let root = Root::open(root, update)?;
-    let before = root.existing(&region, update)?;
+    let before = root.existing(Some(&region), update)?;
     if update {
         root.recover()?;
     }

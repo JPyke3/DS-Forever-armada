@@ -19,7 +19,7 @@ Choose a region and use an existing Windows ARM64 client or let Armada download 
 
 ## Verify setup
 
-Use the [window driver](../SKILL.md#drive). In `session launcher`, run `armada-ui doctor` and capture **Where is WoW Forever?**. On one display the startup checks are in that same window. Check the region buttons and both add-on options. Select **Choose folder** to open **Select WoW Forever folder**. Select **Use folder** with the path empty and capture **Enter the path to the folder containing .build.info and Data.** Choose **Cancel** and check that the form closes and `settings.json` is absent. Use the path field for an existing client. **Browse…** needs a desktop file chooser portal, which the private session does not start.
+Use the [window driver](../SKILL.md#drive). In `session launcher`, run `armada-ui doctor` and capture **Where is WoW Forever?**. Check the region buttons and both add-on options. Select **Choose folder** to open **Select WoW Forever folder**. Select **Use folder** with the path empty and capture **Enter the path to the folder containing .build.info and Data.** Choose **Cancel** and check that the form closes and `settings.json` is absent. Use the path field for an existing client. **Browse…** needs a desktop file chooser portal, which the private session does not start.
 
 In `session launcher-ready`, wait for **Play WoW Forever** and confirm **Play** is focused. Open **Menu** and check **Setup options** and **Battle.net login**. Select **Back**, then **Play**. Capture the status 125 error. Run Doctor again before **Try again**.
 
@@ -31,5 +31,5 @@ In `session launcher-ready`, wait for **Play WoW Forever** and confirm **Play** 
 ## Gotchas
 
 - The private sessions cover setup, Ready, and failure recovery with a stub. Use Thor and a usable runtime to verify a full install and launch. Check the frame-limit message with Forever Smart Graphics running in the game.
-- On one display, including a single Xvfb screen, startup checks sit beside the setup form. On X11 with two distinct outputs and in Thor Gaming Mode, the main controls open on the upper display. The lower display shows startup checks and touch shortcuts. Wayland desktop startup uses one window.
+- The main launcher shows progress while preparing the client or starting the game. On X11 with two distinct outputs and in Thor Gaming Mode, the main controls open on the upper display. The lower display shows contextual checks and touch shortcuts. Wayland desktop startup uses one window.
 - **Update** requires a configured root with `.ds-streamed`. An update proof also needs a different remote build.

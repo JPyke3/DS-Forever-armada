@@ -9,7 +9,7 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
 use super::http::{FetchError, Span, Spool, Transport};
-use super::{Cancellation, Error, Key, check_update, invalid, run, tact};
+use super::{Cancellation, Error, Key, UpdateCheck, check_update, invalid, run, tact};
 
 const EXE: &str = "_forever_/Wow-arm64.exe";
 const DLL: &str = "_forever_/Utils/Voice.dll";
@@ -297,26 +297,42 @@ fn read_only_update_check_compares_build_keys_and_never_offers_a_downgrade() {
     let root = temp.path().join("game");
     let first = Fixture::new("1.60.1.70959", b"old wow", b"old dll", &[]);
     let cancel = AtomicBool::new(false);
-    assert!(check_update(&root, "us", &cancel, &first).is_err());
+    assert!(check_update(&root, "us", &cancel, &first, None, || {}).is_err());
     assert!(!root.exists());
     first.run(&root, false, &cancel, |_| {}).unwrap();
     let original = fs::read(root.join(".build.info")).unwrap();
     first.requests.lock().unwrap().clear();
-    assert_eq!(check_update(&root, "us", &cancel, &first).unwrap(), None);
+    let UpdateCheck::Current(checked) =
+        check_update(&root, "us", &cancel, &first, None, || {}).unwrap()
+    else {
+        panic!("expected the installed build to be current");
+    };
+    let UpdateCheck::Current(checked) =
+        check_update(&root, "us", &cancel, &first, Some(checked), || {}).unwrap()
+    else {
+        panic!("expected the same build to remain current");
+    };
+    assert_eq!(first.requests.lock().unwrap().len(), 2);
     let changed = Fixture::new("1.60.1.70959", b"new wow", b"new dll", &[]);
-    assert_eq!(
-        check_update(&root, "US", &cancel, &changed).unwrap(),
-        Some("1.60.1.70959".to_owned())
-    );
+    assert!(matches!(
+        check_update(&root, "US", &cancel, &changed, None, || {}).unwrap(),
+        UpdateCheck::Available(version) if version == "1.60.1.70959"
+    ));
     let older = Fixture::new("1.59.10.99999", b"newer bytes", b"newer dll", &[]);
-    assert_eq!(check_update(&root, "us", &cancel, &older).unwrap(), None);
-    assert!(check_update(&root, "eu", &cancel, &first).is_err());
+    assert!(matches!(
+        check_update(&root, "us", &cancel, &older, None, || {}).unwrap(),
+        UpdateCheck::Current(_)
+    ));
+    assert!(matches!(
+        check_update(&root, "eu", &cancel, &first, None, || {}).unwrap(),
+        UpdateCheck::Unavailable(_)
+    ));
     assert_eq!(first.requests.lock().unwrap().len(), 2);
     assert_eq!(fs::read(root.join(".build.info")).unwrap(), original);
     assert_eq!(fs::read(root.join(EXE)).unwrap(), b"old wow");
 
     fs::create_dir(root.join(".dsf-update")).unwrap();
-    assert!(check_update(&root, "us", &cancel, &first).is_err());
+    assert!(check_update(&root, "us", &cancel, &first, Some(checked), || {}).is_err());
     assert!(root.join(".dsf-update").is_dir());
     assert_eq!(first.requests.lock().unwrap().len(), 2);
 }

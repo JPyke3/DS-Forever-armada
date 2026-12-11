@@ -1,14 +1,16 @@
-use std::fs::{DirBuilder, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, OpenOptions, TryLockError};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::Login;
+use super::{LauncherOptions, Login};
+use crate::installer::{CheckedBuild, UpdateCheck};
 use crate::launch::{self, Game, LaunchPreferences, LoginCredentials, Settings};
 use crate::localization::tr_format;
 use crate::platform;
@@ -90,7 +92,7 @@ pub(super) struct Request {
     pub(super) root: PathBuf,
     pub(super) operation: Operation,
     pub(super) play: bool,
-    pub(super) missing_ok: bool,
+    pub(super) missing_folder: Option<&'static str>,
 }
 
 impl Request {
@@ -99,8 +101,99 @@ impl Request {
             root,
             operation,
             play: operation == Operation::Play,
-            missing_ok: false,
+            missing_folder: None,
         }
+    }
+
+    pub(super) fn startup(
+        options: &LauncherOptions,
+        configured: Option<PathBuf>,
+        default: PathBuf,
+    ) -> Self {
+        let play =
+            !options.choose && (options.game_root.is_some() || options.download || options.update);
+        let operation = if options.download {
+            Operation::Install
+        } else if options.update {
+            Operation::Update
+        } else if play {
+            Operation::Play
+        } else {
+            Operation::Check
+        };
+        let missing_folder = (operation == Operation::Check).then_some(if configured.is_some() {
+            MISSING_SAVED_FOLDER
+        } else {
+            ""
+        });
+        let root = if options.download {
+            default
+        } else {
+            configured.unwrap_or(default)
+        };
+        Self {
+            root,
+            operation,
+            play,
+            missing_folder,
+        }
+    }
+}
+
+pub(super) const MISSING_SAVED_FOLDER: &str =
+    "The saved WoW Forever folder is unavailable. Choose its new location or install the game.";
+
+pub(super) struct Preparation {
+    pub(super) checked_build: Option<CheckedBuild>,
+    pub(super) harvest: Option<ArtHarvest>,
+}
+
+pub(super) struct ArtHarvest {
+    root: PathBuf,
+    cancel: Arc<AtomicBool>,
+    finished: mpsc::Receiver<()>,
+}
+
+impl ArtHarvest {
+    pub(super) fn start(paths: &Paths, root: &Path) -> Option<Self> {
+        if !paths.assets.join("harvest/dsf-casc-read").is_file()
+            || crate::art::cached_art(root).is_some()
+        {
+            return None;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (sender, finished) = mpsc::channel();
+        let worker_cancel = cancel.clone();
+        let game_root = root.to_owned();
+        let assets = paths.assets.clone();
+        thread::Builder::new()
+            .name("armada-art".into())
+            .spawn(move || {
+                if let Err(error) =
+                    crate::art::prepare_art_cancellable(&game_root, &assets, &worker_cancel, |_| {})
+                    && !worker_cancel.load(Ordering::Relaxed)
+                {
+                    eprintln!("Local game art could not be prepared: {error}");
+                }
+                let _ = sender.send(());
+            })
+            .inspect_err(|error| eprintln!("Could not start local art preparation: {error}"))
+            .ok()?;
+        Some(Self {
+            root: root.to_owned(),
+            cancel,
+            finished,
+        })
+    }
+
+    pub(super) fn finished(&self) -> bool {
+        !matches!(self.finished.try_recv(), Err(mpsc::TryRecvError::Empty))
+    }
+}
+
+impl Drop for ArtHarvest {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
     }
 }
 
@@ -151,18 +244,26 @@ impl PlayDisplay {
             Self::SteamSingle
         }
     }
+
+    fn waits_for_gamescope(&self) -> bool {
+        matches!(self, Self::SteamLower(_) | Self::GamescopeSingle)
+    }
 }
 
 pub(super) enum Outcome {
-    Missing,
-    Ready(Game, Option<PathBuf>),
+    Missing(&'static str),
+    Ready {
+        game: Game,
+        saved_login: Option<PathBuf>,
+        checked_build: Option<CheckedBuild>,
+    },
     Played(Game),
     PowerOff,
 }
 
 pub(super) enum SetupError {
     Failure(String),
-    UpdateRequired(Game, String),
+    UpdateRequired(String),
 }
 
 impl From<String> for SetupError {
@@ -183,6 +284,7 @@ pub(super) fn setup(
     mut settings: Settings,
     login: &Login,
     monitor_count: u32,
+    preparation: Preparation,
     cancel: &AtomicBool,
     send: &impl Fn(Event),
 ) -> Result<Outcome, SetupError> {
@@ -222,49 +324,59 @@ pub(super) fn setup(
     if request.operation == Operation::Install {
         send(Event::Stage(Step::Build));
         crate::installer::install(&request.root, &settings.region, false, cancel, &progress)?;
+    } else if request.operation == Operation::Update {
+        send(Event::Stage(Step::Build));
+        crate::installer::install(&request.root, &settings.region, true, cancel, &progress)?;
+    } else if fs::symlink_metadata(request.root.join(".dsf-update")).is_ok() {
+        return Err(SetupError::UpdateRequired(
+            "An interrupted update needs to finish before you can play.".into(),
+        ));
     }
-    let Some(mut game) = launch::game_at(&request.root)? else {
-        if request.missing_ok && request.operation == Operation::Check {
-            return Ok(Outcome::Missing);
+    let Some(game) = launch::game_at(&request.root)? else {
+        if let Some(detail) = request.missing_folder {
+            return Ok(Outcome::Missing(detail));
+        }
+        if request.operation == Operation::Update {
+            return Err("Could not find the updated game client.".into());
         }
         return Err("Choose the folder that contains .build.info, Data, and the Windows ARM64 Forever client.".into());
     };
     send(Event::Stage(Step::Build));
-    if request.operation == Operation::Update {
-        crate::installer::install(&game.root, &settings.region, true, cancel, &progress)?;
-        game = launch::game_at(&request.root)?.ok_or("Could not find the updated game client.")?;
-    } else if request.operation != Operation::Install && game.root.join(".ds-streamed").is_file() {
-        if game.root.join(".dsf-update").exists() {
-            return Err(SetupError::UpdateRequired(
-                game,
-                "An interrupted update needs to finish before you can play.".into(),
-            ));
-        }
-        progress("Checking Blizzard’s WoW Forever build…");
-        if let Ok(Some(version)) =
-            crate::installer::update_available(&game.root, &settings.region, cancel)
-        {
-            return Err(SetupError::UpdateRequired(
-                game,
-                tr_format(
+    let mut checked_build = None;
+    if matches!(request.operation, Operation::Check | Operation::Play)
+        && game.root.join(".ds-streamed").is_file()
+    {
+        match crate::installer::update_available(
+            &game.root,
+            &settings.region,
+            cancel,
+            preparation.checked_build,
+            || progress("Checking Blizzard’s WoW Forever build…"),
+        )? {
+            UpdateCheck::Current(checked) => checked_build = Some(checked),
+            UpdateCheck::Available(version) => {
+                return Err(SetupError::UpdateRequired(tr_format(
                     "WoW Forever {version} is available.",
                     &[("version", &version)],
-                ),
-            ));
+                )));
+            }
+            UpdateCheck::Unavailable(error) => {
+                eprintln!("Could not check for a new build: {error}")
+            }
         }
     }
     check_cancelled()?;
 
     send(Event::Stage(Step::Art));
-    progress("Preparing the game’s local art…");
-    let pack =
-        match crate::art::prepare_art_cancellable(&game.root, &paths.assets, cancel, &progress) {
-            Ok(pack) => pack,
-            Err(error) => {
-                eprintln!("Local game art could not be prepared: {error}");
-                None
-            }
-        };
+    let pack = crate::art::cached_art(&game.root);
+    let _harvest = if request.play && pack.is_none() {
+        preparation
+            .harvest
+            .filter(|job| job.root == game.root)
+            .or_else(|| ArtHarvest::start(paths, &game.root))
+    } else {
+        None
+    };
     check_cancelled()?;
     send(Event::Art(pack.clone()));
     send(Event::Stage(Step::Runtime));
@@ -317,7 +429,11 @@ pub(super) fn setup(
         || changed_client
         || (matches!(login, Login::Saved(_)) && saved_credentials.is_none())
     {
-        return Ok(Outcome::Ready(game, saved.map(|item| item.executable)));
+        return Ok(Outcome::Ready {
+            game,
+            saved_login: saved.map(|item| item.executable),
+            checked_build,
+        });
     }
     let credentials = match login {
         Login::Manual => None,
@@ -332,7 +448,7 @@ pub(super) fn setup(
     let (ready, opening) = mpsc::channel();
     send(Event::Opening(Opening {
         ready,
-        show_startup_hint: matches!(display, PlayDisplay::GamescopeSingle),
+        show_startup_hint: display.waits_for_gamescope(),
     }));
     if !matches!(opening.recv(), Ok(true)) {
         return Err("Setup cancelled.".into());
@@ -377,9 +493,9 @@ fn play_game(
         launch::spawn_game(runtime, game, &prefix, &log, preferences)?
     };
     let game_open = match display {
-        PlayDisplay::SteamLower(_) | PlayDisplay::SteamSingle => true,
+        PlayDisplay::SteamSingle => true,
         PlayDisplay::Companion => launch::wait_for_game_window(&mut game_process, game, &prefix),
-        PlayDisplay::GamescopeSingle => {
+        PlayDisplay::GamescopeSingle | PlayDisplay::SteamLower(_) => {
             launch::wait_for_gamescope_window(&mut game_process, game, &prefix, |saving| {
                 let status = if saving {
                     "Saving game data…"
@@ -445,4 +561,95 @@ fn stop_companion(child: &mut std::process::Child, game_exited: bool) -> Option<
     }
     let _ = child.kill();
     child.wait().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_requires_play_except_for_explicit_cli_requests() {
+        let default = PathBuf::from("/managed");
+        let saved = PathBuf::from("/previous-client");
+        let mut options = LauncherOptions {
+            game_root: None,
+            region: None,
+            choose: false,
+            download: false,
+            update: false,
+        };
+        let startup = Request::startup(&options, Some(saved.clone()), default.clone());
+        assert!(!startup.play);
+        assert!(startup.operation == Operation::Check);
+        assert_eq!(startup.root, saved);
+        assert_eq!(startup.missing_folder, Some(MISSING_SAVED_FOLDER));
+        assert!(!Request::new(default.clone(), Operation::Install).play);
+        assert!(!Request::new(saved.clone(), Operation::Update).play);
+        assert!(Request::new(saved.clone(), Operation::Play).play);
+
+        options.game_root = Some(saved.clone());
+        let cli = Request::startup(&options, Some(saved.clone()), default.clone());
+        assert!(cli.play);
+        assert_eq!(cli.missing_folder, None);
+        options.choose = true;
+        assert!(!Request::startup(&options, Some(saved.clone()), default.clone()).play);
+        options.choose = false;
+        options.update = true;
+        assert!(Request::startup(&options, Some(saved.clone()), default.clone()).play);
+        options.update = false;
+        options.download = true;
+        let download = Request::startup(&options, Some(saved), default.clone());
+        assert!(download.play);
+        assert!(download.operation == Operation::Install);
+        assert_eq!(download.root, default);
+    }
+
+    #[test]
+    fn missing_saved_folder_returns_to_setup_and_interrupted_update_can_recover() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let paths = Paths {
+            assets: root.join("assets"),
+            home: root.join("home"),
+            data: root.join("data"),
+            config: root.join("config"),
+            state: root.join("state"),
+        };
+        let mut request = Request::new(root.join("game"), Operation::Check);
+        request.missing_folder = Some(MISSING_SAVED_FOLDER);
+        let settings = Settings {
+            root: request.root.clone(),
+            region: "us".into(),
+            region_selected: false,
+            polestar: false,
+            smart_graphics: false,
+        };
+        let run = |paths: &Paths| {
+            setup(
+                paths,
+                &request,
+                settings.clone(),
+                &Login::Manual,
+                1,
+                Preparation {
+                    checked_build: None,
+                    harvest: None,
+                },
+                &AtomicBool::new(false),
+                &|_| {},
+            )
+        };
+        assert!(matches!(
+            run(&paths),
+            Ok(Outcome::Missing(MISSING_SAVED_FOLDER))
+        ));
+        assert!(!paths.settings().exists());
+        fs::create_dir_all(request.root.join(".dsf-update")).unwrap();
+        let recovery = Paths {
+            state: root.join("recovery-state"),
+            ..paths
+        };
+        assert!(matches!(run(&recovery), Err(SetupError::UpdateRequired(_))));
+        assert!(request.root.join(".dsf-update").is_dir());
+    }
 }
