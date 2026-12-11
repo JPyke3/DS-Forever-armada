@@ -285,9 +285,12 @@ impl Cell {
     pub(super) fn aim(self, hub: &Value) -> Option<TouchAim> {
         let (row, index) = self.0.row();
         let pad = &hub["pad"];
+        // Armada: the pause row is 60 columns (its own cells at 40-59), the window row the band's 40
+        const PAUSE_COLUMNS: u32 = 60;
         let geometry = TapRow::parse(pad, row).ok()?;
         if pad["rows"][row].as_u64() != Some(index.into())
-            || matches!(self.0, Lane::Window | Lane::Pause) && geometry.columns != 40
+            || matches!(self.0, Lane::Window) && geometry.columns != 40
+            || matches!(self.0, Lane::Pause) && geometry.columns != PAUSE_COLUMNS
         {
             return None;
         }
@@ -402,7 +405,7 @@ impl Feed {
 
     pub(super) fn observe(&mut self, doc: &Map<String, Value>, stamp: SystemTime, now: Clock) {
         let (report, data) = match doc.get("type").and_then(Value::as_str) {
-            Some("interact") if doc.get("iv").and_then(Value::as_str) == Some("i180") => (
+            Some("interact") if doc.get("iv").and_then(Value::as_str) == Some("i193") => (
                 &mut self.interact,
                 doc.get("proof").cloned().unwrap_or_default(),
             ),

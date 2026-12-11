@@ -1204,14 +1204,15 @@ impl TapRow {
         let get = || {
             let rows = pad["rows"].as_object()?;
             let index = integer(rows.get(row)?, 0, 55)?;
-            let total = integer(&pad["cols"], 1, 40)?;
+            // Armada: the pause row is 60 columns wide (its own cells sit at 40-59)
+            let total = integer(&pad["cols"], 1, 60)?;
             let size = integer(&pad["sizes"][row], 1, total)?;
             let unique = rows
                 .values()
                 .filter(|other| other.as_u64() == Some(u64::from(index)))
                 .count()
                 == 1;
-            (pad["v"].as_str() == Some("pad27") && unique).then_some((index, size))
+            (pad["v"].as_str() == Some("pad28") && unique).then_some((index, size))
         };
         let (index, columns) = get().ok_or(BAD_CELL)?;
 

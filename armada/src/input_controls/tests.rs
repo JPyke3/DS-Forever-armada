@@ -23,7 +23,7 @@ fn hub() -> Value {
                 "cols": {"PLAYER_SHOW": 0, "PLAYER_HIDE": 1, "TARGET_SHOW": 2, "TARGET_HIDE": 3}
             },
             "pad": {
-                "v": "pad27", "x": 360, "y": 12, "cw": 6, "ch": 2, "cols": 40,
+                "v": "pad28", "x": 360, "y": 12, "cw": 6, "ch": 2, "cols": 60,
                 "pw": 960, "ph": 540, "popupTop": 94.9,
                 "rows": {"uisw": 0}, "sizes": {"uisw": 40}
             }
@@ -33,9 +33,9 @@ fn hub() -> Value {
 
 fn armada_pad_hub() -> Value {
     let mut report = hub();
-    report["hub"]["armadapad"] = json!({"v": "ap2", "row": "pause", "renew": 18, "release": 19, "room": 36, "tool": 37, "wheel": 38, "close": 39});
+    report["hub"]["armadapad"] = json!({"v": "ap2", "row": "pause", "renew": 40, "release": 41, "room": 42, "tool": 43, "wheel": 44, "close": 45});
     report["hub"]["pad"]["rows"]["pause"] = json!(10);
-    report["hub"]["pad"]["sizes"]["pause"] = json!(40);
+    report["hub"]["pad"]["sizes"]["pause"] = json!(60);
     report
 }
 
@@ -308,18 +308,18 @@ fn armada_pad_only_requests_lease_cells_from_a_live_safe_layout() {
 
     fixture.observe(armada_pad_hub());
     fixture.controls.tick_at(true, fixture.now);
-    assert_eq!(coordinates(&fixture.receive()), (474., 32., 480., 34.));
+    assert_eq!(coordinates(&fixture.receive()), (606., 32., 612., 34.));
 
     fixture.advance(COOLDOWN);
     fixture.controls.tick_at(true, fixture.now);
-    assert_eq!(coordinates(&fixture.receive()), (468., 32., 474., 34.));
+    assert_eq!(coordinates(&fixture.receive()), (600., 32., 606., 34.));
     fixture.advance(COOLDOWN);
     fixture.controls.tick_at(true, fixture.now);
     assert!(fixture.taps.try_recv().is_err());
 
     fixture.advance(seconds(2));
     fixture.controls.tick_at(true, fixture.now);
-    assert_eq!(coordinates(&fixture.receive()), (468., 32., 474., 34.));
+    assert_eq!(coordinates(&fixture.receive()), (600., 32., 606., 34.));
 
     fixture.advance(seconds(2));
     fixture.controls.tick_at(false, fixture.now);
@@ -485,7 +485,7 @@ fn armada_pause_actions_post_once_to_the_live_cell_before_releasing() {
         assert!(fixture.taps.try_recv().is_err());
         fixture.advance(Duration::from_millis(1));
         fixture.controls.tick_at(true, fixture.now);
-        assert_eq!(coordinates(&fixture.receive()), (594., 32., 600., 34.));
+        assert_eq!(coordinates(&fixture.receive()), (630., 32., 636., 34.));
 
         let mut combat = armada_pad_hub();
         combat["hub"]["combat"] = json!(true);
@@ -627,7 +627,7 @@ local w = WowCompanion
 w.send(w.encode({ type = "hub", hub = {
     boot = 12, typing = false, combat = false, padding = string.rep("x", 1000),
     sw = {row = "uisw", player = "shown", target = "hidden", cols = {PLAYER_SHOW = 0, PLAYER_HIDE = 1, TARGET_SHOW = 2, TARGET_HIDE = 3}},
-    pad = {v = "pad27", x = 360, y = 12, cw = 6, ch = 2, cols = 40, pw = 960, ph = 540,
+    pad = {v = "pad28", x = 360, y = 12, cw = 6, ch = 2, cols = 60, pw = 960, ph = 540,
            popupTop = 94.9, rows = {uisw = 0}, sizes = {uisw = 40}, off = {uisw = 13.1}}
 }}))
 "#;
@@ -984,13 +984,13 @@ fn fresh_width_report_with_an_expired_selector_never_posts_a_nudge() {
 fn smart_graphics_requires_the_current_boot_and_a_matching_acknowledgement() {
     let mut fixture = Fixture::new();
     let mut live = hub();
-    live["hub"]["hv"] = json!("hub96");
+    live["hub"]["hv"] = json!("hub98");
     live["hub"]["pad"]["rows"]["pause"] = json!(10);
-    live["hub"]["pad"]["sizes"]["pause"] = json!(40);
+    live["hub"]["pad"]["sizes"]["pause"] = json!(60);
     fixture.observe(live.clone());
     let mut report = json!({
-        "type": "fsg", "v": "hub96", "boot": 11, "i": 1, "on": 0, "cal": 0,
-        "touch": {"v": "fs1", "row": "pause", "off": 28, "on": 29}
+        "type": "fsg", "v": "hub98", "boot": 11, "i": 1, "on": 0, "cal": 0,
+        "touch": {"v": "fs1", "row": "pause", "off": 46, "on": 47}
     });
     fixture.observe(report.clone());
     assert!(fixture.choose("Smart mode", 1).is_err());
@@ -998,11 +998,11 @@ fn smart_graphics_requires_the_current_boot_and_a_matching_acknowledgement() {
     report["boot"] = json!(12);
     fixture.observe(report.clone());
     fixture.choose("Smart mode", 1).unwrap();
-    assert_eq!(coordinates(&fixture.receive()), (534., 32., 540., 34.));
+    assert_eq!(coordinates(&fixture.receive()), (642., 32., 648., 34.));
 
     fixture.advance(COOLDOWN);
     report["on"] = json!(1);
-    report["a"] = json!({"n": 1, "op": "mode", "col": 28, "ok": true});
+    report["a"] = json!({"n": 1, "op": "mode", "col": 46, "ok": true});
     fixture.observe_at(report.clone(), fixture.now.wall);
     fixture.controls.tick_at(true, fixture.now);
     assert_eq!(
@@ -1011,7 +1011,7 @@ fn smart_graphics_requires_the_current_boot_and_a_matching_acknowledgement() {
     );
 
     fixture.advance(COOLDOWN);
-    report["a"]["col"] = json!(29);
+    report["a"]["col"] = json!(47);
     fixture.observe_at(report.clone(), fixture.now.wall);
     fixture.controls.tick_at(true, fixture.now);
     assert_eq!(fixture.reported("Smart mode").value, Some(1));

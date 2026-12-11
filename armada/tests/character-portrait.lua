@@ -122,6 +122,7 @@ function pad.secureRow(row, _, _, onClick) assert(row == "auracancel"); tap = on
 dofile("armada/assets/addons/WowCompanion/Safety.lua")
 local wc = WowCompanion
 wc.pad, wc.encode, wc.push = pad, function(doc) return doc end, noop
+wc.pushThrottled = noop        -- c22: Sink's coalesced push (the harness sends at once)
 wc.send = function(doc) if doc.type == "character" then lastCharacter = doc end end
 wc.emit = function(doc)
     assert(doc.type == "character" and doc.v == "c22" and doc.c.portrait ~= nil)

@@ -2759,6 +2759,64 @@ function WC.pnav.cancel(why)
     WC.pnav.legs, WC.pnav.legSig, WC.pnav.legsAt = nil, nil, nil       -- pn3: the compass's path marker goes with it
     WC.pnav.say("cancel", true, why)
 end
+-- cd1 THE CORPSE RUN THROUGH POLESTAR (r1664; the user, 2026-12-09: "would it be possible to have the dead pathing use polestars paths
+-- instead of pointing straight to my body?"; their pick: follow Polestar and say why). As a ghost Polestar's own death helper (its
+-- QoL/Death.lua, on by default) holds its arrow on the faster of the corpse and the nearest Spirit Healer (Polestar.Nav.Hold, over
+-- every other target, our GO included): Active() then names no owner, and geom() refused that route as not ours - the corpse path
+-- fell back to the straight dots. While a ghost with Polestar holding, its route IS the way back: read whoever set it. Read only
+-- (UnitIsGhost, Polestar.Nav.IsHeld); nothing of Polestar's or the game's is changed.
+function WC.pnav.ghostHeld()
+    local okG, g = pcall(UnitIsGhost, "player")
+    if not okG or g ~= true then return false end
+    local N = type(_G.Polestar) == "table" and _G.Polestar.Nav or nil
+    if type(N) ~= "table" or type(N.IsHeld) ~= "function" then return false end
+    local okH, h = pcall(N.IsHeld)
+    return okH and h == true
+end
+-- cd1: Polestar's death advice (its public Polestar.QoL.GetDeathAdvice()) for the app's line and the route's end:
+--   {"type":"pdeath", v = "cd1", c = "corpse" | "healer" | "inside", s = resurrection sickness (s), via = 1 (the corpse is inside a
+--   dungeon: its entrance stands for it), x / y / cn = where the walk ends (Polestar's world yards and continent: the corpse, the
+--   entrance or the Spirit Healer; none for "inside" with no entrance known), hy / cy = the Spirit Healer's / the corpse's yards}
+--   or {"type":"pdeath", v = "cd1", none = true} once there is none (alive again, the helper off, no Polestar).
+function WC.pnav.death()
+    local Q = type(_G.Polestar) == "table" and _G.Polestar.QoL or nil
+    if type(Q) ~= "table" or type(Q.GetDeathAdvice) ~= "function" then return nil end
+    local ok, a = pcall(Q.GetDeathAdvice)
+    if not ok or type(a) ~= "table" then return nil end
+    local function n(v)
+        if type(v) ~= "number" or v ~= v then return nil end
+        if type(issecretvalue) == "function" and issecretvalue(v) then return nil end
+        return v
+    end
+    local c = a.choice
+    if c ~= "corpse" and c ~= "healer" and c ~= "inside" then return nil end
+    local d = { type = "pdeath", v = "cd1", c = c }
+    if n(a.sickness) then d.s = math.floor(a.sickness + 0.5) end
+    if a.via then d.via = 1 end
+    local ex, ey, ec
+    if c == "healer" then ex, ey, ec = a.healerWX, a.healerWY, a.healerC
+    elseif c == "corpse" then ex, ey, ec = a.corpseWX, a.corpseWY, a.corpseC end
+    if n(ex) and n(ey) then d.x, d.y = math.floor(ex * 10 + 0.5) / 10, math.floor(ey * 10 + 0.5) / 10 end
+    if n(ec) then d.cn = ec end
+    if n(a.healerYards) then d.hy = math.floor(a.healerYards + 0.5) end
+    if n(a.corpseYards) then d.cy = math.floor(a.corpseYards + 0.5) end
+    return d
+end
+-- cd1: the advice sent when it changes (and every 10 s while it stands), "none" once after it goes
+function WC.pnav.deathTick()
+    local P = WC.pnav
+    local d = P.death()
+    if d then
+        local sig = table.concat({ d.c, tostring(d.s), tostring(d.via), tostring(d.x), tostring(d.y), tostring(d.cn) }, ",")
+        if sig ~= P.dSig or GetTime() - (P.dAt or 0) > 10 then
+            P.dSig, P.dAt = sig, GetTime()
+            pcall(function() WC.send(WC.encode(d)); WC.push() end)
+        end
+    elseif P.dSig then
+        P.dSig, P.dAt = nil, nil
+        pcall(function() WC.send(WC.encode({ type = "pdeath", v = "cd1", none = true })); WC.push() end)
+    end
+end
 -- the route Polestar is guiding now, as legs of world points (only while the guidance is ours).
 -- pn3 (the user, 2026-11-11: "keep players on path so that they don't resort to walking at the final objective"): full = the
 -- compass's copy (Trail.lua C.pathAhead steers by it): every point Polestar gave (its walk paths are corner points; thinned to PTS
@@ -2774,7 +2832,8 @@ function WC.pnav.geom()
         local okA, act, owner = pcall(api.Active)
         -- pn4: while the app's Polestar row holds, Polestar's own target (its step, after it dropped our GO) is the one we want too
         if okA and not act then WC.pnav.geomWhy = "inactive"; return nil end
-        if okA and owner ~= WC.pnav.OWNER and not WC.pnav.psOn() then WC.pnav.geomWhy = "owner"; return nil end
+        -- cd1: as a ghost, Polestar's held corpse run (or Spirit Healer) is read whoever set it
+        if okA and owner ~= WC.pnav.OWNER and not WC.pnav.psOn() and not WC.pnav.ghostHeld() then WC.pnav.geomWhy = "owner"; return nil end
     end
     local okG, legs = pcall(P.Nav.GetRouteGeometry)
     if not okG or type(legs) ~= "table" then WC.pnav.geomWhy = okG and "none" or "err"; return nil end
@@ -2823,12 +2882,40 @@ function WC.pnav.diag(okG, raw)
         gm = nl .. "/" .. np
     end
     local ps = S == nil and "nil" or (S.none and "none") or (S.nl and "nl") or (psLoc and "loc") or "?"
+    -- pn10 (the user, 2026-12-05: "We are still missing the path on the quest"; 1596's diag: act true, own ours, gw ok, gm 0/0 - Polestar
+    -- answers an EMPTY route): is its walking router there? Read only: the client's loaded flags and Polestar's own getters
+    local function loadedA(name)
+        local f = C_AddOns and C_AddOns.IsAddOnLoaded
+        if type(f) ~= "function" then return "-" end
+        local ok, a, b = pcall(f, name)
+        if not ok then return "err" end
+        local v = (b ~= nil) and b or a
+        return (v == true and 1) or 0
+    end
+    local PS = type(_G.Polestar) == "table" and _G.Polestar or nil
+    local nr, ho, ta, eng, nwhy
+    if PS then
+        if type(PS.Get) == "function" then local ok, v = pcall(PS.Get, "nav.navRouting"); if ok then nr = (v == false) and 0 or 1 end end
+        if type(PN) == "table" then
+            if type(PN.HandedOff) == "function" then local ok, v = pcall(PN.HandedOff); if ok then ho = v and 1 or 0 end end
+            eng = (PN.Path ~= nil) and 1 or 0
+            local T = PN.travel
+            if type(T) == "table" and type(T.Active) == "function" then local ok, v = pcall(T.Active); if ok then ta = v and 1 or 0 end end
+        end
+        if loadedA("Polestar_Nav") == 0 and type(PS.Data) == "table" and type(PS.Data.Info) == "function" then
+            local ok, i = pcall(PS.Data.Info, "Polestar_Nav")
+            if ok and type(i) == "table" then nwhy = type(i.reason) == "string" and i.reason or "none" end
+        end
+    end
     pcall(function()
         WC.send(WC.encode({ type = "cap", probe = "pnavt", v = "pn9", act = act, own = own, tm = tm, tx = tx, ty = ty, gm = gm,
             a = P.active and true or false, gom = P.m, gox = P.x and math.floor(P.x * 10000 + 0.5) / 10000 or nil,
             goy = P.y and math.floor(P.y * 10000 + 0.5) / 10000 or nil, on = P.psOn(), said = P.psSaid == true,
             legs = type(P.legs) == "table" and #P.legs or 0, ps = ps, fr = type(S) == "table" and S.fr or nil,
-            psm = psLoc and S.m or nil, gw = P.geomWhy }))
+            psm = psLoc and S.m or nil, gw = P.geomWhy,
+            nv = loadedA("Polestar_Nav"), ek = loadedA("Polestar_Nav_EK"), ka = loadedA("Polestar_Nav_Kalimdor"),
+            gl = (_G.Polestar_NavEngine ~= nil) and 1 or 0, eng = eng, nr = nr, ho = ho, ta = ta, nwhy = nwhy,
+            fo = P.following and 1 or 0 }))
     end)
 end
 function WC.pnav.route(full, raw)
@@ -2962,19 +3049,43 @@ if WC.pad and type(WC.pad.op) == "function" then
     end)
 end
 
+-- pn10 (the user, 2026-12-05: "We are still missing the path on the quest"; test 1597's diag: Polestar_Nav loaded, real paths on, no
+-- hand-off, our target active, and still an EMPTY route): Polestar 0.4.4.2 searches a walk only from its arrow's samples (Nav.Sample),
+-- and with the arrow hidden (DS Forever's compass leads) only while a FOLLOWER is registered or its own route lines draw (Polestar
+-- Nav/Journey.lua updateSampler, #3828). DS Forever registers as one through Polestar's public API (Nav.API.Follow / Unfollow, no
+-- options: the game's pin and Polestar's arrow are left as they are) while it guides through Polestar (our GO, or the app's light blue
+-- row holds), and only then; nothing is saved and no setting is touched. The callback only marks the route to be read again.
+function WC.pnav.follow(want)
+    local P = WC.pnav
+    local api = P.api()
+    if not (api and type(api.Follow) == "function" and type(api.Unfollow) == "function") then P.following = false; return end
+    if want and not P.following then
+        local ok, res = pcall(api.Follow, P.OWNER, function() P.sig = nil end)
+        P.following = ok and res ~= false
+    elseif not want and P.following then
+        pcall(api.Unfollow, P.OWNER)
+        P.following = false
+    end
+end
+
 do
     local f = CreateFrame("Frame")
     pcall(function() f:RegisterEvent("PLAYER_LOGOUT") end)
-    f:SetScript("OnEvent", function() pcall(WC.pnav.cancel, "log out") end)
+    f:SetScript("OnEvent", function() pcall(WC.pnav.cancel, "log out"); pcall(WC.pnav.follow, false) end)
     -- once a second while ours: the route when it changed (and every 10 s anyway); no word from the app for KEEP_S: cancelled
     C_Timer.NewTicker(1, function()
         local P = WC.pnav
         -- pn4: also while the app's Polestar row holds with no GO of ours in force (Polestar guiding its step itself)
         if P.active and GetTime() - P.keepAt > P.KEEP_S then pcall(P.cancel, "no word from the app") end
+        -- cd1: also while a ghost with Polestar holding its corpse run (its route is the way back, whoever set it)
+        local okH, gh = pcall(P.ghostHeld)
+        gh = okH and gh == true
+        pcall(P.deathTick)
+        pcall(P.follow, P.active or P.psOn() or gh)
         local okG, raw = false, nil
-        if P.active or P.psOn() then okG, raw = pcall(P.geom) end
+        if P.active or P.psOn() or gh then okG, raw = pcall(P.geom) end
         pcall(P.diag, okG, raw)
-        if not P.active and not P.psOn() then
+        if not P.active and not P.psOn() and not gh then
             if P.legs then P.legs, P.legSig, P.legsAt = nil, nil, nil end
             return
         end
@@ -4664,3 +4775,92 @@ function WC.grpRead()
     end
     return out, #out
 end
+
+-- ---------------------------------------------------------------- THE DUNGEON ATLAS (feat/dungeon-atlas, dg1; dg2 the 1613 runtime split; the user, 2026-12-07: "build our own
+-- dungeon atlas ... and then making our own interface for it"; their picks: a Dungeons mode in the Map room that opens on its own
+-- when the player enters a dungeon, the game's own Encounter Journal if it works, else our own table)
+-- THE DUNGEON DOCUMENT {"type":"dungeon","v":"dg2"}: where the player is, from plain API values only, sent when it changes:
+--   inst 0 / 1 (IsInInstance), it (its kind: "party", "raid", ...), id (GetInstanceInfo's instance map id), dn (its name), zone / sub
+--   (GetZoneText / GetSubZoneText: the app's own table turns the subzone into the dungeon's floor or wing), k = this run's kills
+--   [{e = encounter id, n = name}] from the game's own events (ENCOUNTER_END with success, BOSS_KILL; one kill however many fire),
+--   kn = the kills counter, ev = what sent it ("enter", "zone", "kill", "leave").
+-- A run's kills are kept in memory only (a reload or a new character forgets them: nothing saved) and start over when the player
+-- enters ANOTHER dungeon (a different instance map); leaving and coming back to the same one keeps them (a wipe's run back).
+-- Never the minimap or the screen, no position (the game gives none inside), nothing set, no CVar / binding / macro, no cell.
+-- (the 1613 rework: the Encounter Journal probe the branch had is not carried: its fourth-page code went to the tooltip's stick hold,
+-- Book b107, while the atlas was out)
+WC.dungeonInit = function()
+    local D = { V = "dg2", kills = {}, kn = 0, id = nil, last = nil, seen = {} }
+    WC.dungeon = D
+    -- dg2 (test 1613, the runtime split: the user's pick "Rework the atlas so those names are read from the player's own game files at
+    -- runtime"): the atlas's dungeons by QuestieDB's own zone ids (its dungeons.lua keys and their alternatives: GPL-3, no map id, nothing
+    -- of the game's tables); Quests' q77 groups QuestieDB's quests by them. tools/test_dungeon_atlas_data.py keeps this equal to the "qz"
+    -- of companion/app/src/main/assets/dungeons/dungeons.json
+    D.AREAS = { [2437] = true, [718] = true, [1581] = true, [10029] = true, [209] = true, [10014] = true, [10015] = true,
+                [10016] = true, [10017] = true, [10018] = true, [10019] = true, [719] = true, [10020] = true, [10021] = true,
+                [717] = true, [721] = true, [133] = true, [10030] = true, [10031] = true, [10032] = true, [491] = true, [1717] = true,
+                [796] = true, [6109] = true, [6386] = true, [10008] = true, [10009] = true, [10010] = true, [722] = true,
+                [1337] = true, [1517] = true, [10033] = true, [1176] = true, [978] = true, [2100] = true, [10000] = true,
+                [1477] = true, [1417] = true, [1584] = true, [1585] = true, [1583] = true, [10003] = true, [10004] = true,
+                [10005] = true, [10006] = true, [10007] = true, [2557] = true, [10023] = true, [10024] = true, [10025] = true,
+                [10026] = true, [10027] = true, [2057] = true, [10011] = true, [10012] = true, [10013] = true, [2017] = true,
+                [15475] = true, [15828] = true, [16074] = true, [16544] = true, [16611] = true, [16732] = true, [16919] = true }
+    local function plainS(fn) local v = S(fn); return WC.plainStr(v) end
+    function D.read()
+        local okN, inInst, kind = CALL(IsInInstance)
+        local out = { type = "dungeon", v = D.V, inst = (okN and inInst) and 1 or 0 }
+        if okN and type(kind) == "string" and WC.isPlain(kind) then out.it = kind end
+        local okG, name, itype, _, _, _, _, _, imap = CALL(GetInstanceInfo)
+        if okG then
+            if type(imap) == "number" and WC.isPlain(imap) then out.id = imap end
+            if type(name) == "string" and WC.isPlain(name) then out.dn = name end
+            if not out.it and type(itype) == "string" and WC.isPlain(itype) then out.it = itype end
+        end
+        out.zone = plainS(GetZoneText)
+        out.sub = plainS(GetSubZoneText)
+        return out
+    end
+    function D.send(ev)
+        local d = D.read()
+        if d.inst == 1 and d.id and d.id ~= D.id then
+            if D.id ~= nil then D.kills = {}; D.seen = {} end     -- another dungeon: a new run
+            D.id = d.id
+        end
+        d.k = D.kills
+        d.kn = D.kn
+        local key = table.concat({ d.inst, tostring(d.id), tostring(d.sub), tostring(d.zone), D.kn }, "|")
+        if key == D.last and ev ~= "kill" then return false end
+        D.last = key
+        d.ev = ev
+        pcall(function() WC.send(WC.encode(d)); WC.push() end)
+        return true
+    end
+    function D.kill(eid, ename)
+        if type(eid) == "number" and not WC.isPlain(eid) then eid = nil end
+        if type(ename) == "string" and not WC.isPlain(ename) then ename = nil end
+        if type(eid) ~= "number" and type(ename) ~= "string" then return false end
+        local key = type(eid) == "number" and ("e" .. eid) or ("n" .. ename)
+        if D.seen[key] then return false end                    -- BOSS_KILL and ENCOUNTER_END both fire for one kill
+        D.seen[key] = true
+        if type(eid) == "number" and type(ename) == "string" then D.seen["n" .. ename] = true end
+        if #D.kills >= 40 then return false end
+        D.kills[#D.kills + 1] = { e = type(eid) == "number" and eid or nil, n = type(ename) == "string" and ename or nil }
+        D.kn = D.kn + 1
+        return D.send("kill")
+    end
+    local f = CreateFrame("Frame")
+    for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED", "ZONE_CHANGED_INDOORS", "ZONE_CHANGED_NEW_AREA", "ENCOUNTER_END", "BOSS_KILL" }) do
+        pcall(f.RegisterEvent, f, e)
+    end
+    f:SetScript("OnEvent", function(_, e, a1, a2, _, _, a5)
+        if e == "ENCOUNTER_END" then
+            if a5 == 1 or a5 == true then D.kill(a1, a2) end
+        elseif e == "BOSS_KILL" then
+            D.kill(a1, a2)
+        else
+            local okN, inInst = CALL(IsInInstance)
+            D.send((okN and inInst) and (e == "PLAYER_ENTERING_WORLD" and "enter" or "zone") or "leave")
+        end
+    end)
+end
+WC.dungeonInit()

@@ -51,8 +51,7 @@ impl Graphics {
             return None;
         }
         let live = match version {
-            "hub96" if doc["boot"].as_u64() == hub.data["boot"].as_u64() => true,
-            "hub95" if report.stamp >= hub.first_published => false,
+            "hub98" if doc["boot"].as_u64() == hub.data["boot"].as_u64() => true,
             _ => return None,
         };
         let (op, value, mut cells, detail, active_matches) = match self {
@@ -64,8 +63,8 @@ impl Graphics {
                     && touch["row"].as_str() == Some("pause");
                 let cells = if offered {
                     vec![
-                        advertised(Lane::Pause, touch, ("off", 28)),
-                        advertised(Lane::Pause, touch, ("on", 29)),
+                        advertised(Lane::Pause, touch, ("off", 46)),
+                        advertised(Lane::Pause, touch, ("on", 47)),
                     ]
                 } else {
                     vec![None, None]
@@ -83,7 +82,7 @@ impl Graphics {
                 let (place, first, preset, target, floor, context) = match self {
                     Self::OpenWorld => (
                         "ow",
-                        12,
+                        48,
                         "owp",
                         "ot",
                         "of",
@@ -91,7 +90,7 @@ impl Graphics {
                     ),
                     Self::City => (
                         "city",
-                        30,
+                        54,
                         "cityp",
                         "ct",
                         "cf",
@@ -146,11 +145,11 @@ impl Graphics {
         if cal != Some(0) || count.is_none() || !note.is_empty() {
             cells.fill(None);
         }
-        let ack = Ack::parse(ack, 12, 35).filter(|parsed| {
+        let ack = Ack::parse(ack, 46, 59).filter(|parsed| {
             let preset_matches = match self {
-                Self::Mode => matches!(parsed.column, 28 | 29),
+                Self::Mode => matches!(parsed.column, 46 | 47),
                 Self::OpenWorld | Self::City => {
-                    let first = if matches!(self, Self::City) { 30 } else { 12 };
+                    let first = if matches!(self, Self::City) { 54 } else { 48 };
                     parsed
                         .column
                         .checked_sub(first)
