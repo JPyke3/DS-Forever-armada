@@ -68,7 +68,7 @@ pub(in crate::companion) fn card_row<'a>(
     let mut detail = None;
     let mut used = 0;
     for card in cards {
-        let selected = open == Some(card.picture) && matches!(&card.body, Body::Expand(_));
+        let selected = open == Some(card.picture.key()) && matches!(&card.body, Body::Expand(_));
         let (action, id) = match card.body {
             Body::Open(action, id) => (action, Some(id)),
             Body::Expand(controls) => {
@@ -76,10 +76,7 @@ pub(in crate::companion) fn card_row<'a>(
                     detail = Some(
                         container(
                             row![
-                                card.picture
-                                    .image()
-                                    .width(Length::FillPortion(1))
-                                    .height(140),
+                                card.picture.view(Length::FillPortion(1), 140.into()),
                                 container(controls.spacing(8)).width(Length::FillPortion(2)),
                             ]
                             .align_y(Alignment::Center)
@@ -90,11 +87,14 @@ pub(in crate::companion) fn card_row<'a>(
                         .style(skin::panel),
                     );
                 }
-                (Message::Settings(Event::ToggleCard(card.picture)), None)
+                (
+                    Message::Settings(Event::ToggleCard(card.picture.key())),
+                    None,
+                )
             }
         };
         let label = column![
-            container(card.picture.image().width(Fill).height(Fill))
+            container(card.picture.view(Fill, Fill))
                 .height(Fill)
                 .max_height(108),
             text(tr(card.title))
