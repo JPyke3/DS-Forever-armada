@@ -1,8 +1,13 @@
 use std::sync::LazyLock;
 
-use iced::widget::image;
-
-use crate::companion::controller::Kind;
+use crate::companion::{
+    Message,
+    bottom::{Docks, Pane, Part, Quest},
+    controller::Kind,
+};
+use crate::skin;
+use iced::widget::{Column, Space, column, container, image, row, stack, text};
+use iced::{Color, Element, Fill, Length};
 
 macro_rules! preview {
     ($file:literal) => {{
@@ -25,6 +30,7 @@ pub(in crate::companion) enum Picture {
     Clock,
     Xp,
     ResetHome,
+    Quest(Docks),
     Map,
     Hud,
     Target,
@@ -52,7 +58,14 @@ pub(in crate::companion) enum Picture {
 }
 
 impl Picture {
-    pub(super) fn image(self) -> image::Image<image::Handle> {
+    pub(super) fn key(self) -> Self {
+        match self {
+            Self::Quest(_) => Self::Quest(Docks::default()),
+            _ => self,
+        }
+    }
+
+    pub(super) fn view(self, width: Length, height: Length) -> Element<'static, Message> {
         let handle = match self {
             Self::Theme => preview!("theme"),
             Self::Display => preview!("display"),
@@ -61,6 +74,12 @@ impl Picture {
             Self::Swing => preview!("swing"),
             Self::Clock => preview!("clock"),
             Self::Xp => preview!("xp"),
+            Self::Quest(docks) => {
+                return container(quest_picture(docks))
+                    .width(width)
+                    .height(height)
+                    .into();
+            }
             Self::Map => preview!("minimap"),
             Self::Hud => preview!("hud"),
             Self::Target => preview!("target"),
@@ -89,6 +108,65 @@ impl Picture {
             Self::Frames => preview!("frames"),
             Self::Memory | Self::VideoMemory => preview!("memory"),
         };
-        image(handle.clone())
+        image(handle.clone()).width(width).height(height).into()
     }
+}
+
+fn quest_picture(docks: Docks) -> Element<'static, Message> {
+    let block = |color: Color, height: Length| {
+        container(Space::new(Fill, height))
+            .style(move |_| container::Style::default().background(color))
+    };
+    let card = || {
+        container(
+            row![
+                text("!").size(16).style(skin::accent_text),
+                block(Color::from_rgb8(146, 202, 242), 3.into()),
+            ]
+            .align_y(iced::Alignment::Center)
+            .spacing(5),
+        )
+        .padding([0, 6])
+        .width(Fill)
+        .style(skin::panel)
+    };
+    let pane = |pane| {
+        let mut parts = Column::new().spacing(3).width(Fill).height(Fill);
+        for part in docks.column(pane, docks.quest.needs_party()) {
+            parts = match part {
+                Part::Body(Pane::Chat) => parts.push(
+                    container(
+                        column![
+                            Space::with_height(Fill),
+                            block(Color::from_rgb8(163, 157, 207), 2.into()),
+                            block(Color::from_rgb8(152, 139, 109), 2.into()).max_width(44),
+                        ]
+                        .spacing(4),
+                    )
+                    .padding(6)
+                    .height(Fill)
+                    .style(skin::panel),
+                ),
+                Part::Body(Pane::Map) => parts.push(stack![
+                    image(preview!("minimap").clone())
+                        .content_fit(iced::ContentFit::Fill)
+                        .width(Fill)
+                        .height(Fill),
+                    column![block(Color::from_rgb8(73, 95, 121), 10.into())]
+                        .push_maybe((docks.quest == Quest::Map).then(card))
+                        .spacing(3)
+                        .padding(4),
+                ]),
+                Part::Quest => parts.push(card()),
+                Part::Party => parts.push(block(Color::from_rgb8(58, 149, 159), 12.into())),
+            };
+        }
+        parts
+    };
+    let [left, right] = docks.panes();
+    row![pane(left), pane(right)]
+        .spacing(4)
+        .padding(4)
+        .height(Fill)
+        .into()
 }

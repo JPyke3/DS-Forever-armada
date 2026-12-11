@@ -10,17 +10,21 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Fill, Length, Theme};
 use serde_json::Value;
 
-use super::bottom::{Belt, Edge, Layout, Preferences, Quest as QuestPlacement, Rest, Scene};
+use super::bottom::{
+    self, Belt, CardLook, CardSize, Docks, Edge, Layout, Pane, Part, Preferences,
+    Quest as QuestPlacement, Rest, Scene, Widget,
+};
 use super::controller::{self, Face, Glyphs};
 use super::icons::LiveIcons;
 use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
-use super::{CALENDAR, CHAT, MAP, Message, Page, focus};
+use super::{CALENDAR, CHAT, MAP, Message, Navigation, Page, focus};
 use crate::input_controls::TouchCast;
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
 
 mod clock;
+mod hold;
 mod hud;
 mod tracking;
 
@@ -92,7 +96,8 @@ impl BeltSlots {
 
 struct Quest {
     title: String,
-    detail: String,
+    details: Vec<String>,
+    next: usize,
 }
 
 struct ChatLine {
@@ -100,13 +105,19 @@ struct ChatLine {
     color: Color,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Mode {
-    Play { touch_cast: bool },
-    Preview(Scene),
+    Play {
+        touch_cast: bool,
+        height: f32,
+    },
+    Preview {
+        scene: Scene,
+        lifted: Option<Widget>,
+    },
 }
 
 pub(super) struct Dashboard {
-    pub quest_expanded: bool,
     pub live_hud: bool,
     controller_live: bool,
     previous: [Value; 7],
@@ -179,7 +190,6 @@ impl Dashboard {
             art_handle(assets, &name)
         });
         Self {
-            quest_expanded: true,
             live_hud: false,
             controller_live: false,
             previous: Default::default(),
@@ -226,15 +236,7 @@ impl Dashboard {
                 0 => self.update_map(current),
                 1 => self.party = party_members(current),
                 2 => self.chat = chat_lines(current),
-                3 => {
-                    let quest = focused_quest(current);
-                    if quest.as_ref().map(|quest| &quest.title)
-                        != self.quest.as_ref().map(|quest| &quest.title)
-                    {
-                        self.quest_expanded = true;
-                    }
-                    self.quest = quest;
-                }
+                3 => self.quest = focused_quest(current),
                 4 => {
                     self.cast = active_cast(current);
                     self.swings = ["sw", "so"].map(|key| active_swing(current, key));
@@ -366,6 +368,146 @@ impl Dashboard {
         }
     }
 
+    pub(super) fn has_party(&self) -> bool {
+        self.party.is_some()
+    }
+
+    pub(super) fn scene(&self) -> Scene {
+        if self.party_mode {
+            Scene::Party
+        } else if self.fight {
+            Scene::Combat
+        } else {
+            Scene::Rest
+        }
+    }
+
+    pub(super) fn can_hold(&self, widget: Option<Widget>) -> bool {
+        !(self.combat || self.party_mode && widget == Some(Widget::Party))
+    }
+
+    fn widget<'a>(
+        &self,
+        content: impl Into<Element<'a, Message>>,
+        widget: Widget,
+        mode: Mode,
+        scale: f32,
+    ) -> Element<'a, Message> {
+        let content = content.into();
+        match mode {
+            Mode::Play { .. }
+                if !matches!(widget, Widget::Map | Widget::Belt) && self.can_hold(Some(widget)) =>
+            {
+                stack![content, hold::watch(Some(widget), scale)].into()
+            }
+            Mode::Play { .. } => content,
+            Mode::Preview { lifted, .. } => {
+                let selected = lifted == Some(widget);
+                let action: Message = if selected {
+                    bottom::Event::Drop
+                } else {
+                    bottom::Event::Lift(widget)
+                }
+                .into();
+                let layer = button(Space::new(Fill, Fill))
+                    .padding(0)
+                    .width(Fill)
+                    .height(Fill)
+                    .on_press(action.clone())
+                    .style(move |theme, status| {
+                        let colors = skin::colors(theme);
+                        let mut style = button::Style::default();
+                        if selected || status == button::Status::Hovered {
+                            style.border = Border {
+                                color: colors.accent,
+                                width: if selected { 4.0 } else { 1.0 },
+                                radius: 8.0.into(),
+                            };
+                            style.background = Some(
+                                Color {
+                                    a: 0.12,
+                                    ..colors.accent
+                                }
+                                .into(),
+                            );
+                        }
+                        style
+                    });
+                focus::control(stack![content, opaque(layer)], action, None)
+            }
+        }
+    }
+
+    fn quest_view(
+        &self,
+        docks: Docks,
+        scale: f32,
+        height: f32,
+        mode: Mode,
+    ) -> Option<Element<'_, Message>> {
+        if docks.quest == QuestPlacement::Off {
+            return None;
+        }
+        let quest = self.quest.as_ref();
+        if quest.is_none() && matches!(mode, Mode::Play { .. }) {
+            return None;
+        }
+        let title = quest.map_or_else(|| tr("Focused quest"), |q| &q.title);
+        let look = docks.look();
+        let font = scale
+            * if docks.card_size == CardSize::Large {
+                1.2
+            } else {
+                1.0
+            };
+        let headline = text(format!("!  {title}"))
+            .font(SERIF)
+            .color(QUEST_BLUE)
+            .size(29.0 * font)
+            .wrapping(text::Wrapping::None)
+            .width(Fill);
+        let mut contents =
+            column![headline.line_height(iced::Pixels(34.0 * font))].spacing(3.0 * scale);
+        if look != CardLook::Name
+            && let Some(q) = quest
+        {
+            let details = if look == CardLook::Line {
+                q.details
+                    .get(q.next)
+                    .map(std::slice::from_ref)
+                    .unwrap_or_default()
+            } else {
+                &q.details[..]
+            };
+            if !details.is_empty() && height >= 80.0 * font {
+                let mut body = text(details.join("\n"))
+                    .size(23.0 * font)
+                    .font(SERIF)
+                    .width(Fill);
+                if look == CardLook::Line {
+                    body = body.wrapping(text::Wrapping::None);
+                }
+                let line_height = 29.0 * font;
+                let lines = ((height - 51.0 * font) / line_height).floor().max(1.0);
+                let detail = container(scrollable(body.line_height(iced::Pixels(line_height))))
+                    .max_height(lines * line_height);
+                contents = contents.push(detail);
+            }
+        }
+        let card = focus::button(
+            flat_button(contents)
+                .width(Fill)
+                .padding([7.0 * scale, 16.0 * scale]),
+            bottom::Event::TapQuest.into(),
+        );
+        let frame = container(stack![card, accent(|theme| skin::colors(theme).accent)])
+            .max_height(height)
+            .clip(true)
+            .width(Fill)
+            .style(|theme| framed(theme, Color::from_rgba(0.085, 0.069, 0.08, 0.92)));
+        Some(self.widget(frame, Widget::Quest, mode, scale))
+    }
+
     pub fn view<'a>(
         &'a self,
         map: &'a TerrainView,
@@ -375,102 +517,19 @@ impl Dashboard {
         prefs: Preferences,
         mode: Mode,
     ) -> Element<'a, Message> {
-        let (preview, touch_cast) = match mode {
-            Mode::Play { touch_cast } => (None, touch_cast && self.controller_live),
-            Mode::Preview(scene) => (Some(scene), false),
+        let (preview, touch_cast, height) = match mode {
+            Mode::Play { touch_cast, height } => (None, touch_cast && self.controller_live, height),
+            Mode::Preview { scene, .. } => (
+                Some(scene),
+                false,
+                1080.0 - Navigation::height(layout.xp_bar),
+            ),
         };
         let (combat, fight, party_mode) = preview
             .map_or((self.combat, self.fight, self.party_mode), |scene| {
                 (scene != Scene::Rest, scene != Scene::Rest, scene.party())
             });
-        let quest = self.quest.as_ref().map(|quest| {
-            let arrow = if self.quest_expanded { "−" } else { "+" };
-            let control = focus::button(
-                flat_button(
-                    text(format!("{arrow} !  {}", quest.title))
-                        .font(SERIF)
-                        .color(QUEST_BLUE)
-                        .size(29.0 * scale)
-                        .wrapping(iced::widget::text::Wrapping::None),
-                )
-                .width(Fill),
-                Message::QuestExpand,
-            );
-            let contents = column![control].push_maybe(
-                (self.quest_expanded && !quest.detail.is_empty()).then(|| {
-                    container(text(&quest.detail).font(SERIF).size(23.0 * scale)).padding([1, 12])
-                }),
-            );
-            container(stack![
-                contents.padding([4, 12]).width(Fill),
-                accent(|theme| skin::colors(theme).accent),
-            ])
-            .clip(true)
-            .width(Fill)
-            .style(|theme| framed(theme, Color::from_rgba(0.085, 0.069, 0.08, 0.88)))
-        });
-        let (left_quest, map_quest) = match layout.quest {
-            QuestPlacement::Chat => (quest, None),
-            QuestPlacement::Map => (None, quest),
-            QuestPlacement::Off => (None, None),
-        };
-
-        let calendar: Element<'_, Message> = match &self.calendar {
-            Some(art) => image(art.clone())
-                .width(30.0 * scale)
-                .height(30.0 * scale)
-                .into(),
-            None => room_glyph("calendar", 22.0 * scale, true).into(),
-        };
-        let map_header = row![
-            focus::button_with_id(
-                map_button(
-                    text(&self.zone)
-                        .font(SERIF)
-                        .size(31.0 * scale)
-                        .style(move |theme| text::Style {
-                            color: Some(if self.zone_color == GOLD {
-                                skin::colors(theme).accent
-                            } else {
-                                self.zone_color
-                            }),
-                        })
-                        .wrapping(iced::widget::text::Wrapping::None)
-                        .center()
-                        .width(Fill)
-                )
-                .width(Fill)
-                .height(53.0 * scale),
-                Message::Show(Page::Room(MAP)),
-                Some("dashboard-zone"),
-            ),
-            tooltip(
-                focus::button(
-                    map_button(iced::widget::center(calendar))
-                        .width(52.0 * scale)
-                        .height(53.0 * scale),
-                    Message::Show(Page::Room(CALENDAR)),
-                ),
-                tr("Calendar"),
-                tooltip::Position::Top,
-            ),
-        ]
-        .spacing(8.0 * scale);
-
-        let mut map = stack![map.view(scale).map(Message::DashboardMap)].height(Fill);
-        if let Some(quest) = map_quest {
-            map = map.push(container(opaque(quest)).width(Fill));
-        }
-        let map_contents = column![
-            map_header,
-            map,
-            text(&self.location)
-                .size(14.0 * scale)
-                .color(Color::from_rgb8(183, 195, 232))
-                .center()
-                .width(Fill),
-        ]
-        .spacing(8.0 * scale);
+        let mut docks = layout.docks(preview.unwrap_or_else(|| self.scene()));
         let grows = layout.controller_grows(fight, party_mode);
         let thin = !grows && layout.rest == Rest::Thin;
         let controller_height = if grows {
@@ -488,60 +547,191 @@ impl Dashboard {
         } else {
             None
         };
+        let available = |pane| {
+            let has_belt = match layout.belt {
+                Belt::Chat => pane == Pane::Chat,
+                Belt::Map => pane == Pane::Map,
+                _ => true,
+            };
+            height
+                - controller_height
+                - 24.0
+                - if has_belt && belt.is_some() {
+                    140.0
+                } else {
+                    0.0
+                }
+        };
+        let minimum = |pane| if pane == Pane::Map { 240.0 } else { 100.0 };
+        let party_pane = docks.party_dock.pane();
+        let row_height = layout.party_height(fight, party_mode);
+        let party_height = self.party.as_ref().map_or(0.0, |members| {
+            let wanted = 14.0 + (row_height + 3.0) * members.len().max(1) as f32;
+            wanted
+                .min(280.0)
+                .min((available(party_pane) - minimum(party_pane) - 8.0).max(48.0))
+        });
+        let remaining = |pane| {
+            available(pane)
+                - if pane == party_pane && self.has_party() {
+                    party_height + 8.0
+                } else {
+                    0.0
+                }
+        };
+        let mut card_height = docks
+            .quest_pane()
+            .map_or(0.0, |pane| remaining(pane) - minimum(pane) - 8.0);
+        if docks.quest != QuestPlacement::Off && card_height < 80.0 {
+            docks.quest = QuestPlacement::Map;
+        }
+        if docks.quest == QuestPlacement::Map {
+            card_height = (remaining(Pane::Map) - 172.0).max(56.0);
+        }
+        let mut quest = self.quest_view(docks, scale, card_height * scale, mode);
+        let map_hold =
+            || (preview.is_none() && !combat).then(|| hold::watch(Some(Widget::Map), scale));
+        let calendar: Element<'_, Message> = match &self.calendar {
+            Some(art) => image(art.clone())
+                .width(30.0 * scale)
+                .height(30.0 * scale)
+                .into(),
+            None => room_glyph("calendar", 22.0 * scale, true).into(),
+        };
+        let zone_action = if preview.is_some() {
+            bottom::Event::Lift(Widget::Map).into()
+        } else {
+            Message::Show(Page::Room(MAP))
+        };
+        let map_header = row![
+            stack![focus::button_with_id(
+                map_button(
+                    text(&self.zone)
+                        .font(SERIF)
+                        .size(31.0 * scale)
+                        .style(move |theme| text::Style {
+                            color: Some(if self.zone_color == GOLD {
+                                skin::colors(theme).accent
+                            } else {
+                                self.zone_color
+                            }),
+                        })
+                        .wrapping(iced::widget::text::Wrapping::None)
+                        .center()
+                        .width(Fill)
+                )
+                .width(Fill)
+                .height(53.0 * scale),
+                zone_action,
+                Some("dashboard-zone"),
+            )]
+            .push_maybe(map_hold()),
+            tooltip(
+                focus::button(
+                    map_button(iced::widget::center(calendar))
+                        .width(52.0 * scale)
+                        .height(53.0 * scale),
+                    Message::Show(Page::Room(CALENDAR)),
+                ),
+                tr("Calendar"),
+                tooltip::Position::Top,
+            ),
+        ]
+        .spacing(8.0 * scale);
+
+        let mut map = stack![Space::new(Fill, Fill)]
+            .push_maybe(map_hold())
+            .push(map.view(scale).map(Message::DashboardMap));
+        if matches!(mode, Mode::Preview { .. }) {
+            map = stack![self.widget(map, Widget::Map, mode, scale)];
+        }
+        if docks.quest == QuestPlacement::Map
+            && let Some(card) = quest.take()
+        {
+            map = map.push(opaque(card));
+        }
+        let map_contents = column![
+            map_header,
+            map,
+            text(&self.location)
+                .size(14.0 * scale)
+                .color(Color::from_rgb8(183, 195, 232))
+                .center()
+                .width(Fill),
+        ]
+        .spacing(8.0 * scale);
+        let mut map_panel = Some(
+            container(map_contents)
+                .style(|theme| framed(theme, Color::from_rgb8(37, 59, 121)))
+                .padding(9.0 * scale)
+                .width(Fill)
+                .height(Fill),
+        );
+        let draw_belt = |slots, range| self.belt_view(slots, range, scale, mode);
         let belt_at = |placement, edge| {
             belt.filter(|_| layout.belt == placement && layout.belt_edge == edge)
-                .map(|slots| self.belt_view(slots, 0..8, scale))
+                .map(|slots| draw_belt(slots, 0..8))
         };
-        let split = |range| {
-            belt.filter(|_| layout.belt == Belt::Split)
-                .map(|slots| self.belt_view(slots, range, scale))
+        let mut pane_view = |pane| {
+            let placement = if pane == Pane::Chat {
+                Belt::Chat
+            } else {
+                Belt::Map
+            };
+            let mut panel = Column::new().push_maybe(belt_at(placement, Edge::Above));
+            for part in docks.column(pane, self.has_party()) {
+                panel = match part {
+                    Part::Body(Pane::Map) => panel.push_maybe(map_panel.take()),
+                    Part::Body(Pane::Chat) => {
+                        panel.push(self.widget(self.chat_view(scale), Widget::Chat, mode, scale))
+                    }
+                    Part::Party => panel.push_maybe(self.party.as_ref().map(|members| {
+                        self.widget(
+                            self.party_view(members, scale, row_height, party_height),
+                            Widget::Party,
+                            mode,
+                            scale,
+                        )
+                    })),
+                    Part::Quest => panel.push_maybe(quest.take()),
+                };
+            }
+            panel
+                .push_maybe(belt_at(placement, Edge::Below))
+                .push_maybe(
+                    belt.filter(|_| layout.belt == Belt::Split).map(|slots| {
+                        draw_belt(slots, if pane == Pane::Chat { 0..4 } else { 4..8 })
+                    }),
+                )
+                .spacing(8.0 * scale)
+                .width(Fill)
+                .height(Fill)
+        };
+        let [left, right] = docks.panes();
+        let band = ControllerBand {
+            dashboard: self,
+            scale,
+            controller,
+            combat,
+            grows,
+            thin,
+            prefs,
+            touch_cast,
         };
         column![
-            canvas(ControllerBand {
-                dashboard: self,
-                scale,
-                controller,
-                combat,
-                grows,
-                thin,
-                prefs,
-                touch_cast,
-            })
-            .width(Fill)
-            .height(controller_height * scale),
+            stack![canvas(band).width(Fill).height(controller_height * scale)].push_maybe(
+                (preview.is_none() && !combat).then(|| hold::watch_if(
+                    None,
+                    scale,
+                    move |p, bounds| band.slot_at(p, bounds).is_none()
+                ))
+            )
         ]
         .push_maybe(belt_at(Belt::Across, Edge::Above))
         .push(
-            row![
-                Column::new()
-                    .push_maybe(self.party.as_ref().map(|members| {
-                        self.party_view(members, scale, layout.party_height(fight, party_mode))
-                    }))
-                    .push_maybe(left_quest)
-                    .push_maybe(belt_at(Belt::Chat, Edge::Above))
-                    .push(self.chat_view(scale))
-                    .push_maybe(belt_at(Belt::Chat, Edge::Below))
-                    .push_maybe(split(0..4))
-                    .spacing(8.0 * scale)
-                    .width(Fill)
-                    .height(Fill),
-                Column::new()
-                    .push_maybe(belt_at(Belt::Map, Edge::Above))
-                    .push(
-                        container(map_contents)
-                            .style(|theme| framed(theme, Color::from_rgb8(37, 59, 121)))
-                            .padding(9.0 * scale)
-                            .width(Fill)
-                            .height(Fill),
-                    )
-                    .push_maybe(belt_at(Belt::Map, Edge::Below))
-                    .push_maybe(split(4..8))
-                    .spacing(8.0 * scale)
-                    .width(Fill)
-                    .height(Fill),
-            ]
-            .spacing(8.0 * scale)
-            .height(Fill),
+            row![pane_view(left), pane_view(right)]
+                .spacing(8.0 * scale)
+                .height(Fill),
         )
         .push_maybe(belt_at(Belt::Across, Edge::Below))
         .spacing(8.0 * scale)
@@ -555,16 +745,25 @@ impl Dashboard {
         slots: [Option<&'a Slot>; 8],
         range: std::ops::Range<usize>,
         scale: f32,
+        mode: Mode,
     ) -> Element<'a, Message> {
-        tooltip(
-            canvas(CastBelt {
-                dashboard: self,
-                slots,
-                range,
+        let belt = CastBelt {
+            dashboard: self,
+            slots,
+            range,
+        };
+        let strip = canvas(belt.clone()).width(Fill).height(132.0 * scale);
+        if matches!(mode, Mode::Preview { .. }) {
+            return self.widget(strip, Widget::Belt, mode, scale);
+        }
+        let hold = (!self.combat).then(|| {
+            hold::watch_if(Some(Widget::Belt), scale, move |p, bounds| {
+                !belt.occupied(p, bounds)
             })
-            .width(Fill)
-            .height(132.0 * scale),
-            "Cast belt (read-only)",
+        });
+        tooltip(
+            stack![strip].push_maybe(hold),
+            tr("Cast belt (read-only)"),
             tooltip::Position::Top,
         )
         .into()
@@ -614,8 +813,9 @@ impl Dashboard {
         members: &'a [PartyMember],
         scale: f32,
         row_height: f32,
+        max_height: f32,
     ) -> Element<'a, Message> {
-        let mut contents: Column<'a, Message> = Column::new().spacing(3).width(Fill);
+        let mut contents: Column<'a, Message> = Column::new().spacing(3.0 * scale).width(Fill);
         if members.is_empty() {
             contents = contents.push(text(tr("No party members")).size(14));
         }
@@ -676,7 +876,7 @@ impl Dashboard {
         container(scrollable(contents).height(Length::Shrink))
             .style(|theme| framed(theme, skin::PANEL))
             .padding(7.0 * scale)
-            .max_height(280.0 * scale)
+            .max_height(max_height * scale)
             .width(Fill)
             .into()
     }
@@ -913,29 +1113,34 @@ fn focused_quest(quests: &Value) -> Option<Quest> {
     ]
     .into_iter()
     .find_map(|(flag, status)| (quest[flag].as_bool() == Some(true)).then_some(status));
-    let detail = status
-        .into_iter()
-        .map(str::to_owned)
-        .chain(rows(&quest["obj"]).take(3).map(|obj| {
-            let title = clean_text(&obj["t"]);
-            let progress = obj["have"]
-                .as_u64()
-                .zip(obj["need"].as_u64().filter(|need| *need > 0))
-                .map(|(have, need)| format!("{have}/{need}"))
-                .filter(|progress| !title.contains(progress))
-                .unwrap_or_default();
-            joined([title, progress])
-        }))
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut details: Vec<_> = status.into_iter().map(str::to_owned).collect();
+    let mut next = status.map(|_| 0);
+    for obj in rows(&quest["obj"]) {
+        let title = clean_text(&obj["t"]);
+        let counts = obj["have"]
+            .as_u64()
+            .zip(obj["need"].as_u64().filter(|need| *need > 0));
+        let progress = counts
+            .map(|(have, need)| format!("{have}/{need}"))
+            .filter(|progress| !title.contains(progress))
+            .unwrap_or_default();
+        let line = joined([title, progress]);
+        if line.is_empty() {
+            continue;
+        }
+        if obj["f"] != true && !counts.is_some_and(|(have, need)| have >= need) {
+            next.get_or_insert(details.len());
+        }
+        details.push(line);
+    }
     Some(Quest {
         title: if title.is_empty() {
             tr("Untitled quest").into()
         } else {
             title
         },
-        detail,
+        details,
+        next: next.unwrap_or(0),
     })
 }
 
@@ -1066,4 +1271,31 @@ fn joined<const N: usize>(parts: [String; N]) -> String {
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn focused_card_keeps_every_objective_and_selects_the_next_unfinished_one() {
+        let quests = json!({"focus":9,"list":[{"id":9,"title":"Deliver the Letter","obj":[
+            {"t":"Find the messenger","f":true},
+            {"t":"Letters","have":2,"need":2},
+            {"t":"Collect seals 1/3","have":1,"need":3},
+            {"t":"Speak to the captain"}
+        ]}]});
+        let card = focused_quest(&quests).unwrap();
+        assert_eq!(card.details[card.next], "Collect seals 1/3");
+        assert_eq!(
+            card.details,
+            [
+                "Find the messenger",
+                "Letters · 2/2",
+                "Collect seals 1/3",
+                "Speak to the captain"
+            ]
+        );
+    }
 }

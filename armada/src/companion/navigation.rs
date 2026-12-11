@@ -25,6 +25,13 @@ pub(super) struct Navigation {
 }
 
 impl Navigation {
+    pub(super) const BAR: f32 = 111.0;
+    pub(super) const TRACK: f32 = 34.0;
+
+    pub(super) fn height(show_track: bool) -> f32 {
+        Self::BAR + if show_track { Self::TRACK } else { 0.0 }
+    }
+
     pub(super) fn new(assets: &Path) -> Self {
         let icons = LEFT_ROOMS
             .iter()
@@ -53,8 +60,8 @@ impl Navigation {
         show_home_xp: bool,
     ) -> Element<'a, Message> {
         let show_track = page != Page::Home || show_home_xp;
-        let track = if show_track { 34.0 * scale } else { 0.0 };
-        let height = 111.0 * scale + track;
+        let track = if show_track { Self::TRACK * scale } else { 0.0 };
+        let height = Self::height(show_track) * scale;
         let swirl = height.min(140.0 * scale);
         let home_width = 148.0 * scale;
         let (left, right) = self.icons.split_at(LEFT_ROOMS.len());

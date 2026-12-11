@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
-use super::{Defaults, Layout, LayoutChange, Preferences, Setting};
+use super::{CardEdit, Defaults, Docks, Layout, LayoutChange, Preferences, Scene, Setting};
 use crate::localization::tr_format;
 
 type Document = Map<String, Value>;
@@ -27,6 +27,8 @@ struct LegacyLayout {
 pub(super) enum Edit<'a> {
     Setting(Setting),
     Layout(Option<&'a str>, LayoutChange),
+    Card(Option<&'a str>, Scene, CardEdit),
+    Tap(Option<&'a str>, Scene),
     Draft(Option<&'a str>, Layout, Layout),
     Classic(&'a str),
     Share(&'a str),
@@ -100,18 +102,24 @@ impl Store {
                 change.apply(&mut current);
                 save_layout(&mut document, character, current);
             }
+            Edit::Card(character, scene, change) => {
+                let mut current = layout(&document, character);
+                change.apply(&mut current, scene);
+                save_layout(&mut document, character, current);
+            }
+            Edit::Tap(character, scene) => {
+                let mut current = layout(&document, character);
+                let mut docks = current.docks(scene);
+                docks.tap();
+                current.set_docks(scene, docks);
+                save_layout(&mut document, character, current);
+            }
             Edit::Draft(character, initial, draft) => {
-                let mut current = encode(&layout(&document, character));
-                let initial = encode(&initial);
-                for (key, value) in encode(&draft) {
-                    if initial[&key] != value {
-                        current.insert(key, value);
-                    }
-                }
+                let current = layout(&document, character);
                 save_layout(
                     &mut document,
                     character,
-                    Layout::decode(Layout::default(), Some(&Value::Object(current))),
+                    merge_draft(current, initial, draft),
                 );
             }
             Edit::Classic(character) => {
@@ -186,6 +194,31 @@ fn layout(document: &Document, character: Option<&str>) -> Layout {
     Layout::decode(default, saved)
 }
 
+fn merge_draft(current: Layout, initial: Layout, draft: Layout) -> Layout {
+    if current == initial {
+        return draft;
+    }
+    fn changes<T: Serialize>(before: T, after: T) -> Value {
+        let before = encode(&before);
+        let mut patch = encode(&after);
+        patch.retain(|key, value| before[key] != *value);
+        Value::Object(patch)
+    }
+
+    let mut merged = Layout::decode(current, Some(&changes(initial, draft)));
+    // A Rest edit also snapshots inherited scenes. Only apply edits to their effective fields.
+    for (scene, page) in [
+        (Scene::Combat, &mut merged.combat_docks),
+        (Scene::Party, &mut merged.party_docks),
+    ] {
+        if let Some(docks) = page {
+            let patch = changes(initial.docks(scene), draft.docks(scene));
+            *docks = Docks::decode(current.docks(scene), Some(&patch));
+        }
+    }
+    merged
+}
+
 fn save_layout(document: &mut Document, character: Option<&str>, layout: Layout) {
     let entry = match character {
         Some(key) => object(object(document, "characters"), key),
@@ -217,8 +250,100 @@ fn encode(record: &impl Serialize) -> Document {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::companion::bottom::{Belt, Combat, Quest, Rest};
+    use crate::companion::bottom::{Belt, CardLook, CardSize, Combat, Quest, Rest};
     use serde_json::json;
+
+    #[test]
+    fn old_layouts_keep_their_places_and_taps_survive_reload_per_character_and_scene() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("companion-settings.json");
+        let file = path.with_file_name("bottom-screen.json");
+        fs::write(
+            &file,
+            json!({
+                "default_home": {"quest":"Off"},
+                "characters": {
+                    "one": {"quest":"Above chat", "other": 42},
+                    "two": {"quest":"On map", "card_size":"S"},
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (mut store, _) = Store::new(&path);
+        let character = Some("one");
+        let original = store.layout(character).docks(Scene::Rest);
+        assert_eq!(original.quest, Quest::Chat);
+        assert_eq!(original.look(), CardLook::Full);
+        for (size, look) in [
+            (CardSize::Small, CardLook::Name),
+            (CardSize::Small, CardLook::Line),
+            (CardSize::Medium, CardLook::Full),
+        ] {
+            store.update(Edit::Tap(character, Scene::Rest)).unwrap();
+            (store, _) = Store::new(&path);
+            let saved = store.layout(character);
+            let docks = saved.docks(Scene::Rest);
+            assert_eq!(
+                (docks.quest, docks.card_size, docks.look()),
+                (Quest::Chat, size, look)
+            );
+            assert_eq!(saved.docks(Scene::Party), original);
+            assert_eq!(saved.docks(Scene::Combat), original);
+        }
+        assert_eq!(read(&file).unwrap()["characters"]["one"]["other"], 42);
+        assert_eq!(store.layout(Some("two")).rest_docks.look(), CardLook::Line);
+        assert_eq!(store.layout(None).rest_docks.quest, Quest::Off);
+
+        let initial = store.layout(character);
+        let mut draft = initial;
+        draft.set_docks(
+            Scene::Party,
+            Docks {
+                quest: Quest::UnderParty,
+                card_size: CardSize::Large,
+                ..original
+            },
+        );
+        store
+            .update(Edit::Draft(character, initial, draft))
+            .unwrap();
+        store.update(Edit::Tap(character, Scene::Party)).unwrap();
+        (store, _) = Store::new(&path);
+        assert_eq!(store.layout(character), draft);
+        store.update(Edit::Share("one")).unwrap();
+        assert_eq!(store.layout(Some("two")), draft);
+        store.update(Edit::Classic("one")).unwrap();
+        assert_eq!(
+            store.layout(character).docks(Scene::Party),
+            Layout::default().rest_docks
+        );
+    }
+
+    #[test]
+    fn draft_preserves_other_scene_edits_and_taps_in_the_moved_scene() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("companion-settings.json");
+        let (mut store, _) = Store::new(&path);
+        let (mut concurrent, _) = Store::new(&path);
+        let character = Some("eira-realm");
+        let initial = store.layout(character);
+        let mut draft = initial;
+        CardEdit::Place(Quest::FootChat).apply(&mut draft, Scene::Rest);
+        CardEdit::Place(Quest::AboveMap).apply(&mut draft, Scene::Combat);
+        for scene in [Scene::Combat, Scene::Party] {
+            concurrent.update(Edit::Tap(character, scene)).unwrap();
+        }
+        store
+            .update(Edit::Draft(character, initial, draft))
+            .unwrap();
+        let saved = store.layout(character);
+        assert_eq!(saved.docks(Scene::Rest).quest, Quest::FootChat);
+        assert_eq!(saved.docks(Scene::Combat).quest, Quest::AboveMap);
+        assert_eq!(saved.docks(Scene::Combat).look(), CardLook::Name);
+        assert_eq!(saved.docks(Scene::Party).quest, Quest::Map);
+        assert_eq!(saved.docks(Scene::Party).look(), CardLook::Name);
+    }
 
     #[test]
     fn gtk_fields_fall_back_individually_and_iced_preview_choices_migrate_once() {
@@ -241,7 +366,7 @@ mod tests {
         assert!(error.is_empty());
         assert_eq!(store.layout(None).rest, Rest::Thin);
         let character = store.layout(Some("eira-realm"));
-        assert_eq!(character.quest, Quest::Off);
+        assert_eq!(character.rest_docks.quest, Quest::Off);
         assert_eq!(character.combat, Combat::SameSize);
         assert!(!character.xp_bar);
         assert!(!store.preferences().gold);
@@ -278,14 +403,14 @@ mod tests {
         write();
         let (mut store, _) = Store::new(&path);
         store.update(Edit::Defaults(Defaults::Layouts)).unwrap();
-        assert_eq!(store.layout(None).quest, Quest::Map);
+        assert_eq!(store.layout(None).rest_docks.quest, Quest::Map);
         assert!(store.layout(Some("eira-realm")).xp_bar);
         assert!(!store.preferences().gold, "a layouts reset keeps the flags");
 
         write();
         let (mut store, _) = Store::new(&path);
         store.update(Edit::Defaults(Defaults::Settings)).unwrap();
-        assert_eq!(store.layout(None).quest, Quest::Off);
+        assert_eq!(store.layout(None).rest_docks.quest, Quest::Off);
         assert!(!store.layout(Some("eira-realm")).xp_bar);
         assert!(
             store.preferences().gold,

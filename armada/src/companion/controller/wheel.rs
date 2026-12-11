@@ -510,6 +510,21 @@ impl Companion {
         if !pressed {
             return Task::none();
         }
+        if matches!(self.page, Page::EditHome(_)) && modifiers.is_empty() {
+            use crate::platform::PadButton;
+            let button = match key {
+                Named::ArrowLeft => Some(PadButton::Left),
+                Named::ArrowRight => Some(PadButton::Right),
+                Named::ArrowUp => Some(PadButton::Up),
+                Named::ArrowDown => Some(PadButton::Down),
+                Named::Escape | Named::Backspace => Some(PadButton::Back),
+                Named::Enter | Named::Space => Some(PadButton::Accept),
+                _ => None,
+            };
+            if let Some(button) = button {
+                return self.navigate_pad(crate::input_controls::PadPress::Navigate(button));
+            }
+        }
         match key {
             Named::Escape | Named::Backspace => self.back(),
             Named::Tab => self.move_focus(modifiers.shift()),

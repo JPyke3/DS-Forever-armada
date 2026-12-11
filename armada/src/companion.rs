@@ -194,6 +194,7 @@ enum Message {
     Resized(Size),
     ScaleFactor(f32),
     Pause(WheelControl),
+    FaceTop,
     Power(PowerAction),
     GameExited,
     Wheel(wheel::Action),
@@ -209,7 +210,6 @@ enum Message {
     Tool(PauseTool),
     Settings(settings::Event),
     Bottom(bottom::Event),
-    QuestExpand,
     TouchCast(TouchCast),
     Room(rooms::Message),
     PortraitLoaded(SystemTime, Option<iced::widget::image::Handle>),
@@ -438,7 +438,7 @@ impl Companion {
                     match key.as_str() {
                         "-" => Some(Message::Pause(WheelControl::Power)),
                         "x" => Some(Message::Pause(WheelControl::EditHome)),
-                        "y" => Some(Message::Pause(WheelControl::Screens)),
+                        "y" => Some(Message::FaceTop),
                         _ => None,
                     }
                 }
@@ -538,6 +538,10 @@ impl Companion {
                 Task::none()
             }
             Message::Pause(control) if self.page == Page::HomeMenu => self.select_pause(control),
+            Message::FaceTop if self.page == Page::HomeMenu => {
+                self.select_pause(WheelControl::Screens)
+            }
+            Message::FaceTop => self.update_bottom(bottom::Event::CycleSize),
             Message::Pause(_) => Task::none(),
             Message::Power(action) => self.update_power(action),
             Message::GameExited => self.game_reaped(),
@@ -588,10 +592,6 @@ impl Companion {
             Message::Tool(_) => Task::none(),
             Message::Settings(event) => self.update_settings(event),
             Message::Bottom(event) => self.update_bottom(event),
-            Message::QuestExpand => {
-                self.dashboard.quest_expanded = !self.dashboard.quest_expanded;
-                Task::none()
-            }
             Message::TouchCast(cell) => {
                 if self.page == Page::Home
                     && self.wheel.is_none()
@@ -677,6 +677,7 @@ impl Companion {
                 self.rooms.portrait.finish(requested, image);
                 Task::none()
             }
+            Message::DashboardMap(_) if self.page != Page::Home => Task::none(),
             Message::DashboardMap(message) => {
                 let step = match message {
                     terrain_view::Message::ZoomIn => -1,
@@ -993,6 +994,11 @@ impl Companion {
         if let Some(tool) = self.pause_tool() {
             return self.navigate_tool(tool, press);
         }
+        if matches!(self.page, Page::EditHome(_))
+            && let Some(task) = self.edit_pad(press)
+        {
+            return task;
+        }
         match press {
             Navigate(PadButton::Back) if self.relayed_pad => {
                 self.release_relayed_pad();
@@ -1114,7 +1120,7 @@ impl Companion {
         }
         if self.relayed_pad
             && self.page == Page::HomeMenu
-            && matches!(page, Page::Room(_) | Page::Settings)
+            && matches!(page, Page::Room(_) | Page::Settings | Page::EditHome(_))
             && let Some(controls) = &mut self.controls
         {
             controls.set_armada_pad_phase(PadPhase::Room);
@@ -1232,10 +1238,7 @@ impl Companion {
                 self.power = Power::Confirm;
                 Task::none()
             }
-            WheelControl::EditHome => {
-                self.release_relayed_pad();
-                self.update_bottom(bottom::Event::EditHome)
-            }
+            WheelControl::EditHome => self.update_bottom(bottom::Event::EditHome),
             WheelControl::Screens => {
                 self.sync_wheel_screens();
                 self.display = match self.pause.screens() {
@@ -1467,6 +1470,7 @@ impl Companion {
                 layout,
                 self.settings.bottom.preferences(),
                 DashboardMode::Play {
+                    height: self.viewport.height / scale - Navigation::height(layout.xp_bar),
                     touch_cast: self.page == Page::Home
                         && self
                             .controls

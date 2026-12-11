@@ -15,6 +15,7 @@ use crate::input_controls::TouchCast;
 use crate::localization::tr;
 use crate::skin::{self, Colors};
 
+#[derive(Clone, Copy)]
 pub(super) struct ControllerBand<'a> {
     pub(super) dashboard: &'a Dashboard,
     pub(super) scale: f32,
@@ -60,8 +61,8 @@ impl ControllerBand<'_> {
         at(Point::new(x, y), size)
     }
 
-    fn cast_at(&self, point: Point, bounds: Rectangle) -> Option<TouchCast> {
-        if !self.touch_cast || !bounds.contains(point) {
+    pub(super) fn slot_at(&self, point: Point, bounds: Rectangle) -> Option<usize> {
+        if !bounds.contains(point) {
             return None;
         }
         let local = Point::new(
@@ -69,17 +70,20 @@ impl ControllerBand<'_> {
             (point.y - bounds.y) / self.scale,
         );
         let width = bounds.width / self.scale;
-        (0..self.dashboard.actions.len())
-            .rev()
-            .find_map(|index| {
-                let slot = self.slot_bounds(index, width);
-                let hit = if index < 4 {
-                    slot.contains(local)
-                } else {
-                    slot.center().distance(local) <= slot.width / 2.0
-                };
-                hit.then_some(self.controller.at_position(index))
-            })
+        (0..self.dashboard.actions.len()).rev().find_map(|index| {
+            let slot = self.slot_bounds(index, width);
+            let hit = if index < 4 {
+                slot.contains(local)
+            } else {
+                slot.center().distance(local) <= slot.width / 2.0
+            };
+            hit.then_some(self.controller.at_position(index))
+        })
+    }
+
+    fn cast_at(&self, point: Point, bounds: Rectangle) -> Option<TouchCast> {
+        self.slot_at(point, bounds)
+            .filter(|_| self.touch_cast)
             .and_then(|slot| self.dashboard.actions[slot].touch_cast)
     }
 }
@@ -424,10 +428,30 @@ impl canvas::Program<Message> for ControllerBand<'_> {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct CastBelt<'a> {
     pub(super) dashboard: &'a Dashboard,
     pub(super) slots: [Option<&'a Slot>; 8],
     pub(super) range: std::ops::Range<usize>,
+}
+
+impl CastBelt<'_> {
+    fn slot_bounds(&self, bounds: Rectangle, index: usize) -> Rectangle {
+        let pitch = ((bounds.width - 16.0) / self.range.len() as f32).max(1.0);
+        let size = (bounds.height * 0.85).min(pitch * 0.90);
+        at(
+            Point::new(8.0 + pitch * (index as f32 + 0.5), bounds.height / 2.0),
+            size,
+        )
+    }
+
+    pub(super) fn occupied(&self, point: Point, bounds: Rectangle) -> bool {
+        let local = point - (bounds.position() - Point::ORIGIN);
+        self.slots[self.range.clone()]
+            .iter()
+            .enumerate()
+            .any(|(i, slot)| slot.is_some() && self.slot_bounds(bounds, i).contains(local))
+    }
 }
 
 impl canvas::Program<Message> for CastBelt<'_> {
@@ -454,11 +478,11 @@ impl canvas::Program<Message> for CastBelt<'_> {
         );
         frame.fill(&rim, colors.panel);
         outline(&mut frame, &rim, edge, 2.5);
-        let pitch = ((bounds.width - 16.0) / self.range.len() as f32).max(1.0);
-        let size = (bounds.height * 0.85).min(pitch * 0.90);
         for (index, slot) in self.slots[self.range.clone()].iter().enumerate() {
-            let center = Point::new(8.0 + pitch * (index as f32 + 0.5), bounds.height / 2.0);
-            let recess = bevel(at(center, size), size * 0.1);
+            let cell = self.slot_bounds(bounds, index);
+            let center = cell.center();
+            let size = cell.width;
+            let recess = bevel(cell, size * 0.1);
             frame.fill(&recess, colors.ink);
             outline(&mut frame, &recess, edge, 1.6);
             if let Some(ring) = self.dashboard.art.get("ring_square") {
