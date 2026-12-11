@@ -42,9 +42,29 @@ The native reader delegates storage and ID lookup to CascLib. A read follows the
 
 Use only paths recorded in `files`. For web CSS, load `fonts.css` and the fonts from the same pack. For native rendering, register the three files as app-local fonts, for example with Fontconfig's `FcConfigAppFontAddFile` before initializing Pango text. Read PNGs directly using the output path and optional `dimensions` field. Paths and image dimensions match the ported recipe operations, but byte-for-byte Android PNG equality and renderer parity have not been established.
 
-This port covers the game-derived kit recipe, not the full Android art system. It supports fixed WDC5 atlas tables and top-mip BLP2 palette, DXT1/3/5, and BGRA textures. It skips encrypted DB2 sections when the DB2 blob is readable. It does not produce the separate cast kit, world maps, icon packs, or Android-generated `home_stone_*` composites. `ui/kit/home_stone_tile.png` and `ui/kit/home_stone_cracked.png` are the original game inputs for those composites. The upstream `orig/`, `own/`, and `home.bin.gz` assets are not copied. They are not missing game files.
+This port covers the game-derived kit recipe, not the full Android art system. It supports fixed WDC5 atlas tables and top-mip BLP2 palette, DXT1/3/5, and BGRA textures. It skips encrypted DB2 sections when the DB2 blob is readable. It does not produce the separate cast kit, world maps, icon packs, or Android-generated `home_stone_*` composites. `ui/kit/home_stone_tile.png` and `ui/kit/home_stone_cracked.png` are the original game inputs for those composites. Upstream's `orig/` and `own/` Home art is copied next to this file (see below); `home.bin.gz` is not, because nothing reads it yet.
 
 The native helper's input is one decimal file data ID per line. Invoke `dsf-casc-read INSTALL LOCALE_MASK CACHE` with an empty final argument when no cache is available. The helper writes `ready` after opening the install. A successful request returns `ok SIZE CKEY\n` followed by exactly `SIZE` decoded bytes. A failed request returns `error MESSAGE\n` and no body. The Python CLI verifies the CKey before it uses the bytes.
+
+## Copied upstream data
+
+Upstream's data files are copied byte for byte from the same revision, at the paths upstream gives them, so a port of the room that reads one finds it where it expects it. Nothing changes them: they key by the game's ids and carry no game data.
+
+| Path here | Upstream path (under `companion/app/src/main/assets/`) | Content |
+| --- | --- | --- |
+| `harvest/kit.json` | `assets/harvest/kit.json` | The recipe this tool and Armada's art loader run |
+| `harvest/cast.json` | `assets/harvest/cast.json` | The cast bar's textures |
+| `harvest/icons.json` | `assets/harvest/icons.json` | The icon pack's source textures |
+| `harvest/npcicons.json` | `assets/harvest/npcicons.json` | The NPC icon strip's source textures |
+| `harvest/poiicons.json` | `assets/harvest/poiicons.json` | The map's service-icon strip |
+| `harvest/dungeonmap.json` | `assets/harvest/dungeonmap.json` | Each dungeon floor's map tiles |
+| `harvest/orig/`, `harvest/own/` | `assets/harvest/orig/`, `own/` | The Home button's source and finished art |
+| `../maps/worldmap.json` | `assets/harvest/worldmap.json` | Each world map's rectangle on the globe |
+| `../ui/npc_kinds.json` | `assets/ui/npc_kinds.json` | Which pin an NPC wears |
+| `../dungeons/dungeons.json` | `assets/dungeons/dungeons.json` | The dungeon atlas table |
+| `../thirdparty/sreyes/` | `assets/thirdparty/sreyes/` | Four dungeon maps by Santiago Reyes |
+
+Five of `own/`'s eight pictures and one of `orig/`'s are the same files as `../art/`, which stays the source of truth for the pack. `dungeons.json` is GPL-3 with the project and credits cMaNGOS (GPL-2) and QuestieDB (GPL-3); the Santiago Reyes maps are his, credited under the terms in `../../THIRD_PARTY_NOTICES`. Only `kit.json` is in the AppImage today; each of the others is staged by the room that reads it, when that room is ported.
 
 ## AppImage
 
