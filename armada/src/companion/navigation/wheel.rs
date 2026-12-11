@@ -7,7 +7,7 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch}
 
 use super::{bundled_image, draw_glyph, icon_art, kit_art};
 use crate::companion::controller::{Badge, Face, Glyphs};
-use crate::companion::{CALENDAR, CHAT, LEFT_ROOMS, Message, Page, RIGHT_ROOMS, paint};
+use crate::companion::{BUFFS, CALENDAR, CHAT, LEFT_ROOMS, Message, Page, RIGHT_ROOMS, paint};
 use crate::input_controls::{PauseAction, Sector};
 use crate::localization::tr;
 use crate::skin::{self, SERIF};
@@ -59,7 +59,7 @@ impl WheelEntry {
         LEFT_ROOMS
             .iter()
             .chain(RIGHT_ROOMS)
-            .chain([&CHAT, &CALENDAR])
+            .chain([&CHAT, &CALENDAR, &BUFFS])
             .find(|room| room.key == self.key)
             .map(|room| Page::Room(*room))
     }
@@ -757,6 +757,13 @@ impl canvas::Program<Message> for PauseWheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_buffs_opens_the_aura_sheet() {
+        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        wheel.turn(-1);
+        assert_eq!(wheel.destination(5), Some(Page::Room(BUFFS)));
+    }
 
     #[test]
     fn emotes_are_clockwise_from_up_and_back_restores_the_center_page() {

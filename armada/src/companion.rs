@@ -20,6 +20,7 @@ use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
 use crate::platform::{self, PadButton, PadInput};
+use crate::rooms::auras::{Event as AuraEvent, Key as AuraKey};
 use crate::terrain::{MapView, TerrainWorker};
 use crate::terrain_view::{self, TerrainView};
 use crate::world::{LogObservation, WorldLog};
@@ -90,6 +91,10 @@ impl PauseTool {
     }
 }
 
+const BUFFS: Room = Room {
+    key: "buffs",
+    title: "Buffs",
+};
 const MAP: Room = Room {
     key: "map",
     title: "Map",
@@ -603,6 +608,7 @@ impl Companion {
                 }
                 Task::none()
             }
+            Message::Room(rooms::Message::Aura(event)) => self.aura_event(event),
             Message::Room(message @ rooms::Message::JournalPortraitsLoaded(_)) => self
                 .rooms
                 .update(message, &self.log.world.docs)
@@ -691,6 +697,49 @@ impl Companion {
         }
     }
 
+    fn aura_event(&mut self, event: AuraEvent) -> Task<Message> {
+        if let AuraEvent::Open(key) = event
+            && matches!(self.page, Page::Home | Page::Room(MAP))
+            && self.log.world.in_world
+        {
+            let open = self.show(Page::Room(BUFFS));
+            let target = self
+                .rooms
+                .auras
+                .sync(&self.log.world, self.viewport, Some(key));
+            return open.chain(target.map(Message::Room));
+        }
+        if self.page != Page::Room(BUFFS) {
+            return Task::none();
+        }
+        let sheet = &mut self.rooms.auras;
+        match event {
+            AuraEvent::Open(_) => {}
+            AuraEvent::Select(key) => return sheet.select(key).map(Message::Room),
+            AuraEvent::Scrolled(offset) => sheet.scrolled(offset),
+            AuraEvent::Remove(id) => {
+                if sheet.selected == Some(AuraKey::Buff(id))
+                    && let Some((auras, _)) = self.log.world.visible_auras()
+                    && let Some(controls) = &mut self.controls
+                    && controls.can_remove_buff(auras, id)
+                {
+                    controls.remove_buff(auras, id);
+                } else {
+                    sheet.details();
+                }
+            }
+            AuraEvent::Close => {
+                let page = if sheet.from_map {
+                    Page::Room(MAP)
+                } else {
+                    Page::Home
+                };
+                return self.show(page);
+            }
+        }
+        Task::none()
+    }
+
     fn poll_log(&mut self) -> bool {
         let mut smart_on = None;
         let changed = if let Some(controls) = &mut self.controls {
@@ -773,6 +822,21 @@ impl Companion {
             } else {
                 self.show(Page::Home)
             }
+        } else if self.page == Page::Room(BUFFS) {
+            if self.rooms.auras.selected.is_some()
+                && self.log.world.visible_auras().is_none_or(|(a, _)| {
+                    a.buffs.is_empty() && a.debuffs.is_empty() && a.enchants.is_empty()
+                })
+            {
+                self.aura_event(AuraEvent::Close)
+            } else if changed {
+                self.rooms
+                    .auras
+                    .sync(&self.log.world, self.viewport, None)
+                    .map(Message::Room)
+            } else {
+                Task::none()
+            }
         } else if bags_closed && matches!(self.page, Page::Room(room) if room.key == "bags") {
             self.show(Page::Home)
         } else if bags_opened && self.controls.is_some() && self.page == Page::Home {
@@ -813,6 +877,9 @@ impl Companion {
 
         if let Some(controls) = &mut self.controls {
             controls.tick(in_world);
+            if self.page == Page::Room(BUFFS) {
+                controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
+            }
             if in_world {
                 controls.advance_bags(
                     &self.log.world.fields["bags"],
@@ -999,6 +1066,33 @@ impl Companion {
         {
             return task;
         }
+        if self.page == Page::Room(BUFFS) {
+            let button = match press {
+                Navigate(PadButton::Back) => return self.back(),
+                Navigate(PadButton::Accept) => {
+                    if let Some(AuraKey::Buff(id)) = self.rooms.auras.selected {
+                        return self.aura_event(AuraEvent::Remove(id));
+                    }
+                    self.rooms.auras.details();
+                    return Task::none();
+                }
+                PadPress::PageLeft | PadPress::PageRight => {
+                    self.rooms.auras.details();
+                    if press == PadPress::PageRight {
+                        PadButton::Down
+                    } else {
+                        PadButton::Up
+                    }
+                }
+                Navigate(button) => button,
+                _ => return Task::none(),
+            };
+            return self
+                .rooms
+                .auras
+                .navigate(&self.log.world, self.viewport, button)
+                .map(Message::Room);
+        }
         match press {
             Navigate(PadButton::Back) if self.relayed_pad => {
                 self.release_relayed_pad();
@@ -1022,7 +1116,7 @@ impl Companion {
 
     fn accept(&self) -> Task<Message> {
         match self.page {
-            Page::Room(_) => Task::batch([
+            Page::Room(_) | Page::Home => Task::batch([
                 focus::activate(),
                 focus::activate::<rooms::Message>().map(Message::Room),
             ]),
@@ -1081,6 +1175,15 @@ impl Companion {
         if self.page == page {
             return Task::none();
         }
+        if self.page == Page::Room(BUFFS)
+            && let Some(controls) = &mut self.controls
+        {
+            controls.leave_auras();
+        }
+        if page == Page::Room(BUFFS) {
+            self.rooms.auras = Default::default();
+            self.rooms.auras.from_map = self.page == Page::Room(MAP);
+        }
         if let Page::Room(room) = self.page {
             if room.key == "spellbook"
                 && let Some(controls) = &mut self.controls
@@ -1138,7 +1241,12 @@ impl Companion {
                 controls.set_armada_pad_phase(PadPhase::Wheel);
             }
         }
-        if page == Page::Settings {
+        if page == Page::Room(BUFFS) {
+            self.rooms
+                .auras
+                .sync(&self.log.world, self.viewport, None)
+                .map(Message::Room)
+        } else if page == Page::Settings {
             self.settings.enter(&self.log_path)
         } else {
             self.focus_page()
@@ -1197,6 +1305,13 @@ impl Companion {
                     return Task::none();
                 }
             }
+        }
+        if self.page == Page::Room(BUFFS) {
+            return if self.rooms.auras.back() {
+                Task::none()
+            } else {
+                self.aura_event(AuraEvent::Close)
+            };
         }
         if let Page::Room(room) = self.page {
             if let Some(task) = self.rooms.back_journal(room.key, &self.log.world.docs) {
@@ -1427,28 +1542,32 @@ impl Companion {
         let main = match self.page {
             Page::Settings => self.settings_view(),
             Page::Room(room) => container(
-                column![
-                    self.red_action(
-                        "Back to Home",
-                        Message::Show(Page::Home),
-                        Some("room-back"),
-                        142.0 * scale,
-                        46.0 * scale,
-                        18.0 * scale
-                    ),
-                    rooms::view(
-                        room.key,
-                        &self.log.world,
-                        &self.assets,
-                        &self.rooms,
-                        &self.room_map,
-                        self.controller.display(),
-                        self.ui_scale,
-                        self.controls.as_ref().filter(|_| self.log.world.live_bags),
+                column![]
+                    .push_maybe((room != BUFFS).then(|| {
+                        self.red_action(
+                            "Back to Home",
+                            Message::Show(Page::Home),
+                            Some("room-back"),
+                            142.0 * scale,
+                            46.0 * scale,
+                            18.0 * scale,
+                        )
+                    }))
+                    .push(
+                        rooms::view(
+                            room.key,
+                            &self.log.world,
+                            &self.assets,
+                            &self.rooms,
+                            &self.room_map,
+                            self.controller.display(),
+                            self.ui_scale,
+                            self.viewport,
+                            self.controls.as_ref(),
+                        )
+                        .map(Message::Room),
                     )
-                    .map(Message::Room),
-                ]
-                .padding(12.0 * scale),
+                    .padding(12.0 * scale),
             )
             .style(|theme| {
                 let colors = skin::colors(theme);
@@ -1469,6 +1588,9 @@ impl Companion {
                 self.controller.display(),
                 layout,
                 self.settings.bottom.preferences(),
+                self.rooms
+                    .aura_widget(&self.log.world, &self.assets)
+                    .map(|widget| widget.map(Message::Room)),
                 DashboardMode::Play {
                     height: self.viewport.height / scale - Navigation::height(layout.xp_bar),
                     touch_cast: self.page == Page::Home

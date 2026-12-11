@@ -19,6 +19,7 @@ use crate::skin::{self, EDGE, GOLD, MUTED, SERIF, TEXT as INK};
 use crate::terrain_view::TerrainView;
 use crate::world::{Docs, World};
 
+pub(crate) mod auras;
 mod bag_actions;
 mod calendar;
 pub(crate) mod chat;
@@ -31,6 +32,7 @@ type Pane<'a> = Element<'a, Message>;
 
 #[derive(Clone, Debug)]
 pub enum Message {
+    Aura(auras::Event),
     Chat(chat::Message),
     Quest(QuestKey),
     Journal(journal::Message),
@@ -52,6 +54,7 @@ pub enum Message {
 }
 
 pub struct RoomState {
+    pub(crate) auras: auras::State,
     pub(crate) chat: chat::State,
     quest: Option<QuestKey>,
     journal: journal::State,
@@ -70,6 +73,7 @@ pub struct RoomState {
 impl RoomState {
     pub(crate) fn new(live_icons: Rc<LiveIcons>, addons: PathBuf) -> Self {
         Self {
+            auras: auras::State::default(),
             chat: chat::State::default(),
             quest: None,
             journal: journal::State::new(addons),
@@ -120,7 +124,8 @@ impl RoomState {
             Message::Equipment(slot) => self.equipment = slot,
             Message::Calendar(message) => self.calendar.update(message),
             Message::Record(message) => self.records.update(message),
-            Message::CapturePortrait
+            Message::Aura(_)
+            | Message::CapturePortrait
             | Message::BagCommand(_)
             | Message::Spell(_)
             | Message::Map(_)
@@ -167,6 +172,10 @@ impl RoomState {
         self.art(root).icon(Some(id))
     }
 
+    pub(crate) fn aura_widget(&self, world: &World, root: &Path) -> Option<Pane<'static>> {
+        auras::widget(world, &self.art(root), 4)
+    }
+
     fn art(&self, root: &Path) -> Art {
         let mut art = self.art.borrow_mut();
         if let Some(current) = art.as_ref().filter(|art| art.0.root == root) {
@@ -186,7 +195,8 @@ pub fn view<'a>(
     map: &'a TerrainView,
     controller: controller::Display,
     ui_scale: f32,
-    bag_controls: Option<&'a crate::input_controls::InputControls>,
+    viewport: iced::Size,
+    controls: Option<&'a crate::input_controls::InputControls>,
 ) -> Pane<'a> {
     let art = state.art(assets);
     let fields = &world.fields;
@@ -194,9 +204,22 @@ pub fn view<'a>(
         "map" | "quests" if state.journal.is_open(room) => {
             journal::view(room, &world.docs, &art, &state.journal)
         }
-        "map" => map_room(&fields["map"], map),
+        "map" => map_room(&fields["map"], map, auras::widget(world, &art, 6)),
+        "buffs" => auras::view(
+            world,
+            &art,
+            &state.auras,
+            viewport,
+            controls,
+            controller.glyphs,
+        ),
         "character" => inventory::character(fields, &art, state),
-        "bags" => inventory::bags(fields, &art, &state.bags, bag_controls),
+        "bags" => inventory::bags(
+            fields,
+            &art,
+            &state.bags,
+            controls.filter(|_| world.live_bags),
+        ),
         "quests" => quests(&fields["quests"], &art, state.quest.as_ref()),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
         "chat" => state.chat.view(&fields["chat"], ui_scale),
@@ -1019,11 +1042,11 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
     has_rewards.then_some(paper)
 }
 
-fn map_room<'a>(place: &Value, map: &'a TerrainView) -> Pane<'a> {
+fn map_room<'a>(place: &Value, map: &'a TerrainView, buffs: Option<Pane<'a>>) -> Pane<'a> {
     let title = or(word(&place["subzone"]), || word(&place["zone"]));
     let header = Row::new()
-        .push_maybe((!title.is_empty()).then(|| heading(title)))
-        .push(iced::widget::horizontal_space())
+        .push(heading(title).width(Fill))
+        .push_maybe(buffs)
         .push(journal::door("Dungeons"))
         .spacing(9)
         .align_y(iced::Alignment::Center);

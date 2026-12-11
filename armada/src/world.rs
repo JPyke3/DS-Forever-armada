@@ -354,10 +354,14 @@ impl Default for World {
 }
 
 impl World {
-    pub(crate) fn visible_auras(&self) -> Option<(&Auras, f64)> {
-        let auras = self.before_lock.as_ref().or(self.docs.auras.as_ref())?;
+    pub(crate) fn visible_auras(&self) -> Option<(&Auras, Option<f64>)> {
+        let current = self.docs.auras.as_ref()?;
         let age = self.aura_at?.elapsed().ok()?.as_secs_f64();
-        (!auras.combat && age < 40.).then_some((auras, age))
+        if current.combat || self.fields["actionbar"]["hudS"]["c"] == true || age >= 40. {
+            return None;
+        }
+        let shown = self.before_lock.as_ref().unwrap_or(current);
+        Some((shown, current.now.map(|now| now + age)))
     }
 
     fn reset(&mut self, session: Session) -> bool {

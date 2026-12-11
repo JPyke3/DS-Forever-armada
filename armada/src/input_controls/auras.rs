@@ -71,9 +71,9 @@ impl AuraFeed {
         if stamp < request.sent.wall {
             return;
         }
-        let picking = request.stage == Stage::Picking;
+        let picking = request.stage != Stage::Cancelling;
         let op = if picking { "pick" } else { "cancel" };
-        if request.stage == Stage::Armed || doc.get("op").and_then(Value::as_str) != Some(op) {
+        if doc.get("op").and_then(Value::as_str) != Some(op) {
             return;
         }
         if doc.get("ok").and_then(Value::as_bool) != Some(true) {

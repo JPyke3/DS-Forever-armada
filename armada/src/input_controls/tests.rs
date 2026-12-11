@@ -1575,7 +1575,7 @@ fn aura_removal_waits_for_the_matching_pick_then_posts_cancel_once() {
 
 #[test]
 fn aura_rejects_foreign_missing_or_unsafe_cells_and_expired_buffs() {
-    let (mut f, _, report) = aura_fixture();
+    let (mut f, live, report) = aura_fixture();
     let auras = crate::world::Auras::parse(report.as_object().unwrap());
     for id in [72, 73, 16, 99] {
         f.controls.remove_buff_at(&auras, id, f.now);
@@ -1602,7 +1602,7 @@ fn aura_rejects_foreign_missing_or_unsafe_cells_and_expired_buffs() {
     }
     f.observe(report);
     f.advance(FRESH_TIME);
-    f.observe(hub());
+    f.observe(live);
     f.controls.remove_buff_at(&auras, 71, f.now);
     assert!(f.controls.pending.is_none());
     assert!(f.taps.try_recv().is_err());
@@ -1612,6 +1612,7 @@ fn aura_rejects_foreign_missing_or_unsafe_cells_and_expired_buffs() {
 fn aura_interruption_or_wrong_ack_never_sends_cancel() {
     for case in [
         "wrong id",
+        "another pick",
         "wrong name",
         "refused",
         "late",
@@ -1631,6 +1632,10 @@ fn aura_interruption_or_wrong_ack_never_sends_cancel() {
         let mut ack = aura_ack();
         match case {
             "wrong id" => ack["id"] = json!(72),
+            "another pick" => {
+                f.observe_at(aura_ack(), f.now.wall);
+                ack["id"] = json!(72);
+            }
             "wrong name" => ack["n"] = json!("Gift"),
             "refused" => ack["ok"] = json!(false),
             "late" => f.advance(seconds(5)),

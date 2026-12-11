@@ -515,6 +515,7 @@ impl Dashboard {
         controller: controller::Display,
         layout: Layout,
         prefs: Preferences,
+        buffs: Option<Element<'a, Message>>,
         mode: Mode,
     ) -> Element<'a, Message> {
         let (preview, touch_cast, height) = match mode {
@@ -645,10 +646,19 @@ impl Dashboard {
         if matches!(mode, Mode::Preview { .. }) {
             map = stack![self.widget(map, Widget::Map, mode, scale)];
         }
-        if docks.quest == QuestPlacement::Map
-            && let Some(card) = quest.take()
-        {
-            map = map.push(opaque(card));
+        let map_quest = if docks.quest == QuestPlacement::Map {
+            quest.take()
+        } else {
+            None
+        };
+        if map_quest.is_some() || buffs.is_some() {
+            map = map.push(
+                column![]
+                    .push_maybe(map_quest.map(opaque))
+                    .push_maybe(buffs.map(opaque))
+                    .spacing(4)
+                    .width(Fill),
+            );
         }
         let map_contents = column![
             map_header,

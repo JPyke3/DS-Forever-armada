@@ -849,6 +849,7 @@ impl Companion {
             self.controller.display(),
             draft,
             prefs,
+            None,
             DashboardMode::Preview {
                 scene: editor.scene,
                 lifted: editor.widget()
