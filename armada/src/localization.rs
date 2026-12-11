@@ -188,4 +188,73 @@ mod tests {
         );
         assert_eq!(fr.text("A missing caption"), "A missing caption");
     }
+
+    fn captions(catalog: &Catalog) -> Vec<&str> {
+        let mut captions: Vec<&str> = catalog.0.keys().map(String::as_str).collect();
+        captions.sort_unstable();
+        captions
+    }
+
+    fn placeholders(text: &str) -> Vec<&str> {
+        let mut found: Vec<&str> = PLACEHOLDER
+            .find_iter(text)
+            .map(|found| found.as_str())
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    #[test]
+    fn both_catalogs_translate_the_same_captions() {
+        let es = Catalog::for_language(Choice::Spanish);
+        let fr = Catalog::for_language(Choice::French);
+        assert_eq!(captions(&es), captions(&fr));
+        for catalog in [&es, &fr] {
+            for (caption, translated) in &catalog.0 {
+                assert!(!translated.trim().is_empty(), "blank caption {caption}");
+            }
+        }
+        for caption in [
+            "Collections",
+            "Description",
+            "Emotes",
+            "Horde",
+            "Tabard",
+            "Talents",
+            "Tank",
+        ] {
+            assert!(es.0.contains_key(caption), "Spanish lacks {caption}");
+            assert!(fr.0.contains_key(caption), "French lacks {caption}");
+        }
+    }
+
+    #[test]
+    fn every_translation_keeps_the_placeholders_of_its_caption() {
+        for catalog in [
+            Catalog::for_language(Choice::Spanish),
+            Catalog::for_language(Choice::French),
+        ] {
+            for (caption, translated) in &catalog.0 {
+                assert!(!translated.contains("%s"), "unconverted %s in {caption}");
+                assert_eq!(placeholders(caption), placeholders(translated), "{caption}");
+            }
+        }
+    }
+
+    #[test]
+    fn translates_the_bottom_screen_settings_error_with_its_runtime_detail() {
+        let es = Catalog::for_language(Choice::Spanish);
+        let fr = Catalog::for_language(Choice::French);
+        let error = "denied";
+        let caption = "Could not read Bottom screen settings. {error}";
+        assert_eq!(
+            format_caption(es.text(caption), &[("error", &error)]),
+            "No se pudieron leer los ajustes de la pantalla inferior. denied"
+        );
+        assert_eq!(
+            format_caption(fr.text(caption), &[("error", &error)]),
+            "Impossible de lire les paramètres de l’écran inférieur. denied"
+        );
+    }
 }

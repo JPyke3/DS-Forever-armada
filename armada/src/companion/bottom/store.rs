@@ -6,6 +6,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 use super::{Layout, LayoutChange, Preferences, Setting};
+use crate::localization::tr_format;
 
 type Document = Map<String, Value>;
 
@@ -47,7 +48,10 @@ impl Store {
             Ok(document) => (document, String::new()),
             Err(error) => (
                 Document::new(),
-                format!("Could not read Bottom screen settings. {error}"),
+                tr_format(
+                    "Could not read Bottom screen settings. {error}",
+                    &[("error", &error)],
+                ),
             ),
         };
         legacy.import(&mut document);
