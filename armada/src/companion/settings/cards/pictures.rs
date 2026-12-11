@@ -45,6 +45,7 @@ pub(in crate::companion) enum Picture {
     AddonGraphics,
     Graphics,
     QuestTrail,
+    LevelSmith,
     Frames,
     Memory,
     VideoMemory,
@@ -84,6 +85,7 @@ impl Picture {
             Self::AddonGraphics => preview!("addon-graphics"),
             Self::Graphics => preview!("graphics"),
             Self::QuestTrail => preview!("quest-trail"),
+            Self::LevelSmith => preview!("levelsmith"),
             Self::Frames => preview!("frames"),
             Self::Memory | Self::VideoMemory => preview!("memory"),
         };

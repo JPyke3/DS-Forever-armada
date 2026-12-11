@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -6,13 +7,14 @@ use iced::widget::{Column, column, row, scrollable, text};
 use iced::{Element, Fill, Task};
 
 use super::{
-    Card, Message, Picture, SCROLL, card_row, control, focus, named_control, note, section, tile,
+    Card, Message, Picture, SCROLL, card_row, choices, control, focus, named_control, note,
+    section, tile,
 };
 use crate::dependencies::{
-    Inventory, PACKAGES, Package, PackageState, Removal, Review, SPOKEN, SPOKEN_MODULES,
-    game_for_log, install_managed,
+    Inventory, Options, PACKAGES, Package, PackageOption, PackageState, Release, Removal, Review,
+    SPOKEN, SPOKEN_MODULES, fetch_release, game_for_log, install_managed,
 };
-use crate::launch::Game;
+use crate::launch::{Game, Settings};
 use crate::localization::tr;
 use crate::skin::{self, ButtonArt};
 
@@ -25,6 +27,8 @@ pub(in crate::companion) enum Event {
     Install(&'static Package),
     ConfirmRemove(Removal, String),
     Remove,
+    SetOption(&'static Package, &'static PackageOption, bool),
+    Notices(Result<Vec<(&'static Package, Release)>, String>),
     Cancel,
     Finished(Result<String, String>),
 }
@@ -49,16 +53,89 @@ enum Phase {
     },
 }
 
-#[derive(Default)]
 pub(super) struct State {
     phase: Phase,
     inventory: Inventory,
     game: Option<Game>,
     issue: Option<String>,
     feedback: String,
+    options: Options,
+    options_path: PathBuf,
+    notices: BTreeMap<&'static str, Release>,
 }
 
 impl State {
+    pub(super) fn new() -> Self {
+        let options_path = Settings::config_dir().join("addon-options.json");
+        let options = Options::read(&options_path).unwrap_or_default();
+        Self {
+            phase: Phase::Idle,
+            inventory: Inventory::default(),
+            game: None,
+            issue: None,
+            feedback: String::new(),
+            options,
+            options_path,
+            notices: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn check_updates(&self) -> Task<Message> {
+        if !self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.product == "wowf")
+        {
+            return Task::none();
+        }
+        let installed: Vec<&'static Package> = PACKAGES
+            .into_iter()
+            .chain(SPOKEN_MODULES)
+            .filter(|package| {
+                package.follow.is_some()
+                    && matches!(
+                        self.inventory.package(package),
+                        PackageState::Owned | PackageState::External { complete: true, .. }
+                    )
+            })
+            .collect();
+        if installed.is_empty() {
+            return Task::none();
+        }
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    installed
+                        .into_iter()
+                        .filter_map(|package| {
+                            fetch_release(package).map(|release| (package, release))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .map_err(|error| error.to_string())
+            },
+            |result| Event::Notices(result).into(),
+        )
+    }
+
+    fn option_row(
+        &self,
+        package: &'static Package,
+        option: &'static PackageOption,
+    ) -> Element<'static, Message> {
+        let enabled = self.options.get(package, option);
+        let on: Message = Event::SetOption(package, option, true).into();
+        let off: Message = Event::SetOption(package, option, false).into();
+        row![
+            text(tr(option.title)).size(15).width(Fill),
+            choices([("On", enabled, on), ("Off", !enabled, off)]),
+        ]
+        .align_y(iced::Alignment::Center)
+        .spacing(8)
+        .into()
+    }
+
     pub(super) fn refresh(&mut self, log: &Path) {
         if !matches!(self.phase, Phase::Idle) {
             return;
@@ -201,6 +278,22 @@ impl State {
                 self.finish(result, log);
                 focus::set("addon-import")
             }
+            Event::SetOption(package, option, enabled) => {
+                self.options.set(package, option, enabled);
+                if let Err(error) = self.options.write(&self.options_path) {
+                    self.feedback = format!("Could not save add-on options. {error}");
+                }
+                Task::none()
+            }
+            Event::Notices(result) => {
+                self.notices.clear();
+                if let Ok(found) = result {
+                    for (package, release) in found {
+                        self.notices.insert(package.folders[0], release);
+                    }
+                }
+                Task::none()
+            }
             _ => Task::none(),
         }
     }
@@ -276,14 +369,23 @@ impl State {
             .as_ref()
             .is_some_and(|game| game.product == "wowf")
         {
+            for (package, release) in PACKAGES.into_iter().filter_map(|package| {
+                self.notices
+                    .get(package.folders[0])
+                    .map(|release| (package, release))
+            }) {
+                list = list.push(note(release.notice(package)));
+            }
             let pictures = [
                 Picture::Polestar,
                 Picture::Spoken,
                 Picture::Manners,
                 Picture::Sparkles,
                 Picture::AddonGraphics,
+                Picture::LevelSmith,
+                Picture::QuestTrail,
             ];
-            let cards = PACKAGES
+            let cards: Vec<Card> = PACKAGES
                 .into_iter()
                 .zip(pictures)
                 .map(|(package, picture)| {
@@ -305,27 +407,31 @@ impl State {
                             ));
                         }
                     }
-                    let value = match installed {
-                        PackageState::Missing => size(package.size),
-                        PackageState::Owned | PackageState::External { complete: true, .. } => {
-                            tr("Installed").to_owned()
+                    for option in package.options {
+                        content = content.push(self.option_row(package, option));
+                    }
+                    let notice = self.notices.get(package.folders[0]);
+                    let value = if notice.is_some() {
+                        tr("Update available").to_owned()
+                    } else {
+                        match installed {
+                            PackageState::Missing => size(package.size),
+                            PackageState::Owned | PackageState::External { complete: true, .. } => {
+                                tr("Installed").to_owned()
+                            }
+                            _ => tr("Partial installation").to_owned(),
                         }
-                        _ => tr("Partial installation").to_owned(),
                     };
                     Card::new(picture, package.title, value, content)
-                });
-            list = list.push(card_row(open, 5, cards));
-            if self.inventory.quest_trail {
-                list = list.push(card_row(
-                    open,
-                    5,
-                    [Card::new(
-                        Picture::QuestTrail,
-                        "QuestTrail",
-                        "Installed",
-                        column![note("Manage this copy in WoW’s AddOns menu.")],
-                    )],
-                ));
+                })
+                .collect();
+            let mut cards = cards.into_iter();
+            loop {
+                let row: Vec<Card> = (&mut cards).take(5).collect();
+                if row.is_empty() {
+                    break;
+                }
+                list = list.push(card_row(open, 5, row));
             }
         }
         let mut imports = column![].spacing(8);

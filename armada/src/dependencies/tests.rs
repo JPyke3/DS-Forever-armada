@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::io::Write;
 use std::os::unix::fs::symlink;
 
@@ -182,6 +183,182 @@ fn archive_boundaries_reject_unsafe_names_types_and_limits() {
     for (compressed, expanded, entries) in [(1, 100, 1), (1000, 1, 1), (1000, 100, 0)] {
         assert!(Archive::open(&path, compressed, expanded, entries, &cancel).is_err());
     }
+}
+
+#[test]
+fn catalog_pins_match_upstream_1050() {
+    assert_eq!(MANNERS.version, "1.15.25");
+    assert_eq!(MANNERS.size, 20_661_874);
+    assert_eq!(
+        MANNERS.sha256,
+        "212bc5e01c5baa97f912b3a338b33bcdf034535d83caba4c4cab42ab4b3470a5"
+    );
+    assert_eq!(
+        MANNERS.url,
+        "https://github.com/fpsacha/Manners/releases/download/v1.15.25/Manners-v1.15.25.zip"
+    );
+
+    assert_eq!(SPARKLES.version, "2.2.0");
+    assert_eq!(SPARKLES.size, 28_288);
+    assert_eq!(
+        SPARKLES.sha256,
+        "b546e46b0bc1c70c6bfd506678f1ac7e82fe1be8814e0aeba9d06d7fac437aec"
+    );
+    assert_eq!(
+        SPARKLES.url,
+        "https://github.com/svengabr/ForeverLootSparkles/releases/download/v2.2.0/ForeverLootSparkles-v2.2.0-forever.zip"
+    );
+
+    assert_eq!(LEVELSMITH.version, "1.13.0");
+    assert_eq!(
+        LEVELSMITH.folders,
+        &["LevelSmith", "LevelSmith_DSForever"][..]
+    );
+    assert_eq!(LEVELSMITH.size, 144_548);
+    assert_eq!(
+        LEVELSMITH.sha256,
+        "aa8f5d9d1891ff42824314a9e50d5c06de364b0eefab50c5b159158d64b3968b"
+    );
+    assert_eq!(
+        LEVELSMITH.url,
+        "https://github.com/tsnider92/LevelSmith/releases/download/1.13.0/LevelSmith-DSForever-1.13.0.zip"
+    );
+
+    assert_eq!(QUESTTRAIL.version, "3.2.1");
+    assert_eq!(QUESTTRAIL.folders, &["QuestTrail"][..]);
+    assert_eq!(QUESTTRAIL.size, 7_656_314);
+    assert_eq!(
+        QUESTTRAIL.sha256,
+        "3e1c72b7a159d2d895d8bee46c059d49c02fe0d54e3098b4abe5342fd98ad8b2"
+    );
+    assert_eq!(
+        QUESTTRAIL.url,
+        "https://mediafilez.forgecdn.net/files/9234/965/QuestTrail-3.2.1.zip"
+    );
+
+    assert!(std::ptr::eq(PACKAGES[5], &LEVELSMITH));
+    assert!(std::ptr::eq(PACKAGES[6], &QUESTTRAIL));
+    assert_eq!(PACKAGES.len(), 7);
+}
+
+#[test]
+fn addon_options_round_trip_and_keep_defaults() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("addon-options.json");
+    let stop_close = &SPOKEN.options[0];
+    let stop_accept = &SPOKEN.options[1];
+
+    let mut options = Options::default();
+    assert!(options.get(&SPOKEN, stop_close));
+    assert!(!options.get(&SPOKEN, stop_accept));
+    options.set(&SPOKEN, stop_close, false);
+    options.set(&SPOKEN, stop_accept, true);
+    options.write(&path).unwrap();
+
+    let read = Options::read(&path).unwrap();
+    assert!(!read.get(&SPOKEN, stop_close));
+    assert!(read.get(&SPOKEN, stop_accept));
+    let missing = Options::read(&temp.path().join("none.json")).unwrap();
+    assert!(missing.get(&SPOKEN, stop_close));
+}
+
+#[test]
+fn backup_cap_keeps_newest_two_per_addon_and_leaves_young_and_unmanaged_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = game(temp.path());
+    let directory = Directory::open(game.flavor(), true).unwrap();
+    let addons = directory.path();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let make = |name: String| fs::create_dir(addons.join(name)).unwrap();
+
+    make(format!(".dsf-backup-Manners-{}", now - 300_000)); // oldest: gone
+    make(format!(".dsf-backup-Manners-{}", now - 200_000)); // kept
+    make(format!(".dsf-backup-Manners-{}", now - 100_000)); // kept
+    make(format!(".dsf-backup-Polestar-{}", now - 300_000)); // under the cap: kept
+    make(format!(".dsf-backup-Polestar-{}", now - 10)); // young: kept
+    make(".dsf-backup-Notours".into()); // not our shape: ignored
+    fs::write(
+        addons.join(format!(".dsf-backup-Spoken-{}", now - 300_000)),
+        "file",
+    )
+    .unwrap();
+
+    let deleted = directory.cap_backups().unwrap();
+    assert_eq!(
+        deleted,
+        vec![format!(".dsf-backup-Manners-{}", now - 300_000)]
+    );
+    assert!(
+        !addons
+            .join(format!(".dsf-backup-Manners-{}", now - 300_000))
+            .exists()
+    );
+    assert!(
+        addons
+            .join(format!(".dsf-backup-Manners-{}", now - 200_000))
+            .is_dir()
+    );
+    assert!(
+        addons
+            .join(format!(".dsf-backup-Manners-{}", now - 100_000))
+            .is_dir()
+    );
+    assert!(addons.join(".dsf-backup-Notours").is_dir());
+}
+
+#[test]
+fn version_order_is_numeric_and_prereleases_rank_below_plain() {
+    assert_eq!(version_compare("1.10", "1.2"), Ordering::Greater);
+    assert_eq!(version_compare("1.2.0", "1.2"), Ordering::Equal);
+    assert_eq!(version_compare("1.2.0-beta.1", "1.2.0"), Ordering::Less);
+    assert_eq!(
+        version_compare("1.2.0-rc.2", "1.2.0-beta.9"),
+        Ordering::Greater
+    );
+}
+
+#[test]
+fn update_check_picks_the_newest_plain_release_on_the_package_track() {
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let releases = serde_json::json!([
+        {
+            "draft": false,
+            "prerelease": false,
+            "tag_name": "v1.15.25",
+            "assets": [{
+                "name": "Manners-v1.15.25.zip",
+                "digest": digest.clone(),
+                "size": MANNERS.size,
+                "browser_download_url": "https://example.invalid/1.15.25"
+            }]
+        },
+        {
+            "draft": false,
+            "prerelease": true,
+            "tag_name": "v1.16.0-beta.1",
+            "assets": []
+        },
+        {
+            "draft": false,
+            "prerelease": false,
+            "tag_name": "v1.15.26",
+            "assets": [{
+                "name": "Manners-v1.15.26.zip",
+                "digest": digest,
+                "size": MANNERS.size + 1_000,
+                "browser_download_url": "https://example.invalid/1.15.26"
+            }]
+        }
+    ]);
+    let release = pick_release(&MANNERS, &releases).unwrap();
+    assert_eq!(release.version, "1.15.26");
+    assert_eq!(
+        release.notice(&MANNERS),
+        "A newer version is out: Manners 1.15.26 (you have 1.15.25)."
+    );
 }
 
 #[test]

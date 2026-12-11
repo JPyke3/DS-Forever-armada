@@ -182,7 +182,7 @@ impl State {
             bottom,
             prefs,
             path,
-            addons: addons::State::default(),
+            addons: addons::State::new(),
             launch_preferences: None,
             reset_confirmation: false,
             game_exit_confirmation: false,
@@ -235,13 +235,17 @@ impl State {
             self.launch_preferences = game_root(log_path)
                 .and_then(|root| LaunchPreferences::read(&Settings::path(), &root));
         }
-        Task::batch([
+        let mut tasks = vec![
             scrollable::snap_to(
                 scrollable::Id::new(SCROLL),
                 scrollable::RelativeOffset::START,
             ),
             focus::set(tab.id()),
-        ])
+        ];
+        if tab == Tab::Addons {
+            tasks.push(self.addons.check_updates());
+        }
+        Task::batch(tasks)
     }
 
     pub(super) fn enter(&mut self, log_path: &Path) -> Task<Message> {
