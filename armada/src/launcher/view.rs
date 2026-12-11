@@ -9,7 +9,7 @@ use iced::{
 };
 
 use crate::appearance::Presentation;
-use crate::launch::LaunchChoice;
+use crate::launch::{LaunchChoice, LaunchPreferences};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
 use crate::skin::{self, SERIF};
@@ -179,6 +179,7 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
         Page::Graphics => {
             let mut actions = vec![Action::SmartGraphics];
             if launcher.launch_preferences.is_some() {
+                actions.push(Action::LaunchChoice(LaunchChoice::RecommendedGraphics));
                 actions.extend(
                     LaunchChoice::FRAME
                         .into_iter()
@@ -298,14 +299,10 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             ],
         ),
         Page::Graphics => {
-            let note = if launcher
+            let note = launcher
                 .launch_preferences
-                .is_some_and(|preferences| preferences.frame_limit_aside)
-            {
-                "Frame limit: set aside while smart mode is on"
-            } else {
-                "These settings apply the next time you play."
-            };
+                .and_then(LaunchPreferences::frame_limit_note)
+                .unwrap_or("These settings apply the next time you play.");
             let mut content = column![
                 body_text(note, layout).style(skin::muted_text),
                 toggle(
@@ -413,6 +410,19 @@ fn graphics_options(launcher: &Launcher, layout: Layout) -> Element<'static, Mes
         .wrap()
     };
     column![
+        row![
+            control(
+                launcher,
+                Action::LaunchChoice(LaunchChoice::RecommendedGraphics),
+                Shrink,
+                true,
+                layout,
+            ),
+            body_text(LaunchChoice::RECOMMENDED_SUMMARY, layout).style(skin::muted_text),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(layout.px(6))
+        .wrap(),
         group("Frame limit", &LaunchChoice::FRAME),
         group("Video memory cap", &LaunchChoice::VIDEO_MEMORY),
         group("Low-memory graphics", &LaunchChoice::LOW_MEMORY),
@@ -642,6 +652,7 @@ fn control<'a>(
         Action::Menu => "Menu",
         Action::Back => "Back",
         Action::Graphics => "Graphics",
+        Action::LaunchChoice(LaunchChoice::RecommendedGraphics) => LaunchChoice::RECOMMENDED_LABEL,
         Action::Region(region) => region.label(),
         Action::Browse if !enabled => "Waiting for picker…",
         Action::Browse => "Browse…",
