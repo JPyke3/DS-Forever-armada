@@ -69,8 +69,13 @@ unset DSF_ART_DIR WAYLAND_DISPLAY WAYLAND_SOCKET
 export PATH="$scripts:$PATH"
 export ARMADA_SURFACE=$surface ARMADA_REVISION
 ARMADA_REVISION=$(git -C "$repo" rev-parse HEAD)
+screen_size="${ARMADA_SCREEN_SIZE:-1920x1080}"
+if [[ ! $screen_size =~ ^[0-9]+x[0-9]+$ ]]; then
+    echo "ARMADA_SCREEN_SIZE must be WIDTHxHEIGHT (got: $screen_size)" >&2
+    exit 2
+fi
 {
-    printf 'Revision: %s\nEntry: %s\nScratch: %s\nScenario: %s\n' "$ARMADA_REVISION" "$ARMADA_ENTRY" "$scratch" "$scenario"
+    printf 'Revision: %s\nEntry: %s\nScratch: %s\nScenario: %s\nScreen: %s\n' "$ARMADA_REVISION" "$ARMADA_ENTRY" "$scratch" "$scenario" "$screen_size"
     git -C "$repo" status --short -- armada .agents/skills/verify-armada
 } > "$ARMADA_EVIDENCE/run.txt"
 
@@ -79,7 +84,7 @@ touch "$XAUTHORITY"
 cookie=$(mcookie)
 # Xvfb reads the cookie before it assigns a display number.
 xauth add :0 . "$cookie"
-Xvfb -displayfd 3 -screen 0 1240x1080x24 -nolisten tcp -auth "$XAUTHORITY" \
+Xvfb -displayfd 3 -screen 0 "${screen_size}x24" -nolisten tcp -auth "$XAUTHORITY" \
     3>"$scratch/display" >"$ARMADA_EVIDENCE/xvfb.log" 2>&1 &
 display_pid=$!
 for (( attempt = 0; attempt < 100; attempt++ )); do

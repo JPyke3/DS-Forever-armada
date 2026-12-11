@@ -24,13 +24,21 @@ Each session owns its X display, session bus, home directory, and XDG directorie
 
 Set `ARMADA_BINARY` to an executable built at a different path. To check a package, extract the AppImage and set `ARMADA_BINARY` to the extracted `AppRun`. Both entry points use the same fixtures.
 
-Xvfb runs without a window manager. If fullscreen setup stays clipped, size the launcher window before capturing it.
+Xvfb runs without a window manager on a single `1920x1080` (`16:9`) screen by default. Override `ARMADA_SCREEN_SIZE` (for example `ARMADA_SCREEN_SIZE=1240x1080`) when matching another display. Resize the window with `armada-ui resize <width> <height>` to check display scaling at the target device aspect ratios:
+
+| Target surface | Size | Aspect | Where it runs |
+| --- | --- | --- | --- |
+| Upper / desktop display | `1920x1080` | `16:9` | Launcher setup, Ready, game (`gxWindowedResolution`), and upper-screen companion |
+| Thor lower display | `1240x1080` | `31:27` | Lower-screen setup status, Gaming Mode (`--display gaming-mode`), and lower companion |
+| Windowed companion | `760x662` | `31:27` | Default windowed companion (`REFERENCE_LAYOUT_SIZE`, `ui_scale = 1.0`) |
+
+Xvfb exposes one RandR output (`Monitors: 1`), so dual-screen placement (`desktop_split` on X11, `gamescope-secondary` in Thor Gaming Mode, and **Upper** / **Lower** choices in **Companion display**) requires a physical dual-display or Thor run in [Play on the Thor displays](features/local-play.md). Scaling and layout fit at `1920x1080`, `1240x1080`, and `760x662` are verified directly in Xvfb.
 
 Doctor can pass while `armada-ui snapshot` saves a black window. If `app.log` says EGL could not get a DRI3 device, Vulkan did not draw into Xvfb. Stop that session and relaunch it with `ICED_BACKEND=tiny-skia`, then run Doctor again before driving.
 
 ```sh
-window=$(armada-ui window)
-xdotool windowsize "$window" 1240 1080
+armada-ui resize 1920 1080
+armada-ui resize 1240 1080
 ```
 
 For a scripted run, pass a command after the session name. For the [companion log replay](features/companion-dashboard.md#replay-the-game-log), you can pass `session companion bash -e` and pipe in the replay commands.
