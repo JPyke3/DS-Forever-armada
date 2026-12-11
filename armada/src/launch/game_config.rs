@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use super::LaunchPreferences;
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
+const CENTERING: &str = "GamePadCursorCentering";
+const RESAMPLE: &str = "ResampleQuality";
 const TEXTURES: [[(&str, &str); 3]; 2] = [
     [
         ("worldBaseMip", "2"),
@@ -33,6 +35,39 @@ pub(super) struct ConfigUpdate {
 }
 
 pub(super) fn prepare(
+    config: &[u8],
+    saved: Option<&[u8]>,
+    preferences: LaunchPreferences,
+) -> io::Result<ConfigUpdate> {
+    let mut update = prepare_textures_and_account(config, saved, preferences)?;
+    let account_and_textures = std::mem::take(&mut update.bytes);
+    let lines = account_and_textures
+        .strip_prefix(BOM)
+        .unwrap_or(&account_and_textures)
+        .split_inclusive(|&byte| byte == b'\n');
+    if account_and_textures.starts_with(BOM) {
+        update.bytes.extend_from_slice(BOM);
+    }
+    for line in lines {
+        let replace = cvar(line).is_some_and(|entry| {
+            entry[1].eq_ignore_ascii_case(CENTERING.as_bytes())
+                || (preferences.apply_fidelityfx
+                    && entry[1].eq_ignore_ascii_case(RESAMPLE.as_bytes()))
+        });
+        if !replace {
+            update.bytes.extend_from_slice(line);
+        }
+    }
+    if preferences.apply_fidelityfx {
+        append(&mut update.bytes, RESAMPLE, "3");
+    }
+    if preferences.reticle_tooltip() {
+        append(&mut update.bytes, CENTERING, "1");
+    }
+    Ok(update)
+}
+
+fn prepare_textures_and_account(
     config: &[u8],
     saved: Option<&[u8]>,
     preferences: LaunchPreferences,
@@ -137,6 +172,19 @@ pub(super) fn prepare(
         update.journal_after = Some(journal_bytes(&journal)?);
     }
     Ok(update)
+}
+
+pub(super) fn append(config: &mut Vec<u8>, key: &str, value: &str) {
+    let newline: &[u8] = if config.windows(2).any(|bytes| bytes == b"\r\n") {
+        b"\r\n"
+    } else {
+        b"\n"
+    };
+    if !config.is_empty() && config.as_slice() != BOM && !config.ends_with(b"\n") {
+        config.extend_from_slice(newline);
+    }
+    config.extend_from_slice(format!("SET {key} \"{value}\"").as_bytes());
+    config.extend_from_slice(newline);
 }
 
 fn cvar(line: &[u8]) -> Option<Captures<'_>> {

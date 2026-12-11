@@ -382,16 +382,15 @@ pub(super) fn setup(
     send(Event::Stage(Step::Runtime));
     progress("Checking Armada’s ARM64 Proton…");
     let runtime = launch::runtime_at(&paths.home)?;
-    let preferences = LaunchPreferences::read(&paths.settings(), &game.root).unwrap_or_default();
-    if request.play {
+    let preferences = if request.play {
         send(Event::Stage(Step::Addons));
         progress("Installing the DS Forever add-ons…");
-        launch::install_bundled_addons_for_region(
+        let preferences = launch::prepare_for_launch(
             &paths.assets.join("assets"),
             &game,
             &settings.region,
             settings.region_selected,
-            preferences,
+            &paths.settings(),
         )?;
         if game.product == "wowf" {
             if let Err(error) = crate::dependencies::install_dependencies(
@@ -405,7 +404,10 @@ pub(super) fn setup(
                 eprintln!("Optional add-ons could not be prepared: {error}");
             }
         }
-    }
+        preferences
+    } else {
+        LaunchPreferences::default()
+    };
     check_cancelled()?;
     settings.root = game.root.clone();
     settings.write(&paths.settings())?;

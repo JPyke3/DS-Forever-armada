@@ -10,24 +10,32 @@ use std::{
 use glib::{ChecksumType, compute_checksum_for_data};
 use regex::bytes::{Captures, Regex};
 
-use super::{Game, LaunchPreferences, atomic_write, game_config};
+use super::{Game, LaunchPreferences, atomic_write, edit_profile, game_config};
+use game_config::append;
 
 const CONFIG: &str = "WTF/Config.wtf";
 const TEXTURE_JOURNAL: &str = "WTF/.armada-low-memory-graphics.json";
 const ADDONS: &str = "Interface/AddOns";
 
-pub fn install_bundled_addons_for_region(
+pub(crate) fn prepare_for_launch(
     assets: &Path,
     game: &Game,
     region: &str,
     region_selected: bool,
-    preferences: LaunchPreferences,
-) -> Result<(), String> {
-    prepare(assets, game, region, region_selected, preferences)
-        .map_err(|error| format!("Could not prepare the bundled add-ons. {error}"))
+    profile_path: &Path,
+) -> Result<LaunchPreferences, String> {
+    edit_profile(profile_path, |profile| {
+        let preferences = LaunchPreferences::from_profile(profile, &game.root).unwrap_or_default();
+        prepare(assets, game, region, region_selected, preferences)?;
+        if preferences.apply_fidelityfx {
+            profile.remove("apply_fidelityfx");
+        }
+        Ok(preferences)
+    })
+    .map_err(|error| format!("Could not prepare the game files. {error}"))
 }
 
-fn prepare(
+pub(super) fn prepare(
     assets: &Path,
     game: &Game,
     region: &str,
@@ -340,17 +348,4 @@ fn configure(existing: &[u8], game: &Game, region: &str, region_selected: bool) 
         append(&mut config, "uiScale", "1");
     }
     config
-}
-
-fn append(config: &mut Vec<u8>, key: &str, value: &str) {
-    let newline: &[u8] = if config.windows(2).any(|bytes| bytes == b"\r\n") {
-        b"\r\n"
-    } else {
-        b"\n"
-    };
-    if !config.is_empty() && config.as_slice() != b"\xef\xbb\xbf" && !config.ends_with(b"\n") {
-        config.extend_from_slice(newline);
-    }
-    config.extend_from_slice(format!("SET {key} \"{value}\"").as_bytes());
-    config.extend_from_slice(newline);
 }

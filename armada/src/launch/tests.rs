@@ -184,8 +184,7 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
     .unwrap();
 
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    install_bundled_addons_for_region(&assets, &game, "tw", false, LaunchPreferences::default())
-        .unwrap();
+    addons::prepare(&assets, &game, "tw", false, LaunchPreferences::default()).unwrap();
     let prepared = fs::read(&config).unwrap();
     assert!(prepared.starts_with(b"\xef\xbb\xbfSET developerLog \"1\"\r\nSET gxApi \"D3D12\"\r\n"));
     assert!(String::from_utf8_lossy(&prepared).contains("SET portal \"kr\"\r\n"));
@@ -201,11 +200,9 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
         fs::read_to_string(game.flavor().join(".flavor.info")).unwrap(),
         "Product Flavor!STRING:0\nwowf\n"
     );
-    install_bundled_addons_for_region(&assets, &game, "tw", false, LaunchPreferences::default())
-        .unwrap();
+    addons::prepare(&assets, &game, "tw", false, LaunchPreferences::default()).unwrap();
     assert_eq!(fs::read(&config).unwrap(), prepared);
-    install_bundled_addons_for_region(&assets, &game, "eu", true, LaunchPreferences::default())
-        .unwrap();
+    addons::prepare(&assets, &game, "eu", true, LaunchPreferences::default()).unwrap();
     assert!(
         fs::read_to_string(config)
             .unwrap()
@@ -227,14 +224,7 @@ fn bundled_assets_keep_existing_ui_scale_settings() {
         "SET useUiScale \"1\"\nSET uiScale \"0.85\"",
     ] {
         fs::write(&config, existing).unwrap();
-        install_bundled_addons_for_region(
-            &assets,
-            &game,
-            "us",
-            false,
-            LaunchPreferences::default(),
-        )
-        .unwrap();
+        addons::prepare(&assets, &game, "us", false, LaunchPreferences::default()).unwrap();
         let prepared = fs::read_to_string(&config).unwrap();
         let scale_lines: Vec<_> = prepared
             .lines()
@@ -263,7 +253,7 @@ fn launch_config_preserves_selected_account_identity_and_restores_managed_textur
         low_memory_graphics: true,
         ..LaunchPreferences::default()
     };
-    install_bundled_addons_for_region(&assets, &game, "us", false, launch).unwrap();
+    addons::prepare(&assets, &game, "us", false, launch).unwrap();
     let reduced = fs::read_to_string(&config).unwrap();
     assert!(reduced.starts_with("\u{feff}SET accountName \"fixture@example.invalid\"\r\n"));
     assert!(!reduced.contains("accountList"));
@@ -277,8 +267,7 @@ fn launch_config_preserves_selected_account_identity_and_restores_managed_textur
         reduced.replace("SET RAIDworldBaseMip \"2\"", "SET RAIDworldBaseMip \"1\""),
     )
     .unwrap();
-    install_bundled_addons_for_region(&assets, &game, "us", false, LaunchPreferences::default())
-        .unwrap();
+    addons::prepare(&assets, &game, "us", false, LaunchPreferences::default()).unwrap();
     let restored = fs::read_to_string(&config).unwrap();
     assert!(restored.contains("SET worldBaseMip \"0\"\r\n"));
     assert!(restored.contains("SET RAIDworldBaseMip \"1\""));
@@ -383,4 +372,123 @@ fn smart_mode_sets_the_frame_limit_aside_without_forgetting_it() {
             .frame_limit,
         Some(40)
     );
+}
+
+#[test]
+fn recommended_graphics_keeps_the_cap_with_smart_mode_and_applies_config_once() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let profile = fixture.path().join("settings.json");
+    fs::write(
+        &profile,
+        serde_json::json!({
+            "game_root": game.root,
+            "frame_limit": 40,
+            "video_memory_limit": 3072,
+            "smart_mode": true,
+            "ask_game_account": true,
+            "region": "eu",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let addon = game.flavor().join("Interface/AddOns/ForeverSmartGraphics");
+    fs::create_dir_all(&addon).unwrap();
+    fs::write(
+        addon.join("ForeverSmartGraphics.toc"),
+        b"## Interface: 11507\n",
+    )
+    .unwrap();
+    let config = game.flavor().join("WTF/Config.wtf");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        &config,
+        "\u{feff}SET ResampleQuality \"1\"\r\nSET resamplequality \"2\"\r\nSET RenderScale \"0.8\"\r\n",
+    )
+    .unwrap();
+    assert!(
+        LaunchPreferences::read(&profile, &game.root)
+            .unwrap()
+            .frame_limit_aside
+    );
+
+    LaunchPreferences::update(&profile, &game.root, LaunchChoice::RecommendedGraphics).unwrap();
+    assert!(prepare_for_launch(fixture.path(), &game, "eu", false, &profile).is_err());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let launch = prepare_for_launch(&assets, &game, "eu", false, &profile).unwrap();
+    let mut command = Command::new("true");
+    launch.configure(&mut command, &game);
+    assert!(
+        command
+            .get_envs()
+            .any(|(key, value)| key == "DXVK_FRAME_RATE" && value == Some(OsStr::new("30")))
+    );
+    assert_eq!(launch.video_memory_limit, Some(3072));
+    assert!(launch.ask_game_account);
+    let prepared = fs::read_to_string(&config).unwrap();
+    assert!(prepared.starts_with('\u{feff}'));
+    assert!(prepared.contains("SET RenderScale \"0.8\"\r\n"));
+    assert!(prepared.contains("SET worldBaseMip \"2\"\r\n"));
+    assert!(prepared.contains("SET ResampleQuality \"3\"\r\n"));
+    assert_eq!(
+        prepared
+            .to_ascii_lowercase()
+            .matches("resamplequality")
+            .count(),
+        1
+    );
+
+    let manual_resample =
+        prepared.replace("SET ResampleQuality \"3\"", "SET ResampleQuality \"2\"");
+    fs::write(&config, &manual_resample).unwrap();
+    let next = prepare_for_launch(&assets, &game, "eu", false, &profile).unwrap();
+    assert!(next.frame_limit_with_smart);
+    assert_eq!(fs::read_to_string(&config).unwrap(), manual_resample);
+
+    let manual =
+        LaunchPreferences::update(&profile, &game.root, LaunchChoice::FrameLimit(Some(60)))
+            .unwrap();
+    assert!(manual.frame_limit_aside);
+    assert!(manual.low_memory_graphics);
+    assert_eq!(manual.video_memory_limit, Some(3072));
+}
+
+#[test]
+fn reticle_tooltip_defaults_on_and_tracks_the_saved_choice_at_launch() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let profile = fixture.path().join("settings.json");
+    fs::write(
+        &profile,
+        serde_json::json!({"game_root": game.root}).to_string(),
+    )
+    .unwrap();
+    let config = game.flavor().join("WTF/Config.wtf");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "SET gamepadcursorcentering \"0\"\r\nSET GamePadCursorCentering \"0\"\r\nSET GamePadCursorCenteredEmulation \"0\"\r\n").unwrap();
+
+    for choice in [None, Some(false), Some(true)] {
+        if let Some(on) = choice {
+            LaunchPreferences::update(&profile, &game.root, LaunchChoice::ReticleTooltip(on))
+                .unwrap();
+        }
+        let on = choice.unwrap_or(true);
+        let launch = prepare_for_launch(&assets, &game, "us", false, &profile).unwrap();
+        assert!(launch.selected(LaunchChoice::ReticleTooltip(on)));
+        let prepared = fs::read_to_string(&config).unwrap();
+        assert!(prepared.contains("SET GamePadCursorCenteredEmulation \"0\"\r\n"));
+        assert_eq!(
+            prepared
+                .to_ascii_lowercase()
+                .matches("gamepadcursorcentering")
+                .count(),
+            usize::from(on)
+        );
+        assert_eq!(
+            prepared.contains("SET GamePadCursorCentering \"1\"\r\n"),
+            on
+        );
+    }
 }

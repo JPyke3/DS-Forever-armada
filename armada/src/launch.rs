@@ -28,7 +28,7 @@ mod smart_graphics;
 #[cfg(test)]
 mod tests;
 
-pub use addons::install_bundled_addons_for_region;
+pub(crate) use addons::prepare_for_launch;
 pub(crate) use game_window::wait_for_gamescope_window;
 pub use login::{LoginCredentials, check_manual_login, login_guardian, stage_login};
 pub(crate) use smart_graphics::smart_mode_seen;
@@ -280,23 +280,29 @@ pub(crate) struct LaunchPreferences {
     pub video_memory_limit: Option<u32>,
     pub low_memory_graphics: bool,
     pub ask_game_account: bool,
-    /// Smart Graphics is installed and its smart mode was last seen on.
-    /// The saved frame limit stays; it is not applied for this start.
     pub frame_limit_aside: bool,
+    frame_limit_with_smart: bool,
+    apply_fidelityfx: bool,
+    reticle_tooltip: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LaunchChoice {
+    RecommendedGraphics,
     FrameLimit(Option<u32>),
     VideoMemoryLimit(Option<u32>),
     LowMemoryGraphics(bool),
     AskGameAccount(bool),
+    ReticleTooltip(bool),
 }
 
 impl LaunchChoice {
+    pub const RECOMMENDED_LABEL: &str = "Use recommended settings";
+    pub const RECOMMENDED_SUMMARY: &str =
+        "Sets 30 FPS, low-memory graphics, and FidelityFX on the next game start.";
     pub const FRAME: [(&'static str, Self); 5] = [
         ("Default", Self::FrameLimit(None)),
-        ("30 FPS", Self::FrameLimit(Some(30))),
+        ("30 FPS", Self::FrameLimit(Some(RECOMMENDED_FRAME_LIMIT))),
         ("40 FPS", Self::FrameLimit(Some(40))),
         ("60 FPS", Self::FrameLimit(Some(60))),
         ("Off", Self::FrameLimit(Some(0))),
@@ -313,16 +319,33 @@ impl LaunchChoice {
     ];
 }
 
-const FRAME_LIMITS: [u32; 4] = [30, 40, 60, 0];
+const RECOMMENDED_FRAME_LIMIT: u32 = 30;
+const FRAME_LIMITS: [u32; 4] = [RECOMMENDED_FRAME_LIMIT, 40, 60, 0];
 const VIDEO_MEMORY_LIMITS: [u32; 3] = [2048, 3072, 4096];
 
 impl LaunchPreferences {
     pub fn selected(self, choice: LaunchChoice) -> bool {
         match choice {
+            LaunchChoice::RecommendedGraphics => false,
             LaunchChoice::FrameLimit(value) => self.frame_limit == value,
             LaunchChoice::VideoMemoryLimit(value) => self.video_memory_limit == value,
             LaunchChoice::LowMemoryGraphics(value) => self.low_memory_graphics == value,
             LaunchChoice::AskGameAccount(value) => self.ask_game_account == value,
+            LaunchChoice::ReticleTooltip(enabled) => self.reticle_tooltip() == enabled,
+        }
+    }
+
+    pub(crate) fn reticle_tooltip(self) -> bool {
+        self.reticle_tooltip.unwrap_or(true)
+    }
+
+    pub(crate) fn frame_limit_note(self) -> Option<&'static str> {
+        if self.frame_limit_aside {
+            Some("Frame limit: set aside while smart mode is on")
+        } else if self.frame_limit_with_smart {
+            Some("The 30 FPS cap stays on in Smart mode.")
+        } else {
+            None
         }
     }
 
@@ -339,13 +362,17 @@ impl LaunchPreferences {
                 Ok(serde_json::Value::from(value))
             }
         };
-        let (key, value) = match choice {
-            LaunchChoice::FrameLimit(value) => ("frame_limit", limit(value, &FRAME_LIMITS)?),
+        let change = match choice {
+            LaunchChoice::RecommendedGraphics => None,
+            LaunchChoice::FrameLimit(value) => Some(("frame_limit", limit(value, &FRAME_LIMITS)?)),
             LaunchChoice::VideoMemoryLimit(value) => {
-                ("video_memory_limit", limit(value, &VIDEO_MEMORY_LIMITS)?)
+                Some(("video_memory_limit", limit(value, &VIDEO_MEMORY_LIMITS)?))
             }
-            LaunchChoice::LowMemoryGraphics(enabled) => ("low_memory_graphics", enabled.into()),
-            LaunchChoice::AskGameAccount(enabled) => ("ask_game_account", enabled.into()),
+            LaunchChoice::LowMemoryGraphics(enabled) => {
+                Some(("low_memory_graphics", enabled.into()))
+            }
+            LaunchChoice::AskGameAccount(enabled) => Some(("ask_game_account", enabled.into())),
+            LaunchChoice::ReticleTooltip(enabled) => Some(("reticle_tooltip", enabled.into())),
         };
         edit_profile(path, |profile| {
             if Self::from_profile(profile, root).is_none() {
@@ -353,15 +380,23 @@ impl LaunchPreferences {
                     "Set up this game in the Armada launcher first.",
                 ));
             }
-            profile.insert(key.into(), value);
+            if let Some((key, value)) = change {
+                if matches!(choice, LaunchChoice::FrameLimit(_)) {
+                    profile.remove("frame_limit_with_smart");
+                }
+                profile.insert(key.into(), value);
+            } else {
+                profile.insert("frame_limit".into(), RECOMMENDED_FRAME_LIMIT.into());
+                profile.insert("low_memory_graphics".into(), true.into());
+                profile.insert("frame_limit_with_smart".into(), true.into());
+                profile.insert("apply_fidelityfx".into(), true.into());
+            }
             Ok(Self::from_profile(profile, root).expect("launch options preserve the game root"))
         })
         .map_err(|error| format!("Could not save game launch settings. {error}"))
     }
 
     fn configure(self, command: &mut Command, game: &Game) {
-        // Smart mode owns the cap for this start. The saved choice stays in
-        // the profile and applies again on the first start with smart mode off.
         if let Some(limit) = self.frame_limit.filter(|_| !self.frame_limit_aside) {
             command.env("DXVK_FRAME_RATE", limit.to_string());
         }
@@ -387,26 +422,23 @@ impl LaunchPreferences {
             let value = u32::try_from(profile.get(key)?.as_u64()?).ok()?;
             allowed.contains(&value).then_some(value)
         };
-        let smart_on = profile
-            .get("smart_mode")
-            .and_then(serde_json::Value::as_bool)
-            == Some(true);
-        let frame_limit_aside = game_at(root)
-            .ok()
-            .flatten()
-            .is_some_and(|game| smart_graphics::frame_limit_aside(game.flavor(), smart_on));
+        let flag = |key| profile.get(key).and_then(serde_json::Value::as_bool);
+        let frame_limit = limit("frame_limit", &FRAME_LIMITS);
+        let frame_limit_with_smart = frame_limit == Some(RECOMMENDED_FRAME_LIMIT)
+            && flag("frame_limit_with_smart") == Some(true);
+        let frame_limit_aside = !frame_limit_with_smart
+            && game_at(root).ok().flatten().is_some_and(|game| {
+                smart_graphics::frame_limit_aside(game.flavor(), flag("smart_mode") == Some(true))
+            });
         Some(Self {
-            frame_limit: limit("frame_limit", &FRAME_LIMITS),
+            frame_limit,
             video_memory_limit: limit("video_memory_limit", &VIDEO_MEMORY_LIMITS),
-            low_memory_graphics: profile
-                .get("low_memory_graphics")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true),
-            ask_game_account: profile
-                .get("ask_game_account")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true),
+            low_memory_graphics: flag("low_memory_graphics") == Some(true),
+            ask_game_account: flag("ask_game_account") == Some(true),
+            frame_limit_with_smart,
             frame_limit_aside,
+            apply_fidelityfx: flag("apply_fidelityfx") == Some(true),
+            reticle_tooltip: flag("reticle_tooltip"),
         })
     }
 

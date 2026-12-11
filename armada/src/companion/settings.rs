@@ -296,7 +296,7 @@ impl State {
         } else {
             self.addons.cancel_prompt();
         }
-        if matches!(tab, Tab::General | Tab::Performance) {
+        if matches!(tab, Tab::General | Tab::Controller | Tab::Performance) {
             self.launch_preferences = game_root(log_path)
                 .and_then(|root| LaunchPreferences::read(&Settings::path(), &root));
         }
@@ -552,9 +552,8 @@ impl Companion {
                 .push(self.general_settings().spacing(14)),
             Tab::Bottom => self.bottom_settings(),
             Tab::Top => self.top_settings(),
-            Tab::Controller => self
-                .controller
-                .view(&self.button_art, open)
+            Tab::Controller => column![self.reticle_tooltip_setting()]
+                .push(self.controller.view(&self.button_art, open).spacing(14))
                 .push(section("Combat helpers"))
                 .push(card_row(
                     open,
@@ -780,6 +779,24 @@ impl Companion {
         ]
     }
 
+    fn reticle_tooltip_setting(&self) -> Element<'static, Message> {
+        let content = match self.settings.launch_preferences {
+            Some(launch) => column![
+                choices([false, true].map(|on| {
+                    let choice = LaunchChoice::ReticleTooltip(on);
+                    (
+                        if on { "On" } else { "Off" },
+                        launch.selected(choice),
+                        choice,
+                    )
+                })),
+                note(tr("Applies on the next game start.")),
+            ],
+            None => column![note(tr("Set up this game in the Armada launcher first."))],
+        };
+        cards::line("Tooltip at the reticle", content)
+    }
+
     fn performance_settings(&self) -> Column<'_, Message> {
         let launch = self.settings.launch_preferences;
         let open = self.settings.open_card;
@@ -792,16 +809,20 @@ impl Companion {
                     .find(|(_, choice)| performance.selected(*choice))
                     .map_or("", |(label, _)| *label),
                 column![
+                    control(
+                        &self.button_art,
+                        LaunchChoice::RECOMMENDED_LABEL,
+                        LaunchChoice::RecommendedGraphics.into(),
+                    ),
+                    note(tr(LaunchChoice::RECOMMENDED_SUMMARY)),
                     choices(LaunchChoice::FRAME.map(|(label, choice)| (
                         label,
                         performance.selected(choice),
                         choice,
                     ))),
-                    note(if performance.frame_limit_aside {
-                        tr("Frame limit: set aside while smart mode is on")
-                    } else {
-                        tr("Applies on the next game start.")
-                    }),
+                    note(tr(performance
+                        .frame_limit_note()
+                        .unwrap_or("Applies on the next game start."))),
                 ],
             );
             let memory = Card::new(
