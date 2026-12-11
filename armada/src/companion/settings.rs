@@ -71,7 +71,69 @@ impl Tab {
 pub(super) enum Preference {
     Display(Display),
     Lighter(bool),
-    Defaults,
+    Reset(Reset),
+}
+
+/// The General tab's Reset rows (upstream SettingsTabs RESET): each one asks before it runs. Upstream's
+/// fourth row, Reset skills, has no Armada counterpart: a character's skills live in the add-on's own
+/// saved variables, which the companion never writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reset {
+    Settings,
+    Layouts,
+    Everything,
+}
+
+impl Reset {
+    const ALL: [Self; 3] = [Self::Settings, Self::Layouts, Self::Everything];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Settings => "Reset settings",
+            Self::Layouts => "Reset layouts",
+            Self::Everything => "Reset everything",
+        }
+    }
+
+    fn prompt(self) -> &'static str {
+        match self {
+            Self::Settings => {
+                "Reset display, language, theme, controller, and companion preferences to their defaults?"
+            }
+            Self::Layouts => {
+                "Reset the Bottom screen layouts of every character to their defaults?"
+            }
+            Self::Everything => "Reset every setting and layout to its default?",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Settings => "settings-reset-settings",
+            Self::Layouts => "settings-reset-layouts",
+            Self::Everything => "settings-reset-everything",
+        }
+    }
+
+    fn cancel_id(self) -> &'static str {
+        match self {
+            Self::Settings => "settings-cancel-reset-settings",
+            Self::Layouts => "settings-cancel-reset-layouts",
+            Self::Everything => "settings-cancel-reset-everything",
+        }
+    }
+
+    fn settings(self) -> bool {
+        matches!(self, Self::Settings | Self::Everything)
+    }
+
+    fn bottom(self) -> bottom::Defaults {
+        match self {
+            Self::Settings => bottom::Defaults::Settings,
+            Self::Layouts => bottom::Defaults::Layouts,
+            Self::Everything => bottom::Defaults::Everything,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -88,7 +150,7 @@ pub(super) enum Event {
     OpenGameMenu,
     ConfirmGameExit(bool),
     ExitGame,
-    ConfirmReset(bool),
+    ConfirmReset(Option<Reset>),
     SaveReport,
     Support,
     Feedback(String),
@@ -124,7 +186,10 @@ impl Preferences {
             .truncate(false)
             .open(path.with_extension("lock"))?;
         lock.lock()?;
-        let mut prefs = if matches!(change, Preference::Defaults) {
+        let mut prefs = if matches!(
+            change,
+            Preference::Reset(Reset::Settings | Reset::Everything)
+        ) {
             Self::default()
         } else {
             Self::read(path)?
@@ -132,7 +197,7 @@ impl Preferences {
         match change {
             Preference::Display(display) => prefs.display = Some(display),
             Preference::Lighter(lighter) => prefs.lighter = lighter,
-            Preference::Defaults => {}
+            Preference::Reset(_) => {}
         }
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
         serde_json::to_writer(&mut file, &prefs)?;
@@ -154,7 +219,7 @@ pub(super) struct State {
     path: PathBuf,
     addons: addons::State,
     launch_preferences: Option<LaunchPreferences>,
-    reset_confirmation: bool,
+    reset_confirmation: Option<Reset>,
     pub(super) game_exit_confirmation: bool,
     pub(super) feedback: String,
 }
@@ -184,7 +249,7 @@ impl State {
             path,
             addons: addons::State::new(),
             launch_preferences: None,
-            reset_confirmation: false,
+            reset_confirmation: None,
             game_exit_confirmation: false,
             feedback,
         }
@@ -223,7 +288,7 @@ impl State {
     fn select(&mut self, tab: Tab, log_path: &Path) -> Task<Message> {
         self.tab = tab;
         self.open_card = None;
-        self.reset_confirmation = false;
+        self.reset_confirmation = None;
         self.game_exit_confirmation = false;
         self.bottom.dismiss_confirmation();
         if tab == Tab::Addons {
@@ -268,8 +333,8 @@ impl State {
             Some(self.focus())
         } else if std::mem::take(&mut self.game_exit_confirmation) {
             Some(focus::set("settings-game-exit"))
-        } else if std::mem::take(&mut self.reset_confirmation) {
-            Some(focus::set("settings-restore"))
+        } else if let Some(scope) = std::mem::take(&mut self.reset_confirmation) {
+            Some(focus::set(scope.id()))
         } else if self.bottom.dismiss_confirmation() {
             Some(focus::set("home-reset"))
         } else if self.open_card.take().is_some() {
@@ -308,28 +373,49 @@ impl Companion {
                 return Task::none();
             }
             Event::Preference(change) => {
-                let prefs = match Preferences::update(&self.settings.path, change) {
-                    Ok(prefs) => prefs,
-                    Err(error) => {
-                        self.settings.feedback = tr_format(
-                            "Could not save companion settings. {error}",
-                            &[("error", &error)],
-                        );
-                        return Task::none();
+                let reset = match change {
+                    Preference::Reset(scope) => Some(scope),
+                    _ => None,
+                };
+                // a layouts reset leaves the companion's own preferences alone
+                let prefs = if reset.is_some_and(|scope| !scope.settings()) {
+                    self.settings.prefs
+                } else {
+                    match Preferences::update(&self.settings.path, change) {
+                        Ok(prefs) => prefs,
+                        Err(error) => {
+                            self.settings.feedback = tr_format(
+                                "Could not save companion settings. {error}",
+                                &[("error", &error)],
+                            );
+                            return Task::none();
+                        }
                     }
                 };
                 self.settings.feedback.clear();
-                self.settings.reset_confirmation = false;
+                self.settings.reset_confirmation = None;
                 self.settings.prefs = prefs;
-                if matches!(change, Preference::Defaults)
-                    && let Err(error) = self.settings.bottom.reset()
-                {
-                    self.settings.feedback =
-                        format!("Could not reset Bottom screen settings. {error}");
+                if let Some(scope) = reset {
+                    if scope.settings() {
+                        self.settings.save_language(LanguageChoice::System);
+                        self.settings
+                            .theme
+                            .choose(crate::appearance::Choice::Preset(
+                                crate::appearance::Preset::Classic,
+                            ));
+                        // resetting the controller's own preferences never asks for work
+                        let _ = self.update_controller(controller::Change::Defaults);
+                    }
+                    if let Err(error) = self.settings.bottom.reset(scope.bottom()) {
+                        self.settings.feedback =
+                            format!("Could not reset Bottom screen settings. {error}");
+                    }
                 }
                 let display = match change {
                     Preference::Display(display) => display,
-                    Preference::Defaults if self.display != Display::GamingMode => {
+                    Preference::Reset(scope)
+                        if scope.settings() && self.display != Display::GamingMode =>
+                    {
                         self.initial_display
                     }
                     _ => self.display,
@@ -340,11 +426,9 @@ impl Companion {
                 } else {
                     Task::none()
                 };
-                return if matches!(change, Preference::Defaults) {
-                    self.settings.save_language(LanguageChoice::System);
-                    Task::batch([placement, focus::set("settings-restore")])
-                } else {
-                    placement
+                return match reset {
+                    Some(scope) => Task::batch([placement, focus::set(scope.id())]),
+                    None => placement,
                 };
             }
             Event::Launch(choice) => {
@@ -384,12 +468,11 @@ impl Companion {
                 }
                 return focus::set("settings-game-exit");
             }
-            Event::ConfirmReset(confirm) => {
-                self.settings.reset_confirmation = confirm;
-                return focus::set(if confirm {
-                    "settings-cancel-reset"
-                } else {
-                    "settings-restore"
+            Event::ConfirmReset(scope) => {
+                self.settings.reset_confirmation = scope;
+                return focus::set(match scope {
+                    Some(scope) => scope.cancel_id(),
+                    None => Reset::Settings.id(),
                 });
             }
             Event::SaveReport => {
@@ -564,29 +647,32 @@ impl Companion {
                 .padding(8),
             tooltip::Position::Bottom,
         );
-        let reset = if self.settings.reset_confirmation {
-            column![
-                note(tr(
-                    "Restore display, Home layout, language, and resource preferences to their defaults?"
-                )),
+        let reset = match self.settings.reset_confirmation {
+            Some(scope) => column![
+                note(tr(scope.prompt())),
                 row![
                     named_control(
                         art,
                         "Cancel",
-                        Message::Settings(Event::ConfirmReset(false)),
-                        Some("settings-cancel-reset"),
+                        Message::Settings(Event::ConfirmReset(None)),
+                        Some(scope.cancel_id()),
                     ),
-                    control(art, "Reset settings", Preference::Defaults.into()),
+                    control(art, scope.label(), Preference::Reset(scope).into()),
                 ]
                 .spacing(8),
-            ]
-        } else {
-            column![named_control(
-                art,
-                "Restore defaults",
-                Message::Settings(Event::ConfirmReset(true)),
-                Some("settings-restore"),
-            )]
+            ],
+            None => column![
+                Row::with_children(Reset::ALL.into_iter().map(|scope| {
+                    named_control(
+                        art,
+                        scope.label(),
+                        Message::Settings(Event::ConfirmReset(Some(scope))),
+                        Some(scope.id()),
+                    )
+                }))
+                .spacing(8)
+                .wrap()
+            ],
         };
         let account = match self.settings.launch_preferences {
             Some(launch) => column![

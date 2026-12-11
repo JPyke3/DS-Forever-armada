@@ -247,7 +247,7 @@ pub(crate) struct Custom {
 }
 
 impl Custom {
-    fn palette(self) -> (Colors, f32) {
+    fn palette(self) -> (Colors, f32, Adjusted) {
         use Accent::*;
         let accent = rgb(match self.accent {
             GameGold => 0xffd100,
@@ -312,27 +312,21 @@ impl Custom {
             (Art::Medium, true) => 0.30,
             (Art::Low, true) => 0.22,
         };
-        (
-            Colors {
-                ink: ground(0.0),
-                field: ground(0.015),
-                panel: ground(0.03),
-                raised,
-                selected: blend(raised, accent, 0.10),
-                accent,
-                edge: rgb(edge),
-                edge_dim: rgb(edge_dim),
-                text,
-                muted: blend(text, raised, 0.25),
-                focus: blend(accent, Color::WHITE, 0.18),
-                action: if matches!(self.accent, GameGold | PaleGold) {
-                    rgb(0xffd100)
-                } else {
-                    blend(accent, Color::WHITE, 0.82)
-                },
-            },
-            art_light,
-        )
+        let (colors, adjusted) = guard(Colors {
+            ink: ground(0.0),
+            field: ground(0.015),
+            panel: ground(0.03),
+            raised,
+            selected: blend(raised, accent, SELECTED_SHARE),
+            accent,
+            edge: rgb(edge),
+            edge_dim: rgb(edge_dim),
+            text,
+            muted: blend(text, raised, 0.25),
+            focus: blend(accent, Color::WHITE, 0.18),
+            action: button_words(accent),
+        });
+        (colors, art_light, adjusted)
     }
 }
 
@@ -360,6 +354,195 @@ fn quantize(channel: f32) -> f32 {
 
 fn rgb(value: u32) -> Color {
     Color::from_rgb8((value >> 16) as u8, (value >> 8) as u8, value as u8)
+}
+
+// ---------------------------------------------------------------- the contrast guard
+
+/// THE THEME MAKER'S CONTRAST GUARD (upstream ThemeMaker.derive, 1.0.50). A pick can ask for words or
+/// an accent that cannot be read on the ground it chose, so the guard lightens the tokens until the
+/// ratios hold. Its order is fixed and every step is single pass and bounded, because the pairs are
+/// circular: the accent stands on the page, the selected row carries a share of the accent, and the
+/// words must still stand apart from the accent.
+const EDGE_ON_PAGE: f32 = 3.0;
+const CUE_ON_GROUND: f32 = 4.5;
+const WORDS_ON_PLATE: f32 = 7.0;
+const LIGHTEN_STEP: f32 = 0.02;
+const LIGHTEN_STEPS: usize = 25;
+const SELECTED_SHARE: f32 = 0.10;
+const SELECTED_FLOOR: f32 = 0.03;
+/// the red cloth the buttons' words stand on, and the game's own gold on it
+const CLOTH: u32 = 0x5a0e0a;
+const GAME_GOLD: u32 = 0xffd100;
+
+/// which tokens the guard had to move (the maker's auto mark)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Adjusted {
+    pub text: bool,
+    pub accent: bool,
+}
+
+/// WCAG relative luminance of an sRGB colour
+fn luminance(color: Color) -> f32 {
+    let linear = |channel: f32| {
+        if channel <= 0.03928 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
+/// WCAG contrast ratio, 1.0 (none) to 21.0 (black on white)
+pub(crate) fn contrast(first: Color, second: Color) -> f32 {
+    let (first, second) = (luminance(first), luminance(second));
+    (first.max(second) + 0.05) / (first.min(second) + 0.05)
+}
+
+/// `color`'s hue in degrees, 0..360
+fn hue(color: Color) -> f32 {
+    let max = color.r.max(color.g).max(color.b);
+    let delta = max - color.r.min(color.g).min(color.b);
+    let hue = if delta == 0.0 {
+        0.0
+    } else if max == color.r {
+        60.0 * (((color.g - color.b) / delta) % 6.0)
+    } else if max == color.g {
+        60.0 * ((color.b - color.r) / delta + 2.0)
+    } else {
+        60.0 * ((color.r - color.g) / delta + 4.0)
+    };
+    if hue < 0.0 { hue + 360.0 } else { hue }
+}
+
+/// `color`'s HSL, hue in degrees, saturation and lightness 0..1
+fn to_hsl(color: Color) -> (f32, f32, f32) {
+    let max = color.r.max(color.g).max(color.b);
+    let min = color.r.min(color.g).min(color.b);
+    let lightness = (max + min) / 2.0;
+    let delta = max - min;
+    let saturation = if delta == 0.0 {
+        0.0
+    } else if lightness > 0.5 {
+        delta / (2.0 - max - min)
+    } else {
+        delta / (max + min)
+    };
+    (hue(color), saturation, lightness)
+}
+
+/// `color`'s hue in degrees and HSV saturation (0..1)
+fn hue_and_saturation(color: Color) -> (f32, f32) {
+    let max = color.r.max(color.g).max(color.b);
+    let delta = max - color.r.min(color.g).min(color.b);
+    (hue(color), if max == 0.0 { 0.0 } else { delta / max })
+}
+
+/// `color` with its HSL lightness moved by `amount`
+fn lighten(color: Color, amount: f32) -> Color {
+    let (hue, saturation, lightness) = to_hsl(color);
+    hsl(hue, saturation, (lightness + amount).clamp(0.0, 1.0))
+}
+
+/// The premade themes' rule: the accent stands apart from the words by brightness (1.25:1) or by hue
+fn apart(accent: Color, words: Color) -> bool {
+    let (accent_hue, accent_saturation) = hue_and_saturation(accent);
+    let (words_hue, words_saturation) = hue_and_saturation(words);
+    let distance = (accent_hue - words_hue).abs();
+    let by_hue = accent_saturation >= 0.3
+        && (distance.min(360.0 - distance) >= 15.0 || accent_saturation - words_saturation >= 0.3);
+    contrast(accent, words) >= 1.25 || by_hue
+}
+
+/// The words on the game's red cloth: the accent itself when it is a full gold that reads on the
+/// cloth; the game's gold for any other gold-ish accent; otherwise the accent mixed far toward white
+/// (a pink or ice accent on red clashes), whitened until it reads
+fn button_words(accent: Color) -> Color {
+    let (hue, saturation) = hue_and_saturation(accent);
+    let cloth = rgb(CLOTH);
+    if (40.0..=56.0).contains(&hue) && saturation > 0.8 && contrast(accent, cloth) >= WORDS_ON_PLATE
+    {
+        return accent;
+    }
+    if (38.0..=62.0).contains(&hue) {
+        return rgb(GAME_GOLD);
+    }
+    let mut words = blend(accent, Color::WHITE, 0.82);
+    for _ in 0..LIGHTEN_STEPS {
+        if contrast(words, cloth) >= WORDS_ON_PLATE {
+            break;
+        }
+        words = lighten(words, LIGHTEN_STEP);
+    }
+    words
+}
+
+/// Lighten the tokens until their ratios hold, in the guard's fixed order: the edge on the page, the
+/// words on the plate, the accent on the page and the plate, the accent apart from the words, the
+/// dimmed words, then the selected row's accent share. Returns which tokens moved.
+fn guard(mut colors: Colors) -> (Colors, Adjusted) {
+    let (ink, raised) = (colors.ink, colors.raised);
+    for _ in 0..LIGHTEN_STEPS {
+        if contrast(colors.edge, ink) >= EDGE_ON_PAGE {
+            break;
+        }
+        colors.edge = lighten(colors.edge, LIGHTEN_STEP);
+    }
+    let mut adjusted = Adjusted::default();
+    for _ in 0..LIGHTEN_STEPS {
+        if contrast(colors.text, raised) >= WORDS_ON_PLATE {
+            break;
+        }
+        colors.text = lighten(colors.text, LIGHTEN_STEP);
+        adjusted.text = true;
+    }
+    for _ in 0..LIGHTEN_STEPS {
+        if contrast(colors.accent, ink) >= CUE_ON_GROUND
+            && contrast(colors.accent, raised) >= CUE_ON_GROUND
+        {
+            break;
+        }
+        colors.accent = lighten(colors.accent, LIGHTEN_STEP);
+        adjusted.accent = true;
+    }
+    // the accent is a CUE: apart from the words by brightness or hue. The words step DOWN, never
+    // under 7:1 on the plate
+    for _ in 0..LIGHTEN_STEPS {
+        if apart(colors.accent, colors.text) {
+            break;
+        }
+        let dimmer = lighten(colors.text, -LIGHTEN_STEP);
+        if contrast(dimmer, raised) < WORDS_ON_PLATE {
+            break;
+        }
+        colors.text = dimmer;
+        adjusted.text = true;
+    }
+    for _ in 0..LIGHTEN_STEPS {
+        if contrast(colors.muted, raised) >= CUE_ON_GROUND {
+            break;
+        }
+        colors.muted = lighten(colors.muted, LIGHTEN_STEP);
+    }
+    // the selected row carries a share of the accent; the share goes DOWN until the cue and the
+    // words read on it
+    let mut share = SELECTED_SHARE;
+    colors.selected = blend(raised, colors.accent, share);
+    while share > SELECTED_FLOOR {
+        let selected = colors.selected;
+        if contrast(colors.accent, selected) >= CUE_ON_GROUND
+            && contrast(colors.text, selected) >= CUE_ON_GROUND
+            && contrast(colors.muted, selected) >= CUE_ON_GROUND
+        {
+            break;
+        }
+        share -= 0.01;
+        colors.selected = blend(raised, colors.accent, share);
+    }
+    if adjusted.accent {
+        colors.action = button_words(colors.accent);
+    }
+    (colors, adjusted)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -452,22 +635,33 @@ impl Appearance {
     }
 
     pub fn presentation(self) -> Presentation {
-        let palette = if self.preset == Preset::Custom {
-            Some(self.custom.palette())
-        } else {
-            self.preset.palette()
+        let (theme, art_light, adjusted) = match self.preset {
+            Preset::Custom => {
+                let (colors, art_light, adjusted) = self.custom.palette();
+                (colors.theme(self.preset.names().1), art_light, adjusted)
+            }
+            preset => match preset.palette() {
+                Some((colors, art_light)) => (
+                    colors.theme(preset.names().1),
+                    art_light,
+                    Adjusted::default(),
+                ),
+                None => (skin::classic_theme(), 1.0, Adjusted::default()),
+            },
         };
-        let (theme, art_light) = match palette {
-            Some((colors, art_light)) => (colors.theme(self.preset.names().1), art_light),
-            None => (skin::classic_theme(), 1.0),
-        };
-        Presentation { theme, art_light }
+        Presentation {
+            theme,
+            art_light,
+            adjusted,
+        }
     }
 }
 
 pub(crate) struct Presentation {
     pub theme: Theme,
     pub art_light: f32,
+    /// what the custom picker's contrast guard moved
+    pub adjusted: Adjusted,
 }
 
 #[cfg(test)]
@@ -528,5 +722,148 @@ mod tests {
         assert_eq!(json["lighter"], true);
         assert_eq!(json["home_map_full"], false);
         assert_eq!(json["custom"]["metal"], "Jade");
+    }
+
+    /// every curated pick: 10 accents x 10 trims x 6 tints x 3 shades x 4 texts x 3 art levels x 2 OLED
+    fn every_pick() -> impl Iterator<Item = Custom> {
+        Accent::ALL.iter().flat_map(|&accent| {
+            Trim::ALL.iter().flat_map(move |&trim| {
+                Tint::ALL.iter().flat_map(move |&tint| {
+                    Shade::ALL.iter().flat_map(move |&shade| {
+                        Text::ALL.iter().flat_map(move |&text| {
+                            Art::ALL.iter().flat_map(move |&art| {
+                                [false, true].map(move |oled| Custom {
+                                    accent,
+                                    trim,
+                                    tint,
+                                    shade,
+                                    text,
+                                    art,
+                                    oled,
+                                })
+                            })
+                        })
+                    })
+                })
+            })
+        })
+    }
+
+    /// the guard's every pair, on every curated pick (upstream ThemeMakerTest.everyCuratedPickIsReadable)
+    #[test]
+    fn every_custom_pick_reads_on_its_own_ground() {
+        let cloth = rgb(CLOTH);
+        let mut count = 0;
+        for pick in every_pick() {
+            let id = format!("{pick:?}");
+            let (colors, _, _) = pick.palette();
+            assert!(
+                contrast(colors.text, colors.raised) >= WORDS_ON_PLATE,
+                "{id}: the words on the plate {}",
+                contrast(colors.text, colors.raised)
+            );
+            for (name, ink) in [
+                ("text", colors.text),
+                ("muted", colors.muted),
+                ("accent", colors.accent),
+            ] {
+                for (ground, plate) in [
+                    ("page", colors.ink),
+                    ("panel", colors.panel),
+                    ("plate", colors.raised),
+                    ("selected", colors.selected),
+                ] {
+                    assert!(
+                        contrast(ink, plate) >= CUE_ON_GROUND,
+                        "{id}: {name} on the {ground} {}",
+                        contrast(ink, plate)
+                    );
+                }
+            }
+            assert!(
+                contrast(colors.edge, colors.ink) >= EDGE_ON_PAGE,
+                "{id}: the edge on the page"
+            );
+            assert!(apart(colors.accent, colors.text), "{id}: the accent apart");
+            assert!(
+                contrast(colors.action, cloth) >= WORDS_ON_PLATE,
+                "{id}: the button words on the cloth"
+            );
+            assert!(
+                luminance(colors.selected) > luminance(colors.raised),
+                "{id}: the selected row above the plate"
+            );
+            assert!(
+                luminance(colors.raised) > luminance(colors.ink),
+                "{id}: the plate above the page"
+            );
+            if pick.oled {
+                assert_eq!(colors.ink, Color::BLACK, "{id}");
+                assert_eq!(colors.panel, Color::BLACK, "{id}");
+            }
+            count += 1;
+        }
+        assert_eq!(count, 43_200);
+    }
+
+    /// a pink or ice accent on the red cloth is whitened, never pink on red
+    #[test]
+    fn button_words_keep_off_the_cloth() {
+        let cloth = rgb(CLOTH);
+        for accent in [0xff8cc6, 0x96d4ff, 0xff7070, 0xff9a5c] {
+            let words = button_words(rgb(accent));
+            assert!(contrast(words, cloth) >= WORDS_ON_PLATE, "{accent:#08x}");
+            assert!(hue_and_saturation(words).1 < 0.2, "{accent:#08x}");
+        }
+        // a full gold reads on the cloth as itself; any other gold goes to the game's own
+        assert_eq!(button_words(rgb(0xffd100)), rgb(0xffd100));
+        assert_eq!(button_words(rgb(0xffe27a)), rgb(GAME_GOLD));
+    }
+
+    /// the guard moves what it must and says so (the maker's auto mark); Classic's own picks move nothing
+    #[test]
+    fn guard_reports_what_it_moved() {
+        let classic = Custom::default();
+        let (colors, _, adjusted) = classic.palette();
+        assert!(!adjusted.text && !adjusted.accent);
+        assert_eq!(colors.accent, rgb(0xffd100));
+        assert_eq!(colors.text, rgb(0xe8dcc0));
+
+        // silver-white words beside a silver-white accent: the accent cannot stand apart, so the guard
+        // lifts one of them and marks the row it moved
+        let pale = Custom {
+            accent: Accent::SilverWhite,
+            trim: Trim::Silver,
+            tint: Tint::Neutral,
+            text: Text::Paper,
+            oled: true,
+            ..Custom::default()
+        };
+        let (colors, _, adjusted) = pale.palette();
+        assert!(adjusted.text || adjusted.accent);
+        assert!(apart(colors.accent, colors.text));
+
+        // a dark accent cannot read on a lifted page: it is lightened until it does
+        let dark = Custom {
+            accent: Accent::Crimson,
+            shade: Shade::Lift,
+            text: Text::Parchment,
+            ..Custom::default()
+        };
+        let (colors, _, _) = dark.palette();
+        assert!(contrast(colors.accent, colors.ink) >= CUE_ON_GROUND);
+    }
+
+    /// the guard's thresholds are the design's (3.0 / 4.5 / 7.0), not a stricter or looser set
+    #[test]
+    fn contrast_is_wcag() {
+        assert!((contrast(Color::BLACK, Color::WHITE) - 21.0).abs() < 0.01);
+        assert!((contrast(Color::WHITE, Color::WHITE) - 1.0).abs() < 0.001);
+        // 0x767676 on white is the 4.5:1 pair
+        let grey = rgb(0x767676);
+        assert!((contrast(grey, Color::WHITE) - 4.54).abs() < 0.02);
+        assert_eq!(EDGE_ON_PAGE, 3.0);
+        assert_eq!(CUE_ON_GROUND, 4.5);
+        assert_eq!(WORDS_ON_PLATE, 7.0);
     }
 }
