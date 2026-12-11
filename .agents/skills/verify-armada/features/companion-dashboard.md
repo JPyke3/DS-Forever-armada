@@ -27,15 +27,16 @@ The companion shows a waiting screen before game data arrives. The dashboard and
    ```
 
 3. Capture the dashboard with Raven Hill, Trailkeeper, **Meet at the inn**, and **! Deliver the Letter**. The minimap shows **+** and **−** while the fixture has a position, and **Terrain unavailable** without client map tiles. Open **Map** and **Chat** and check the fixture location and chat message in their rooms.
-4. Open **Character** and check for Proofrunner, level 22, Priest. **Capture preview** reports **Start WoW with Armada to capture a character preview.** when this session did not launch WoW. Open **Bags** and inspect Linen Cloth; the detail shows **Stack of 7**. Open **Quests** and check **Deliver the Letter**. Open **Calendar** using the button beside the zone and select **Patrol briefing**. Capture the room and detail states before returning home.
-5. Append the logout record.
+4. Open **Character** and check for Proofrunner, level 22, Priest. **Capture preview** reports **Start WoW with Armada to capture a character preview.** when this session did not launch WoW. Open **Bags**, confirm **Inspect only. Start WoW with Armada to use bag controls.** appears in standalone mode, and inspect Linen Cloth; the detail shows **Stack of 7** (live bag actions appear when launched with Armada's game controls). Open **Quests** and check **Deliver the Letter**. Open **Calendar** using the button beside the zone and select **Patrol briefing**. Capture the room and detail states before returning home.
+5. Check display scaling on the dashboard: run `armada-ui resize 1240 1080` (Thor lower `31:27`) and `armada-ui resize 1920 1080` (`16:9` upper/desktop), capturing each and confirming the HUD, party/chat/map panels, and bottom strip scale cleanly without clipping, then `armada-ui resize 760 662` to return to the windowed reference size.
+6. Append the logout record.
 
    ```bash
    printf '%s\n' '[N][Lua] WCB1|7|1/1|{"type":"bye"}' >> "$log"
    cp "$log" "$ARMADA_EVIDENCE/General.log"
    ```
 
-6. Capture **Waiting for the world.** Open **Menu**, check **Game connection** for **Logged out. Waiting for a character.**, then select **Close companion** and check that the process exits.
+7. Capture **Waiting for the world.** Open **Menu**, check **Game connection** for **Logged out. Waiting for a character.**, then select **Close companion** and check that the process exits.
 
 To check other rooms, replay records for the room and capture the populated rows. Use **Back to Home** after each room.
 

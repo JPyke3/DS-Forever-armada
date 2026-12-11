@@ -31,11 +31,23 @@ def x11_window(pid, title, evidence):
     raise RuntimeError(f"The session's app exited. Read {evidence / 'app.log'}.")
 
 
+def window_geometry(window):
+    geo = subprocess.run(
+        ["xdotool", "getwindowgeometry", "--shell", window],
+        capture_output=True, text=True, check=True,
+    )
+    vals = dict(line.split("=", 1) for line in geo.stdout.splitlines() if "=" in line)
+    return f"{vals['WIDTH']}x{vals['HEIGHT']}"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Drive the Armada app started by session.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor")
     commands.add_parser("window")
+    resize = commands.add_parser("resize")
+    resize.add_argument("width", type=int)
+    resize.add_argument("height", type=int)
     snapshot = commands.add_parser("snapshot")
     snapshot.add_argument("stem")
     args = parser.parse_args()
@@ -47,8 +59,6 @@ def main():
     entry = os.environ["ARMADA_ENTRY"]
     title = TITLES[os.environ["ARMADA_SURFACE"]]
     command = args.command
-    ready = (f"Ready {title!r}, PID {pid}, display {os.environ['DISPLAY']}, "
-             f"revision {os.environ['ARMADA_REVISION']}, source {entry}")
     if command == "snapshot" and not re.fullmatch(r"[a-zA-Z0-9_-]+", args.stem):
         raise RuntimeError("Use letters, numbers, hyphens, or underscores for the snapshot name.")
 
@@ -56,11 +66,23 @@ def main():
     if command == "window":
         print(window)
     elif command == "doctor":
+        size = window_geometry(window)
+        ready = (f"Ready {title!r} ({size}), PID {pid}, display {os.environ['DISPLAY']}, "
+                 f"revision {os.environ['ARMADA_REVISION']}, source {entry}")
         record(evidence, ready)
+    elif command == "resize":
+        subprocess.run(
+            ["xdotool", "windowsize", "--sync", window, str(args.width), str(args.height)],
+            check=True,
+        )
+        sleep(0.25)
+        size = window_geometry(window)
+        record(evidence, f"Resized {title!r} to {size}")
     else:
         image = evidence / f"{args.stem}.png"
+        size = window_geometry(window)
         subprocess.run(["import", "-window", window, str(image)], check=True)
-        record(evidence, f"Captured {image.name}")
+        record(evidence, f"Captured {image.name} ({size})")
 
 
 if __name__ == "__main__":
