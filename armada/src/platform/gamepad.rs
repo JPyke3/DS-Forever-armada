@@ -1,13 +1,14 @@
+use evdev::{AbsInfo, AbsoluteAxisCode, Device, EventSummary, InputEvent, KeyCode};
 use glib::prelude::*;
 use iced::futures::{channel::oneshot, future};
 use regex::Regex;
 use std::{
     collections::{HashMap, VecDeque},
-    env, fs,
+    env, fs, io,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use unicode_casefold::UnicodeCaseFold;
@@ -51,7 +52,6 @@ fn button_event(path: &str, payload: &glib::Variant) -> Option<(PadButton, bool)
     Some((button, value == 1.0))
 }
 
-/// InputPlumber's system-bus receiver for an Iced window.
 pub(crate) struct PadInput {
     queue: Arc<Mutex<PadQueue>>,
     _shutdown: oneshot::Sender<()>,
@@ -59,20 +59,41 @@ pub(crate) struct PadInput {
 
 impl PadInput {
     pub(crate) fn new() -> Self {
+        Self::start(false)
+    }
+
+    pub(crate) fn launcher() -> Self {
+        Self::start(true)
+    }
+
+    fn start(launcher: bool) -> Self {
         let (shutdown, closed) = oneshot::channel();
         let queue = Arc::new(Mutex::new(PadQueue::default()));
         let receiver_queue = queue.clone();
         if let Err(error) = thread::Builder::new()
-            .name("inputplumber".into())
+            .name(
+                if launcher {
+                    "launcher-gamepad"
+                } else {
+                    "inputplumber"
+                }
+                .into(),
+            )
             .spawn(move || {
                 // GIO delivers D-Bus signals on the subscribing thread's GLib context.
                 // Iced's event loop does not iterate that context.
                 glib::MainContext::new().block_on(async {
-                    future::select(Box::pin(receive_buttons(receiver_queue)), closed).await;
+                    let input_plumber = receive_buttons(receiver_queue.clone(), launcher);
+                    if launcher {
+                        let input = future::join(input_plumber, receive_evdev(receiver_queue));
+                        future::select(Box::pin(input), closed).await;
+                    } else {
+                        future::select(Box::pin(input_plumber), closed).await;
+                    }
                 });
             })
         {
-            eprintln!("Could not watch InputPlumber: {error}");
+            eprintln!("Could not watch controller input: {error}");
         }
         Self {
             queue,
@@ -93,7 +114,7 @@ impl PadInput {
     }
 }
 
-async fn receive_buttons(queue: Arc<Mutex<PadQueue>>) {
+async fn receive_buttons(queue: Arc<Mutex<PadQueue>>, launcher: bool) {
     let Ok(bus) = gio::bus_get_future(gio::BusType::System).await else {
         return;
     };
@@ -106,7 +127,15 @@ async fn receive_buttons(queue: Arc<Mutex<PadQueue>>) {
         gio::DBusSignalFlags::NONE,
         move |signal| {
             if let Some((button, down)) = button_event(signal.object_path, signal.parameters) {
-                queue.lock().unwrap().edge(button, down, Instant::now());
+                let now = Instant::now();
+                let mut queue = queue.lock().unwrap();
+                if launcher {
+                    if down {
+                        queue.launcher_press(button, PadSource::InputPlumber, now);
+                    }
+                } else {
+                    queue.edge(button, down, now);
+                }
             }
         },
     );
@@ -120,14 +149,41 @@ struct PadQueue {
     active: bool,
     buttons: VecDeque<PadButton>,
     held: Option<(PadButton, Instant)>,
+    focused_since: Option<SystemTime>,
+    last_press: [Option<(PadSource, Instant)>; 6],
 }
 
 impl PadQueue {
     fn set_active(&mut self, active: bool) {
+        if active != self.active {
+            self.focused_since = active.then(SystemTime::now);
+        }
         self.active = active;
         if !active {
             self.buttons.clear();
             self.held = None;
+            self.last_press.fill(None);
+        }
+    }
+
+    fn launcher_press(&mut self, button: PadButton, source: PadSource, now: Instant) {
+        if !self.active {
+            return;
+        }
+        let last = &mut self.last_press[button as usize];
+        // InputPlumber can publish the same press on D-Bus and on an evdev target.
+        if last.is_some_and(|(previous, time)| {
+            previous != source && now.duration_since(time) < Duration::from_millis(100)
+        }) {
+            return;
+        }
+        *last = Some((source, now));
+        self.push(button);
+    }
+
+    fn evdev_press(&mut self, button: PadButton, event_time: SystemTime) {
+        if self.focused_since.is_some_and(|focus| event_time >= focus) {
+            self.launcher_press(button, PadSource::Evdev, Instant::now());
         }
     }
 
@@ -154,6 +210,150 @@ impl PadQueue {
         if self.active && self.buttons.len() < MAX_PENDING_BUTTONS {
             self.buttons.push_back(button);
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PadSource {
+    InputPlumber,
+    Evdev,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PadControl {
+    Key(KeyCode),
+    Axis(AbsoluteAxisCode),
+}
+
+#[derive(Default)]
+struct PadControls {
+    axes: HashMap<AbsoluteAxisCode, AbsInfo>,
+    pressed: HashMap<PadControl, PadButton>,
+}
+
+impl PadControls {
+    fn event(&mut self, event: InputEvent) -> Option<PadButton> {
+        use AbsoluteAxisCode as Axis;
+        use KeyCode as Key;
+
+        let (control, button) = match event.destructure() {
+            EventSummary::Key(_, key, value @ (0 | 1)) => {
+                let button = match key {
+                    Key::BTN_SOUTH => PadButton::Accept,
+                    Key::BTN_EAST => PadButton::Back,
+                    Key::BTN_DPAD_UP => PadButton::Up,
+                    Key::BTN_DPAD_DOWN => PadButton::Down,
+                    Key::BTN_DPAD_LEFT => PadButton::Left,
+                    Key::BTN_DPAD_RIGHT => PadButton::Right,
+                    _ => return None,
+                };
+                (PadControl::Key(key), (value == 1).then_some(button))
+            }
+            EventSummary::AbsoluteAxis(_, axis, value) => {
+                let control = PadControl::Axis(axis);
+                let (low, high) = match axis {
+                    Axis::ABS_X | Axis::ABS_HAT0X => (PadButton::Left, PadButton::Right),
+                    Axis::ABS_Y | Axis::ABS_HAT0Y => (PadButton::Up, PadButton::Down),
+                    _ => return None,
+                };
+                let button = if matches!(axis, Axis::ABS_HAT0X | Axis::ABS_HAT0Y) {
+                    match value.cmp(&0) {
+                        std::cmp::Ordering::Less => Some(low),
+                        std::cmp::Ordering::Equal => None,
+                        std::cmp::Ordering::Greater => Some(high),
+                    }
+                } else {
+                    let range = self.axes.get(&axis)?;
+                    let min = f64::from(range.minimum());
+                    let max = f64::from(range.maximum());
+                    let offset = f64::from(value) - (max + min) / 2.0;
+                    let direction = if offset < 0.0 { low } else { high };
+                    let fraction = if self.pressed.get(&control) == Some(&direction) {
+                        0.33
+                    } else {
+                        0.5
+                    };
+                    let deadzone = ((max - min) / 2.0 * fraction).max(f64::from(range.flat()));
+                    (offset.abs() > deadzone).then_some(direction)
+                };
+                (control, button)
+            }
+            _ => return None,
+        };
+        if let Some(button) = button {
+            let already_pressed = self.pressed.values().any(|pressed| *pressed == button);
+            self.pressed.insert(control, button);
+            (!already_pressed).then_some(button)
+        } else {
+            self.pressed.remove(&control);
+            None
+        }
+    }
+}
+
+struct EvdevPad {
+    device: Device,
+    controls: PadControls,
+}
+
+impl EvdevPad {
+    fn open(path: &Path) -> Option<Self> {
+        let device = Device::open(path).ok()?;
+        let keys = device.supported_keys()?;
+        if !keys.contains(KeyCode::BTN_SOUTH) || !keys.contains(KeyCode::BTN_EAST) {
+            return None;
+        }
+        device.set_nonblocking(true).ok()?;
+        let mut controls = PadControls::default();
+        for key in device.get_key_state().ok()?.iter() {
+            controls.event(evdev::KeyEvent::new(key, 1).into());
+        }
+        for (axis, range) in device.get_absinfo().ok()? {
+            controls.axes.insert(axis, range);
+            controls.event(evdev::AbsoluteAxisEvent::new(axis, range.value()).into());
+        }
+        Some(Self { device, controls })
+    }
+
+    fn poll(&mut self, queue: &Mutex<PadQueue>) -> bool {
+        match self.device.fetch_events() {
+            Ok(events) => {
+                for event in events {
+                    if let Some(button) = self.controls.event(event) {
+                        queue.lock().unwrap().evdev_press(button, event.timestamp());
+                    }
+                }
+                true
+            }
+            Err(error) => matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ),
+        }
+    }
+}
+
+async fn receive_evdev(queue: Arc<Mutex<PadQueue>>) {
+    let mut pads = HashMap::<PathBuf, EvdevPad>::new();
+    let mut scan_at = Instant::now();
+    loop {
+        let now = Instant::now();
+        if now >= scan_at {
+            scan_at = now + Duration::from_millis(750);
+            for entry in fs::read_dir("/dev/input").into_iter().flatten().flatten() {
+                if !entry.file_name().as_encoded_bytes().starts_with(b"event") {
+                    continue;
+                }
+                let path = entry.path();
+                if !pads.contains_key(&path)
+                    && let Some(pad) = EvdevPad::open(&path)
+                {
+                    pads.insert(path, pad);
+                }
+            }
+        }
+        pads.retain(|_, pad| pad.poll(&queue));
+        glib::timeout_future(Duration::from_millis(20)).await;
     }
 }
 
@@ -442,6 +642,84 @@ mod tests {
         queue.push(PadButton::Back);
         queue.set_active(true);
         assert!(queue.buttons.is_empty());
+    }
+
+    #[test]
+    fn launcher_pad_combines_direction_controls_and_ignores_stick_drift() {
+        use AbsoluteAxisCode as Axis;
+        let mut controls = PadControls {
+            axes: HashMap::from([(Axis::ABS_X, AbsInfo::new(128, 0, 255, 0, 16, 0))]),
+            ..PadControls::default()
+        };
+        let axis = |code, value| evdev::AbsoluteAxisEvent::new(code, value).into();
+        let key = |code, value| evdev::KeyEvent::new(code, value).into();
+
+        assert_eq!(controls.event(axis(Axis::ABS_X, 165)), None);
+        assert_eq!(
+            controls.event(axis(Axis::ABS_X, 220)),
+            Some(PadButton::Right)
+        );
+        assert_eq!(controls.event(axis(Axis::ABS_X, 175)), None);
+        assert_eq!(controls.event(axis(Axis::ABS_X, 220)), None);
+        assert_eq!(controls.event(axis(Axis::ABS_X, 20)), Some(PadButton::Left));
+        assert_eq!(controls.event(axis(Axis::ABS_X, 128)), None);
+
+        assert_eq!(
+            controls.event(key(KeyCode::BTN_DPAD_UP, 1)),
+            Some(PadButton::Up)
+        );
+        assert_eq!(controls.event(axis(Axis::ABS_HAT0Y, -1)), None);
+        assert_eq!(controls.event(key(KeyCode::BTN_DPAD_UP, 0)), None);
+        assert_eq!(controls.event(axis(Axis::ABS_HAT0Y, 0)), None);
+        assert_eq!(
+            controls.event(axis(Axis::ABS_HAT0Y, -1)),
+            Some(PadButton::Up)
+        );
+
+        assert_eq!(
+            controls.event(key(KeyCode::BTN_SOUTH, 1)),
+            Some(PadButton::Accept)
+        );
+        assert_eq!(controls.event(key(KeyCode::BTN_SOUTH, 2)), None);
+        assert_eq!(
+            controls.event(key(KeyCode::BTN_EAST, 1)),
+            Some(PadButton::Back)
+        );
+        assert_eq!(controls.event(key(KeyCode::KEY_ENTER, 1)), None);
+    }
+
+    #[test]
+    fn launcher_pad_delivers_each_press_once_while_focused() {
+        let mut queue = PadQueue::default();
+        let now = Instant::now();
+        queue.launcher_press(PadButton::Accept, PadSource::InputPlumber, now);
+        queue.set_active(true);
+        queue.evdev_press(PadButton::Accept, SystemTime::UNIX_EPOCH);
+        assert!(queue.buttons.is_empty());
+
+        queue.launcher_press(PadButton::Down, PadSource::Evdev, now);
+        queue.launcher_press(PadButton::Down, PadSource::InputPlumber, now);
+        queue.launcher_press(PadButton::Down, PadSource::Evdev, now);
+        queue.launcher_press(PadButton::Back, PadSource::InputPlumber, now);
+        queue.launcher_press(PadButton::Back, PadSource::Evdev, now);
+        assert_eq!(
+            queue.buttons.drain(..).collect::<Vec<_>>(),
+            [PadButton::Down, PadButton::Down, PadButton::Back]
+        );
+
+        queue.launcher_press(
+            PadButton::Back,
+            PadSource::Evdev,
+            now + Duration::from_millis(120),
+        );
+        assert_eq!(queue.buttons.front(), Some(&PadButton::Back));
+        queue.set_active(false);
+        queue.set_active(true);
+        queue.evdev_press(PadButton::Accept, SystemTime::now());
+        assert_eq!(
+            queue.buttons.drain(..).collect::<Vec<_>>(),
+            [PadButton::Accept]
+        );
     }
 
     #[test]
