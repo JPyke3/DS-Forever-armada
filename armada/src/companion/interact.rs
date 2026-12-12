@@ -29,6 +29,7 @@ struct Charge {
     start: Instant,
     visit: Option<i64>,
     token: Option<i64>,
+    rare: bool,
 }
 
 impl Charge {
@@ -39,7 +40,16 @@ impl Charge {
             start,
             visit: space.visit,
             token: space.token,
+            rare: space.rare,
         }
+    }
+
+    fn still_offered(self, space: &SpaceWindow) -> bool {
+        space.visit == self.visit
+            && space.token == self.token
+            && space.rare == self.rare
+            && (space.quest_log || space.current == Some(self.target))
+            && space.entry(self.target).is_some_and(|e| e.cell.is_some())
     }
 
     fn matches(self, cmd: &str) -> bool {
@@ -178,6 +188,10 @@ impl State {
             return None;
         }
         let c = self.charge?;
+        if c.source != Source::Game && !c.still_offered(space) {
+            self.charge = None;
+            return None;
+        }
         if edge.is_some() && c.source != source {
             return None;
         }
@@ -252,13 +266,35 @@ impl Companion {
     }
 
     pub(super) fn modal_action(&mut self, revision: u64, action: Action) {
-        if self.covered()
-            && self.interact.revision == revision
-            && let Some(controls) = &mut self.controls
-        {
-            self.interact.charge = None;
+        if !self.covered() || self.interact.revision != revision {
+            return;
+        }
+        self.interact.charge = None;
+        if let Some((craft, disenchant)) = self.profession_space_action(action) {
+            let intent = self
+                .rooms
+                .professions
+                .space_intent(&self.log.world, craft, disenchant);
+            if let (Some(intent), Some(controls)) = (intent, &mut self.controls) {
+                controls.profession_action(&self.log.world, &intent);
+            }
+        } else if let Some(controls) = &mut self.controls {
             controls.interact(&self.log.world.docs, action);
         }
+    }
+
+    fn profession_space_action(&self, action: Action) -> Option<(&crate::world::CraftSpace, bool)> {
+        let docs = &self.log.world.docs;
+        let space = docs.space()?;
+        if self.page != Page::Room(PROFESSIONS) || space.quest_log || space.rare {
+            return None;
+        }
+        let disenchant = match action {
+            Action::Back => false,
+            Action::Disenchant => true,
+            _ => return None,
+        };
+        Some((docs.interact.as_ref()?.craft.as_ref()?, disenchant))
     }
 
     pub(super) fn hold_edge(&mut self, revision: u64, edge: Edge) {
@@ -354,7 +390,19 @@ impl Companion {
         let rev = self.interact.revision;
         let command = |label: &'static str, action, available| -> Element<'a, Message> {
             let face = button(text(label)).padding([9, 16]);
-            if available && self.controls.is_some() {
+            if available
+                && self.controls.as_ref().is_some_and(|controls| {
+                    self.profession_space_action(action)
+                        .is_none_or(|(craft, disenchant)| {
+                            self.rooms
+                                .professions
+                                .space_intent(&self.log.world, craft, disenchant)
+                                .is_some_and(|intent| {
+                                    controls.can_profession(&self.log.world, &intent)
+                                })
+                        })
+                })
+            {
                 focus::confirm_button(face, Message::Interact(rev, action))
             } else {
                 face.into()
@@ -376,7 +424,13 @@ impl Companion {
             head = head.push(command("Disenchant", Action::Disenchant, true));
         }
         head = head.push(command(
-            if space.rare { "No" } else { "B   Back" },
+            if space.rare {
+                "No"
+            } else if self.profession_space_action(Action::Back).is_some() {
+                "Back to recipe"
+            } else {
+                "B   Back"
+            },
             Action::Back,
             space.back.is_some(),
         ));
@@ -697,6 +751,36 @@ mod tests {
             state.advance(&space, Source::Keyboard, release, now),
             Some(Action::Finish(t))
         );
+    }
+
+    #[test]
+    fn a_hold_cannot_finish_on_a_replacement_with_the_same_target() {
+        for quest in [true, false] {
+            let mut space = example(quest);
+            let target = space.current.unwrap();
+            let mut state = State::default();
+            let start = Instant::now();
+            state.advance(&space, Source::Keyboard, Some(Edge::Press(target)), start);
+            if quest {
+                space.visit = Some(2);
+                assert_eq!(
+                    state.advance(&space, Source::Game, None, start + HOLD),
+                    None
+                );
+            } else {
+                space.token = Some(5);
+            }
+            assert_eq!(
+                state.advance(
+                    &space,
+                    Source::Keyboard,
+                    Some(Edge::Release(target)),
+                    start + HOLD
+                ),
+                None
+            );
+            assert!(state.sent.is_none());
+        }
     }
 
     #[test]

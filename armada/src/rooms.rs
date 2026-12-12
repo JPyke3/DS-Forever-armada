@@ -34,8 +34,8 @@ pub(crate) mod professions;
 mod quests;
 mod records;
 
-pub(crate) use item_tip::tooltip_line;
 pub(crate) use inventory::inventory;
+pub(crate) use item_tip::tooltip_line;
 
 type Pane<'a> = Element<'a, Message>;
 

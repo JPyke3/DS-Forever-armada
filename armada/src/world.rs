@@ -1473,7 +1473,7 @@ impl Dialog {
             buttons: doc_rows(row, "buttons", MAX_DIALOG_BUTTONS)
                 .into_iter()
                 .filter_map(|button| {
-                    let slot = doc_whole(button, "k").filter(|&slot| (1..=4).contains(&slot))?;
+                    let slot = doc_whole(button, "k").filter(|&slot| (1..=6).contains(&slot))?;
                     Some(DialogButton {
                         slot,
                         cell: doc_object(row, "cells")
@@ -1626,7 +1626,7 @@ impl Interact {
             version: doc_text(doc, "iv", 8),
             space: interact::Space::parse(doc),
             tip: interact::Tip::parse(doc, nav),
-            open: doc_flag(nav, "on"),
+            open: doc_flag(nav, "on") || doc_flag(doc, "on"),
             count: doc_whole(nav, "n").unwrap_or(0),
             last: doc_text(nav, "last", 40),
             via: doc_text(nav, "via", 16),

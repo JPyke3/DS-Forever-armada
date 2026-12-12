@@ -15,7 +15,8 @@ SlashCmdList = {}
 dofile("armada/assets/addons/WowCompanion/Safety.lua")
 local wc = WowCompanion
 wc.emit, wc.send, wc.push = noop, noop, noop
-wc.armadaPad = { leased = function() return true end }
+local leased = true
+wc.armadaPad = { leased = function() return leased end }
 wc.bagsDestroy = function(b, s, id)
     assert(b == 0 and s == 1 and id == 101)
     deleted = deleted + 1
@@ -47,6 +48,10 @@ release()
 hold()
 wc.interruptSpace()
 release()
+hold()
+leased = false
+release()
+leased = true
 assert(deleted == 0)
 hold()
 assert(deleted == 0)
@@ -67,6 +72,11 @@ item.guid = "another"
 assert(not act.msdel(token))
 token = offer()
 wc.interruptSpace()
+assert(not act.msdel(token))
+token = offer()
+assert(loot.craftEnd("back"))
+loot.full, loot.ms, loot.CS.on = true, "craft", true
+nav.cur = "bag 0 1 101"
 assert(not act.msdel(token))
 item.quality = 3
 token = offer()
@@ -90,7 +100,10 @@ local function abandon(cmd)
     abandoned = abandoned + 1
 end
 loot.qfPad(true, cur, abandon)
+local visit = loot.QF.n
 wc.interruptSpace()
+assert(loot.QF.n ~= visit)
+assert(not act.qfdel(101, visit))
 timer()
 assert(abandoned == 0)
 loot.qfPad(true, cur, abandon)

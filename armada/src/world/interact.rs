@@ -49,7 +49,7 @@ impl Dialog {
         }
         // d37 shares the secure row with game-window and trade controls.
         let cell = match (self.id, slot, self.which.as_deref()?) {
-            (i @ 1..=4, k, _) => (i - 1) * 6 + k - 1,
+            (i @ 1..=4, k @ 1..=4, _) => (i - 1) * 6 + k - 1,
             (5, 1..=2, "GUILD_INVITE") => 25 + slot,
             (6, 1..=2, "QUEST_START") => 27 + slot,
             (7, 1, "RECOVER_CORPSE") => 31,
@@ -265,7 +265,11 @@ impl Docs {
         if self.dialog().is_some() {
             return None;
         }
-        self.interact.as_ref()?.space.as_ref()
+        self.interact
+            .as_ref()
+            .filter(|i| i.version.as_deref() == Some("i193"))?
+            .space
+            .as_ref()
     }
 }
 

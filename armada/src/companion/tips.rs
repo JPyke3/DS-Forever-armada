@@ -112,6 +112,7 @@ impl Companion {
         if self.power != Power::Idle
             || !self.log.world.in_world
             || self.wheel.is_some()
+            || self.context.is_some()
             || docs.dialog().is_some()
             || docs.space().is_some_and(|s| s.quest_log || s.rare)
         {

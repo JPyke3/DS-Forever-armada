@@ -1892,12 +1892,13 @@ do
     local ID, VERSION, LEASE_S = "pad:armada", "ap2", 7
     local DEAD_IN, DEAD_OUT, NEUTRAL, HYST, LATCH_S, HANDOFF_S = 0.6, 0.45, 0.3, 10, 0.09, 12
     local DPAD = { PADDUP = true, PADDDOWN = true, PADDLEFT = true, PADDRIGHT = true }
-    local KEYS = { PAD1 = true, PAD2 = true, PADLSHOULDER = true, PADRSHOULDER = true }
+    local KEYS = { PADLSHOULDER = true, PADRSHOULDER = true }
     local TRIGGERS = { PADLTRIGGER = true, PADRTRIGGER = true }
     local expires, loading, seq = 0, false, 0
     local phase, dpadDown, startDown, repeatAt, nextScroll, currentMenu
     local left, right, handoffUntil = 0, 0, nil
     local aiming, pointed, stable, since
+    local acceptDown, backDown
     local function available()
         return not loading and S(IsLoggedIn) == true and not inCombat() and (phase == "tool" or not typing())
     end
@@ -1917,10 +1918,14 @@ do
     local function park()
         if not neutral() then handoffUntil = GetTime() + HANDOFF_S end
     end
+    local function interrupt()
+        dpadDown, startDown, nextScroll, acceptDown, backDown = nil, nil, nil, nil, nil
+        aiming, pointed, stable = nil, nil, nil
+    end
     local function lost()
         if not phase then return end
-        phase, dpadDown, startDown, nextScroll, currentMenu = nil, nil, nil, nil, nil
-        aiming, pointed, stable = nil, nil, nil
+        phase, currentMenu = nil, nil
+        interrupt()
         syncSticks()
         emit("released")
     end
@@ -1964,6 +1969,12 @@ do
         if not leased() then release(false)
         elseif key == "PADFORWARD" then
             startPress(down)
+        elseif key == "PAD1" then
+            if not down and acceptDown then emit("press", key) end
+            acceptDown = down
+        elseif key == "PAD2" then
+            if not down and backDown then emit("press", key) end
+            backDown = down
         elseif DPAD[key] then
             if down then
                 dpadDown = key
@@ -1984,7 +1995,7 @@ do
         local cap = WC.capture
         local extra = { "PADFORWARD", "PADLSHOULDER", "PADRSHOULDER" }
         local pass = { "PAD3", "PAD4" }
-        local both = { "PADFORWARD", "PADDUP", "PADDDOWN", "PADDLEFT", "PADDRIGHT" }
+        local both = { "PADFORWARD", "PADDUP", "PADDDOWN", "PADDLEFT", "PADDRIGHT", "PAD1", "PAD2" }
         if target == "tool" then
             extra[#extra + 1] = "PADLTRIGGER"
             extra[#extra + 1] = "PADRTRIGGER"
@@ -2052,6 +2063,8 @@ do
     end
     local function sticks()
         if loading or inCombat() then return false end
+        local capture = WC.capture and WC.capture.state()
+        if capture and capture.under == ID then return false end
         return (phase == "wheel" or phase == "hometip" or currentMenu) and leased()
             or handoffUntil ~= nil and GetTime() < handoffUntil
     end
@@ -2106,7 +2119,7 @@ do
         menuCurrent = function()
             return currentMenu and leased() and WC.capture.state().holder == ID and WC.padMap.armadaWorld() and currentMenu()
         end,
-        leased = leased, clear = clear, close = close, abort = abort, room = function() enter("room") end,
+        leased = leased, clear = clear, close = close, abort = abort, interrupt = interrupt, room = function() enter("room") end,
         tool = function() enter("tool") end, wheel = function() start(false) end, sticks = sticks, stick = stick,
         startEdge = function(down)
             if phase then
@@ -2123,7 +2136,7 @@ do
         local capture = WC.capture and WC.capture.state()
         local holder = capture and capture.holder
         if phase and capture and capture.under == ID and leased() then
-            dpadDown, startDown = nil, nil
+            interrupt()
         elseif phase and (inCombat() or holder ~= ID or not leased() or not WC.padMap.armadaWorld()
             or (currentMenu and not currentMenu())) then
             release(false)

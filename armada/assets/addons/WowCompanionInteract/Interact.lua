@@ -1172,6 +1172,7 @@ function LOOT.acceptNeedsRoom(id)
 end
 
 function LOOT.questFirst(rt)
+    LOOT.interrupt()
     LOOT.full, LOOT.ms, LOOT.retry, LOOT.hold, LOOT.rare = true, "quest", rt, nil, nil
     if LOOT.poke then LOOT.poke() end      -- N and emitSoon are declared further down (LOOT.poke is set there)
     return true
@@ -1256,10 +1257,13 @@ function LOOT.stack(key)
 end
 
 function LOOT.interrupt()
-    if LOOT.hold or LOOT.QF.hold or LOOT.rareDown then LOOT.swallowA = true end
-    LOOT.hold, LOOT.QF.hold, LOOT.offer, LOOT.rareDown = nil, nil, nil, nil
+    if LOOT.hold or LOOT.QF.hold or LOOT.rareDown or LOOT.deDown then LOOT.swallowA = true end
+    LOOT.hold, LOOT.QF.hold, LOOT.offer, LOOT.rareDown, LOOT.deDown = nil, nil, nil, nil, nil
 end
-WC.interruptSpace = LOOT.interrupt
+function WC.interruptSpace()
+    LOOT.interrupt()
+    if LOOT.QF.on then LOOT.QF.n = LOOT.QF.n + 1 end
+end
 
 function LOOT.qfEntries(each)
     local okN, nE = CALL(function() return C_QuestLog.GetNumQuestLogEntries() end)
@@ -1345,6 +1349,7 @@ function LOOT.qfWindow()
     return Q.qid ~= nil and LOOT.isOpen("quest") and questStage == "detail" and TN(function() return GetQuestID() end) == Q.qid
 end
 function LOOT.qfOpen(via, qid, title, who)
+    LOOT.interrupt()
     local Q = LOOT.QF
     Q.on, Q.via, Q.qid, Q.title, Q.npc = true, via, qid, title, who
     Q.hold, Q.wait, Q.said = nil, nil, nil
@@ -1353,6 +1358,7 @@ function LOOT.qfOpen(via, qid, title, who)
     return true
 end
 function LOOT.qfClose()
+    LOOT.interrupt()
     local Q = LOOT.QF
     Q.on, Q.via, Q.qid, Q.title, Q.npc, Q.hold, Q.wait, Q.said = false, nil, nil, nil, nil, nil, nil, nil
     if LOOT.poke then LOOT.poke() end
@@ -3291,7 +3297,10 @@ local ON = {
     QUEST_PROGRESS = function() questStage = "progress"; if frameShown("quest") ~= false or not LOOT.questGone() then mark("quest", true) end end,
     QUEST_COMPLETE = function() questStage = "complete"; if frameShown("quest") ~= false or not LOOT.questGone() then mark("quest", true) end end,
     QUEST_FINISHED = function()
-        if LOOT.ms == "quest" then LOOT.full, LOOT.ms, LOOT.retry, LOOT.hold, LOOT.rare = false, nil, nil, nil, nil end
+        if LOOT.ms == "quest" then
+            LOOT.interrupt()
+            LOOT.full, LOOT.ms, LOOT.retry, LOOT.rare = false, nil, nil, nil
+        end
         LOOT.qStart = nil
         mark("quest", false)
     end,
@@ -3376,6 +3385,7 @@ local ON = {
     BANKFRAME_OPENED = function() BANK.page, BANK.hand, BANK.box, BANK.acct = 1, nil, false, false; mark("bank", true) end,
     BANKFRAME_CLOSED = function() BANK.hand, BANK.box = nil, false; mark("bank", false); if BANK.arm then BANK.arm() end end,
     LOOT_OPENED = function(autoLoot)
+        LOOT.interrupt()
         if N.lootHook then N.lootHook() end     -- a LootFrame the client made after this file loaded (the hook is once)
         -- i161: the game's own word that Auto Loot takes this window (lootdocumentation.lua; lootframe.lua reads it the same way)
         -- (review of i161: LOOT.auto is Make Space's auto-loot FUNCTION; the flag is LOOT.autoOn, never that name)
@@ -3389,6 +3399,7 @@ local ON = {
         pcall(C_Timer.After, 0.8, emitSoon)
     end,
     LOOT_CLOSED = function()
+        LOOT.interrupt()
         LOOT.autoOn, N.lootPassAt = nil, nil    -- i161
         N.lootPassOwn, N.lootNoPass = nil, nil  -- i181
         LOOT.full, LOOT.bind, LOOT.running, LOOT.hold, LOOT.rare = false, false, false, nil, nil
@@ -3440,10 +3451,8 @@ local ON = {
                 local r = R(function() return GetQuestItemInfo("choice", t.c) end)
                 rt.icon, rt.count, rt.q = r and PN(r[2]), r and PN(r[3]), r and PN(r[4])
             end
-            LOOT.full, LOOT.ms, LOOT.retry, LOOT.hold, LOOT.rare = true, "quest", rt, nil, nil
             N.qtry = nil
-            N.n = N.n + 1
-            emitSoon()
+            LOOT.questFirst(rt)
         end
     end,
     -- the game's own total for a commodity purchase: the purchase is armed with it
@@ -3977,7 +3986,7 @@ function LOOT.msPad(down, cur, run)
     local t = TN(function() return GetTime() end) or 0
     if down then
         if tostring(cur() or ""):match("^bag %d+ %d+ [1-9]%d*$") then
-            local h = { id = cur(), at = t, stack = LOOT.stack(cur()) }
+            local h = { id = cur(), at = t, stack = LOOT.stack(cur()), armada = LOOT.armada() }
             if not h.stack or not LOOT.on() then return end
             LOOT.hold = h
             if F.on then
@@ -3994,7 +4003,8 @@ function LOOT.msPad(down, cur, run)
     end
     local h = LOOT.hold
     LOOT.hold = nil
-    if h and h.id == cur() and t - h.at >= HOLD_SECONDS and LOOT.on() and h.stack == LOOT.stack(h.id) then
+    if h and h.id == cur() and t - h.at >= HOLD_SECONDS and LOOT.on() and h.stack == LOOT.stack(h.id)
+        and (not h.armada or LOOT.armada()) then
         local b, sl, id = h.id:match("^bag (%d+) (%d+) (%d+)$")
         local ok2, it = CALL(function() return C_Container.GetContainerItemInfo(tonumber(b), tonumber(sl)) end)
         local q = ok2 and type(it) == "table" and TN(function() return it.quality end) or 0
@@ -6959,7 +6969,8 @@ end
 function LOOT.armTouch(space, key, slot)
     local stack = LOOT.stack(key)
     local rare = LOOT.rare ~= nil
-    if not (stack and LOOT.armada() and space.delete) or (rare and stack ~= LOOT.rareStack) then
+    if not (stack and LOOT.armada() and space.delete) or (rare and stack ~= LOOT.rareStack)
+        or (WC.dialogs and WC.dialogs.mirrored() > 0) then
         LOOT.offer = nil
         return
     end
@@ -7010,6 +7021,7 @@ end
 function ACT.lootdelr(a) return lootTouch(a, true) end
 function ACT.lootback()
     if LOOT.ms == "craft" then return LOOT.craftEnd("back") end          -- i182: the craft's Make Space: back to the recipe
+    LOOT.interrupt()
     local rt = LOOT.ms == "quest" and LOOT.retry
     LOOT.full, LOOT.hold, LOOT.rare = false, nil, nil
     if LOOT.ms == "quest" then LOOT.ms, LOOT.retry = nil, nil end
@@ -7017,7 +7029,7 @@ function ACT.lootback()
     if rt and rt.anyway then return ACT.accept(rt.a, "anyway") end      -- the accept's Back = accept anyway
     return true
 end
-function ACT.lootno() LOOT.rare = nil; emitSoon(); return true end
+function ACT.lootno() LOOT.interrupt(); LOOT.rare = nil; emitSoon(); return true end
 -- /wci lootde   i182: the craft's Make Space's Disenchant button: Make Space ends with "de" (the room goes to the Disenchant grid and asks
 -- for Make Space again when it comes back). No game action
 function ACT.lootde()
@@ -8237,6 +8249,7 @@ function LOOT.craftFirst(id, req)
     if type(req) ~= "table" then return false, "bad spec" end
     local ok, why = N.spaceUnder(id)
     if not ok then return false, why end
+    LOOT.interrupt()
     LOOT.CS.n = LOOT.CS.n + 1
     LOOT.CS.on, LOOT.CS.res, LOOT.CS.prof = true, nil, type(req.prof) == "string" and req.prof or nil
     LOOT.full, LOOT.ms, LOOT.hold, LOOT.rare = true, "craft", nil, nil
@@ -8250,6 +8263,7 @@ end
 -- Make Space for the craft ends: [res] for the resumed room; the next document has no craft (the pad goes back to the room)
 function LOOT.craftEnd(res)
     if LOOT.ms ~= "craft" then return false, "no make-space screen" end
+    LOOT.interrupt()
     LOOT.CS.on, LOOT.CS.res = false, res
     LOOT.full, LOOT.hold, LOOT.rare, LOOT.ms, LOOT.retry = false, nil, nil, nil, nil
     N.cur = nil
@@ -9352,13 +9366,14 @@ function N.back()
     elseif MAIL.tab == "send" and isOpen("mail") then
         MAIL.tab = "inbox"                     -- then the Send Mail tab, back to the Inbox; the letter written is kept
     elseif LOOT.on() and LOOT.rare then
-        LOOT.rare = nil                     -- make space: the blue / purple box says No
+        ACT.lootno()                       -- make space: the blue / purple box says No
     elseif LOOT.on() and LOOT.ms == "craft" then
         LOOT.craftEnd("back")               -- i182: the craft's Make Space: back to the recipe (nothing crafted)
     elseif LOOT.on() then
         -- make space: Back to the loot window (or the quest's page, its action not retried) -- for an accept: accept anyway
         local rt = LOOT.ms == "quest" and LOOT.retry
-        LOOT.full, LOOT.hold = false, nil
+        LOOT.interrupt()
+        LOOT.full = false
         if LOOT.ms == "quest" then LOOT.ms, LOOT.retry = nil, nil end
         if rt and rt.anyway then navRun("accept " .. tostring(rt.a) .. " anyway") end
     elseif isOpen("bank") and (BANK.box or BANK.hand) then
@@ -9546,9 +9561,12 @@ local function padPress(key, down, via)
             -- fills, A still held (LOOT.qfPad)
             LOOT.qfPad(down, function() return N.cur end, navRun)
         elseif key == "PAD1" and LOOT.on() and not G.holder then
-            local t = TN(function() return GetTime() end) or 0
             if N.cur == "lootde" and not LOOT.rare then
-                if not down then navRun("lootde") end       -- i182: A on the Disenchant button (on the release)
+                if down then LOOT.deDown = LOOT.CS.n
+                elseif LOOT.deDown == LOOT.CS.n then
+                    LOOT.deDown = nil
+                    navRun("lootde")
+                end
             elseif LOOT.rare then
                 if down then LOOT.rareDown = LOOT.rare
                 elseif LOOT.rareDown == LOOT.rare then
@@ -9875,7 +9893,7 @@ do
     local cf = CreateFrame("Frame")
     cf:SetScript("OnEvent", function(_, event)
         if event == "PLAYER_REGEN_DISABLED" then
-            LOOT.interrupt()
+            WC.interruptSpace()
             if N.bar.bound and pcall(function() ClearOverrideBindings(selOwner) end) then N.bar.bound = false end
             -- i161 (capture v21): a room suspended under its own loot window goes as before (lost "npc"); the loot window holds on
             if LOOT.ms == "craft" then LOOT.craftEnd("fight") end    -- i182: the craft's Make Space goes with the fight's start
