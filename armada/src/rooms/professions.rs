@@ -54,7 +54,6 @@ fn profession_overview<'a>(message: String, art: &Art) -> Pane<'a> {
 pub(crate) enum Event {
     Page(Option<u32>),
     Category(Category),
-    Search(String),
     Makeable,
     SkillUp,
     Count(u32),
@@ -69,6 +68,7 @@ pub(crate) struct State {
     pub(crate) tracker: tracking::Tracker,
     category: Option<Category>,
     filter: Filter,
+    pub(super) search: search::Search,
     trip: Option<space::Trip>,
     page: Option<u32>,
     recipe: Option<u32>,
@@ -131,7 +131,7 @@ impl State {
         world: &World,
         controls: Option<&mut InputControls>,
     ) {
-        if matches!(event, Event::Search(_) | Event::Makeable | Event::SkillUp)
+        if matches!(event, Event::Makeable | Event::SkillUp)
             && self.category == Some(Category::Guide)
         {
             self.category = None;
@@ -141,6 +141,7 @@ impl State {
                 self.count = 1;
                 self.category = None;
                 self.filter = Filter::default();
+                self.search = search::Search::default();
                 self.page = page.filter(|&id| line(world, id).is_some());
                 self.recipe = (self.page == active(world))
                     .then(|| icon_id(&world.fields["professions"]["sel"]))
@@ -163,12 +164,9 @@ impl State {
             Event::Category(key) => {
                 if key == Category::Guide {
                     self.filter = Filter::default();
+                    self.search = search::Search::default();
                 }
                 self.category = Some(key);
-                self.recipe = None;
-            }
-            Event::Search(query) => {
-                self.filter.query = query;
                 self.recipe = None;
             }
             Event::Makeable => {
@@ -196,6 +194,28 @@ impl State {
                 }
             }
             _ => {}
+        }
+    }
+
+    pub(super) fn update_search(
+        &mut self,
+        event: search::Event,
+        world: &World,
+        options: typing::Options,
+    ) {
+        let Some(id) = self.page else { return };
+        let (book, _) = book(world, id);
+        if self.search.update(event, options, || {
+            rows(&book["r"], 2000)
+                .flat_map(rail::search_names)
+                .map(word)
+                .filter(|name| !name.is_empty())
+                .collect()
+        }) {
+            if self.category == Some(Category::Guide) {
+                self.category = None;
+            }
+            self.recipe = None;
         }
     }
 
@@ -234,7 +254,7 @@ impl State {
                 if self.category == Some(Category::Guide)
                     || (self.category.is_none()
                         && self.recipe.is_none()
-                        && !self.filter.active()
+                        && !self.filter.active(&self.search.query())
                         && (guide::current(world, self.page?).is_some()
                             || self.tracker.saved_guide(self.page?).is_some())) =>
             {
@@ -262,7 +282,8 @@ impl State {
         world: &World,
         art: &Art,
         controls: Option<&InputControls>,
-    ) -> Pane<'static> {
+        typing: typing::Options,
+    ) -> Pane<'_> {
         if let Some(dialog) = world
             .docs
             .interact
@@ -325,6 +346,7 @@ impl State {
         };
         column![tabs(buttons), body]
             .push_maybe(self.tracker.error.clone().map(note))
+            .push_maybe(self.search.keyboard(typing))
             .spacing(8)
             .into()
     }
@@ -336,7 +358,7 @@ impl State {
         id: u32,
         profession: &Value,
         controls: Option<&InputControls>,
-    ) -> Pane<'static> {
+    ) -> Pane<'_> {
         let (book, live) = book(world, id);
         let mut page = column![
             row![
@@ -403,12 +425,10 @@ impl State {
         if !live {
             page = page.push(note("Last seen. Open this profession in WoW to craft."));
         }
-        let query = iced::widget::text_input("Search recipes or materials", &self.filter.query)
-            .on_input(|q| Message::Profession(Event::Search(q)))
-            .size(15);
+        let query = self.search.query();
         page = page.push(
             row![
-                query,
+                self.search.tools("Search recipes or materials", false),
                 tab(
                     "Can make",
                     self.filter.makeable,
@@ -422,8 +442,8 @@ impl State {
             ]
             .spacing(5),
         );
-        let mut groups = rail::groups(world, book, live, &self.filter);
-        if let Some(g) = guide.filter(|_| !self.filter.active()) {
+        let mut groups = rail::groups(world, book, live, &self.filter, &query);
+        if let Some(g) = guide.filter(|_| !self.filter.active(&query)) {
             groups.insert(
                 0,
                 rail::Group {
@@ -464,7 +484,7 @@ impl State {
         }
         let mut entries = column![].spacing(3);
         if group.items.is_empty() {
-            entries = entries.push(note(if !self.filter.active() {
+            entries = entries.push(note(if !self.filter.active(&query) {
                 "No favorites yet. Select a star beside a recipe."
             } else {
                 "No matching recipes."

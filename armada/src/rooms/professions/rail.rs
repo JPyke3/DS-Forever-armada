@@ -45,14 +45,13 @@ pub(crate) enum Category {
 
 #[derive(Default)]
 pub(super) struct Filter {
-    pub query: String,
     pub makeable: bool,
     pub skill_up: bool,
 }
 
 impl Filter {
-    pub fn active(&self) -> bool {
-        self.makeable || self.skill_up || !self.query.trim().is_empty()
+    pub fn active(&self, query: &str) -> bool {
+        self.makeable || self.skill_up || !query.trim().is_empty()
     }
 }
 
@@ -62,11 +61,18 @@ pub(super) struct Group<'a> {
     pub items: Vec<(&'a Value, u64)>,
 }
 
+pub(super) fn search_names(recipe: &Value) -> impl Iterator<Item = &Value> {
+    [&recipe["name"], &recipe["out"]["name"]]
+        .into_iter()
+        .chain(rows(&recipe["reag"], 32).map(|reagent| &reagent["name"]))
+}
+
 pub(super) fn groups<'a>(
     world: &World,
     book: &'a Value,
     live: bool,
     filter: &Filter,
+    query: &str,
 ) -> Vec<Group<'a>> {
     let mut cats: Vec<_> = rows(&book["cats"], 512)
         .filter_map(|c| {
@@ -79,7 +85,7 @@ pub(super) fn groups<'a>(
         .collect();
     cats.sort_by_cached_key(|(_, ord, name)| (*ord, name.to_lowercase()));
     let known: std::collections::HashSet<_> = cats.iter().map(|c| c.0).collect();
-    let query = filter.query.trim().to_lowercase();
+    let query = query.trim().to_lowercase();
     let mut by_category: HashMap<Category, Vec<_>> = HashMap::new();
     let favorites: std::collections::HashSet<_> =
         list(&book["fav"], 2000).filter_map(icon_id).collect();
@@ -89,12 +95,7 @@ pub(super) fn groups<'a>(
         if icon_id(&r["id"]).is_none() || (filter.skill_up && number(&r["diff"], 0, 2).is_none()) {
             continue;
         }
-        if !query.is_empty()
-            && ![&r["name"], &r["out"]["name"]]
-                .into_iter()
-                .chain(rows(&r["reag"], 32).map(|v| &v["name"]))
-                .any(|v| word(v).to_lowercase().contains(&query))
-        {
+        if !query.is_empty() && !search_names(r).any(|v| word(v).to_lowercase().contains(&query)) {
             continue;
         }
         let can = if live {
@@ -176,7 +177,7 @@ mod tests {
         let world = World::default();
         let book = json!({"fav":[10,21],"cats":[{"id":2,"ord":2,"name":"Armor"},{"id":1,"ord":1,"name":"Materials"},{"id":3,"ord":3,"name":"Empty"}],
             "r":[{"id":10,"cat":1,"triv":40},{"id":20,"cat":2,"triv":60,"n":3,"reag":[{"name":"Leather"}]},{"id":21,"cat":2,"triv":80},{"id":30,"cat":99}]});
-        let rail = groups(&world, &book, true, &Filter::default());
+        let rail = groups(&world, &book, true, &Filter::default(), "");
         assert_eq!(
             rail.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
             ["Favorites", "Materials", "Armor", "Other"]
@@ -187,11 +188,10 @@ mod tests {
         let group = shown(&rail, None, Some(20)).unwrap();
         assert_eq!(group.items[0].0["id"], 21);
         let filter = Filter {
-            query: "LEATHER".into(),
             makeable: true,
             ..Default::default()
         };
-        let narrowed = groups(&world, &book, true, &filter);
+        let narrowed = groups(&world, &book, true, &filter, "LEATHER");
         assert_eq!(narrowed.len(), 2);
         assert!(narrowed[0].items.is_empty());
         assert_eq!(narrowed[1].items[0].0["id"], 20);

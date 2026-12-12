@@ -10,9 +10,7 @@ use super::{
     heading, hint, icon_id, image_at, joined, list, location, note, number, or, pane_scroll, panel,
     portrait, press, quest_color, ratio, rows, skin, stat, surface, surface_art, tab, tabs, word,
 };
-use iced::widget::{
-    Column, Space, column, container, image, progress_bar, row, stack, text, text_input,
-};
+use iced::widget::{Column, Space, column, container, image, progress_bar, row, stack, text};
 use iced::{Color, Fill, Length};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -177,9 +175,15 @@ pub(crate) fn inventory(doc: &Value) -> BTreeMap<u64, Bag<'_>> {
     bags
 }
 
+pub(super) fn item_names(fields: &Value) -> Vec<String> {
+    rows(&fields["bags"]["items"], MAX_SLOTS as usize)
+        .map(|item| word(&item["name"]))
+        .collect()
+}
+
 #[derive(Default)]
 pub(super) struct BagState {
-    pub query: String,
+    pub search: super::search::Search,
     pub closed: BTreeSet<u64>,
     pub item: Option<(u64, usize)>,
     pub grouped: bool,
@@ -189,7 +193,7 @@ pub(super) struct BagState {
 pub(super) fn bags<'a>(
     fields: &'a Value,
     art: &Art,
-    state: &BagState,
+    state: &'a BagState,
     controls: Option<&'a InputControls>,
 ) -> Pane<'a> {
     let actions = BagActions::new(fields, controls);
@@ -247,26 +251,10 @@ pub(super) fn bags<'a>(
             };
         }
     }
-    let search = text_input(tr("Search"), &state.query)
-        .on_input(Message::BagQuery)
-        .width(Fill)
-        .padding([8, 11])
-        .style(|theme, status| {
-            let mut style = text_input::default(theme, status);
-            let colors = skin::colors(theme);
-            style.background = colors.panel.into();
-            style.value = colors.text;
-            style.placeholder = colors.muted;
-            style.border.color = if matches!(status, text_input::Status::Focused) {
-                colors.accent
-            } else {
-                colors.edge
-            };
-            style
-        });
+    let search = state.search.field(tr("Search"), false);
     let inventory = inventory(doc);
     let show_bag_names = inventory.len() > 1;
-    let query = state.query.trim().to_lowercase();
+    let query = state.search.query().trim().to_lowercase();
     let mut buttons = Vec::with_capacity(inventory.len());
     let empty_slot = art
         .texture("ui/ui-backpack-emptyslot.png")

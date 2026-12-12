@@ -1,6 +1,5 @@
 use super::*;
 use crate::world::{CollectionPress, Collections};
-use std::collections::VecDeque;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -181,8 +180,6 @@ impl Action {
 #[derive(Default)]
 pub(super) struct Feed {
     row: Option<SharedRow>,
-    seen: i64,
-    pub(super) presses: VecDeque<PadPress>,
     picking: Option<Target>,
     pub(super) picked: Option<Target>,
 }
@@ -217,7 +214,7 @@ impl Visit {
                 }
                 self.confirmed = ctl["want"] == true;
                 self.controller = ctl["held"] == true;
-                self.collections.seen = self.collections.seen.max(ctl["n"].as_i64().unwrap_or(0));
+                self.seen = self.seen.max(ctl["n"].as_i64().unwrap_or(0));
             }
             if let Some(door) = c.get("door") {
                 self.collections.row =
@@ -234,53 +231,21 @@ impl Visit {
                 self.collections.picked = None;
             }
         } else if let Some(press) = CollectionPress::parse(doc) {
-            if press.count < self.collections.seen {
+            if press.count < self.seen {
                 return false;
             }
             if let Some(lost) = &press.lost {
                 self.controller = false;
-                self.collections.presses.clear();
+                self.presses.clear();
                 return self.confirmed && lost == "B";
             }
-            if let Some(key) = press.key.as_deref().and_then(PadPress::parse)
-                && self.confirmed
-                && self.leaving.is_none()
-                && press.count > self.collections.seen
-                && self
-                    .owner
-                    .is_some_and(|(_, owner)| matches!(owner, Owner::Held | Owner::HeldInCombat))
-            {
-                self.controller = true;
-                self.collections.seen = press.count;
-                if self.collections.presses.len() < 16 {
-                    self.collections.presses.push_back(key);
-                }
-            }
+            self.press(press.count, press.key.as_deref());
         }
         false
     }
 }
 
 impl InputControls {
-    pub(crate) fn collection_presses(&mut self) -> VecDeque<PadPress> {
-        self.collection_presses_at(Clock::now())
-    }
-
-    pub(in crate::input_controls) fn collection_presses_at(
-        &mut self,
-        now: Clock,
-    ) -> VecDeque<PadPress> {
-        let Some(v) = &mut self.state.book.visit else {
-            return VecDeque::new();
-        };
-        let presses = std::mem::take(&mut v.collections.presses);
-        if v.held(now) {
-            presses
-        } else {
-            VecDeque::new()
-        }
-    }
-
     fn collection_command(
         &self,
         data: &Collections,
