@@ -1327,6 +1327,11 @@ impl Companion {
         if self.page == page {
             return Task::none();
         }
+        if self.page == Page::Home
+            && let Some(controls) = &mut self.controls
+        {
+            controls.clear_touch_placement();
+        }
         let book = match page {
             Page::Room(LEGACY) => {
                 self.rooms.legacy = Default::default();

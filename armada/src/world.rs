@@ -3974,10 +3974,10 @@ pub struct Placement {
 }
 
 impl Placement {
-    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+    pub(crate) fn parse(doc: &Map<String, Value>) -> Option<Self> {
         Some(Self {
             on: doc_whole(doc, "on") == Some(1),
-            count: doc_whole(doc, "n").unwrap_or(0),
+            count: doc_whole(doc, "n").filter(|count| *count > 0)?,
             x: doc_number(doc, "x"),
             y: doc_number(doc, "y"),
         })

@@ -17,6 +17,7 @@ mod auras;
 pub(crate) mod bags;
 pub(crate) mod book;
 mod pad;
+mod placement;
 pub(crate) mod polestar;
 mod quit;
 use quit::Quit;
@@ -112,7 +113,7 @@ enum PostOrigin {
     GameMenu(GameMenuAction),
     Attack,
     Hud,
-    Cast,
+    Cast { starts_aim: bool },
     Portrait(SystemTime),
     Pad(PadTap, u32),
     Spell,
@@ -364,6 +365,10 @@ impl InputControls {
         self.touch_cast_at(cell, Clock::now())
     }
 
+    pub(crate) fn clear_touch_placement(&mut self) {
+        self.state.placement.cancel();
+    }
+
     pub(crate) fn capture_portrait(&mut self) -> io::Result<SystemTime> {
         self.capture_portrait_at(Clock::now())
     }
@@ -415,7 +420,26 @@ impl InputControls {
             .touch_cast_row(now)
             .ok_or_else(|| io::Error::other("Waiting for live WoW touch-cast data."))?;
         let aim = row.aim(cell.0).map_err(io::Error::other)?;
-        self.post(hub.tap(aim, now), PostOrigin::Cast, now.steady)
+        let viewport = (aim.width, aim.height);
+        let placement = self
+            .state
+            .placement
+            .target(cell, viewport, now)
+            .map_err(io::Error::other)?;
+        if let Some((point, deadline)) = placement {
+            let mut tap = hub.tap(point, now);
+            tap.expires = tap.expires.min(deadline);
+            self.post(tap, PostOrigin::Cast { starts_aim: false }, now.steady)?;
+            self.state.placement.placed();
+        } else {
+            self.post(
+                hub.tap(aim, now),
+                PostOrigin::Cast { starts_aim: true },
+                now.steady,
+            )?;
+            self.state.placement.started(cell, viewport, now.wall);
+        }
+        Ok(())
     }
 
     pub(crate) fn tick(&mut self, in_world: bool) {
@@ -678,7 +702,12 @@ impl InputControls {
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Polestar => eprintln!("DS Forever Polestar: {error}"),
                 PostOrigin::Bag => self.state.bags.status = error.to_string(),
-                PostOrigin::Cast => eprintln!("DS Forever touch cast: {error}"),
+                PostOrigin::Cast { starts_aim } => {
+                    if starts_aim {
+                        self.state.placement.cancel();
+                    }
+                    eprintln!("DS Forever touch cast: {error}");
+                }
                 PostOrigin::Portrait(requested) => {
                     self.portrait_error = Some((requested, error.to_string()));
                 }
@@ -731,6 +760,7 @@ struct ControlState {
     boot: Option<u32>,
     hub: Option<FreshHub>,
     live_cast_hud: bool,
+    placement: placement::CastPlacement,
     hub_first: Option<SystemTime>,
     feed: Feed,
     spells: spellbook::SpellFeed,
@@ -758,6 +788,7 @@ impl ControlState {
             boot: None,
             hub: None,
             live_cast_hud: false,
+            placement: Default::default(),
             hub_first: None,
             feed: Feed::default(),
             spells: Default::default(),
@@ -780,6 +811,7 @@ impl ControlState {
 
     fn reset_log(&mut self) {
         self.phase = WorldPhase::Ready;
+        self.placement = Default::default();
         self.invalidate_log();
         self.hub_first = None;
         self.attack_seen = 0;
@@ -798,6 +830,7 @@ impl ControlState {
     }
 
     fn clear_requests(&mut self) {
+        self.placement.cancel();
         self.auras = Default::default();
         self.book.invalidate();
         self.setting = None;
@@ -879,6 +912,7 @@ impl ControlState {
                         self.portrait_cell = None;
                         self.feed = Feed::default();
                         self.live_cast_hud = false;
+                        self.placement = Default::default();
                         self.clear_requests();
                     }
                     self.boot = boot;
@@ -926,6 +960,15 @@ impl ControlState {
                     && let Some(boot) = self.boot
                 {
                     self.armada_pad.observe(doc, boot, stamp, now);
+                }
+            }
+            Some("padaim") => {
+                if let Ok(hub) = self.fresh_hub(now)
+                    && let Some(published) = stamp().filter(|at| *at >= hub.first_published)
+                    && doc.get("v").and_then(Value::as_str) == Some("pad28")
+                    && let Some(report) = crate::world::Placement::parse(doc)
+                {
+                    self.placement.observe(report, published, now);
                 }
             }
             Some("atkgo") if self.phase == WorldPhase::Ready => {
