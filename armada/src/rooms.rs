@@ -63,6 +63,7 @@ pub enum Message {
     Journal(journal::Message),
     JournalPortraitsLoaded(journal::PortraitResult),
     Search(search::Event),
+    BagBrowse(inventory::browse::Event),
     BagToggle(u64),
     BagItem(Option<(u64, usize)>),
     BagGrouped,
@@ -156,6 +157,9 @@ impl RoomState {
             }
             Message::JournalPortraitsLoaded(result) => self.journal.finish_portraits(result),
             Message::Search(_) => {}
+            Message::BagBrowse(event) => {
+                return self.bags.update_browse(event, world, controls.as_deref());
+            }
             Message::BagToggle(bag) => {
                 if !self.bags.closed.remove(&bag) {
                     self.bags.closed.insert(bag);
@@ -280,6 +284,10 @@ impl RoomState {
         self.journal.close();
         self.quests.leave();
         self.bags.search.dismiss();
+        if room == "bags" {
+            self.bags.leave();
+            return;
+        }
         if room == "macros" {
             self.macros = Default::default();
         }
@@ -309,7 +317,7 @@ impl RoomState {
                     .search
                     .update(event, options, || inventory::item_names(&world.fields))
                 {
-                    self.bags.item = None;
+                    self.bags.reset_selection();
                 }
             }
             "professions" => self.professions.update_search(event, world, options),
@@ -346,13 +354,13 @@ impl RoomState {
     }
 
     pub(crate) fn follow_bag_cursor(&mut self) {
-        self.bags.item = None;
+        self.bags.reset_selection();
         self.bags.hide_cursor = false;
     }
 
     pub fn dismiss_detail(&mut self, room: &str) -> bool {
         match room {
-            "bags" => self.bags.search.dismiss() || self.bags.item.take().is_some(),
+            "bags" => self.bags.dismiss(),
             "professions" => self.professions.search.dismiss(),
             "character" => self.equipment.take().is_some(),
             "calendar" => self.calendar.dismiss_detail(),
@@ -435,13 +443,13 @@ pub fn view<'a>(
         ),
         "npc" => npc::view(world, &state.npc, controls, &art, typing),
         "character" => inventory::character(fields, &art, state),
-        "bags" => inventory::bags(
+        "bags" => inventory::browse::page(
             fields,
             &art,
             &state.bags,
             controls.filter(|_| world.live_bags),
-        )
-        .page(),
+            controller.glyphs,
+        ),
         "quests" => column![]
             .push_maybe(state.professions.tracker.list())
             .push(state.quests.view(world, &art, controller.glyphs, map))
