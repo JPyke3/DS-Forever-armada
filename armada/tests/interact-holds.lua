@@ -142,3 +142,25 @@ assert(not wc.tipStickHold(false) and not shown)
 scripts.OnUpdate(nil, 0.1)
 assert(#axes == 3)
 print("Tooltip stick direction, repeat, neutral and release passed.")
+
+local single = false
+wc.padMap = { single = function() return single end }
+assert(nav.fightPadMode() == "combat")
+single = true
+assert(nav.fightPadMode() == "room")
+
+local buttonDown, rebound, poll = true, 0, nil
+C_GamePad = {
+    GetActiveDeviceID = function() return 1 end,
+    GetDeviceMappedState = function() return { buttons = { buttonDown } } end,
+}
+SetOverrideBindingClick = function() rebound = rebound + 1 end
+C_Timer.After = function(delay, run) if delay == 0.05 then poll = run end end
+nav.holding, nav.padResuming = true, true
+nav.check = noop
+nav.resumeFightPad()
+assert(nav.padResuming and rebound == 0 and poll)
+assert(not nav.padBind("PAD1"))
+buttonDown = false
+poll()
+assert(not nav.padResuming and rebound >= 8)

@@ -34,6 +34,7 @@ mod clock;
 mod wings;
 pub(super) use hud::UpperBand;
 pub(super) use wings::Pieces;
+pub(super) use wings::Slide;
 mod hold;
 mod hud;
 mod tracking;
@@ -830,7 +831,7 @@ impl Dashboard {
         };
         let thin = layout.rest == Rest::Thin;
         let rest_height = if thin { 156.0 } else { 226.0 };
-        let band_height = rest_height + grow * (416.0 - rest_height);
+        let band_height = rest_height + grow * (hud::COMBAT_HEIGHT - rest_height);
         let strip = if self.top.cast { 0. } else { 42. };
         let controller_height =
             (band_height * (1. - slide)).max(if slide > 0. { strip } else { 0. });
@@ -1053,6 +1054,7 @@ impl Dashboard {
             prefs,
             touch_cast,
             slide,
+            overlay: None,
         };
         let home = column![
             stack![canvas(band).width(Fill).height(controller_height * scale)].push_maybe(
@@ -1090,6 +1092,31 @@ impl Dashboard {
             layers = layers.push(bags::tooltip(fields, item, scale, height, bottom));
         }
         layers.into()
+    }
+
+    pub(super) fn combat_overlay(
+        &self,
+        scale: f32,
+        controller: controller::Display,
+        prefs: Preferences,
+        progress: f32,
+        started: Option<Instant>,
+    ) -> Element<'_, Message> {
+        canvas(ControllerBand {
+            dashboard: self,
+            scale,
+            controller,
+            combat: true,
+            grow: 1.,
+            thin: false,
+            prefs,
+            touch_cast: self.controller_live && started.is_some(),
+            slide: 0.,
+            overlay: Some(hud::CombatOverlay { progress, started }),
+        })
+        .width(Fill)
+        .height(Fill)
+        .into()
     }
 
     fn belt_view<'a>(

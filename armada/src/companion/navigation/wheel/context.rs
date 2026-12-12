@@ -148,6 +148,10 @@ impl Wheel {
         self.levels.last().unwrap()
     }
 
+    pub(in crate::companion) fn cancel_press(&mut self) {
+        self.accept_down = None;
+    }
+
     fn entries(&self) -> (&str, &[MenuEntry]) {
         let mut title = match self.menu.source.as_deref() {
             Some("radial") => tr("Target"),

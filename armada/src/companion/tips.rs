@@ -140,6 +140,12 @@ impl Companion {
     }
 
     pub(super) fn refresh_tip(&mut self) -> Task<Message> {
+        if self.combat_overlay.blocks_page() {
+            if let Some(controls) = &mut self.controls {
+                controls.tip_stick(false);
+            }
+            return Task::none();
+        }
         let window = self.window_tip().is_some();
         let room = !self.covered()
             && self.power == Power::Idle

@@ -185,7 +185,7 @@ impl Listing {
 
 impl Commerce {
     pub(in crate::world) fn parse(doc: &Object, nav: &Object) -> Option<Self> {
-        if doc.get("iv")? != "i194" {
+        if !matches!(doc.get("iv")?.as_str(), Some("i194" | "i195")) {
             return None;
         }
         let merchant = doc_object(doc, "merchant");

@@ -26,6 +26,19 @@ pub(super) struct ControllerBand<'a> {
     pub(super) prefs: Preferences,
     pub(super) touch_cast: bool,
     pub(super) slide: f32,
+    pub(super) overlay: Option<CombatOverlay>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CombatOverlay {
+    pub(super) progress: f32,
+    pub(super) started: Option<Instant>,
+}
+
+impl CombatOverlay {
+    fn offset(self) -> f32 {
+        (self.progress - 1.) * COMBAT_HEIGHT
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +48,7 @@ pub(in crate::companion) enum Contact {
 }
 
 pub(super) const REST_FACE_SIZE: f32 = 89.;
+pub(super) const COMBAT_HEIGHT: f32 = 416.;
 
 impl ControllerBand<'_> {
     fn slot_bounds(&self, index: usize, width: f32) -> Rectangle {
@@ -74,7 +88,7 @@ impl ControllerBand<'_> {
         }
         let local = Point::new(
             (point.x - bounds.x) / self.scale,
-            (point.y - bounds.y) / self.scale,
+            (point.y - bounds.y) / self.scale - self.overlay.map_or(0., CombatOverlay::offset),
         );
         let width = bounds.width / self.scale;
         (0..self.dashboard.actions.len()).rev().find_map(|index| {
@@ -96,7 +110,7 @@ impl ControllerBand<'_> {
 }
 
 impl canvas::Program<Message> for ControllerBand<'_> {
-    type State = Option<(Contact, TouchCast)>;
+    type State = Option<(Contact, TouchCast, Option<Instant>)>;
 
     fn update(
         &self,
@@ -119,20 +133,27 @@ impl canvas::Program<Message> for ControllerBand<'_> {
             Touch(FingerLost { id, .. }) => (Contact::Finger(id), None, false),
             _ => return (Ignored, None),
         };
+        let started = self.overlay.and_then(|overlay| overlay.started);
         let target = point.and_then(|point| self.cast_at(point, bounds));
-        if down && pressed.is_none_or(|(active, _)| active == contact) {
-            *pressed = target.map(|cell| (contact, cell));
+        if pressed.is_some_and(|(_, _, session)| session != started) {
+            *pressed = None;
+        }
+        if down && pressed.is_none_or(|(active, ..)| active == contact) {
+            *pressed = target.map(|cell| (contact, cell, started));
             if pressed.is_some() {
                 return (Captured, None);
             }
         }
-        if !down && pressed.is_some_and(|(active, _)| active == contact) {
-            let (_, cell) = pressed.take().expect("pressed contact matched");
+        if !down && pressed.is_some_and(|(active, ..)| active == contact) {
+            let (_, cell, started) = pressed.take().expect("pressed contact matched");
             return (
                 Captured,
                 target
                     .filter(|&target| target == cell)
-                    .map(Message::TouchCast),
+                    .map(|cell| match started {
+                        Some(started) => Message::CombatCast(started, cell),
+                        None => Message::TouchCast(cell),
+                    }),
             );
         }
         (Ignored, None)
@@ -173,7 +194,17 @@ impl canvas::Program<Message> for ControllerBand<'_> {
         let mut frame = paint::frame(renderer, bounds);
         frame.scale(self.scale);
         let width = bounds.width / self.scale;
-        let height = bounds.height / self.scale;
+        let mut height = bounds.height / self.scale;
+        if let Some(overlay) = self.overlay {
+            frame.fill_rectangle(
+                Point::ORIGIN,
+                Size::new(width, height),
+                Color::BLACK.scale_alpha(0.58 * overlay.progress),
+            );
+            height = COMBAT_HEIGHT;
+            frame.translate(Vector::new(0., overlay.offset()));
+            frame.fill_rectangle(Point::ORIGIN, Size::new(width, height), colors.ink);
+        }
         let thin = self.thin;
         if self.combat {
             frame.fill_rectangle(
@@ -308,8 +339,62 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 edge,
             );
         }
+        if let Some(overlay) = self.overlay {
+            draw_paused_badge(&mut frame, width, overlay.progress, colors, edge);
+        }
         vec![frame.into_geometry()]
     }
+}
+
+fn draw_paused_badge(
+    frame: &mut canvas::Frame,
+    width: f32,
+    progress: f32,
+    colors: Colors,
+    edge: Color,
+) {
+    let x = width / 2.;
+    frame.fill_rectangle(
+        Point::new(0., COMBAT_HEIGHT - 2.),
+        Size::new(width, 2.),
+        edge,
+    );
+    frame.fill(
+        &polygon([
+            Point::new(x - 10., COMBAT_HEIGHT - 3.),
+            Point::new(x, COMBAT_HEIGHT - 11.),
+            Point::new(x + 10., COMBAT_HEIGHT - 3.),
+            Point::new(x, COMBAT_HEIGHT + 5.),
+        ]),
+        colors.accent,
+    );
+    let opacity = (2. * progress - 1.).max(0.);
+    if opacity == 0. {
+        return;
+    }
+    let y = COMBAT_HEIGHT + 32.;
+    let badge = Rectangle::new(Point::new(x - 164., y - 28.), Size::new(328., 56.));
+    let badge = canvas::Path::rounded_rectangle(badge.position(), badge.size(), 12.0.into());
+    frame.fill(&badge, colors.ink.scale_alpha(opacity));
+    outline(frame, &badge, edge.scale_alpha(opacity), 2.);
+    for dx in [-138., -126.] {
+        frame.fill_rectangle(
+            Point::new(x + dx, y - 9.),
+            Size::new(5., 18.),
+            colors.accent.scale_alpha(opacity),
+        );
+    }
+    label(
+        frame,
+        tr("Paused in combat"),
+        Point::new(x + 16., y),
+        24.,
+        colors.text.scale_alpha(opacity),
+        Font {
+            weight: iced::font::Weight::Semibold,
+            ..Font::DEFAULT
+        },
+    );
 }
 
 struct BandArt<'a> {
@@ -877,6 +962,7 @@ mod tests {
             prefs: Preferences::default(),
             touch_cast: true,
             slide: 0.,
+            overlay: None,
         };
         let bounds = Rectangle::new(Point::new(20.0, 10.0), Size::new(620.0, 113.0));
         let position = Point::new(138.5, 63.0);
@@ -908,5 +994,69 @@ mod tests {
         assert!(send(FingerPressed { id, position }).is_none());
         assert!(send(FingerLost { id, position }).is_none());
         assert!(send(FingerLifted { id, position }).is_none());
+    }
+
+    #[test]
+    fn the_sliding_band_casts_the_visible_spell_only_in_its_own_combat_session() {
+        let mut dashboard =
+            Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.0);
+        let now = Instant::now();
+        dashboard.update(
+            &json!({
+                "actionbar": {
+                    "hud": {"ok": true, "L": {"n": [{"p": 1, "n": "Heal", "c": 20}]}},
+                    "hudS": {"bu": 1, "c": true},
+                }
+            }),
+            &Default::default(),
+            now,
+        );
+        let band = ControllerBand {
+            dashboard: &dashboard,
+            scale: 1.,
+            controller: controller::State::new().display(),
+            combat: true,
+            grow: 1.,
+            thin: false,
+            prefs: Preferences::default(),
+            touch_cast: true,
+            slide: 0.,
+            overlay: Some(CombatOverlay {
+                progress: 0.75,
+                started: Some(now),
+            }),
+        };
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(1240., 1080.));
+        let id = touch::Finger(1);
+        let position = Point::new(163., 106.);
+        let mut state = None;
+        let mut send = |band: ControllerBand<'_>, event| {
+            band.update(
+                &mut state,
+                canvas::Event::Touch(event),
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+        };
+        use touch::Event::*;
+        assert_eq!(
+            send(band, FingerPressed { id, position }).0,
+            canvas::event::Status::Captured
+        );
+        let restarted = ControllerBand {
+            overlay: Some(CombatOverlay {
+                started: Some(now + Duration::from_secs(1)),
+                ..band.overlay.unwrap()
+            }),
+            ..band
+        };
+        assert!(send(restarted, FingerLifted { id, position }).1.is_none());
+        send(band, FingerPressed { id, position });
+        assert!(matches!(
+            send(band, FingerLifted { id, position }).1,
+            Some(Message::CombatCast(started, cell))
+                if started == now && Some(cell) == TouchCast::from_report(&json!(20))
+        ));
+        assert!(send(band, FingerLifted { id, position }).1.is_none());
     }
 }

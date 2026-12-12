@@ -30,7 +30,7 @@ end
 local function press(cmd)
     ack = nil
     dispatch(cmd)
-    assert(ack and ack.iv == "i194" and ack.cmd == cmd)
+    assert(ack and ack.iv == "i195" and ack.cmd == cmd)
     return ack
 end
 
