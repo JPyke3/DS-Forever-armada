@@ -64,7 +64,13 @@ Upstream's data files are copied byte for byte from the same revision, at the pa
 | `../dungeons/dungeons.json` | `assets/dungeons/dungeons.json` | The dungeon atlas table |
 | `../thirdparty/sreyes/` | `assets/thirdparty/sreyes/` | Four dungeon maps by Santiago Reyes |
 
-Five of `own/`'s eight pictures and one of `orig/`'s are the same files as `../art/`, which stays the source of truth for the pack. `dungeons.json` is GPL-3 with the project and credits cMaNGOS (GPL-2) and QuestieDB (GPL-3); the Santiago Reyes maps are his, credited under the terms in `../../THIRD_PARTY_NOTICES`. Only `kit.json` is in the AppImage today; each of the others is staged by the room that reads it, when that room is ported.
+Five of `own/`'s eight pictures and one of `orig/`'s are the same files as `../art/`, which stays the source of truth for the pack. `dungeons.json` is GPL-3 with the project and credits cMaNGOS (GPL-2) and QuestieDB (GPL-3); the Santiago Reyes maps are his, credited under the terms in `../../THIRD_PARTY_NOTICES`. The executable embeds the world map, dungeon atlas and dungeon floor recipes. The AppImage also includes the four original Reyes JPEGs and their notices.
+
+## Local dungeon maps
+
+The companion reads Map, AreaTable and WMOAreaTable through the local CASC helper. It joins Questie zone IDs to dungeon maps and matches room names to floors. It checks the local loose map cache for missing objects. The dungeon worker makes no network requests.
+
+The companion writes the resulting names and complete floor PNGs under `$XDG_CACHE_HOME/ds-forever-armada/dungeons/`, or under `~/.cache` by default. The cache key includes the build metadata, both dungeon recipes, the schema version and the locale. Keep this cache private. Each run reuses completed floors, prioritizes the current dungeon and retries missing floors. The Journal can display add-on pages without the cache.
 
 ## AppImage
 

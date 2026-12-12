@@ -371,6 +371,7 @@ impl Companion {
         } else {
             None
         };
+        let atlas = crate::art::dungeons::Atlas::start(game_root, &assets);
         let terrain = assets
             .join("harvest/dsf-casc-read")
             .is_file()
@@ -402,7 +403,7 @@ impl Companion {
                 dashboard,
                 keyboard,
                 trackpad,
-                rooms: rooms::RoomState::new(Rc::clone(&icons), addons),
+                rooms: rooms::RoomState::new(Rc::clone(&icons), addons, atlas),
                 terrain,
                 icons,
                 dashboard_map: TerrainView::new(ui_scale),
@@ -844,6 +845,15 @@ impl Companion {
         }
         self.pause.legacy_lock =
             rooms::legacy::locked(&self.log.world.docs.legacy).map(str::to_owned);
+        self.rooms.atlas.poll(
+            self.log
+                .world
+                .docs
+                .dungeon
+                .as_ref()
+                .filter(|r| r.instance)
+                .and_then(|r| u32::try_from(r.id?).ok()),
+        );
         let current_bags = &self.log.world.fields["bagsctl"];
         let bulk = &current_bags["bulk"];
         let follow_grid = if self.page == Page::Room(BAGS)

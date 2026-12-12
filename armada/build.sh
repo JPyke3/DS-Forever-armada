@@ -40,6 +40,10 @@ cp -a -- armada/assets "$app/armada/"
 cp -a -- armada/notices "$app/"
 install -Dm644 armada/art/loading_fields.zip "$app/armada/art/loading_fields.zip"
 install -Dm644 armada/harvest/kit.json "$app/armada/harvest/kit.json"
+# Both data-only dungeon recipes are compiled into the executable.
+for map in city-of-dalaran excavation-site-wetlands hall-of-thanes ruins-of-lordaeron; do
+    install -Dm644 "armada/thirdparty/sreyes/$map.jpg" "$app/armada/thirdparty/sreyes/$map.jpg"
+done
 install -m644 armada/harvest/LICENSE.CascLib "$app/notices/"
 install -m755 "$rust_binary" "$app/armada/ds-forever-armada"
 cargo metadata --locked --format-version 1 --filter-platform aarch64-unknown-linux-gnu \

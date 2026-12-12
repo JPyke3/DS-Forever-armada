@@ -61,6 +61,7 @@ pub enum Message {
 }
 
 pub struct RoomState {
+    pub(crate) atlas: crate::art::dungeons::Atlas,
     pub(crate) auras: auras::State,
     pub(crate) legacy: legacy::State,
     pub(crate) collections: collections::State,
@@ -80,8 +81,13 @@ pub struct RoomState {
 }
 
 impl RoomState {
-    pub(crate) fn new(live_icons: Rc<LiveIcons>, addons: PathBuf) -> Self {
+    pub(crate) fn new(
+        live_icons: Rc<LiveIcons>,
+        addons: PathBuf,
+        atlas: crate::art::dungeons::Atlas,
+    ) -> Self {
         Self {
+            atlas,
             auras: auras::State::default(),
             legacy: Default::default(),
             collections: Default::default(),
