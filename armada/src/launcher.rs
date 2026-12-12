@@ -16,7 +16,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::appearance::{Appearance, Presentation};
-use crate::launch::{self, Game, LaunchChoice, LaunchPreferences, LoginCredentials, Settings};
+use crate::launch::{
+    self, Game, LaunchChoice, LaunchPreferences, LoginCredentials, Region, Settings,
+};
 use crate::loading::LoadingScene;
 use crate::localization::{tr, tr_format};
 use crate::platform::{self, PadButton, PadInput};
@@ -34,7 +36,7 @@ pub(crate) use lower::{LOWER_STATUS_ARG, run_lower_status};
 
 pub struct LauncherOptions {
     pub game_root: Option<PathBuf>,
-    pub region: Option<String>,
+    pub region: Option<Region>,
     pub choose: bool,
     pub download: bool,
     pub update: bool,
@@ -52,27 +54,7 @@ pub fn run(options: LauncherOptions, assets: PathBuf) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Region {
-    #[default]
-    Us,
-    Eu,
-    Kr,
-    Tw,
-}
-
 impl Region {
-    const ALL: [Self; 4] = [Self::Us, Self::Eu, Self::Kr, Self::Tw];
-
-    fn code(self) -> &'static str {
-        match self {
-            Self::Us => "us",
-            Self::Eu => "eu",
-            Self::Kr => "kr",
-            Self::Tw => "tw",
-        }
-    }
-
     fn label(self) -> &'static str {
         match self {
             Self::Us => "US",
@@ -239,7 +221,7 @@ struct Launcher {
     overlay: Option<Overlay>,
     folder_dialog: Option<u64>,
     next_dialog: u64,
-    region: Region,
+    region: Option<Region>,
     region_selected: bool,
     polestar: bool,
     smart_graphics: bool,
@@ -264,14 +246,11 @@ impl Launcher {
             .clone()
             .or_else(|| stored.as_ref().map(|settings| settings.root.clone()));
         let root = configured.clone().unwrap_or_else(|| paths.game());
-        let region = options
-            .region
-            .as_deref()
-            .or_else(|| stored.as_ref().map(|settings| settings.region.as_str()));
-        let region = Region::ALL
-            .into_iter()
-            .find(|choice| Some(choice.code()) == region)
-            .unwrap_or_default();
+        let region = match (options.region, &stored) {
+            (Some(region), _) => Ok(region),
+            (None, Some(settings)) => Region::parse(&settings.region),
+            (None, None) => Ok(Region::default()),
+        };
         let steam = launch::launched_by_steam();
         let art = crate::art::cached_art(&paths.expand_root(&root));
         let mut scene = LoadingScene::new(&paths.assets);
@@ -301,7 +280,7 @@ impl Launcher {
             overlay: None,
             folder_dialog: None,
             next_dialog: 0,
-            region,
+            region: region.ok(),
             region_selected: options.region.is_some()
                 || stored
                     .as_ref()
@@ -339,6 +318,11 @@ impl Launcher {
             return (launcher, windows);
         }
         let request = Request::startup(&options, configured, launcher.paths.game());
+        if let Err(reason) = region {
+            launcher.last_request = Some(request);
+            launcher.ask_folder(reason);
+            return (launcher, windows);
+        }
         let setup = launcher.begin(request);
         (launcher, Task::batch([windows, setup]))
     }
@@ -557,7 +541,7 @@ impl Launcher {
         let context = match (&self.overlay, &self.page) {
             (Some(Overlay::Folder { .. }), _) => Context::FolderEntry,
             (Some(Overlay::Login(form)), _) => Context::BattleNet { busy: form.busy },
-            (None, Page::Folder(_)) => Context::Folder,
+            (None, Page::Folder(_)) if self.region.is_some() => Context::Folder,
             (None, Page::Ready) => Context::Ready,
             (None, Page::Opening { .. }) => Context::Opening,
             (None, Page::Failed(_)) => Context::Failed,
@@ -615,7 +599,7 @@ impl Launcher {
                 return None;
             }
             match self.page {
-                Page::Folder(_) => Some(Action::Install),
+                Page::Folder(_) => self.region.map(|_| Action::Install),
                 Page::Ready => Some(Action::Play),
                 Page::Menu => Some(Action::Choose),
                 Page::Graphics => Some(Action::Back),
@@ -726,8 +710,11 @@ impl Launcher {
                 Task::none()
             }
             Action::Region(region) => {
+                if self.region.is_none() {
+                    self.ask_folder("");
+                }
                 self.focus = Some(action);
-                self.region = region;
+                self.region = Some(region);
                 self.region_selected = true;
                 Task::none()
             }
@@ -934,6 +921,9 @@ impl Launcher {
     }
 
     fn begin(&mut self, mut request: Request) -> Task<Message> {
+        let Some(region) = self.region else {
+            return Task::none();
+        };
         if self.active.is_some() {
             return Task::none();
         }
@@ -941,7 +931,7 @@ impl Launcher {
         let login = self.login.clone();
         let settings = Settings {
             root: request.root.clone(),
-            region: self.region.code().into(),
+            region: region.code().into(),
             region_selected: self.region_selected,
             polestar: self.polestar,
             smart_graphics: self.smart_graphics,
@@ -1124,6 +1114,12 @@ impl Launcher {
         }
         self.checks.progress = None;
         match result {
+            Ok(Outcome::ChinaSignIn) => {
+                self.ready_game = None;
+                self.last_request = None;
+                self.region = None;
+                self.ask_folder(launch::CHINA_SIGN_IN);
+            }
             Ok(Outcome::Missing(detail)) => {
                 self.ready_game = None;
                 self.ask_folder(detail);

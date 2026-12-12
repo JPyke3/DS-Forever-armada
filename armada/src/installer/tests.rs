@@ -10,7 +10,7 @@ use flate2::write::ZlibEncoder;
 
 use super::http::{FetchError, Span, Spool, Transport};
 use super::{
-    Cancellation, Error, Key, UpdateCheck, check_update, invalid, run, tact,
+    Cancellation, Error, Key, UpdateCheck, check_update, http, invalid, run, tact,
     validate_managed_install,
 };
 
@@ -242,6 +242,68 @@ impl Transport for Fixture {
         out.write_all(data)?;
         out.rewind()?;
         Ok(())
+    }
+}
+
+#[test]
+fn china_prefers_local_tables_and_keeps_the_cn_build_and_cdn_on_fallback() {
+    const CHINA: &str = "https://cn.version.battlenet.com.cn/v2/products/wowf";
+    const GLOBAL: &str = "https://us.version.battle.net/v2/products/wowf";
+    let requested = AtomicBool::new(false);
+    let cancel = Cancellation::new(&requested);
+    let key = Key::digest(b"cn build").to_string();
+    let cdn = Key::digest(b"cn cdn");
+    let object = format!("https://cn.test/tpr/wow/{}", path("config", &key));
+    for base in [CHINA, GLOBAL] {
+        let mut fixture = Fixture::new("1.60.1.70959", b"exe", b"dll", &[]);
+        fixture.objects.insert(object.clone(), b"cn build".to_vec());
+        let versions = format!("{base}/versions");
+        let cdns = format!("{base}/cdns");
+        let mut builds = fixture.objects[&format!("{GLOBAL}/versions")].clone();
+        builds.extend_from_slice(format!("cn|{key}|{cdn}|1.60.1.70960\n").as_bytes());
+        fixture.objects.insert(versions.clone(), builds);
+        fixture.objects.insert(
+            cdns.clone(),
+            b"Name|Path|Hosts|Servers\nus|tpr/wow|us.test|\n\
+              cn|tpr/wow|cn.test|http://cn.test/ https://cn.test/?maxhosts=4\n"
+                .to_vec(),
+        );
+
+        let build = http::target(&fixture, "cn", &cancel).unwrap();
+        assert_eq!(build.region, "cn");
+        assert_eq!(build.build.to_string(), key);
+        let bytes = http::Cdn::new(&fixture, &build, &cancel)
+            .bytes("config", &key, 100, None, |_| Ok(()))
+            .unwrap();
+        assert_eq!(bytes, b"cn build");
+        let mut expected = Vec::new();
+        if base == GLOBAL {
+            expected.push(format!("{CHINA}/versions"));
+        }
+        expected.extend([versions, cdns, object.clone()]);
+        assert_eq!(*fixture.requests.lock().unwrap(), expected);
+    }
+    let fixture = Fixture::new("1.60.1.70959", b"exe", b"dll", &[]);
+    assert!(http::target(&fixture, "cn", &cancel).is_err());
+}
+
+#[test]
+fn native_regions_never_query_china_for_patch_tables() {
+    let requested = AtomicBool::new(false);
+    let cancel = Cancellation::new(&requested);
+    let mut fixture = Fixture::new("1.60.1.70959", b"exe", b"dll", &[]);
+    fixture.objects.clear();
+    for region in ["us", "eu", "kr", "tw"] {
+        assert!(http::target(&fixture, region, &cancel).is_err());
+        let mut requests = fixture.requests.lock().unwrap();
+        assert_eq!(
+            *requests,
+            [
+                "https://us.version.battle.net/v2/products/wowf/versions",
+                "https://eu.version.battle.net/v2/products/wowf/versions",
+            ]
+        );
+        requests.clear();
     }
 }
 

@@ -164,6 +164,33 @@ fn selects_arm64_executable_and_preserves_steam_runtime_order() {
 }
 
 #[test]
+fn unsupported_regions_leave_the_game_untouched_until_a_native_region_is_chosen() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let config = game.flavor().join("WTF/Config.wtf");
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let prepare = |code, selected| {
+        addons::prepare(&assets, &game, code, selected, LaunchPreferences::default())
+    };
+    for code in ["cn", " CN ", "unknown"] {
+        assert!(prepare(code, true).is_err());
+        assert!(!config.exists());
+    }
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let original = "\u{feff}SeT\tPortal \"CN\"\r\nSET portal cn\r\n";
+    fs::write(&config, original).unwrap();
+    assert!(prepare("us", false).is_err());
+    assert_eq!(fs::read_to_string(&config).unwrap(), original);
+    assert!(!game.flavor().join("Interface").exists());
+    for (code, portal) in [("EU", "eu"), ("tw", "kr"), ("us", "us"), ("kr", "kr")] {
+        prepare(code, true).unwrap();
+        assert!(fs::read_to_string(&config).unwrap().starts_with(&format!(
+            "\u{feff}SeT\tPortal \"{portal}\"\r\nSET portal \"{portal}\"\r\n"
+        )));
+    }
+}
+
+#[test]
 fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
     let fixture = Fixture::new();
     let game = fixture.game();

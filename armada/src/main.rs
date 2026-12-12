@@ -52,9 +52,9 @@ struct Options {
     #[arg(long, group = "companion_game")]
     game_root: Option<PathBuf>,
 
-    /// Select the game region.
-    #[arg(long, value_parser = ["us", "eu", "kr", "tw"], conflicts_with = "companion_only")]
-    region: Option<String>,
+    /// Select the game region (us, eu, kr, tw).
+    #[arg(long, value_parser = launch::Region::parse, conflicts_with = "companion_only")]
+    region: Option<launch::Region>,
 
     /// Open setup before starting the game.
     #[arg(long, group = "setup", conflicts_with = "companion_only")]

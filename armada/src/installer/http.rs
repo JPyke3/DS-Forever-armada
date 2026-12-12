@@ -439,9 +439,13 @@ pub(super) fn target(
     cancel: &Cancellation<'_>,
 ) -> Result<Build> {
     let mut errors = Vec::new();
-    for host in ["us", "eu"] {
+    let china = (region == "cn").then_some("cn.version.battlenet.com.cn");
+    for host in china
+        .into_iter()
+        .chain(["us.version.battle.net", "eu.version.battle.net"])
+    {
         cancel.check()?;
-        let base = format!("https://{host}.version.battle.net/v2/products/wowf");
+        let base = format!("https://{host}/v2/products/wowf");
         let result = (|| {
             let mut versions = Cursor::new(Vec::new());
             transport.get(

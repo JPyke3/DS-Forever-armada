@@ -257,6 +257,7 @@ impl PlayDisplay {
 
 pub(super) enum Outcome {
     Missing(&'static str),
+    ChinaSignIn,
     Ready {
         game: Game,
         saved_login: Option<PathBuf>,
@@ -347,6 +348,9 @@ pub(super) fn setup(
         }
         return Err("Choose the folder that contains .build.info, Data, and the Windows ARM64 Forever client.".into());
     };
+    if game.needs_china_sign_in(settings.region_selected)? {
+        return Ok(Outcome::ChinaSignIn);
+    }
     send(Event::Stage(Step::Build));
     let mut checked_build = None;
     if request.operation == Operation::PlayAnyway {
@@ -614,43 +618,81 @@ mod tests {
         assert_eq!(download.root, default);
     }
 
-    #[test]
-    fn missing_saved_folder_returns_to_setup_and_interrupted_update_can_recover() {
-        let scratch = tempfile::tempdir().unwrap();
-        let root = scratch.path();
-        let paths = Paths {
+    fn fixture_paths(root: &Path) -> Paths {
+        Paths {
             assets: root.join("assets"),
             home: root.join("home"),
             data: root.join("data"),
             config: root.join("config"),
             state: root.join("state"),
-        };
+        }
+    }
+
+    fn run_setup(paths: &Paths, request: &Request) -> Result<Outcome, SetupError> {
+        setup(
+            paths,
+            request,
+            Settings {
+                root: request.root.clone(),
+                region: "us".into(),
+                region_selected: false,
+                polestar: false,
+                smart_graphics: false,
+            },
+            &Login::Manual,
+            1,
+            Preparation {
+                checked_build: None,
+                harvest: None,
+            },
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+    }
+
+    #[test]
+    fn china_builds_and_inherited_portals_stop_before_updates_or_profile_writes() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let paths = fixture_paths(root);
+        let game = root.join("game");
+        let flavor = game.join("_forever_");
+        fs::create_dir_all(flavor.join("WTF")).unwrap();
+        fs::create_dir(game.join("Data")).unwrap();
+        fs::write(flavor.join("Wow-arm64.exe"), []).unwrap();
+        fs::write(game.join(".ds-streamed"), []).unwrap();
+        let check = |operation| run_setup(&paths, &Request::new(game.clone(), operation));
+        let build = game.join(".build.info");
+        let config = flavor.join("WTF/Config.wtf");
+        let header = "\u{feff}Product!STRING:0|Active!DEC:1|Branch!STRING:0";
+        fs::write(&build, format!("{header}\nwowf|1|CN\nwowf|0|us\n")).unwrap();
+        assert!(matches!(check(Operation::Check), Ok(Outcome::ChinaSignIn)));
+        assert!(matches!(
+            check(Operation::PlayAnyway),
+            Ok(Outcome::ChinaSignIn)
+        ));
+        assert!(!config.exists());
+        fs::write(&build, format!("{header}\nwowf|1|eu\nwowf|0|cn\n")).unwrap();
+        assert!(matches!(
+            check(Operation::Check),
+            Err(SetupError::Failure(_))
+        ));
+        let original = "\u{feff}SET portal \"cn\"\r\n";
+        fs::write(&config, original).unwrap();
+        assert!(matches!(check(Operation::Play), Ok(Outcome::ChinaSignIn)));
+        assert_eq!(fs::read_to_string(config).unwrap(), original);
+        assert!(!paths.settings().exists());
+    }
+
+    #[test]
+    fn missing_saved_folder_returns_to_setup_and_interrupted_update_can_recover() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let paths = fixture_paths(root);
         let mut request = Request::new(root.join("game"), Operation::Check);
         request.missing_folder = Some(MISSING_SAVED_FOLDER);
-        let settings = Settings {
-            root: request.root.clone(),
-            region: "us".into(),
-            region_selected: false,
-            polestar: false,
-            smart_graphics: false,
-        };
-        let run = |paths: &Paths| {
-            setup(
-                paths,
-                &request,
-                settings.clone(),
-                &Login::Manual,
-                1,
-                Preparation {
-                    checked_build: None,
-                    harvest: None,
-                },
-                &AtomicBool::new(false),
-                &|_| {},
-            )
-        };
         assert!(matches!(
-            run(&paths),
+            run_setup(&paths, &request),
             Ok(Outcome::Missing(MISSING_SAVED_FOLDER))
         ));
         assert!(!paths.settings().exists());
@@ -659,7 +701,10 @@ mod tests {
             state: root.join("recovery-state"),
             ..paths
         };
-        assert!(matches!(run(&recovery), Err(SetupError::UpdateRequired(_))));
+        assert!(matches!(
+            run_setup(&recovery, &request),
+            Err(SetupError::UpdateRequired(_))
+        ));
         assert!(request.root.join(".dsf-update").is_dir());
     }
 }

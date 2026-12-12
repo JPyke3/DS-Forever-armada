@@ -40,10 +40,53 @@ const FLAVORS: [(&str, &str, &str); 2] = [
     ("_classic_beta_", "wow_classic_beta", "WowB-ARM64.exe"),
 ];
 
+pub(crate) const CHINA_SIGN_IN: &str = "Mainland China (CN) requires NetEase browser sign-in. WoW’s in-game sign-in screen cannot complete it.";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Region {
+    #[default]
+    Us,
+    Eu,
+    Kr,
+    Tw,
+}
+
+impl Region {
+    pub(crate) const ALL: [Self; 4] = [Self::Us, Self::Eu, Self::Kr, Self::Tw];
+
+    pub(crate) fn parse(code: &str) -> Result<Self, &'static str> {
+        let code = code.trim();
+        if code.eq_ignore_ascii_case("cn") {
+            return Err(CHINA_SIGN_IN);
+        }
+        Self::ALL
+            .into_iter()
+            .find(|region| code.eq_ignore_ascii_case(region.code()))
+            .ok_or("Unsupported game region. Choose US, EU, Korea, or Taiwan.")
+    }
+
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::Us => "us",
+            Self::Eu => "eu",
+            Self::Kr => "kr",
+            Self::Tw => "tw",
+        }
+    }
+
+    fn portal(self) -> &'static str {
+        match self {
+            Self::Tw => "kr",
+            Self::Us | Self::Eu | Self::Kr => self.code(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Game {
     pub root: PathBuf,
     pub product: String,
+    branch: Option<String>,
     pub executable: PathBuf,
 }
 
@@ -52,6 +95,20 @@ impl Game {
         self.executable
             .parent()
             .expect("game executable has a parent")
+    }
+
+    pub(crate) fn needs_china_sign_in(&self, region_selected: bool) -> Result<bool, String> {
+        if self.product != "wowf" {
+            return Ok(false);
+        }
+        if self.branch.as_deref() == Some("cn") {
+            return Ok(true);
+        }
+        if region_selected {
+            return Ok(false);
+        }
+        addons::has_china_portal(self)
+            .map_err(|error| format!("Could not read Config.wtf. {error}"))
     }
 }
 
@@ -68,17 +125,31 @@ pub fn game_at(root: &Path) -> Result<Option<Game>, String> {
         }
         let info = fs::read_to_string(build)?;
         let mut rows = info.trim_start_matches('\u{feff}').lines();
-        let Some(index) = rows.next().and_then(|header| {
-            header
-                .split('|')
-                .position(|column| column.split('!').next() == Some("Product"))
-        }) else {
+        let Some(header) = rows.next() else {
             return Ok(None);
         };
-        let products: Vec<_> = rows.filter_map(|row| row.split('|').nth(index)).collect();
+        let column = |name| {
+            header
+                .split('|')
+                .position(|field| field.split('!').next() == Some(name))
+        };
+        let Some(index) = column("Product") else {
+            return Ok(None);
+        };
+        let branch = column("Branch");
+        let active = column("Active");
         for (flavor, product, filename) in FLAVORS {
+            let Some(row) = rows
+                .clone()
+                .filter(|row| row.split('|').nth(index) == Some(product))
+                .max_by_key(|row| {
+                    active.is_some_and(|index| row.split('|').nth(index) == Some("1"))
+                })
+            else {
+                continue;
+            };
             let flavor = root.join(flavor);
-            if !products.contains(&product) || !flavor.is_dir() {
+            if !flavor.is_dir() {
                 continue;
             }
             let resolved_flavor = flavor.canonicalize()?;
@@ -89,6 +160,9 @@ pub fn game_at(root: &Path) -> Result<Option<Game>, String> {
                     return Ok(Some(Game {
                         root,
                         product: product.into(),
+                        branch: branch
+                            .and_then(|index| row.split('|').nth(index))
+                            .map(|code| code.trim().to_ascii_lowercase()),
                         executable: entry.path(),
                     }));
                 }

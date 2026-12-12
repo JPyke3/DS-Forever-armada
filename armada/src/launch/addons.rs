@@ -10,12 +10,32 @@ use std::{
 use glib::{ChecksumType, compute_checksum_for_data};
 use regex::bytes::{Captures, Regex};
 
-use super::{Game, LaunchPreferences, atomic_write, edit_profile, game_config};
+use super::{
+    CHINA_SIGN_IN, Game, LaunchPreferences, Region, atomic_write, edit_profile, game_config,
+};
 use game_config::append;
 
 const CONFIG: &str = "WTF/Config.wtf";
 const TEXTURE_JOURNAL: &str = "WTF/.armada-low-memory-graphics.json";
 const ADDONS: &str = "Interface/AddOns";
+
+static PORTAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?im-u)^((?:\xEF\xBB\xBF)?[ \t]*SET[ \t]+portal[ \t]+)("[^"\r\n]*"|[^" \t\r\n]+)"#,
+    )
+    .unwrap()
+});
+
+fn china_portal(config: &[u8]) -> bool {
+    PORTAL.captures_iter(config).any(|entry| {
+        entry[2].eq_ignore_ascii_case(b"cn") || entry[2].eq_ignore_ascii_case(b"\"cn\"")
+    })
+}
+
+pub(super) fn has_china_portal(game: &Game) -> io::Result<bool> {
+    Ok(read_existing(game.flavor(), Path::new(CONFIG))?
+        .is_some_and(|(bytes, _)| china_portal(&bytes)))
+}
 
 pub(crate) fn prepare_for_launch(
     assets: &Path,
@@ -42,6 +62,7 @@ pub(super) fn prepare(
     region_selected: bool,
     preferences: LaunchPreferences,
 ) -> io::Result<()> {
+    let region = Region::parse(region).map_err(invalid)?;
     let files = bundled_files(assets)?;
     let mut changes = Vec::new();
     let mut managed = BTreeSet::new();
@@ -66,6 +87,9 @@ pub(super) fn prepare(
         region,
         region_selected,
     );
+    if game.product == "wowf" && china_portal(&updated) {
+        return Err(invalid(CHINA_SIGN_IN));
+    }
     let recovery = PathBuf::from(TEXTURE_JOURNAL);
     let saved = read_existing(game.flavor(), &recovery)?;
     let update = game_config::prepare(
@@ -274,7 +298,7 @@ fn enable_addons(config: &[u8], managed: &BTreeSet<String>) -> Vec<u8> {
         .into_owned()
 }
 
-fn configure(existing: &[u8], game: &Game, region: &str, region_selected: bool) -> Vec<u8> {
+fn configure(existing: &[u8], game: &Game, region: Region, region_selected: bool) -> Vec<u8> {
     static CVAR: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?im-u)^((?:\xEF\xBB\xBF)?[ \t]*SET[ \t]+([A-Za-z0-9_]+)[ \t]+")([^"\r\n]*)""#,
@@ -287,21 +311,12 @@ fn configure(existing: &[u8], game: &Game, region: &str, region_selected: bool) 
     let portal = if game.product == "wow_classic_beta" {
         "test"
     } else {
-        match region {
-            "tw" | "kr" => "kr",
-            "eu" => "eu",
-            _ => "us",
-        }
+        region.portal()
     };
     let forced = ["developerLog", "GamePadEnable", "InputDeviceInterfaceStyle"];
     let mut config = CVAR
         .replace_all(existing, |groups: &Captures<'_>| {
-            if region_selected
-                && game.product == "wowf"
-                && groups[2].eq_ignore_ascii_case(b"portal")
-            {
-                [&groups[1], portal.as_bytes(), b"\""].concat()
-            } else if forced
+            if forced
                 .iter()
                 .any(|key| groups[2].eq_ignore_ascii_case(key.as_bytes()))
             {
@@ -311,6 +326,13 @@ fn configure(existing: &[u8], game: &Game, region: &str, region_selected: bool) 
             }
         })
         .into_owned();
+    if region_selected && game.product == "wowf" {
+        config = PORTAL
+            .replace_all(&config, |entry: &Captures<'_>| {
+                [&entry[1], b"\"", portal.as_bytes(), b"\""].concat()
+            })
+            .into_owned();
+    }
     let mut keys: BTreeSet<_> = KEYS
         .captures_iter(&config)
         .map(|found| found[1].to_ascii_lowercase())
