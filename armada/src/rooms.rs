@@ -32,6 +32,7 @@ pub(crate) mod portrait;
 pub(crate) mod professions;
 mod quests;
 mod records;
+pub(crate) mod typing;
 
 pub(crate) use bag_actions::tooltip_line;
 pub(crate) use inventory::inventory;
@@ -297,6 +298,7 @@ pub fn view<'a>(
     ui_scale: f32,
     viewport: iced::Size,
     controls: Option<&'a crate::input_controls::InputControls>,
+    typing: typing::Options,
 ) -> Pane<'a> {
     let art = state.art(assets);
     let fields = &world.fields;
@@ -346,7 +348,7 @@ pub fn view<'a>(
         .spacing(5)
         .into(),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
-        "chat" => state.chat.view(&fields["chat"], ui_scale, controls),
+        "chat" => state.chat.view(&fields["chat"], ui_scale, controls, typing),
         "controller" => records::controller(world, &art, state, controller, controls),
         name => records::view(name, fields, &art, &state.records, &state.spell_status),
     };

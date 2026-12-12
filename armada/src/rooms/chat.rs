@@ -1,9 +1,10 @@
-use iced::widget::text_editor::{Action, Content, Edit, Motion, TextEditor};
+use iced::widget::text_editor::{Action, Edit, TextEditor};
 
 use iced::widget::{column, container, row, text};
 use iced::{Fill, Length, Task, clipboard};
 use serde_json::Value;
 
+use super::typing::{self, Editor, Options, Pick};
 use crate::companion::focus::{button as press, confirm_button};
 use crate::input_controls::{
     InputControls,
@@ -12,8 +13,8 @@ use crate::input_controls::{
 use crate::keyboard::{self, Board};
 use crate::platform::touch::TouchKey;
 use crate::skin::{self, MUTED, SERIF};
-mod talk;
 use std::time::SystemTime;
+mod talk;
 use talk::Talk;
 
 use super::{
@@ -39,7 +40,7 @@ const CHANNELS: &[(&str, &[&str])] = &[
     ("Channels", &["channel", "general", "trade"]),
 ];
 
-fn feed<'a>(doc: &Value, selected: usize, line_size: f32) -> Pane<'a> {
+fn feed<'a>(doc: &Value, selected: usize, line_size: f32, compact: bool) -> Pane<'a> {
     let selected = selected.min(CHANNELS.len() - 1);
     let filter = CHANNELS[selected].1;
     let mut messages = rows(&doc["lines"], 200)
@@ -70,6 +71,15 @@ fn feed<'a>(doc: &Value, selected: usize, line_size: f32) -> Pane<'a> {
         }))
         .spacing(6)
     };
+    let log = surface(
+        container(pane_scroll(lines).height(Length::Shrink).anchor_bottom())
+            .width(Fill)
+            .align_bottom(Fill),
+        Surface::List,
+    );
+    if compact {
+        return log.into();
+    }
     column![
         row(CHANNELS.iter().enumerate().map(|(index, (name, keys))| {
             let mut label = text(*name).font(SERIF).size(16).center().width(Fill);
@@ -83,12 +93,7 @@ fn feed<'a>(doc: &Value, selected: usize, line_size: f32) -> Pane<'a> {
         }))
         .spacing(4)
         .width(Fill),
-        surface(
-            container(pane_scroll(lines).height(Length::Shrink).anchor_bottom())
-                .width(Fill)
-                .align_bottom(Fill),
-            Surface::List,
-        ),
+        log,
     ]
     .spacing(4)
     .height(Fill)
@@ -128,6 +133,7 @@ const PRESETS: [&str; 11] = [
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
     Filter(usize),
+    Suggestion(Pick),
     TalkDown,
     TalkUp,
     Channel(Channel),
@@ -157,13 +163,35 @@ pub(crate) struct State {
     channel: Channel,
     talk_channel: Channel,
     talk: Option<Talk>,
-    draft: Content,
+    draft: Editor,
+    learned: Vec<String>,
+    local: Vec<String>,
     board: InputBoard,
     phrase_fill: Option<(String, String)>,
     status: &'static str,
 }
 
 impl State {
+    pub(crate) fn game_words(&mut self, fields: &Value) {
+        self.local.clear();
+        self.local.extend(
+            rows(&fields["chat"]["lines"], 160)
+                .map(|line| word(&line["who"]))
+                .chain(rows(&fields["party"]["m"], 40).map(|member| word(&member["n"])))
+                .filter_map(|s| {
+                    s.split('-')
+                        .next()
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                }),
+        );
+        for item in rows(&fields["bags"]["items"], 256) {
+            self.local
+                .extend(word(&item["name"]).split_whitespace().map(str::to_owned));
+        }
+        self.local.extend_from_slice(&self.learned);
+    }
+
     pub(crate) fn sync(&mut self, doc: &Value, controls: Option<&mut InputControls>) {
         let session = doc["s"].as_u64();
         if self.session.is_some() && self.session != session {
@@ -181,9 +209,10 @@ impl State {
         if let Some(result) = controls.and_then(InputControls::take_chat_result) {
             match result {
                 Ok((channel, body)) => {
+                    typing::learn(&body, &self.local, &mut self.learned);
                     self.talk_channel = channel;
-                    if self.draft() == body {
-                        self.draft = Content::default();
+                    if self.draft.text() == body {
+                        self.draft = Editor::default();
                         self.phrase_fill = None;
                     }
                     self.status = "Sent to WoW.";
@@ -202,15 +231,14 @@ impl State {
     }
 
     fn heard(&mut self, words: String) {
-        let mut draft = self.draft();
+        let mut draft = self.draft.text();
         if draft.is_empty() {
             self.channel = self.talk_channel;
         } else if !draft.ends_with(' ') {
             draft.push(' ');
         }
         draft.push_str(&words);
-        self.draft = Content::with_text(&draft);
-        self.draft.perform(Action::Move(Motion::DocumentEnd));
+        self.draft.set(&draft);
         self.status = "Review the transcript before sending.";
     }
 
@@ -230,9 +258,14 @@ impl State {
         &mut self,
         message: Message,
         controls: Option<&mut InputControls>,
+        options: Options,
     ) -> Task<RoomMessage> {
         match message {
             Message::Filter(selected) => self.filter = selected,
+            Message::Suggestion(pick) => {
+                self.draft.pick(pick, true);
+                self.status = "";
+            }
             Message::TalkDown => {
                 if self.talk.is_none() {
                     match Talk::start() {
@@ -260,7 +293,8 @@ impl State {
                 if channel == self.channel
                     && let Some(controls) = controls
                 {
-                    self.status = match controls.submit_chat(capture, channel, self.draft()) {
+                    self.draft.finish(options, &self.local);
+                    self.status = match controls.submit_chat(capture, channel, self.draft.text()) {
                         Ok(()) => "Waiting for WoW to confirm…",
                         Err(why) => why,
                     };
@@ -268,7 +302,7 @@ impl State {
             }
             Message::Edit(edit) => {
                 self.status = "";
-                self.draft.perform(edit);
+                self.draft.apply(edit, options, &self.local);
             }
             Message::ToggleKeyboard => {
                 self.board = if matches!(self.board, InputBoard::Keyboard(_)) {
@@ -293,11 +327,11 @@ impl State {
                         _ => return Task::none(),
                     };
                     self.status = "";
-                    self.draft.perform(Action::Edit(edit));
+                    self.draft.apply(Action::Edit(edit), options, &self.local);
                 }
             }
             Message::Phrase(phrase) => {
-                let draft = self.draft();
+                let draft = self.draft.text();
                 let base = match self.phrase_fill.take() {
                     Some((base, previous)) if previous == draft => base,
                     _ => draft,
@@ -308,20 +342,19 @@ impl State {
                     " "
                 };
                 let filled = format!("{base}{separator}{phrase}");
-                self.draft = Content::with_text(&filled);
-                self.draft.perform(Action::Move(Motion::DocumentEnd));
+                self.draft.set(&filled);
                 self.phrase_fill = Some((base, filled));
                 self.status = "";
             }
             Message::Copy => {
-                let draft = self.draft();
+                let draft = self.draft.text();
                 if validate_draft(&draft).is_ok() {
                     self.status = "Copied. Open chat in WoW and paste the draft.";
                     return clipboard::write(draft);
                 }
             }
             Message::Clear => {
-                self.draft = Content::default();
+                self.draft = Editor::default();
                 self.phrase_fill = None;
                 self.status = "";
             }
@@ -329,21 +362,14 @@ impl State {
         Task::none()
     }
 
-    fn draft(&self) -> String {
-        self.draft
-            .lines()
-            .map(|line| line.to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
     pub(super) fn view<'a>(
         &'a self,
         doc: &Value,
         ui_scale: f32,
         controls: Option<&InputControls>,
+        options: Options,
     ) -> Pane<'a> {
-        let draft = self.draft();
+        let draft = self.draft.text();
         let error = (!draft.is_empty())
             .then(|| validate_draft(&draft).err())
             .flatten();
@@ -450,17 +476,23 @@ impl State {
                 .into(),
             ),
         };
+        let compact = matches!(self.board, InputBoard::Keyboard(_));
+        let height = if compact {
+            DRAFT_HEIGHT_PX / 2.0 + DRAFT_PADDING_PX
+        } else {
+            DRAFT_HEIGHT_PX
+        };
         column![
-            feed(doc, self.filter, CHAT_LINE_PX / ui_scale),
+            feed(doc, self.filter, CHAT_LINE_PX / ui_scale, compact),
             container(
                 column![
-                    TextEditor::new(&self.draft)
+                    TextEditor::new(&self.draft.content)
                         .placeholder("Write a chat draft")
                         .font(skin::body_font())
                         .size(CHAT_DRAFT_PX / ui_scale)
                         .line_height(DRAFT_LINE_HEIGHT)
                         .padding(DRAFT_PADDING_PX / ui_scale)
-                        .height(DRAFT_HEIGHT_PX / ui_scale)
+                        .height(height / ui_scale)
                         .on_action(|edit| RoomMessage::Chat(Message::Edit(edit))),
                     tools,
                     row![control(
@@ -478,6 +510,12 @@ impl State {
                     .align_y(iced::Alignment::Center)
                     .spacing(7),
                 ]
+                .push_maybe(
+                    self.draft
+                        .strip(options, &[], &self.local, |pick| RoomMessage::Chat(
+                            Message::Suggestion(pick)
+                        ))
+                )
                 .push_maybe(board)
                 .spacing(7),
             )
@@ -500,17 +538,29 @@ mod tests {
     #[test]
     fn touch_keys_and_quick_phrases_keep_the_local_draft() {
         let mut chat = State::default();
-        let _ = chat.update(Message::Edit(Action::Edit(Edit::Insert('I'))), None);
-        let _ = chat.update(Message::ToggleKeyboard, None);
-        let _ = chat.update(Message::Key(keyboard::Message::Character('!')), None);
-        let _ = chat.update(Message::Key(keyboard::Message::Backspace), None);
+        let _ = chat.update(
+            Message::Edit(Action::Edit(Edit::Insert('I'))),
+            None,
+            Options::default(),
+        );
+        let _ = chat.update(Message::ToggleKeyboard, None, Options::default());
+        let _ = chat.update(
+            Message::Key(keyboard::Message::Character('!')),
+            None,
+            Options::default(),
+        );
+        let _ = chat.update(
+            Message::Key(keyboard::Message::Backspace),
+            None,
+            Options::default(),
+        );
         assert!(chat.dismiss_board());
-        let _ = chat.update(Message::TogglePhrases, None);
-        let _ = chat.update(Message::Phrase("Hello!"), None);
-        let _ = chat.update(Message::Phrase("Ready"), None);
-        let _ = chat.update(Message::Filter(3), None);
+        let _ = chat.update(Message::TogglePhrases, None, Options::default());
+        let _ = chat.update(Message::Phrase("Hello!"), None, Options::default());
+        let _ = chat.update(Message::Phrase("Ready"), None, Options::default());
+        let _ = chat.update(Message::Filter(3), None, Options::default());
         assert!(chat.dismiss_board());
-        assert_eq!(chat.draft(), "I Ready");
+        assert_eq!(chat.draft.text(), "I Ready");
     }
 
     #[test]
@@ -519,17 +569,17 @@ mod tests {
         let report = |party, raid| serde_json::json!({"s":1,"can":{"party":party,"raid":raid}});
         chat.sync(&report(true, false), None);
         assert_eq!(chat.channel, Channel::Party);
-        let _ = chat.update(Message::Phrase("Ready"), None);
-        let _ = chat.update(Message::Channel(Channel::Say), None);
+        let _ = chat.update(Message::Phrase("Ready"), None, Options::default());
+        let _ = chat.update(Message::Channel(Channel::Say), None, Options::default());
         chat.sync(&report(true, false), None);
         assert_eq!(chat.channel, Channel::Say);
         chat.sync(&report(true, true), None);
         assert_eq!(chat.channel, Channel::Raid);
         chat.sync(&report(false, false), None);
         assert_eq!(chat.channel, Channel::Say);
-        assert_eq!(chat.draft(), "Ready");
+        assert_eq!(chat.draft.text(), "Ready");
         chat.sync(&Value::Null, None);
-        assert!(chat.draft().is_empty());
+        assert!(chat.draft.text().is_empty());
     }
 
     #[test]
@@ -537,16 +587,16 @@ mod tests {
         let mut state = State::default();
         let report = |party, raid| serde_json::json!({"s":2,"can":{"party":party,"raid":raid}});
         state.sync(&report(true, false), None);
-        let _ = state.update(Message::Channel(Channel::Say), None);
+        let _ = state.update(Message::Channel(Channel::Say), None, Options::default());
         state.heard("Ready".into());
         assert_eq!(state.channel, Channel::Party);
-        assert_eq!(state.draft(), "Ready");
+        assert_eq!(state.draft.text(), "Ready");
         state.sync(&report(true, true), None);
         assert_eq!(state.talk_channel, Channel::Raid);
         state.sync(&report(false, false), None);
         assert_eq!(state.talk_channel, Channel::Say);
         state.heard("now".into());
-        assert_eq!(state.draft(), "Ready now");
+        assert_eq!(state.draft.text(), "Ready now");
     }
 
     #[test]
@@ -555,15 +605,17 @@ mod tests {
         let _ = chat.update(
             Message::Edit(Action::Edit(Edit::Paste(Arc::new("first\n/dance".into())))),
             None,
+            Options::default(),
         );
-        assert_eq!(chat.draft(), "first\n/dance");
-        assert!(validate_draft(&chat.draft()).is_err());
+        assert_eq!(chat.draft.text(), "first\n/dance");
+        assert!(validate_draft(&chat.draft.text()).is_err());
     }
 
     #[test]
     fn caret_stays_visible_after_a_draft_wraps_past_two_rows() {
         use iced::advanced::graphics::text::Editor as GraphicsEditor;
         use iced::advanced::text::{Editor, Wrapping, editor::Cursor, highlighter::PlainText};
+        use iced::widget::text_editor::Motion;
         use iced::{Font, Pixels, Size};
 
         let viewport = Size::new(240.0, DRAFT_HEIGHT_PX - 2.0 * DRAFT_PADDING_PX);

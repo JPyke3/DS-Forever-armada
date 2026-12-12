@@ -837,7 +837,11 @@ impl Companion {
                                 return self
                                     .rooms
                                     .chat
-                                    .update(event, self.controls.as_mut())
+                                    .update(
+                                        event,
+                                        self.controls.as_mut(),
+                                        self.settings.prefs.typing,
+                                    )
                                     .map(Message::Room);
                             }
                         }
@@ -1052,6 +1056,9 @@ impl Companion {
         self.rooms
             .chat
             .sync(&self.log.world.fields["chat"], self.controls.as_mut());
+        if changed {
+            self.rooms.chat.game_words(&self.log.world.fields);
+        }
         self.keyboard.refresh();
         self.trackpad.refresh();
         let in_world = self.log.world.in_world;
@@ -2249,6 +2256,7 @@ impl Companion {
                             self.ui_scale,
                             self.viewport,
                             self.controls.as_ref(),
+                            self.settings.prefs.typing,
                         )
                         .map(Message::Room),
                     )

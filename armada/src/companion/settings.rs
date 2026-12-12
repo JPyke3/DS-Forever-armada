@@ -73,6 +73,8 @@ impl Tab {
 pub(super) enum Preference {
     Display(Display),
     Lighter(bool),
+    Suggestions(bool),
+    Autocorrect(bool),
     Reset(Reset),
 }
 
@@ -177,6 +179,7 @@ pub(super) enum Event {
 pub(super) struct Preferences {
     pub(super) display: Option<Display>,
     pub(super) lighter: bool,
+    pub(super) typing: crate::rooms::typing::Options,
     #[serde(rename = "thin_controller", skip_serializing_if = "Option::is_none")]
     legacy_thin_controller: Option<bool>,
     #[serde(rename = "dock_quest", skip_serializing_if = "Option::is_none")]
@@ -212,6 +215,8 @@ impl Preferences {
         match change {
             Preference::Display(display) => prefs.display = Some(display),
             Preference::Lighter(lighter) => prefs.lighter = lighter,
+            Preference::Suggestions(value) => prefs.typing.suggestions = value,
+            Preference::Autocorrect(value) => prefs.typing.autocorrect = value,
             Preference::Reset(_) => {}
         }
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
@@ -771,6 +776,37 @@ impl Companion {
                 ]
             ),
             cards::line("Language", self.settings.language_picker()),
+            section("Typing"),
+            cards::line(
+                "Suggestions",
+                column![choices([
+                    (
+                        "Off",
+                        !self.settings.prefs.typing.suggestions,
+                        Preference::Suggestions(false)
+                    ),
+                    (
+                        "On",
+                        self.settings.prefs.typing.suggestions,
+                        Preference::Suggestions(true)
+                    ),
+                ])]
+            ),
+            cards::line(
+                "Autocorrect",
+                column![choices([
+                    (
+                        "Off",
+                        !self.settings.prefs.typing.autocorrect,
+                        Preference::Autocorrect(false)
+                    ),
+                    (
+                        "On",
+                        self.settings.prefs.typing.autocorrect,
+                        Preference::Autocorrect(true)
+                    ),
+                ])]
+            ),
             section("Account"),
             cards::line("Game account", account),
             section("Help"),
@@ -1078,4 +1114,25 @@ fn choices_with_widths<const N: usize>(
             }),
     )
     .spacing(4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_preferences_default_on_persist_independently_and_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(&path, br#"{"lighter":true}"#).unwrap();
+        let read = || Preferences::read(&path).unwrap().typing;
+        assert!(read().suggestions && read().autocorrect);
+        Preferences::update(&path, Preference::Suggestions(false)).unwrap();
+        assert!(!read().suggestions && read().autocorrect);
+        Preferences::update(&path, Preference::Autocorrect(false)).unwrap();
+        assert!(!read().suggestions && !read().autocorrect);
+        assert!(Preferences::read(&path).unwrap().lighter);
+        Preferences::update(&path, Preference::Reset(Reset::Settings)).unwrap();
+        assert!(read().suggestions && read().autocorrect);
+    }
 }
