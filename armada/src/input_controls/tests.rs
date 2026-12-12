@@ -1300,8 +1300,9 @@ fn spell_fixture() -> (Fixture, spellbook::Spell) {
     fixture.observe(report);
     let item = json!({"id":331,"a":332,"pv":168,"t":1,"ln":1});
     let spell = spellbook::Spell::from_entry(&item, false).unwrap();
-    let mut win = json!({"guard":6,"vb12":26,"bfon":12,"bfoff":13,"mapRev":6});
+    let mut win = json!({"guard":6,"bfon":12,"bfoff":13,"mapRev":6});
     for offset in 0..13 {
+        win[format!("vb{offset}")] = json!(14 + offset);
         win[format!("vo{offset}")] = json!(27 + offset);
     }
     fixture.observe(json!({"type":"spells","s":{"lines":[{"k":1}], "items":[item], "win": win}}));
@@ -1359,6 +1360,80 @@ fn spellbook_routes_advertised_cells_and_all_eight_bar_slots() {
         );
         let x = 360. + 6. * f64::from(27 + slot);
         assert_eq!(coordinates(&f.receive()), (x, 18., x + 6., 20.));
+    }
+}
+
+#[test]
+fn spellbook_wing_gestures_use_distinct_cells_and_only_confirm_the_reviewed_revision() {
+    use spellbook::{BindingOp::*, Side::*, SpellAction::Binding};
+    let choosing = json!({"pg":"book","on":true,"via":"touch","sel":331,"bind":331,
+        "mode":"bind","note":"armada-ready","guard":7,"mapRev":6,
+        "wings":{"rev":5,"forms":[{"id":987}],
+                 "sets":[[],[{"locked":true},{"locked":false},{"press":{"id":332},"canHold":true}]]}});
+    let mut review = choosing.clone();
+    review["wings"]["review"] = json!({"set":2,"pos":3});
+    review["wings"]["rev"] = json!(6);
+    let pick = Pick {
+        set: 2,
+        pos: 3,
+        side: Press,
+    };
+    for (ctl, rev, op, expected) in [
+        (&choosing, 5, pick, Some([1, 4])),
+        (
+            &choosing,
+            5,
+            Pick {
+                set: 2,
+                pos: 3,
+                side: Alternate,
+            },
+            Some([5, 8]),
+        ),
+        (&choosing, 5, Form(1), Some([9, 11])),
+        (&choosing, 5, Replace, None),
+        (
+            &choosing,
+            5,
+            Pick {
+                set: 2,
+                pos: 1,
+                side: Press,
+            },
+            None,
+        ),
+        (
+            &choosing,
+            5,
+            Pick {
+                set: 2,
+                pos: 2,
+                side: Alternate,
+            },
+            None,
+        ),
+        (&review, 6, Back, Some([8, 9])),
+        (&review, 6, Replace, Some([8, 10])),
+        (&review, 6, pick, None),
+        (&review, 5, Replace, None),
+    ] {
+        let (mut f, spell) = spell_fixture();
+        let action = Binding {
+            spell,
+            revision: rev,
+            op,
+        };
+        guarded_request(&mut f, action, ctl.clone());
+        if let Some(groups) = expected {
+            assert!(f.controls.spell_action_at(action, f.now).is_err());
+            for g in groups {
+                let x = 360. + 6. * f64::from(14 + g);
+                assert_eq!(coordinates(&f.receive()), (x, 18., x + 6., 20.), "{op:?}");
+            }
+        } else {
+            assert!(f.controls.spell_status().contains("changed"), "{op:?}");
+        }
+        assert!(f.taps.try_recv().is_err(), "{op:?}");
     }
 }
 

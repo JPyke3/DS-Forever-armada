@@ -10,7 +10,7 @@ pub(crate) fn frame(renderer: &Renderer, bounds: Rectangle) -> canvas::Frame {
     )
 }
 
-pub(in crate::companion) fn at(center: Point, side: f32) -> Rectangle {
+pub(crate) fn at(center: Point, side: f32) -> Rectangle {
     Rectangle::new(
         center - Vector::new(side / 2.0, side / 2.0),
         Size::new(side, side),
@@ -48,12 +48,7 @@ pub(in crate::companion) fn bevel(rect: Rectangle, cut: f32) -> canvas::Path {
     )
 }
 
-pub(in crate::companion) fn outline(
-    frame: &mut canvas::Frame,
-    path: &canvas::Path,
-    color: Color,
-    width: f32,
-) {
+pub(crate) fn outline(frame: &mut canvas::Frame, path: &canvas::Path, color: Color, width: f32) {
     frame.stroke(
         path,
         canvas::Stroke::default()
@@ -62,7 +57,7 @@ pub(in crate::companion) fn outline(
     );
 }
 
-pub(in crate::companion) fn label(
+pub(crate) fn label(
     frame: &mut canvas::Frame,
     value: &str,
     position: Point,

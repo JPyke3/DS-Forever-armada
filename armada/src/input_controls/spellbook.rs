@@ -102,6 +102,11 @@ const BAR_CHANGED: &str = "The cast bar changed. Select the slot again.";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpellAction {
     Start(Spell),
+    Binding {
+        spell: Spell,
+        revision: u64,
+        op: BindingOp,
+    },
     Tab(Spell, Destination),
     Slot(Spell, bool, BarSlot),
     EditButton {
@@ -119,9 +124,55 @@ pub(crate) enum SpellAction {
 impl SpellAction {
     fn spell(self) -> Option<Spell> {
         match self {
-            Self::Start(s) | Self::Tab(s, _) | Self::Slot(s, ..) => Some(s),
+            Self::Start(s)
+            | Self::Binding { spell: s, .. }
+            | Self::Tab(s, _)
+            | Self::Slot(s, ..) => Some(s),
             Self::Close(_) | Self::EditButton { .. } | Self::Arrange { .. } => None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BindingOp {
+    Pick { set: u8, pos: u8, side: Side },
+    Form(u8),
+    Back,
+    Replace,
+}
+
+impl BindingOp {
+    fn groups(self, ctl: &Value) -> Result<[u8; 2], &'static str> {
+        let wings = &ctl["wings"];
+        let review = &wings["review"];
+        let (op, arg) = match self {
+            Self::Back => (8, 1),
+            Self::Replace if review.is_object() => (8, 2),
+            _ if !review.is_null() || !ctl["bcb"].is_null() => return Err(DIALOG_CHANGED),
+            Self::Form(n @ 0..=10)
+                if n == 0 || wings["forms"][usize::from(n - 1)]["id"].is_u64() =>
+            {
+                (9, n + 1)
+            }
+            Self::Pick {
+                set: set @ 1..=4,
+                pos: pos @ 1..=10,
+                side,
+            } => {
+                let slot = &wings["sets"][usize::from(set - 1)][usize::from(pos - 1)];
+                if !slot.is_object()
+                    || match side {
+                        Side::Press => slot["locked"] == true,
+                        Side::Alternate => slot["canHold"] != true,
+                    }
+                {
+                    return Err(DIALOG_CHANGED);
+                }
+                (set - 1 + 4 * side as u8, pos)
+            }
+            _ => return Err(DIALOG_CHANGED),
+        };
+        Ok([op, (op + arg) % 13])
     }
 }
 
@@ -288,6 +339,7 @@ pub(super) struct SpellFeed {
 }
 
 struct Request {
+    cancelled: Arc<AtomicBool>,
     action: SpellAction,
     sent: SystemTime,
     expires: SystemTime,
@@ -343,6 +395,11 @@ impl SpellFeed {
                 request.accepted = Some(value["note"] != "armada-refused");
             }
             if doc["type"] == "spellsctl" {
+                if self.request.is_none()
+                    && matches!(value["note"].as_str(), Some("bound" | "bind-cancel"))
+                {
+                    self.status.clear();
+                }
                 // A close can race the first two reports ("taken", then "croom"). Only
                 // the latter identifies this visit. Never adopt another room's capture.
                 let opened = controller_capture(&value).filter(|_| value["note"] == "croom");
@@ -513,6 +570,15 @@ impl SpellFeed {
         if ctl["bind"] != spell.id || destination(ctl).is_none() {
             return Err(DIALOG_CHANGED);
         }
+        if let SpellAction::Binding { revision, op, .. } = action {
+            if ctl["wings"]["rev"] != revision {
+                return Err(DIALOG_CHANGED);
+            }
+            return groups(op.groups(ctl)?);
+        }
+        if !ctl["wings"]["review"].is_null() {
+            return Err(DIALOG_CHANGED);
+        }
         let (combat, code) = match action {
             SpellAction::Tab(_, Destination::Controller { combat }) => {
                 return Ok(vec![column(if combat { "bfon" } else { "bfoff" })?]);
@@ -664,7 +730,7 @@ impl InputControls {
         if self.pending.is_some()
             || self.state.setting.is_some()
             || self.state.spells.request.is_some()
-            || self.state.next.is_some_and(|at| now.steady < at)
+            || (action.spell().is_none() && self.state.next.is_some_and(|at| now.steady < at))
         {
             return Err(io::Error::other("Waiting for the previous game request."));
         }
@@ -682,9 +748,18 @@ impl InputControls {
         })?;
         let expires = now.wall + GESTURE;
         let tap = spell_tap(hub, guard, expires, now).map_err(io::Error::other)?;
-        self.post(tap, PostOrigin::Spell, now.steady)?;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.send(
+            Dispatch::Spaced {
+                taps: vec![(("spells", guard), tap)],
+                cancelled: Some(cancelled.clone()),
+            },
+            PostOrigin::Spell,
+            now.steady,
+        )?;
         self.state.spells.status = "Waiting for WoW…".into();
         self.state.spells.request = Some(Request {
+            cancelled,
             action,
             sent: now.wall,
             expires,
@@ -712,7 +787,9 @@ impl InputControls {
 
     pub(crate) fn cancel_spell_request(&mut self) {
         self.state.spells.add = None;
-        self.state.spells.request = None;
+        if let Some(request) = self.state.spells.request.take() {
+            request.cancelled.store(true, Ordering::Release);
+        }
         self.state.spells.status.clear();
     }
 
@@ -857,6 +934,9 @@ impl InputControls {
             Some(false) if matches!(r.action, SpellAction::EditButton { .. }) => {
                 return Err("WoW declined the controller change.");
             }
+            Some(false) if matches!(r.action, SpellAction::Binding { .. }) => {
+                return Err("Binding not saved. Check the slot and try again.");
+            }
             Some(false) if matches!(r.action, SpellAction::Arrange { .. }) => {
                 return Err(BAR_CHANGED);
             }
@@ -893,10 +973,17 @@ impl InputControls {
         let cells = self.state.spells.cells(r.action, now, ctl)?;
         let taps = cells
             .into_iter()
-            .map(|col| spell_tap(hub, col, r.expires, now))
+            .map(|col| spell_tap(hub, col, r.expires, now).map(|tap| (("spells", col), tap)))
             .collect::<Result<Vec<_>, _>>()?;
-        self.post_batch(taps, PostOrigin::Spell, now.steady)
-            .map_err(|_| "WoW touch transport is unavailable.")?;
+        self.send(
+            Dispatch::Spaced {
+                taps,
+                cancelled: Some(r.cancelled.clone()),
+            },
+            PostOrigin::Spell,
+            now.steady,
+        )
+        .map_err(|_| "WoW touch transport is unavailable.")?;
         if let SpellAction::EditButton {
             edit: Edit::Add(target),
             ..

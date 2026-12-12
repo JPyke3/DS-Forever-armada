@@ -206,7 +206,7 @@ impl InputControls {
                                     .as_ref()
                                     .is_some_and(|flag| flag.load(Ordering::Acquire))
                                 {
-                                    return Err(io::Error::other("WoW chat was cancelled."));
+                                    return Err(io::Error::other("WoW request was cancelled."));
                                 }
                                 post(Request::Tap(tap))?;
                                 *ready = Instant::now() + COOLDOWN;

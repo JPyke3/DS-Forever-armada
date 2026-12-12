@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap};
 
 mod buttons;
+pub(crate) mod spells;
 
 const WAITING: &str = "Waiting for this room's data from WoW.";
 
@@ -56,7 +57,6 @@ impl Section {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scope {
-    Spellbook,
     Talents,
     GroupFinder,
     Controller(usize),
@@ -66,7 +66,6 @@ pub enum Scope {
 pub struct Selection {
     index: usize,
     title: String,
-    spell: Option<Spell>,
 }
 
 #[derive(Clone, Debug)]
@@ -103,16 +102,9 @@ pub(super) fn view<'a>(
     fields: &Value,
     art: &Art,
     state: &State,
-    spell_status: &str,
     controls: Option<&crate::input_controls::InputControls>,
 ) -> Pane<'a> {
     let (title, scope, mut room, prompt) = match name {
-        "spellbook" | "spells" => (
-            tr("Spellbook"),
-            Scope::Spellbook,
-            spellbook(&fields["spellbook"]),
-            tr("Select a spell"),
-        ),
         "talents" => (
             tr("Talents"),
             Scope::Talents,
@@ -127,34 +119,6 @@ pub(super) fn view<'a>(
         ),
         _ => return panel(note(tr(WAITING))).height(Fill).into(),
     };
-    if scope == Scope::Spellbook {
-        let ctl = &fields["spellsctl"];
-        if spellbook::book_room(ctl)
-            && ctl["on"] == true
-            && matches!(ctl["mode"].as_str(), Some("bind" | "confirm" | "result"))
-            && let Some(entry) = room.sections.iter().flat_map(|s| &s.entries).find(|e| {
-                e.spell.is_some_and(|spell| {
-                    ctl["sel"] == spell.id && (ctl["mode"] != "bind" || ctl["bind"] == spell.id)
-                })
-            })
-        {
-            return spell_dialog(entry, fields, spell_status);
-        }
-        let mut page = column![heading(title)];
-        if !spell_status.is_empty() {
-            page = page.push(note(spell_status.to_owned()));
-        }
-        if spellbook::book_room(ctl)
-            && let Some(message) = spell_result(ctl)
-        {
-            page = page.push(note(message));
-        }
-        return page
-            .push(reader(room, scope, prompt, art, state, None))
-            .spacing(4)
-            .height(Fill)
-            .into();
-    }
     let dungeons = (scope == Scope::GroupFinder)
         .then(|| super::finder::Dungeons::new(fields, controls))
         .flatten();
@@ -168,132 +132,6 @@ pub(super) fn view<'a>(
     .spacing(4)
     .height(Fill)
     .into()
-}
-
-fn spell_result(ctl: &Value) -> Option<String> {
-    let note = ctl["note"].as_str()?;
-    Some(match note {
-        "castbar-placed" => tr("Tap-to-cast slot updated.").into(),
-        "bind-kept" => tr("Controller binding kept.").into(),
-        "bind-undone" => tr("Controller binding undone.").into(),
-        "bind-cancel" => tr("Binding cancelled.").into(),
-        "bind-cb-hidden" => tr("Show in combat is turned off in WoW.").into(),
-        "bind-wait" | "bind-cb" | "bind-cb-on" | "bind-fight" | "bind-select" | "bind-form" => {
-            return None;
-        }
-        other
-            if other.starts_with("bind-")
-                || other.starts_with("take-")
-                || other.starts_with("pad-")
-                || other.starts_with("castbar-") =>
-        {
-            format!("WoW: {}", other.replace('-', " "))
-        }
-        _ => return None,
-    })
-}
-
-fn spell_dialog<'a>(entry: &Entry, fields: &Value, status: &str) -> Pane<'a> {
-    let ctl = &fields["spellsctl"];
-    let bar = &fields["castbar"];
-    let spell = entry.spell.expect("bindable entry");
-    let control = |label: String, selected, intent| {
-        press(action(text(label), selected), super::Message::Spell(intent))
-    };
-    let mut page = column![heading(format!("{} · {}", tr("Bind"), entry.title))].spacing(8);
-    let ack = &fields["spellsack"];
-    if ack["id"] == spell.id && ack["item"].is_null() && ack["ok"] == false {
-        page = page.push(text(format!("WoW: {}", word(&ack["why"]))));
-    }
-    if let Some(message) = spell_result(ctl) {
-        page = page.push(text(message));
-    }
-    if !status.is_empty() {
-        page = page.push(note(status.to_owned()));
-    }
-    if let Some(current) = spellbook::destination(ctl) {
-        let combat = matches!(
-            current,
-            Destination::Controller { combat: true } | Destination::Bar { combat: true }
-        );
-        let binding_tab = |label: &str, dest| {
-            control(
-                tr(label).to_owned(),
-                current == dest,
-                SpellAction::Tab(spell, dest),
-            )
-        };
-        page = page.push(
-            row![
-                binding_tab("Out of combat", Destination::Controller { combat: false }),
-                binding_tab("In combat", Destination::Controller { combat: true }),
-            ]
-            .spacing(6),
-        );
-        if spellbook::bar_available(bar, false) {
-            if ctl["cboff"] == true {
-                page = page.push(note(tr("Tap to cast is turned off in WoW.")));
-            } else {
-                let mut tabs = row![binding_tab(
-                    "Tap to cast",
-                    Destination::Bar { combat: false }
-                )]
-                .spacing(6);
-                if spellbook::bar_available(bar, true) {
-                    tabs = tabs.push(binding_tab(
-                        "Tap to cast in combat",
-                        Destination::Bar { combat: true },
-                    ));
-                }
-                page = page.push(tabs);
-            }
-        }
-        match current {
-            Destination::Controller { .. } => {
-                page = page.push(text(tr("Hold ZL, ZR, both, or neither, then press the controller button to bind. Press B alone to cancel.")));
-            }
-            Destination::Bar { .. }
-                if ctl["cboff"] != true && spellbook::bar_available(bar, combat) =>
-            {
-                page = page.push(text(tr(
-                    "Choose a slot. Choosing the same spell again removes it.",
-                )));
-                for group in BarSlot::ALL.chunks(4) {
-                    let mut buttons = row![].spacing(4);
-                    for &slot in group {
-                        let number = slot.number();
-                        let item = rows(&bar[if combat { "f" } else { "e" }], 8)
-                            .find(|i| i["s"] == number);
-                        let name = item
-                            .map(|item| cast_slot_name(item, &fields["spellbook"]))
-                            .unwrap_or_default();
-                        let label = if name.is_empty() {
-                            format!("{} {number}", tr("Slot"))
-                        } else {
-                            format!("{number} · {name}")
-                        };
-                        buttons = buttons.push(
-                            container(control(
-                                label,
-                                false,
-                                SpellAction::Slot(spell, combat, slot),
-                            ))
-                            .width(Fill),
-                        );
-                    }
-                    page = page.push(buttons);
-                }
-            }
-            _ => {}
-        }
-    } else if ctl["mode"] == "confirm" {
-        page = page.push(text(tr(
-            "Keep this controller binding? Press A to keep it or B to undo.",
-        )));
-    } else if ctl["mode"] == "result" && ctl["note"] == "bound" {
-        page = page.push(text(tr("Controller binding applied.")));
-    }
-    surface(pane_scroll(page), Surface::Detail).into()
 }
 
 fn cast_slot_name(item: &Value, book: &Value) -> String {
@@ -376,7 +214,6 @@ fn reader<'a>(
     let bar = tabs(room.sections.iter().enumerate().map(|(i, section)| {
         let mut face = row![].spacing(5).align_y(iced::Alignment::Center);
         let fallback = match (scope, i) {
-            (Scope::Spellbook, _) => "icon_spellbook",
             (Scope::Talents, _) => "icon_talents",
             (Scope::GroupFinder, 0) => "tab_listing",
             (Scope::GroupFinder, 1) => "tab_browse",
@@ -398,7 +235,6 @@ fn reader<'a>(
                 Selection {
                     index: i,
                     title: section.title.clone(),
-                    spell: None,
                 },
             )),
         )
@@ -453,8 +289,7 @@ fn section_view<'a>(
     prompt: &str,
     art: &Art,
 ) -> Pane<'a> {
-    let book = scope == Scope::Spellbook;
-    let paper = matches!(scope, Scope::Spellbook | Scope::Controller(_));
+    let paper = matches!(scope, Scope::Controller(_));
     let (list_surface, detail_surface, art_left, art_right) = if paper {
         (
             Surface::BookLeft,
@@ -470,19 +305,17 @@ fn section_view<'a>(
             section
                 .entries
                 .get(selection.index)
-                .filter(|entry| entry.title == selection.title && entry.spell == selection.spell)
+                .filter(|entry| entry.title == selection.title)
                 .map(|_| selection.index)
                 .or_else(|| {
-                    section.entries.iter().position(|entry| {
-                        entry.title == selection.title && entry.spell == selection.spell
-                    })
+                    section
+                        .entries
+                        .iter()
+                        .position(|entry| entry.title == selection.title)
                 })
         })
         .or_else(|| section.entries.iter().position(|entry| entry.highlighted))
-        .or_else(|| {
-            ((book || matches!(scope, Scope::Controller(_))) && !section.entries.is_empty())
-                .then_some(0)
-        });
+        .or_else(|| (paper && !section.entries.is_empty()).then_some(0));
     let mut grid = BTreeMap::new();
     let mut entries = Vec::new();
     for (index, entry) in section.entries.iter().enumerate() {
@@ -509,37 +342,10 @@ fn section_view<'a>(
             .max_height(36);
             face.push(title).into()
         } else {
-            let mut face = entry_face(entry, art, if book { 45 } else { 34 });
-            if book && art.icon(entry.icon).is_none() {
-                face = row![
-                    container(
-                        text("▤")
-                            .shaping(text::Shaping::Advanced)
-                            .size(24)
-                            .color(GOLD)
-                    )
-                    .style(skin::panel)
-                    .center_x(45)
-                    .center_y(45),
-                    face,
-                ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center);
-            }
-            face.into()
+            entry_face(entry, art, 34).into()
         };
         let active = selected == Some(index);
         let mut control = action(face, active).width(Fill);
-        if book {
-            control = control.style(move |theme, status| {
-                let mut style = skin::button_style(theme, skin::Button::Bronze, status);
-                let visible = active || status != iced::widget::button::Status::Active;
-                style.background = visible.then(|| color("#b5864c").scale_alpha(0.37).into());
-                style.border.width = if visible { 1.0 } else { 0.0 };
-                style.text_color = PAPER_INK;
-                style
-            });
-        }
         if position.is_some() {
             control = control.height(Fill).padding([3, 4]);
         }
@@ -549,12 +355,10 @@ fn section_view<'a>(
                 Selection {
                     index: section_index,
                     title: section.title.clone(),
-                    spell: None,
                 },
                 Selection {
                     index,
                     title: entry.title.clone(),
-                    spell: entry.spell,
                 },
                 hold,
             ))
@@ -572,9 +376,6 @@ fn section_view<'a>(
         }
     }
     let mut list = column![].spacing(6);
-    if book {
-        list = list.push(heading(section.title.clone()).size(23).color(PAPER_INK));
-    }
     if !section.message.is_empty() {
         let message = text(section.message.clone()).size(15);
         list = list.push(message);
@@ -602,21 +403,7 @@ fn section_view<'a>(
             art,
         ));
     }
-    if book {
-        let mut spells = entries.into_iter();
-        list = list.push(
-            column(std::iter::from_fn(move || {
-                let left = spells.next()?;
-                let right = spells
-                    .next()
-                    .unwrap_or_else(|| Space::with_width(Fill).into());
-                Some(row![left, right].spacing(4).into())
-            }))
-            .spacing(4),
-        );
-    } else {
-        list = list.push(column(entries).spacing(5));
-    }
+    list = list.push(column(entries).spacing(5));
     let detail_prompt = if section.entries.is_empty() {
         String::new()
     } else {
@@ -638,12 +425,6 @@ fn section_view<'a>(
             },
             None => entry_detail(entry, art),
         };
-        if let Some(spell) = entry.spell {
-            detail = detail.push(press(
-                action(text(tr("Bind")), false),
-                super::Message::Spell(SpellAction::Start(spell)),
-            ));
-        }
     }
     let list = pane_scroll(list);
     let list: Pane<'a> = if matches!(scope, Scope::Controller(_)) {
@@ -819,7 +600,7 @@ impl canvas::Program<super::Message> for LinkPaths {
     }
 }
 
-fn spellbook(book: &Value) -> Room {
+fn spellbook(book: &Value, rank: Option<u32>) -> Room {
     if !book["lines"].is_array() {
         return Room::default();
     }
@@ -839,7 +620,19 @@ fn spellbook(book: &Value) -> Room {
         };
         let mut items = by_line.remove(&id).unwrap_or_default();
         items.sort_by_key(|item| !word(&item["pf"]).is_empty());
-        let entries = spell_rows(items, book, false);
+        if !flag(&book["ranks"]) {
+            let chosen = items
+                .iter()
+                .copied()
+                .find(|item| rank.is_some_and(|id| item["id"] == id) && flag(&item["low"]));
+            items.retain(|item| !flag(&item["low"]));
+            if let Some(lower) = chosen
+                && let Some(top) = items.iter_mut().find(|item| item["n"] == lower["n"])
+            {
+                *top = lower;
+            }
+        }
+        let entries = spell_rows(items, book, false, rank);
         let message = visible(entries.is_empty(), "No spells on this tab.");
         let mut section = Section::new(
             or(word(&line["n"]), || {
@@ -859,7 +652,7 @@ fn spellbook(book: &Value) -> Room {
     {
         sections.push(Section::new(
             or(word(&pet["n"]), || tr("Pet").into()),
-            spell_rows(rows(&pet["items"], 40), book, true),
+            spell_rows(rows(&pet["items"], 40), book, true, rank),
             tr("No visible pet spells."),
         ));
     }
@@ -881,6 +674,7 @@ fn spell_rows<'a>(
     items: impl IntoIterator<Item = &'a Value>,
     book: &Value,
     pet: bool,
+    rank: Option<u32>,
 ) -> Vec<Entry> {
     items
         .into_iter()
@@ -888,7 +682,9 @@ fn spell_rows<'a>(
             let kind = count(&item["t"]);
             if kind == Some(4)
                 || (flag(&item["pas"]) && flag(&book["pas"]))
-                || (flag(&item["low"]) && !flag(&book["ranks"]))
+                || (flag(&item["low"])
+                    && !flag(&book["ranks"])
+                    && !rank.is_some_and(|id| item["id"] == id))
             {
                 return None;
             }

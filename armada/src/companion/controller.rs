@@ -365,7 +365,7 @@ impl Glyphs {
         }
     }
 
-    pub(super) fn shoulders(self) -> ([&'static str; 2], [&'static str; 2]) {
+    pub(crate) fn shoulders(self) -> ([&'static str; 2], [&'static str; 2]) {
         match self {
             Self::Auto | Self::Nintendo => (["L", "R"], ["ZL", "ZR"]),
             Self::Xbox => (["LB", "RB"], ["LT", "RT"]),
@@ -666,6 +666,37 @@ mod tests {
         state.steam_swap = Some(true);
         assert_eq!(state.display().at_position(7), 6);
         assert_eq!(letters(state.display()), ["Y", "X", "A", "B"]);
+    }
+
+    #[test]
+    fn spellbook_confirmation_requires_a_fresh_key_on_the_same_review() {
+        use serde_json::json;
+        for key in [Named::Enter, Named::Space] {
+            let profile = tempfile::tempdir().unwrap();
+            let mut app = in_world_companion(profile.path());
+            app.page = Page::Room(crate::companion::SPELLBOOK);
+            app.log.world.fields = json!({
+                "spellbook":{"items":[{"t":1,"id":3,"n":"Nova","pv":4}]},
+                "spellsctl":{"pg":"book","via":"touch","on":true,"sel":3,"mode":"bind",
+                    "bind":3,"wings":{"rev":8}}
+            });
+            let press = Message::Key(key, Modifiers::empty(), true);
+            let release = Message::Key(key, Modifiers::empty(), false);
+            let _ = app.update(press.clone());
+            let wings = &mut app.log.world.fields["spellsctl"]["wings"];
+            wings["review"] = json!({"set":2,"pos":3});
+            wings["rev"] = json!(9);
+            let _ = app.update(press.clone());
+            let _ = app.update(release.clone());
+            assert!(app.rooms.spell_status.is_empty());
+            let _ = app.update(press.clone());
+            app.log.world.fields["spellsctl"]["wings"]["rev"] = json!(11);
+            let _ = app.update(release.clone());
+            assert!(app.rooms.spell_status.is_empty());
+            let _ = app.update(press);
+            let _ = app.update(release);
+            assert!(!app.rooms.spell_status.is_empty());
+        }
     }
 
     #[test]

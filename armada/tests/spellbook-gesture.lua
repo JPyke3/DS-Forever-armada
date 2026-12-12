@@ -15,6 +15,7 @@ C_SpellBook = {
 }
 dofile("armada/assets/addons/WowCompanion/Safety.lua")
 local wc = WowCompanion
+local encode = wc.encode
 local last
 wc.encode, wc.send, wc.push = function(doc) return doc end, function(doc) last = doc.ctl end, noop
 wc.pad = {
@@ -110,3 +111,191 @@ ops.spells("vb0")
 ops.spells("vo" .. numbers[331])
 assert(not picked and placed[7] == 331)
 print("The Android slot picker remains usable after an abandoned Armada request.")
+
+-- Drive the actual capture callback and the two-column touch protocol against
+-- the same map, including a slot changed while the question was open.
+local keys, writes, buttons = {}, {}, {}
+local combat, failed = false, false
+InCombatLockdown = function() return combat end
+GetGamePadState = function() return { buttons = buttons } end
+C_GamePad = { ButtonBindingToIndex = function(key) return key == "PADLTRIGGER" and 0 or 1 end }
+wc.capture.version = 25
+wc.capture.take = function(who, spec)
+    holder, keys = who, spec
+    assert(#spec.both == 8)
+    return true
+end
+local extras
+wc.capture.extra = function(who, list)
+    assert(who == "spells")
+    extras = {}
+    for _, key in ipairs(list) do extras[key] = true end
+    return true
+end
+local slots = {
+    [23] = { kind = "spell", id = 332, n = "Spell 2", h = {id = 777, n = "Hold"} },
+    [28] = { kind = "spell", id = 332, n = "Spell 2", h = {id = 778, n = "Double", dt = 1} },
+}
+local function write(page, set, pos, slot)
+    if failed then return false, "failed" end
+    assert(page == 1)
+    writes[#writes+1] = { set, pos, slot }
+    local v = slots[set*10+pos] or {}
+    v.kind, v.id, v.n = "spell", 330 + slot, "Spell " .. slot
+    slots[set*10+pos] = v
+    return true
+end
+wc.padMap = {
+    dpadState = function() return {want = true,d = {["1"] = "Map"}} end,
+    slotAt = function(_, set, pos) return slots[set*10+pos] or {kind = "none", s = set*10+pos} end,
+    putSpell = write, putCombat = write,
+    putHold = function(pg, set, pos, kind, id, tab, form)
+        assert(kind == "spell" and tab == "normal" and form == 987)
+        writes[#writes+1] = { set, pos, id, "hold" }
+        return true
+    end,
+    forms = function() return {{id=987, n="Cat"}} end,
+    formFight = function(form, pos, set)
+        assert(form == 987)
+        if set == 4 and pos == 5 then return { id = 404, n = "Pounce" } end
+    end,
+    putCombatForm = function(form, pos, id, set)
+        assert(form == 987)
+        return write(1, set, pos, id)
+    end,
+}
+local function touch(op, n)
+    local id = guard()
+    ops.spells("vb" .. op)
+    ops.spells("vb" .. ((op+n)%13))
+    assert(last.armadaAck == id)
+end
+local function press(key)
+    keys.press(key, true)
+    keys.press(key, false)
+end
+start(331)
+assert(extras.PADBACK and extras.PADLSTICK and extras.PADRSTICK)
+keys.press("PADRSHOULDER")
+assert(last.bf and last.wings.fight)
+keys.press("PADLSHOULDER")
+assert(not last.bf and not last.wings.fight)
+assert(last.wings.sets[1][1].locked and last.wings.sets[1][1].press.n == "Map")
+press("PADDLEFT")
+assert(#writes == 0 and not last.wings.review)
+buttons[1] = true
+keys.press("PAD1", true)
+buttons[1] = false
+keys.press("PAD1", false)
+assert(last.wings.review.set == 2 and last.wings.review.pos == 8 and last.wings.sets[2][8].alt.dt == 1)
+keys.press("PAD1", false)
+assert(#writes == 0)
+press("PAD2")
+assert(not last.wings.review and last.mode == "bind" and #writes == 0)
+buttons[1] = true
+press("PADDRIGHT")
+assert(last.wings.review.set == 2 and last.wings.review.pos == 3 and #writes == 0)
+buttons[1] = false
+press("PAD1")
+assert(last.mode == "book" and last.sel == 331 and last.bound.pad.b == 2 and last.bound.pad.p == 3)
+assert(extras.PADBACK and not extras.PADLSTICK and not extras.PADRSTICK)
+assert(#writes == 1 and writes[1][3] == 1 and slots[23].h.id == 777)
+keys.press("PAD1", false)
+assert(#writes == 1 and last.mode == "book")
+print("A fresh press confirmed the pinned chord after trigger release. B and repeated releases wrote nothing. Hold survived.")
+
+press("PAD1")
+touch(1, 8)
+assert(last.wings.review.pos == 8 and #writes == 1)
+touch(8, 1)
+assert(not last.wings.review and #writes == 1)
+touch(1, 8)
+slots[28].id = 444
+touch(8, 2)
+assert(last.mode == "bind" and last.wings.sets[2][8].press.id == 444 and #writes == 1)
+touch(1, 8)
+combat = true
+press("PAD1")
+combat = false
+assert(#writes == 1)
+failed = true
+touch(8, 2)
+assert(last.mode == "bind" and not last.wings.review and #writes == 1)
+failed = false
+touch(1, 8)
+touch(8, 2)
+assert(last.mode == "book" and #writes == 2 and writes[2][1] == 2 and writes[2][2] == 8)
+assert(slots[28].h.id == 778)
+print("Touch replacement rechecked the assignment, refused combat and a failed commit, then retried once.")
+
+press("PADBACK")
+buttons[2] = true
+press("PAD2")
+assert(#writes == 3 and writes[3][1] == 3 and writes[3][2] == 7 and last.mode == "book")
+buttons[2] = false
+press("PAD1")
+press("PAD2")
+assert(#writes == 3 and last.mode == "book")
+press("PAD1")
+touch(1, 3)
+assert(last.note == "bind-same" and not last.wings.review and #writes == 3)
+touch(9, 2)
+buttons[1] = true
+keys.press("PADDRIGHT",true)
+now = now + 1
+keys.press("PADDRIGHT",false)
+assert(last.wings.review.alt and #writes == 3)
+press("PAD1")
+assert(writes[4][4] == "hold" and last.bound.pad.hold)
+buttons[1] = false
+press("PAD1")
+guard()
+ops.spells("bf-on")
+touch(9, 2)
+touch(3, 5)
+assert(last.wings.review and last.wings.form == 987 and #writes == 4)
+touch(8, 2)
+assert(#writes == 5 and last.bound.pad.form == 987 and last.bound.pad.fight and writes[5][1] == 4)
+print("Empty B chord, bare cancel, alternate replacement and both-trigger combat form reached their own targets.")
+
+-- The packaged PadMap reads the real spell and hold stores. Only the game
+-- APIs for a character, the action slots and the pickup cursor are supplied.
+wc.charKey = function() return "Mage-Test", "Mage", "Test" end
+wc.charKeyInfo = function() return {} end
+C_GamepadUI = { GetFirstGamepadActionStorageSlotIndex = function() return 181 end }
+Constants = { GamepadActionBarConstants = {
+    NUM_SLOTS_PER_GAMEPAD_ACTION_BAR = 8,
+    NUM_PAGEABLE_SLOTS_PER_GAMEPAD_ACTION_BAR_PAGE_UNIT_STANDARD_PAGE = 32,
+    NUM_RESERVED_SLOTS_PER_GAMEPAD_ACTION_BAR_PAGE_UNIT = 4,
+} }
+local map, cursor, puts = {}, nil, 0
+C_Spell = { GetSpellName = function(id) return "Spell " .. (id - 330) end,
+            GetSpellSubtext = function(id) return "Rank " .. (id - 330) end }
+C_SpellBook.PickupSpellBookItem = function(slot) cursor = slot + 330 end
+ClearCursor = function() cursor = nil end
+GetActionInfo = function(s) if map[s] then return "spell", map[s] end end
+PlaceAction = function(s) map[s], puts = cursor, puts + 1 end
+dofile("armada/assets/addons/WowCompanionSpells/PadMap.lua")
+local s = wc.spellsStorageFor(1, 2, 3)
+map[s] = 332
+assert(wc.padMap.putHold(1,2,3,"spell",2,"normal",0))
+start(331)
+assert(encode(last.wings.sets[2][9]):find('"locked":false', 1, true))
+touch(1,3)
+assert(puts == 0 and last.wings.review.rank == "Rank 2" and last.wings.sets[2][3].alt.id == 332)
+touch(8,2)
+assert(last.mode == "book" and last.bound.pad.p == 3 and puts == 1)
+local after = wc.padMap.slotAt(1,2,3,0)
+assert(after.id == 331 and after.h.id == 332)
+print("The packaged PadMap replaced only the reviewed action slot and kept its alternate.")
+
+-- A previous choice cannot be applied to a spell that moved out of its book slot.
+start(332)
+touch(1,3)
+assert(last.wings.review and puts == 1)
+C_SpellBook.GetSpellBookItemInfo = function() return { itemType = 1, spellID = 999 } end
+touch(8,2)
+assert(puts == 1 and last.mode == "bind" and not last.wings.review)
+touch(8,1)
+assert(last.mode == "book" and puts == 1)
+print("A changed spellbook rank invalidated the pending review. Back returned without writing.")
