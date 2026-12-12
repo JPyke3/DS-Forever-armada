@@ -1,0 +1,10 @@
+[N][Lua] WCB1|7|1/1|{"type":"social","v":"so17","k":"me","s":{"n":"Proofrunner","view":"friends","rows":true,"sys":{"recentAllies":true,"titleFriends":true},"codes":{"invite":0,"addfriend":5,"unfriend":6,"ignore":7,"unignore":8,"vreq":24,"vallies":25,"accept":26,"vgroup":27,"vfriends":28,"vignore":29,"vguild":30,"decline":31,"swdn":34,"swup":35}}}
+[N][Lua] WCB1|8|1/1|{"type":"social","v":"so17","k":"friends","s":{"req":2,"bn":[{"tag":"Harbor","char":"Lantern","realm":"Field","on":true,"lvl":42,"cls":"MAGE","area":"Stormwind City","slot":0,"fav":true},{"tag":"Beacon","on":false,"slot":1}],"list":[{"n":"Ash","lvl":40,"cls":"DRUID","on":true,"area":"Goldshire","note":"Fishing at the lake","slot":2},{"n":"Frost","on":false,"lvl":19,"cls":"WARRIOR","slot":3}],"sb":0,"sn":4}}
+[N][Lua] WCB1|9|1/1|{"type":"social","v":"so17","k":"requests","s":{"n":2,"list":[{"rk":7,"days":3},{"rk":8,"days":0,"note":"Met in the Deadmines"}]}}
+[N][Lua] WCB1|10|1/1|{"type":"social","v":"so17","k":"allies","s":{"on":true,"ready":true,"list":[{"n":"Scout-Field","lvl":60,"cls":"HUNTER","on":true,"zone":"Westfall","pin":true,"ago":2,"what":"Dungeon · The Deadmines","note":"Found the hidden chest"},{"n":"Harper-Field","on":false,"ago":30}]}}
+[N][Lua] WCB1|11|1/1|{"type":"social","v":"so17","k":"guild","s":{"inGuild":true,"name":"Field Guides","rank":"Member","motd":"Welcome to the guild","list":[{"n":"Scout-Field","on":true,"lvl":60,"cls":"HUNTER","zone":"Westfall","ri":2,"rank":"Member"},{"n":"Ash","on":true,"lvl":40,"cls":"DRUID","zone":"Goldshire","ri":1,"rank":"Officer"},{"n":"Harper-Field","on":false,"ri":2,"rank":"Member","ago":72}]}}
+[N][Lua] WCB1|12|1/1|{"type":"social","v":"so17","k":"group","s":{"kind":"party","list":[{"n":"Trailkeeper","on":true,"lvl":24,"cls":"MAGE","rank":2}]}}
+[N][Lua] WCB1|13|1/1|{"type":"social","v":"so17","k":"ignore","s":{"list":[{"n":"Oldhat"}]}}
+[N][Lua] WCB1|14|1/1|{"type":"social","v":"so17","k":"requests","s":{"n":0,"list":[]}}
+[N][Lua] WCB1|15|1/1|{"type":"social","v":"so17","k":"allies","s":{"on":true,"ready":false}}
+[N][Lua] WCB1|16|1/1|{"type":"social","v":"so17","k":"allies","s":{"on":true,"ready":true,"list":[]}}

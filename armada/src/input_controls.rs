@@ -722,7 +722,7 @@ impl InputControls {
                     self.state.spells.status = error.to_string();
                 }
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
-                PostOrigin::Social => self.state.social.fail(&error.to_string()),
+                PostOrigin::Social => self.state.social.finish(&error.to_string()),
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Quest => self.state.quests.failed(error),

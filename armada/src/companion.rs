@@ -95,6 +95,10 @@ impl PauseTool {
     }
 }
 
+const SOCIAL: Room = Room {
+    key: "social",
+    title: "Social",
+};
 const COLLECTIONS: Room = Room {
     key: "collections",
     title: "Collections",
@@ -159,10 +163,7 @@ const RIGHT_ROOMS: &[Room] = &[
     },
     BAGS,
     CONTROLLER,
-    Room {
-        key: "social",
-        title: "Social",
-    },
+    SOCIAL,
     Room {
         key: "macros",
         title: "Macros",
@@ -217,6 +218,7 @@ enum Message {
     Pause(WheelControl),
     ReadMenu(crate::input_controls::context::Unit),
     Context(context::Touch),
+    FaceLeft,
     FaceTop,
     Power(PowerAction),
     GameExited,
@@ -522,7 +524,7 @@ impl Companion {
                 }) if status == event::Status::Ignored && modifiers.is_empty() => {
                     match key.as_str() {
                         "-" => Some(Message::Pause(WheelControl::Power)),
-                        "x" => Some(Message::Pause(WheelControl::EditHome)),
+                        "x" => Some(Message::FaceLeft),
                         "y" => Some(Message::FaceTop),
                         _ => None,
                     }
@@ -656,11 +658,17 @@ impl Companion {
             Message::FaceTop if self.page == Page::HomeMenu => {
                 self.select_pause(WheelControl::Screens)
             }
-            Message::FaceTop if self.dashboard.bags.active() => {
+            Message::FaceLeft if self.page == Page::HomeMenu => {
+                self.select_pause(WheelControl::EditHome)
+            }
+            Message::FaceLeft if self.page == Page::Room(SOCIAL) => {
+                self.navigate_pad(PadPress::FaceLeft)
+            }
+            Message::FaceTop if self.dashboard.bags.active() || self.page == Page::Room(SOCIAL) => {
                 self.navigate_pad(PadPress::FaceTop)
             }
             Message::FaceTop => self.update_bottom(bottom::Event::CycleSize),
-            Message::Pause(_) => Task::none(),
+            Message::FaceLeft | Message::Pause(_) => Task::none(),
             Message::Power(action) => self.update_power(action),
             Message::GameExited => self.game_reaped(),
             Message::Wheel(action) => self.update_wheel(action),
@@ -767,6 +775,23 @@ impl Companion {
                             );
                             self.dashboard
                                 .set_task(self.rooms.professions.tracker.home(&self.log.world));
+                        }
+                        rooms::Message::Social(event)
+                            if room == SOCIAL && self.log.world.in_world =>
+                        {
+                            let doc = &self.log.world.fields["social"];
+                            if let rooms::social::Event::Whisper(sel) = event {
+                                if let Some(name) = self.rooms.social.whisper(doc, &sel) {
+                                    self.rooms.chat.whisper(&name);
+                                    return self.show(Page::Room(CHAT));
+                                }
+                                return Task::none();
+                            }
+                            return self
+                                .rooms
+                                .social
+                                .update(event, doc, self.controls.as_mut())
+                                .map(Message::Room);
                         }
                         rooms::Message::Collections(event)
                             if room == COLLECTIONS && self.log.world.in_world =>
@@ -1296,6 +1321,11 @@ impl Companion {
                 navigation = navigation.chain(self.navigate_pad(press));
             }
         }
+        if self.page == Page::Room(SOCIAL) {
+            self.rooms
+                .social
+                .sync(&self.log.world.fields["social"], self.controls.as_mut());
+        }
         if self.page == Page::Room(COLLECTIONS) {
             self.rooms
                 .collections
@@ -1610,6 +1640,20 @@ impl Companion {
         {
             return self.update(Message::Room(rooms::Message::Profession(event)));
         }
+        if self.page == Page::Room(SOCIAL) {
+            if press == Navigate(PadButton::Back) {
+                return self.back();
+            }
+            return self
+                .rooms
+                .social
+                .navigate(
+                    press,
+                    &self.log.world.fields["social"],
+                    self.controls.as_ref(),
+                )
+                .map(Message::Room);
+        }
         if self.page == Page::Room(COLLECTIONS) {
             if press == Navigate(PadButton::Back) {
                 return self.back();
@@ -1772,6 +1816,13 @@ impl Companion {
             && let Some(controls) = &mut self.controls
         {
             controls.clear_touch_placement();
+        }
+        if page == Page::Room(SOCIAL) {
+            self.rooms.social.enter(self.controls.as_mut());
+        } else if self.page == Page::Room(SOCIAL)
+            && let Some(controls) = &mut self.controls
+        {
+            controls.clear_social();
         }
         let book = match page {
             Page::Room(LEGACY) => {
@@ -2017,6 +2068,9 @@ impl Companion {
             && let Some(controls) = &mut self.controls
         {
             controls.close_collection_window();
+        }
+        if self.page == Page::Room(SOCIAL) && self.rooms.social.back(self.controls.as_mut()) {
+            return Task::none();
         }
         if self.page == Page::Room(COLLECTIONS) && self.rooms.collections.back() {
             return Task::none();

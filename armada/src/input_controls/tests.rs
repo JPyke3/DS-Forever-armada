@@ -3518,7 +3518,8 @@ mod social {
     use crate::world::social::{Action, Id, Selection, Tab};
 
     fn session(tab: Tab, part: Value) -> (Fixture, Value) {
-        let mut f = Fixture::new();
+        let mut f = Fixture::starting(SystemTime::now() - seconds(4));
+        f.now.steady -= seconds(2);
         let mut report = hub();
         let pad = &mut report["hub"]["pad"];
         pad["popupTop"] = json!(120);
@@ -3688,5 +3689,135 @@ mod social {
             f.controls.invalidate_log();
             assert!(f.controls.social_pick().is_none());
         }
+    }
+
+    #[test]
+    fn decline_requires_a_second_press_on_the_same_current_request() {
+        use crate::rooms::social::{Event, State};
+        let (mut f, doc) = session(
+            Tab::Requests,
+            json!({"list":[{"slot":0,"rk":7},{"slot":1,"rk":8}]}),
+        );
+        let sel = Selection {
+            tab: Tab::Requests,
+            id: Id::Request(7),
+        };
+        let mut state = State::default();
+        let _ = state.update(Event::Tab(sel.tab), &doc, Some(&mut f.controls));
+        let _ = state.update(Event::Select(sel.clone()), &doc, Some(&mut f.controls));
+        f.controls
+            .advance_social_at(&doc, sel.tab, Some(&sel), f.now);
+        f.expect_cell(44, 0);
+        f.ack(json!({"op":"pick","k":"requests","col":0,"rk":7}));
+        let pick = f.controls.social_pick().unwrap().clone();
+        let decline = Event::Act(pick.clone(), Action::Decline);
+        let yes = Event::Confirm(pick.clone(), Action::Decline);
+        let _ = state.update(yes.clone(), &doc, Some(&mut f.controls));
+        let _ = state.update(decline.clone(), &doc, Some(&mut f.controls));
+        assert!(f.controls.pending.is_none());
+        assert!(state.back(Some(&mut f.controls)));
+        let _ = state.update(yes.clone(), &doc, Some(&mut f.controls));
+        assert!(f.controls.pending.is_none());
+        let _ = state.update(decline, &doc, Some(&mut f.controls));
+        // Renewing Armada's controller lease pauses delivery without changing the pick.
+        f.controls.state.next = Some(Instant::now() + COOLDOWN);
+        state.sync(&doc, Some(&mut f.controls));
+        f.controls.state.next = None;
+        let _ = state.update(yes.clone(), &doc, Some(&mut f.controls));
+        f.expect_cell(45, 31);
+        let _ = state.update(yes, &doc, Some(&mut f.controls));
+        assert!(f.controls.pending.is_none());
+    }
+
+    #[test]
+    fn view_before_pick_and_no_replay_from_an_old_or_replaced_list() {
+        let (mut f, mut doc) = session(Tab::Friends, json!({"list":[]}));
+        let sel = Selection {
+            tab: Tab::Requests,
+            id: Id::Request(33),
+        };
+        f.select(&doc, &sel);
+        f.expect_cell(45, 24);
+        f.ack(json!({"op":"view","k":"requests"}));
+        doc["me"]["view"] = json!("requests");
+        doc["requests"] = json!({"list":[{"slot":0,"rk":33}]});
+        for key in ["me", "requests"] {
+            f.observe_at(
+                json!({"type":"social","v":"so17","k":key,"s":doc[key]}),
+                f.now.wall,
+            );
+        }
+        f.controls
+            .advance_social_at(&doc, sel.tab, Some(&sel), f.now);
+        f.expect_cell(44, 0);
+        let ack = json!({"type":"socialack","op":"pick","v":"so17","ok":true,"k":"requests","rk":33,"col":0});
+        f.observe(ack.clone());
+        assert!(f.controls.social_pick().is_none());
+        f.select(&doc, &sel);
+        f.expect_cell(44, 0);
+        f.observe_at(ack, f.now.wall);
+        let pick = f.controls.social_pick().unwrap().clone();
+        f.observe_at(
+            json!({"type":"social","v":"so17","k":"requests","s":{"list":[{"slot":0,"rk":34}]}}),
+            f.now.wall,
+        );
+        f.controls
+            .social_action_at(&doc, &pick, Action::Accept, f.now);
+        assert!(f.controls.pending.is_none());
+    }
+
+    #[test]
+    fn battle_net_needs_both_tag_and_current_character() {
+        let (mut f, doc) = session(
+            Tab::Friends,
+            json!({"bn":[{"tag":"Beacon","on":true,"char":"Mage","realm":"Field","slot":0}]}),
+        );
+        let sel = Selection {
+            tab: Tab::Friends,
+            id: Id::BattleNet {
+                tag: "Beacon".into(),
+                character: Some("Mage-Field".into()),
+            },
+        };
+        for (tag, n) in [
+            ("Wrong", "Mage-Field"),
+            ("Beacon", "Other-Field"),
+            ("Beacon", "Mage-Field"),
+        ] {
+            f.select(&doc, &sel);
+            f.expect_cell(44, 0);
+            f.ack(json!({"op":"pick","k":"friends","col":0,"n":n,"tag":tag}));
+            assert_eq!(
+                f.controls.social_pick().is_some(),
+                tag == "Beacon" && n == "Mage-Field"
+            );
+        }
+        let pick = f.controls.social_pick().unwrap().clone();
+        f.advance(seconds(116));
+        f.controls
+            .social_action_at(&doc, &pick, Action::Invite, f.now);
+        assert!(f.controls.pending.is_none());
+    }
+
+    #[test]
+    fn a_character_switch_invalidates_the_request_even_when_the_row_number_repeats() {
+        let (mut f, mut doc) = session(Tab::Requests, json!({"list":[{"slot":0,"rk":7}]}));
+        let sel = Selection {
+            tab: Tab::Requests,
+            id: Id::Request(7),
+        };
+        f.select(&doc, &sel);
+        f.expect_cell(44, 0);
+        f.ack(json!({"op":"pick","k":"requests","col":0,"rk":7}));
+        let pick = f.controls.social_pick().unwrap().clone();
+        doc["me"]["n"] = json!("Other");
+        f.observe_at(
+            json!({"type":"social","v":"so17","k":"me","s":doc["me"]}),
+            f.now.wall,
+        );
+        f.controls
+            .social_action_at(&doc, &pick, Action::Accept, f.now);
+        assert!(f.controls.pending.is_none());
+        assert!(f.controls.social_pick().is_none());
     }
 }

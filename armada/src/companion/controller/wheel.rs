@@ -515,14 +515,19 @@ impl Companion {
             matches!(self.page, Page::Room(room) if matches!(room.key, "map" | "quests"));
         let buffs = self.page == Page::Room(crate::companion::BUFFS);
         let collections = self.page == Page::Room(crate::companion::COLLECTIONS);
+        let social = self.page == Page::Room(crate::companion::SOCIAL);
         let bags = self.dashboard.bags.active();
         if (buffs && (modifiers.is_empty() || key == Named::Tab))
-            || ((quest_room || collections || bags || matches!(self.page, Page::EditHome(_)))
+            || ((quest_room
+                || collections
+                || social
+                || bags
+                || matches!(self.page, Page::EditHome(_)))
                 && modifiers.is_empty())
         {
             use crate::input_controls::PadPress;
             use crate::platform::PadButton;
-            if (quest_room || buffs || collections || bags)
+            if (quest_room || buffs || collections || social || bags)
                 && matches!(key, Named::PageUp | Named::PageDown)
             {
                 return self.navigate_pad(if key == Named::PageUp {

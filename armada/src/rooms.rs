@@ -32,6 +32,7 @@ pub(crate) mod portrait;
 pub(crate) mod professions;
 mod quests;
 mod records;
+pub(crate) mod social;
 
 pub(crate) use bag_actions::tooltip_line;
 pub(crate) use inventory::inventory;
@@ -46,6 +47,7 @@ pub enum Message {
     OpenLegacy,
     Legacy(legacy::Event),
     Collections(collections::Event),
+    Social(social::Event),
     Chat(chat::Message),
     Quest(quests::Action),
     Journal(journal::Message),
@@ -71,6 +73,7 @@ pub struct RoomState {
     pub(crate) auras: auras::State,
     pub(crate) legacy: legacy::State,
     pub(crate) collections: collections::State,
+    pub(crate) social: social::State,
     pub(crate) chat: chat::State,
     pub(crate) professions: professions::State,
     pub(crate) quests: quests::State,
@@ -98,6 +101,7 @@ impl RoomState {
             auras: auras::State::default(),
             legacy: Default::default(),
             collections: Default::default(),
+            social: Default::default(),
             chat: chat::State::default(),
             professions: Default::default(),
             quests: Default::default(),
@@ -167,6 +171,7 @@ impl RoomState {
             | Message::OpenLegacy
             | Message::Legacy(_)
             | Message::Collections(_)
+            | Message::Social(_)
             | Message::Aura(_)
             | Message::CapturePortrait
             | Message::BagCommand(_)
@@ -339,6 +344,7 @@ pub fn view<'a>(
             .spacing(5)
             .into(),
         "professions" => state.professions.view(world, &art, controls),
+        "social" => state.social.view(&fields["social"], &art, controls),
         "collections" => {
             collections::view(&world.docs.collections, &state.collections, &art, controls)
         }

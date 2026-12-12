@@ -3,12 +3,27 @@ use crate::world::social::{Action, Selection, Step, Tab, code, valid_part};
 
 const CHANGED: &str = "Select the player or request again.";
 const WAIT: &str = "Waiting for WoW to confirm…";
+const REPLY_TIME: Duration = Duration::from_secs(8);
+// Social.lua allows 60 seconds for confirmed actions and 120 otherwise. Leave time for delivery.
+const PICK_TIME: Duration = Duration::from_secs(115);
+const CONFIRM_TIME: Duration = Duration::from_secs(55);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pick {
     pub(crate) selection: Selection,
     slot: u32,
     at: SystemTime,
+}
+
+impl Pick {
+    pub(crate) fn fresh(&self, action: Action, now: SystemTime) -> bool {
+        let limit = if action.confirm() {
+            CONFIRM_TIME
+        } else {
+            PICK_TIME
+        };
+        now.duration_since(self.at).is_ok_and(|age| age < limit)
+    }
 }
 
 #[derive(Default)]
@@ -27,6 +42,7 @@ enum Phase {
 #[derive(Default)]
 pub(super) struct Feed {
     me: Option<SystemTime>,
+    player: Option<(String, String)>,
     lists: [Option<SystemTime>; 6],
     phase: Phase,
     sent: Option<Clock>,
@@ -34,14 +50,14 @@ pub(super) struct Feed {
 }
 
 impl Feed {
-    pub(super) fn fail(&mut self, reason: &str) {
+    pub(super) fn finish(&mut self, reason: &str) {
         self.phase = Phase::Idle;
         self.sent = None;
         self.status = reason.into();
     }
 
     pub(super) fn cancel(&mut self) {
-        self.fail("");
+        self.finish("");
     }
 
     fn start(&mut self, phase: Phase, now: Clock) {
@@ -67,6 +83,17 @@ impl Feed {
         if doc["type"] == "social" {
             let data = doc.get("s").unwrap_or(&Value::Null);
             let slot = if part == "me" {
+                let player = data["n"].as_str().map(|n| {
+                    (
+                        n.to_owned(),
+                        data["realm"].as_str().unwrap_or_default().to_owned(),
+                    )
+                });
+                if self.player.is_some() && self.player != player {
+                    self.cancel();
+                    self.lists.fill(None);
+                }
+                self.player = player;
                 &mut self.me
             } else if let Some(tab) = Tab::parse(part) {
                 &mut self.lists[tab as usize]
@@ -94,7 +121,7 @@ impl Feed {
                     || (part == sel.tab.part()
                         && (slot.is_none() || sel.step(data) != Some(Step::Pick(col)))))
             {
-                self.fail(CHANGED);
+                self.finish(CHANGED);
             }
             return;
         }
@@ -102,7 +129,7 @@ impl Feed {
         let ok = doc.get("ok").is_some_and(|v| v == true);
         let fresh = at.filter(|at| {
             self.sent.is_some_and(|sent| {
-                sent.wall <= *at && now.steady.duration_since(sent.steady) < Duration::from_secs(8)
+                sent.wall <= *at && now.steady.duration_since(sent.steady) < REPLY_TIME
             })
         });
         match (&self.phase, op, fresh) {
@@ -131,19 +158,19 @@ impl Feed {
                 {
                     self.phase = Phase::Window(next);
                 } else {
-                    self.fail(CHANGED);
+                    self.finish(CHANGED);
                 }
             }
             (Phase::View(tab), "view", Some(_)) if ok && part == tab.part() => {}
             (Phase::Sent(action), code, Some(_)) if action.code() == code => {
-                self.fail(if ok {
+                self.finish(if ok {
                     "Sent"
                 } else {
                     doc.get("why").and_then(Value::as_str).unwrap_or(CHANGED)
                 });
             }
             (Phase::Idle, _, _) => {}
-            (_, "view" | "pick" | "slots", _) => self.fail(CHANGED),
+            (_, "view" | "pick" | "slots", _) => self.finish(CHANGED),
             _ => {}
         }
     }
@@ -174,14 +201,25 @@ impl InputControls {
         now: Clock,
     ) {
         let feed = &self.state.social;
-        if matches!(feed.phase, Phase::Idle | Phase::Ready(_)) {
+        if let Phase::Ready(pick) = &feed.phase {
+            if selected != Some(&pick.selection)
+                || !now
+                    .wall
+                    .duration_since(pick.at)
+                    .is_ok_and(|age| age < PICK_TIME)
+            {
+                self.state.social.finish(CHANGED);
+            }
+            return;
+        }
+        if matches!(feed.phase, Phase::Idle) {
             return;
         }
         if feed
             .sent
-            .is_none_or(|sent| now.steady.duration_since(sent.steady) >= Duration::from_secs(8))
+            .is_none_or(|sent| now.steady.duration_since(sent.steady) >= REPLY_TIME)
         {
-            self.state.social.fail(CHANGED);
+            self.state.social.finish(CHANGED);
             return;
         }
         let me = &doc["me"];
@@ -218,7 +256,7 @@ impl InputControls {
             if self.post(tap, PostOrigin::Social, now.steady).is_ok() {
                 self.state.social.start(next, now);
             } else {
-                self.state.social.fail(CHANGED);
+                self.state.social.finish(CHANGED);
             }
         }
     }
@@ -291,10 +329,9 @@ impl InputControls {
     ) -> Option<Tap> {
         let sel = &pick.selection;
         let me = &doc["me"];
-        let age = now.wall.duration_since(pick.at).ok()?;
         if self.social_pick() != Some(pick)
             || me["view"] != sel.tab.part()
-            || age >= Duration::from_secs(if action.confirm() { 55 } else { 115 })
+            || !pick.fresh(action, now.wall)
             || sel.step(&doc[sel.tab.part()]) != Some(Step::Pick(pick.slot))
             || action == Action::Whisper
             || !sel.actions(doc).contains(&action)
@@ -326,7 +363,7 @@ impl InputControls {
         if self.post(tap, PostOrigin::Social, now.steady).is_ok() {
             self.state.social.start(Phase::Sent(action), now);
         } else {
-            self.state.social.fail(CHANGED);
+            self.state.social.finish(CHANGED);
         }
     }
 }
