@@ -35,6 +35,7 @@ x11rb = { version = "0.13", features = ["randr", "res", "shape"] }
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 
 [patch.crates-io]
+iced_winit = { path = "vendor/iced_winit" }
 iced_graphics = { path = "vendor/iced_graphics" }
 iced_widget = { path = "vendor/iced_widget" }
 iced_wgpu = { path = "vendor/iced_wgpu" }

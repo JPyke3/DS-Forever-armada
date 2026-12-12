@@ -985,6 +985,9 @@ async fn run_instance<P, C>(
                                 &mut is_window_opening,
                             );
                         } else {
+                            if window.state.focus_key(&window_event) {
+                                continue;
+                            }
                             window.state.update(
                                 &window.raw,
                                 &window_event,

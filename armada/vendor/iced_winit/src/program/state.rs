@@ -13,6 +13,7 @@ pub struct State<P: Program>
 where
     P::Theme: program::DefaultStyle,
 {
+    focus_keys: std::collections::HashSet<winit::keyboard::PhysicalKey>,
     title: String,
     scale_factor: f64,
     viewport: Viewport,
@@ -64,6 +65,7 @@ where
         };
 
         Self {
+            focus_keys: Default::default(),
             title,
             scale_factor,
             viewport,
@@ -73,6 +75,38 @@ where
             theme,
             appearance,
         }
+    }
+
+    // X11 synthesizes releases before focus loss and presses after focus gain.
+    // Its first repeat after refocus can look like a fresh press.
+    pub(super) fn focus_key(&mut self, input: &WindowEvent) -> bool {
+        use winit::event::ElementState;
+        use winit::keyboard::{Key, NamedKey};
+
+        match input {
+            WindowEvent::Focused(_) => self.focus_keys.clear(),
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                let key = event.physical_key;
+                if event.state == ElementState::Released {
+                    if self.focus_keys.remove(&key) {
+                        return true;
+                    }
+                } else if self.focus_keys.contains(&key) {
+                    return true;
+                }
+                if *is_synthetic && matches!(
+                    event.logical_key,
+                    Key::Named(NamedKey::Enter | NamedKey::Space)
+                ) {
+                    if event.state == ElementState::Pressed {
+                        let _ = self.focus_keys.insert(key);
+                    }
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
     }
 
     /// Returns the current [`Viewport`] of the [`State`].
