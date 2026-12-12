@@ -405,10 +405,14 @@ impl Feed {
 
     pub(super) fn observe(&mut self, doc: &Map<String, Value>, stamp: SystemTime, now: Clock) {
         let (report, data) = match doc.get("type").and_then(Value::as_str) {
-            Some("interact") if doc.get("iv").and_then(Value::as_str) == Some("i193") => (
-                &mut self.interact,
-                doc.get("proof").cloned().unwrap_or_default(),
-            ),
+            Some("interact")
+                if crate::world::interact::supported(doc.get("iv").and_then(Value::as_str)) =>
+            {
+                (
+                    &mut self.interact,
+                    doc.get("proof").cloned().unwrap_or_default(),
+                )
+            }
             Some("padmap") => {
                 let state = doc
                     .get("m")

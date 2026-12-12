@@ -134,7 +134,7 @@ impl Window {
             },
             held,
             close: doc.get("act").and_then(|a| column(&a["close"])),
-            blocked: doc.get("iv")?.as_str()? != "i193"
+            blocked: !super::interact::supported(doc.get("iv")?.as_str())
                 || doc.get("combat").is_some_and(|v| v != false)
                 || doc.contains_key("fight")
                 || nav["fight"].is_object()

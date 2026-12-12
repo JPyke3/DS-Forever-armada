@@ -4386,7 +4386,7 @@ fn interact_only_posts_the_current_advertised_stack_or_quest() {
             .interact_at(&room_docs(&[doc]), Finish(target), f.now)
             .is_err()
     );
-    let mut quest = json!({"type":"interact","iv":"i193","mode":true,"holder":"npc","nav":{"on":true,"cur":"qfdel 12"},"pad":hub["hub"]["pad"],
+    let mut quest = json!({"type":"interact","iv":"i194","mode":true,"holder":"npc","nav":{"on":true,"cur":"qfdel 12"},"pad":hub["hub"]["pad"],
         "qfull":{"k":7,"quest":{"title":"The Offer"},"list":[{"id":12,"title":"Old quest","slot":6}]}});
     f.observe(quest.clone());
     f.controls
@@ -4458,7 +4458,7 @@ fn window_hub() -> Value {
 }
 
 fn auction_doc() -> Value {
-    json!({"type":"interact","iv":"i193","holder":"npc","nav":{"on":true,"cur":"ahrow 3"},"pad":window_hub()["hub"]["pad"],
+    json!({"type":"interact","iv":"i194","holder":"npc","nav":{"on":true,"cur":"ahrow 3"},"pad":window_hub()["hub"]["pad"],
         "auction":{"tab":"browse","ready":true,"money":80000,"qty":1,"act":{"list":7,"review":19,"back":4,"search":24,"buy":9},
         "item":{"name":"Pauldrons","id":20,"commodity":false,"rows":[{"i":3,"auction":80001,"price":14500,"count":1,"mine":false}]}}})
 }
@@ -4947,5 +4947,142 @@ fn finder_refuses_stale_changed_unavailable_or_malformed_ticks_and_reports_refus
     f.observe(finder_hub());
     f.controls.finder_at(intent, f.now);
     assert!(f.finder(&doc, Activity(799)).is_none());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn interact_pays_the_displayed_quantity_only_when_all_costs_and_cells_are_valid() {
+    use crate::world::interact::commerce::{Item, Refusal};
+    use interact::Action::Submit;
+    let mut f = Fixture::new();
+    let mut hub = book_hub(false);
+    for (name, index) in [("ibuy", 27), ("iqty", 29)] {
+        hub["hub"]["pad"]["rows"][name] = json!(index);
+        hub["hub"]["pad"]["sizes"][name] = json!(40);
+    }
+    f.observe(hub.clone());
+    let mut doc = json!({"type":"interact","iv":"i194","pad":hub["hub"]["pad"],
+        "merchant":{"money":40000,"qtyMax":40,"items":[{"i":2,"id":7002,"slot":11,
+            "price":20000,"stack":5,"max":20,"avail":3,"ext":true,"costs":[
+            {"n":10,"cur":3149,"name":"Undermine Real","have":20},
+            {"n":2,"id":8888,"name":"Gold Token","have":4}]}]}});
+    let item = Item::Buy { index: 2, id: 7002 };
+    let action = Submit(item, 2);
+    f.observe(doc.clone());
+    let docs = room_docs(&[doc.clone()]);
+    f.controls.interact_at(&docs, action, f.now).unwrap();
+    f.expect_cells(29, &[1]);
+    f.expect_cells(27, &[11]);
+    for invalid in [0, 4, 41] {
+        assert!(
+            f.controls
+                .interact_at(&docs, Submit(item, invalid), f.now)
+                .is_err()
+        );
+    }
+    let mut dialog = json!({"type":"dialogs","dv":"d37","mode":true,"touch":true,"pad":hub["hub"]["pad"],
+        "list":[{"i":1,"which":"CONFIRM_PURCHASE_TOKEN_ITEM","focus":true,"buttons":[{"k":1,"label":"Yes","key":"PAD1"}]}]});
+    f.observe(dialog.clone());
+    let covered = room_docs(&[doc.clone(), dialog.clone()]);
+    assert!(covered.dialog().is_some());
+    assert!(f.controls.interact_at(&covered, action, f.now).is_err());
+    dialog["list"] = json!([]);
+    f.observe(dialog);
+    let row = &mut doc["merchant"]["items"][0];
+    row["costs"][1]["have"] = json!(3);
+    let short = room_docs(&[doc.clone()]);
+    let merchant = short.commerce().unwrap();
+    assert_eq!(
+        merchant.rows[0].refusal(2, merchant.money),
+        Some(Refusal::Currency("Gold Token"))
+    );
+    assert!(f.controls.interact_at(&short, action, f.now).is_err());
+    doc["merchant"]["items"][0]["costs"][1]["have"] = Value::Null;
+    let unknown = room_docs(&[doc.clone()]);
+    assert_eq!(unknown.commerce().unwrap().cell(item, 2), Some(11));
+    for (pointer, replacement) in [
+        ("/merchant/money", json!(39999)),
+        ("/merchant/items/0/costs/0/have", json!(19)),
+        ("/merchant/items/0/costs/0/n", json!(0)),
+        ("/merchant/items/0/costs", json!([])),
+        ("/merchant/items/0/price", Value::Null),
+        ("/merchant/items/0/id", json!(7003)),
+        ("/merchant/items/0/avail", json!(1)),
+        ("/merchant/items/0/max", json!(9)),
+        ("/merchant/items/0/slot", json!(40)),
+        ("/merchant/qtyMax", json!(1)),
+        ("/pad/rows/ibuy", json!(28)),
+        ("/pad/sizes/iqty", json!(41)),
+        ("/iv", json!("i193")),
+    ] {
+        let mut changed = doc.clone();
+        *changed.pointer_mut(pointer).unwrap() = replacement;
+        f.observe(changed.clone());
+        assert!(
+            f.controls
+                .interact_at(&room_docs(&[changed]), action, f.now)
+                .is_err(),
+            "{pointer}"
+        );
+    }
+    f.observe(doc.clone());
+    f.advance(FRESH_TIME);
+    f.observe(hub);
+    assert!(f.controls.interact_at(&unknown, action, f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn interact_can_offer_timed_loot_but_never_confirms_a_trade() {
+    use crate::world::interact::commerce::{Item, Terms};
+    use interact::Action::Submit;
+    let mut f = Fixture::new();
+    let mut hub = book_hub(false);
+    hub["hub"]["pad"]["rows"]["ibuy"] = json!(27);
+    hub["hub"]["pad"]["sizes"]["ibuy"] = json!(40);
+    f.observe(hub.clone());
+    let mut doc = json!({"type":"interact","iv":"i194","pad":hub["hub"]["pad"],
+        "trade":{"who":"Trailkeeper","bags":[{"bag":0,"s":2,"id":102,"slot":7,"lt":"12 min"},
+            {"bag":0,"s":3,"id":103,"slot":8,"bound":true}]}});
+    let action = Submit(
+        Item::Trade {
+            bag: 0,
+            slot: 2,
+            id: 102,
+        },
+        1,
+    );
+    f.observe(doc.clone());
+    let docs = room_docs(&[doc.clone()]);
+    let trade = docs.commerce().unwrap();
+    assert_eq!(trade.rows.len(), 1);
+    assert!(matches!(&trade.rows[0].terms, Terms::Trade {remaining: Some(t), ..} if t == "12 min"));
+    f.controls.interact_at(&docs, action, f.now).unwrap();
+    f.expect_cells(27, &[7]);
+    for change in [
+        json!({"locked":true}),
+        json!({"id":104}),
+        json!({"s":4}),
+        json!({"bound":true}),
+    ] {
+        let mut updated = doc.clone();
+        updated["trade"]["bags"][0]
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        f.observe(updated.clone());
+        assert!(
+            f.controls
+                .interact_at(&room_docs(&[updated]), action, f.now)
+                .is_err()
+        );
+    }
+    doc["trade"]["bags"][1] = json!({"bag":1,"s":2,"id":102,"slot":7});
+    f.observe(doc.clone());
+    assert!(
+        f.controls
+            .interact_at(&room_docs(&[doc]), action, f.now)
+            .is_err()
+    );
     assert!(f.taps.try_recv().is_err());
 }

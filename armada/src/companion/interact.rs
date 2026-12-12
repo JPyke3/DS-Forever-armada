@@ -2,9 +2,11 @@ use super::*;
 use crate::input_controls::interact::Action;
 use crate::world::{
     Dialog,
-    interact::{Space as SpaceWindow, Target},
+    interact::{Space as SpaceWindow, Target, commerce::Item},
 };
 use iced::widget::{button, column, progress_bar, scrollable};
+
+mod commerce;
 
 const HOLD: Duration = Duration::from_secs(1);
 
@@ -73,7 +75,10 @@ impl Charge {
 #[derive(Default)]
 pub(super) struct State {
     revision: u64,
-    space_revision: u64,
+    modal_revision: u64,
+    quantity: Option<(Item, u32)>,
+    commerce_hidden: bool,
+    receipt: Option<commerce::Receipt>,
     pub(super) down: Option<Named>,
     charge: Option<Charge>,
     sent: Option<Charge>,
@@ -84,8 +89,19 @@ impl State {
     pub(super) fn observe(&mut self, event: &LogObservation<'_>) {
         match event {
             LogObservation::Document(doc, _) => match doc.get("type").and_then(Value::as_str) {
-                Some("dialogs" | "bye" | "hello" | "load") => self.interrupt(),
+                Some("dialogs") => self.interrupt(),
+                Some("bye" | "hello" | "load") => {
+                    self.commerce_hidden = false;
+                    self.interrupt();
+                }
+                Some("interact") if !doc.contains_key("merchant") && !doc.contains_key("trade") => {
+                    self.commerce_hidden = false;
+                    self.receipt = None;
+                }
                 Some("interactack") => {
+                    if let Some(receipt) = commerce::Receipt::parse(doc) {
+                        self.receipt = Some(receipt);
+                    }
                     if let Some(cmd) = doc.get("cmd").and_then(Value::as_str)
                         && let Some(ok) = doc.get("ok").and_then(Value::as_bool)
                     {
@@ -98,7 +114,16 @@ impl State {
         }
     }
 
+    pub(super) fn quantity(&mut self, revision: u64, item: Item, count: u32) {
+        if self.revision == revision && (1..=40).contains(&count) {
+            self.quantity = Some((item, count));
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
     pub(super) fn interrupt(&mut self) {
+        self.quantity = None;
+        self.receipt = None;
         self.revision = self.revision.wrapping_add(1);
         self.charge = None;
         self.sent = None;
@@ -125,6 +150,7 @@ impl State {
     }
 
     fn changed_window(&mut self, next: Option<&SpaceWindow>) {
+        self.quantity = None;
         self.revision = self.revision.wrapping_add(1);
         self.charge = None;
         if self.sent.is_some_and(|c| {
@@ -222,7 +248,17 @@ impl Companion {
         let docs = &self.log.world.docs;
         self.power == Power::Idle
             && self.log.world.in_world
-            && (docs.dialog().is_some() || docs.space().is_some())
+            && (docs.dialog().is_some()
+                || docs.space().is_some()
+                || (!self.interact.commerce_hidden && docs.commerce().is_some()))
+    }
+
+    pub(super) fn toggle_commerce(&mut self, revision: u64) {
+        if revision == self.interact.revision && self.log.world.docs.commerce().is_some() {
+            self.interact.interrupt();
+            self.interact.commerce_hidden = !self.interact.commerce_hidden;
+            self.sync_local_pad();
+        }
     }
 
     pub(super) fn modal_key(&mut self, key: Named, pressed: bool) {
@@ -262,6 +298,8 @@ impl Companion {
             {
                 self.modal_action(self.interact.revision, Action::Disenchant);
             }
+        } else if key_name == "PAD2" && docs.commerce().is_some() {
+            self.toggle_commerce(self.interact.revision);
         }
     }
 
@@ -312,10 +350,10 @@ impl Companion {
     }
 
     pub(super) fn refresh_modal(&mut self) -> Task<Message> {
-        let revision = self.log.world.docs.space_revision;
-        let changed = revision != self.interact.space_revision;
+        let revision = self.log.world.docs.modal_revision;
+        let changed = revision != self.interact.modal_revision;
         if changed {
-            self.interact.space_revision = revision;
+            self.interact.modal_revision = revision;
             self.interact.changed_window(self.log.world.docs.space());
         }
         if !self.covered() {
@@ -346,6 +384,20 @@ impl Companion {
 
     pub(super) fn modal_view(&self) -> Option<Element<'_, Message>> {
         if !self.covered() {
+            if self.interact.commerce_hidden
+                && self.power == Power::Idle
+                && self.log.world.in_world
+                && self.page == Page::Home
+                && self.wheel.is_none()
+                && !self.keyboard.is_open()
+                && !self.trackpad.is_open()
+                && let Some(market) = self.log.world.docs.commerce()
+            {
+                let reopen = button(text(market.title()))
+                    .padding([8, 16])
+                    .on_press(Message::ToggleCommerce(self.interact.revision));
+                return Some(container(reopen).center_x(Fill).padding(8).into());
+            }
             let sent = self.interact.sent?;
             if !self.interact.acknowledged
                 || !self.interact.charging()
@@ -375,8 +427,10 @@ impl Companion {
         let docs = &self.log.world.docs;
         let card = if let Some(dialog) = docs.dialog() {
             self.dialog_card(dialog)
+        } else if let Some(space) = docs.space() {
+            self.space_card(space)
         } else {
-            self.space_card(docs.space()?)
+            self.commerce_card(docs.commerce()?)
         };
         Some(
             opaque(container(card).center(Fill).padding(16).style(|_| {

@@ -1,9 +1,13 @@
 use super::*;
-use crate::world::{Docs, interact::Target};
+use crate::world::{
+    Docs,
+    interact::{Target, commerce::Item},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     Answer(i64),
+    Submit(Item, u32),
     Look(Target),
     Finish(Target),
     Back,
@@ -117,13 +121,23 @@ impl InputControls {
                     .and_then(|_| docs.dialog()?.cell(slot));
                 (&feed.dialogs, "idlg", 9, column)
             }
+            Action::Submit(item, count) => {
+                let column = docs
+                    .commerce()
+                    .and_then(|c| c.cell(item, count))
+                    .ok_or_else(invalid)?;
+                if matches!(item, Item::Buy { .. }) {
+                    quantity = Some(count - 1);
+                }
+                (&feed.window, "ibuy", 27, Some(column))
+            }
             other => {
                 let sp = docs
                     .space()
                     .filter(|_| {
-                        docs.interact
-                            .as_ref()
-                            .is_some_and(|i| i.version.as_deref() == Some("i193") && !i.fighting)
+                        docs.interact.as_ref().is_some_and(|i| {
+                            crate::world::interact::supported(i.version.as_deref()) && !i.fighting
+                        })
                     })
                     .ok_or_else(invalid)?;
                 let (name, index, col) = match other {

@@ -249,6 +249,8 @@ enum Message {
     Room(rooms::Message),
     Interact(u64, crate::input_controls::interact::Action),
     Hold(u64, interact::Edge),
+    ToggleCommerce(u64),
+    Quantity(u64, crate::world::interact::commerce::Item, u32),
     TipClipped(Option<tips::Clipped>),
     PortraitLoaded(SystemTime, Option<iced::widget::image::Handle>),
     DashboardMap(terrain_view::Message),
@@ -620,6 +622,8 @@ impl Companion {
                 | Message::Monitors(_)
                 | Message::Interact(..)
                 | Message::Hold(..)
+                | Message::Quantity(..)
+                | Message::ToggleCommerce(..)
                 | Message::TipClipped(_)
                 | Message::PortraitLoaded(..)
                 | Message::Room(rooms::Message::JournalPortraitsLoaded(_)) => {}
@@ -629,6 +633,14 @@ impl Companion {
         match message {
             Message::TipClipped(id) => {
                 self.tips.clipped = id;
+                Task::none()
+            }
+            Message::ToggleCommerce(revision) => {
+                self.toggle_commerce(revision);
+                Task::none()
+            }
+            Message::Quantity(revision, item, count) => {
+                self.interact.quantity(revision, item, count);
                 Task::none()
             }
             Message::Hold(revision, edge) => {
