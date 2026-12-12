@@ -368,7 +368,9 @@ impl PadRelay {
                 }
             } else if matches!(
                 tap,
-                PadTap::Phase(PadPhase::Wheel | PadPhase::HomeBags | PadPhase::HomeTip)
+                PadTap::Phase(
+                    PadPhase::Room | PadPhase::Wheel | PadPhase::HomeBags | PadPhase::HomeTip
+                )
             ) && (!self.renewed || self.releasing(now))
             {
                 self.intent = Some((tap, deadline));

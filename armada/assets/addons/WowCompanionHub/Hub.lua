@@ -1974,7 +1974,7 @@ do
                 dpadDown = nil
                 if phase == "wheel" then emit("dpad", key) end
             end
-        elseif KEYS[key] or (phase == "room" and singleRoom() and TRIGGERS[key]) or (phase == "tool" and (TRIGGERS[key] or key == "PAD4"))
+        elseif KEYS[key] or ((phase == "tool" or (phase == "room" and singleRoom())) and (TRIGGERS[key] or key == "PAD4"))
             or ((phase == "homebags" or phase == "hometip") and key == "PAD4")
             or (phase == "wheel" and (key == "PADBACK" or key == "PAD3" or key == "PAD4" or key == "PADRSTICK")) then
             emit("press", key)
@@ -1987,7 +1987,7 @@ do
         if target == "tool" or (target == "room" and singleRoom()) then
             extra[#extra + 1] = "PADLTRIGGER"
             extra[#extra + 1] = "PADRTRIGGER"
-            if target == "tool" then pass = { "PAD3" } end
+            pass = { "PAD3" }
         elseif target == "homebags" or target == "hometip" then
             pass = { "PAD3" }
         elseif target == "wheel" then
