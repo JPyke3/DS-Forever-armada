@@ -1771,3 +1771,171 @@ fn closing_controller_cannot_close_a_replacement_book_or_controller() {
         assert!(f.taps.try_recv().is_err());
     }
 }
+
+#[test]
+fn bag_trash_uses_the_reported_mode_and_never_treats_selection_as_confirmation() {
+    use bags::{Action, Intent, Item, Mode, RightClick};
+    let mut fixture = Fixture::new();
+    fixture.observe(bag_test_hub());
+    let bags = bag_test_items();
+    let item = Item::parse(&bags["items"][0]).unwrap();
+    let mut ctl = bag_ctl(1, "grid");
+    let taps = |fixture: &Fixture, ctl: &Value, action| {
+        fixture
+            .controls
+            .bag_taps(Intent::new(ctl, action), &bags, fixture.now)
+            .map(|taps| taps.iter().map(coordinates).collect::<Vec<_>>())
+    };
+    fixture.observe(json!({"type":"bagsctl", "ctl":ctl}));
+    assert!(taps(&fixture, &ctl, Action::EnterTrash).is_err());
+    ctl["trash"] = json!(false);
+    fixture.observe(json!({"type":"bagsctl", "ctl":ctl}));
+    assert_eq!(
+        taps(&fixture, &ctl, Action::EnterTrash).unwrap(),
+        [(522., 18., 528., 20.), (426., 18., 432., 20.)]
+    );
+    assert!(taps(&fixture, &ctl, Action::RequestDestroy(item)).is_err());
+    ctl["trash"] = json!(true);
+    ctl["seq"] = json!(2);
+    fixture.observe(json!({"type":"bagsctl", "ctl":ctl}));
+    assert_eq!(
+        taps(&fixture, &ctl, Action::RequestDestroy(item)).unwrap(),
+        [(402., 20., 408., 22.)]
+    );
+    assert_eq!(
+        taps(&fixture, &ctl, Action::Suggested).unwrap(),
+        [(552., 18., 558., 20.)]
+    );
+    assert_eq!(
+        taps(&fixture, &ctl, Action::Back(Mode::Trash)).unwrap(),
+        [(558., 18., 564., 20.)]
+    );
+    assert_eq!(
+        taps(&fixture, &ctl, Action::Select(item.slot))
+            .unwrap()
+            .len(),
+        2
+    );
+    for action in [
+        Action::EnterTrash,
+        Action::More(item),
+        Action::Use(item, RightClick::Use),
+        Action::Sort,
+        Action::Pick(item),
+        Action::ConfirmDestroy(item),
+        Action::Accept(Mode::Trash),
+    ] {
+        assert!(taps(&fixture, &ctl, action).is_err(), "{action:?}");
+    }
+    for (key, value) in [
+        ("cursorItem", json!(102)),
+        ("bar", json!({"k":"trash"})),
+        ("covered", json!(true)),
+        ("pick", ctl["cur"].clone()),
+        ("sid", Value::Null),
+    ] {
+        let mut blocked = ctl.clone();
+        blocked[key] = value;
+        fixture.observe(json!({"type":"bagsctl", "ctl":blocked}));
+        assert!(
+            taps(&fixture, &blocked, Action::RequestDestroy(item)).is_err(),
+            "{key}"
+        );
+    }
+    fixture.observe(json!({"type":"bagsctl", "ctl":ctl}));
+    let mut hub = bag_test_hub();
+    hub["hub"]["combat"] = json!(true);
+    fixture.observe(hub);
+    assert!(taps(&fixture, &ctl, Action::Suggested).is_err());
+    assert!(taps(&fixture, &ctl, Action::RequestDestroy(item)).is_err());
+    assert!(taps(&fixture, &ctl, Action::Back(Mode::Trash)).is_ok());
+}
+
+#[test]
+fn bag_suggestion_requires_the_current_selection_and_stack() {
+    use bags::{Action, Intent, Item, Mode};
+    let mut fixture = Fixture::new();
+    fixture.observe(bag_test_hub());
+    let mut bags = bag_test_items();
+    let item = Item::parse(&bags["items"][0]).unwrap();
+    let mut ctl = bag_ctl(1, "dpick");
+    ctl["trash"] = json!(true);
+    ctl["dpick"] = json!({"sel":1, "list":[{"sec":"s", "bag":2, "slot":4, "id":101}]});
+    fixture.observe(json!({"type":"bagsctl", "ctl":ctl}));
+    let request = Intent::new(&ctl, Action::RequestDestroy(item));
+    let taps = |fixture: &Fixture, intent, bags: &Value| {
+        fixture.controls.bag_taps(intent, bags, fixture.now)
+    };
+    assert_eq!(
+        coordinates(&taps(&fixture, request, &bags).unwrap()[0]),
+        (402., 20., 408., 22.)
+    );
+    assert!(
+        taps(
+            &fixture,
+            Intent::new(&ctl, Action::Accept(Mode::DestroyPicker)),
+            &bags
+        )
+        .is_err()
+    );
+    bags["items"][0]["count"] = json!(2);
+    assert!(taps(&fixture, request, &bags).is_err());
+    bags["items"][0]["count"] = json!(3);
+    ctl["dpick"]["list"][0]["id"] = json!(999);
+    fixture.observe(json!({"type":"bagsctl", "ctl":ctl}));
+    assert!(taps(&fixture, request, &bags).is_err());
+}
+
+#[test]
+fn bag_destroy_release_cannot_retarget_a_new_prompt_or_repeat_a_delete() {
+    use bags::{Action, Intent, Item};
+    let mut fixture = Fixture::new();
+    fixture.observe(bag_test_hub());
+    let bags = bag_test_items();
+    let item = Item::parse(&bags["items"][0]).unwrap();
+    let mut ctl = bag_ctl(1, "destroy");
+    ctl["trash"] = json!(true);
+    ctl["dest"] = ctl["cur"].clone();
+    ctl["itemId"] = json!(101);
+    ctl["itemCount"] = json!(3);
+    ctl["confirmCol"] = json!(8);
+    let held = Intent::new(&ctl, Action::ConfirmDestroy(item));
+    fixture.observe(json!({"type":"bagsctl", "ctl":ctl}));
+    for (key, value) in [
+        ("confirmCol", json!(9)),
+        ("covered", json!(true)),
+        ("pick", ctl["cur"].clone()),
+        ("itemCount", Value::Null),
+        ("itemId", json!(102)),
+        ("seq", json!(2)),
+    ] {
+        let mut changed = ctl.clone();
+        changed[key] = value;
+        fixture.observe(json!({"type":"bagsctl", "ctl":changed}));
+        fixture.controls.bag_action_at(held, &bags, fixture.now);
+        assert!(fixture.controls.pending.is_none(), "{key}");
+    }
+    ctl["seq"] = json!(2);
+    ctl["confirmCol"] = json!(9);
+    let current = Intent::new(&ctl, Action::ConfirmDestroy(item));
+    fixture.observe(json!({"type":"bagsctl", "ctl":ctl}));
+    let mut locked = bags.clone();
+    locked["items"][0]["locked"] = json!(true);
+    let mut duplicate = bags.clone();
+    duplicate["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(bags["items"][0].clone());
+    for changed in [locked, duplicate] {
+        fixture
+            .controls
+            .bag_action_at(current, &changed, fixture.now);
+        assert!(fixture.controls.pending.is_none());
+    }
+    fixture.controls.bag_action_at(current, &bags, fixture.now);
+    assert_eq!(coordinates(&fixture.receive()), (414., 20., 420., 22.));
+    fixture.advance(seconds(2));
+    fixture.controls.bag_action_at(current, &bags, fixture.now);
+    assert!(fixture.controls.pending.is_none());
+    assert!(fixture.taps.try_recv().is_err());
+}

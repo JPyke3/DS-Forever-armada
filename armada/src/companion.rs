@@ -794,6 +794,7 @@ impl Companion {
         let was_in_world = self.log.world.in_world;
         let previous_bags = &self.log.world.fields["bagsctl"];
         let bags_were_open = previous_bags["on"] == true;
+        let was_trashing = previous_bags["trash"] == true;
         let previous_bag_cursor = crate::input_controls::bags::Slot::parse(&previous_bags["cur"]);
         let changed = self.poll_log();
         let current_bags = &self.log.world.fields["bagsctl"];
@@ -801,6 +802,7 @@ impl Companion {
         let bags_closed = bags_were_open && current_bags["note"] == "left-B";
         if previous_bag_cursor != crate::input_controls::bags::Slot::parse(&current_bags["cur"])
             || bags_opened
+            || (!was_trashing && current_bags["trash"] == true)
         {
             self.rooms.follow_bag_cursor();
         }

@@ -2,10 +2,10 @@ use crate::input_controls::{InputControls, bags::Action};
 use crate::localization::{tr, tr_format};
 
 use super::{
-    Art, EDGE, Entry, GOLD, INK, ITEM_QUALITY, MUTED, Message, Pane, RoomState, SERIF, Surface,
-    action, add_text, bag_actions::BagActions, clean, color, count, entry_detail, flag, heading,
-    hint, icon_id, image_at, joined, list, location, note, number, or, pane_scroll, panel,
-    portrait, press, ratio, rows, skin, stat, surface, surface_art, tab, tabs, word,
+    Art, EDGE, Entry, GOLD, INK, ITEM_QUALITY, MUTED, Message, Pane, QUEST_GREY, RoomState, SERIF,
+    Surface, action, add_text, bag_actions::BagActions, clean, color, count, entry_detail, flag,
+    heading, hint, icon_id, image_at, joined, list, location, note, number, or, pane_scroll, panel,
+    portrait, press, quest_color, ratio, rows, skin, stat, surface, surface_art, tab, tabs, word,
 };
 use iced::widget::{
     Column, Space, column, container, image, progress_bar, row, stack, text, text_input,
@@ -17,6 +17,75 @@ use std::collections::BTreeSet;
 
 const MAX_SLOTS: u64 = 240;
 const BAG_COLUMNS: usize = 6;
+const MAX_ITEM_QUESTS: usize = 64;
+
+fn quest_marked(item: &Value) -> bool {
+    match item["qst"].as_str() {
+        Some("done" | "notlog" | "none") => true,
+        Some("start") => {
+            let mut starts = rows(&item["qs"], MAX_ITEM_QUESTS)
+                .filter(|q| flag(&q["st"]))
+                .peekable();
+            starts.peek().is_some() && starts.all(|q| q["ws"] == "done")
+        }
+        _ => false,
+    }
+}
+
+fn quest_dot<'a>() -> Pane<'a> {
+    let dot = container(Space::new(12, 12)).style(|_| {
+        container::Style::default()
+            .background(color(QUEST_GREY))
+            .border(iced::border::rounded(7).width(2).color(Color::BLACK))
+    });
+    container(dot).padding(4).align_right(Fill).into()
+}
+
+pub(super) fn quest_lines(item: &Value, doc: &Value) -> Vec<(String, Color)> {
+    let mut logged = Vec::new();
+    let mut other = Vec::new();
+    let grey = color(QUEST_GREY);
+    for quest in rows(&item["qs"], MAX_ITEM_QUESTS) {
+        let title = word(&quest["t"]);
+        let tint = color(quest_color(quest, doc));
+        if flag(&quest["st"]) {
+            let mut line = if title.is_empty() {
+                tr("Starts a quest").to_owned()
+            } else {
+                tr_format("Starts a quest: {title}", &[("title", &title)])
+            };
+            let status = quest["ws"].as_str();
+            match status {
+                Some("log") => line.push_str(tr(" (in your log)")),
+                Some("done") => line.push_str(tr(" (already done)")),
+                _ => {}
+            }
+            other.push((line, if status == Some("done") { grey } else { tint }));
+        } else if flag(&quest["nl"]) {
+            let caption = match (title.is_empty(), flag(&quest["dn"])) {
+                (false, false) => "For {title} — not in your log",
+                (false, true) => "For {title} — quest done",
+                (true, false) => "For a quest — not in your log",
+                (true, true) => "For a quest — quest done",
+            };
+            other.push((tr_format(caption, &[("title", &title)]), grey));
+        } else if !title.is_empty() {
+            logged.push((title, tint));
+        }
+    }
+    if !logged.is_empty() {
+        let heading = if logged.len() == 1 {
+            tr("Quest").to_owned()
+        } else {
+            tr_format("Quests ({count})", &[("count", &logged.len())])
+        };
+        logged.insert(0, (heading, GOLD));
+    } else if other.is_empty() && item["qst"] == "none" {
+        other.push((tr("No quest in your log uses this").to_owned(), grey));
+    }
+    logged.extend(other);
+    logged
+}
 
 #[derive(Default)]
 struct Bag<'a> {
@@ -108,11 +177,17 @@ pub(super) fn bags<'a>(
 ) -> Pane<'a> {
     let actions = BagActions::new(fields, controls);
     let doc = actions.doc;
+    let trash = actions.trash_active();
+    let grouped_view = state.grouped && !trash;
     let live_cursor = actions
         .cursor()
         .map(|slot| (u64::from(slot.bag), slot.slot as usize));
-    let selected = state.item.or(live_cursor.filter(|_| !state.hide_cursor));
-    let mut header = row![heading(tr("Bags"))]
+    let selected = if actions.modal() {
+        live_cursor
+    } else {
+        state.item.or(live_cursor.filter(|_| !state.hide_cursor))
+    };
+    let mut header = row![heading(tr(if trash { "Destroy mode" } else { "Bags" }))]
         .spacing(12)
         .align_y(iced::Alignment::Center);
     if let (Some(free), Some(total)) = (count(&doc["free"]), count(&doc["total"]))
@@ -122,6 +197,15 @@ pub(super) fn bags<'a>(
             "{free} free of {total}",
             &[("free", &free), ("total", &total)],
         )));
+    }
+    if !trash {
+        header = header.push(press(
+            action(
+                text(tr(if grouped_view { "Slots" } else { "Grouped" })).size(14),
+                grouped_view,
+            ),
+            Message::BagGrouped,
+        ));
     }
     header = header.push(Space::with_width(Fill));
     if let Some(copper) = count(&doc["money"]) {
@@ -224,7 +308,11 @@ pub(super) fn bags<'a>(
                     let quality_edge = quality
                         .filter(|quality| *quality > 1)
                         .map(|quality| color(ITEM_QUALITY[quality as usize]));
-                    let is_quest = item["cls"].as_u64() == Some(12) || item["itype"] == "Quest";
+                    let is_quest = flag(&item["quest"])
+                        || item["cls"] == 12
+                        || item["itype"] == "Quest"
+                        || item["qs"].is_array()
+                        || item["qst"].is_string();
                     let face: Pane<'a> = if let Some(icon) = art.icon(icon_id(&item["icon"])) {
                         container(image(icon).width(Fill).height(Fill))
                             .center_x(Fill)
@@ -247,11 +335,18 @@ pub(super) fn bags<'a>(
                     }
                     if is_quest {
                         face = face.push(container(heading("!").size(18)).padding(4));
+                        if quest_marked(item) {
+                            face = face.push(quest_dot());
+                        }
                     }
                     let selected = selected == Some((id, slot));
-                    if selected && !state.grouped && !actions.modal() {
+                    if selected && !grouped_view && !actions.modal() {
                         let details = [
-                            joined([word(&item["itype"]), word(&item["isub"])]),
+                            if item["cls"] == 12 || item["itype"] == "Quest" {
+                                String::new()
+                            } else {
+                                joined([word(&item["itype"]), word(&item["isub"])])
+                            },
                             if is_quest {
                                 tr("Quest item").into()
                             } else {
@@ -264,7 +359,11 @@ pub(super) fn bags<'a>(
                                 .map(|n| tr_format("Stack of {n}", &[("n", &n)]))
                                 .unwrap_or_default(),
                         ];
-                        let card = inspect(name.clone(), details, quality, Message::BagItem(None));
+                        let mut card =
+                            inspect(name.clone(), details, quality, Message::BagItem(None));
+                        for (line, tint) in quest_lines(item, doc) {
+                            add_text(&mut card, line, tint);
+                        }
                         inspection = Some(actions.inspect(card, item));
                     }
                     hint(
@@ -293,7 +392,7 @@ pub(super) fn bags<'a>(
                                     style
                                 }),
                             actions
-                                .select(id, slot)
+                                .select_item(item, id, slot)
                                 .unwrap_or(Message::BagItem(Some((id, slot)))),
                         ),
                         name,
@@ -314,7 +413,7 @@ pub(super) fn bags<'a>(
                         .center_x(Fill)
                         .center_y(88);
                     if query.is_empty()
-                        && !state.grouped
+                        && !grouped_view
                         && actions.carrying()
                         && let Some(message) = actions.select(id, slot)
                     {
@@ -335,7 +434,7 @@ pub(super) fn bags<'a>(
         }
     }
     let page = column![header].spacing(8).height(Fill);
-    let body = if state.grouped && visible_bags {
+    let body = if grouped_view && visible_bags {
         grouped(doc, art, state, &query)
     } else if !visible_bags {
         column![note(if !doc["items"].is_array() {
@@ -351,7 +450,7 @@ pub(super) fn bags<'a>(
         body
     };
     let inspection = actions.dialog().or_else(|| {
-        if !state.grouped && actions.carrying() {
+        if !grouped_view && actions.carrying() {
             actions.move_card(actions.cursor().filter(|_| selected == live_cursor))
         } else {
             inspection
@@ -373,18 +472,15 @@ pub(super) fn bags<'a>(
             row![
                 row(buttons).spacing(4).wrap(),
                 search,
-                press(
-                    action(
-                        text(tr(if state.grouped { "Slots" } else { "Grouped" })).size(14),
-                        state.grouped
-                    ),
-                    Message::BagGrouped
-                ),
-                actions.button("Sort", Action::Sort),
+                if trash && !actions.modal() {
+                    actions.button("Y  Suggested", Action::Suggested)
+                } else {
+                    actions.button("Sort", Action::Sort)
+                },
+                actions.trash_button(),
             ]
             .push_maybe(
-                doc["de"]
-                    .is_object()
+                (!trash && doc["de"].is_object())
                     .then(|| actions.button("Disenchant", Action::Disenchant)),
             )
             .spacing(10)
@@ -933,4 +1029,76 @@ fn equipment<'a>(
     ]
     .spacing(6);
     (doll, detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bag_quest_counts_and_colors_refer_to_logged_quests_only() {
+        let doc = json!({"plv":12, "qtr":7});
+        let item = json!({"qst":"log", "qs":[
+            {"t":"The Collector", "st":true, "ws":"log", "lv":5},
+            {"t":"Brotherhood of Thieves", "lv":4},
+            {"t":"Red Leather Bandanas", "lv":15},
+            {"t":"Trivial", "lv":13, "tv":true}
+        ]});
+        assert_eq!(
+            quest_lines(&item, &doc),
+            [
+                ("Quests (3)".into(), GOLD),
+                ("Brotherhood of Thieves".into(), color(QUEST_GREY)),
+                ("Red Leather Bandanas".into(), color("#ff9859")),
+                ("Trivial".into(), color(QUEST_GREY)),
+                (
+                    "Starts a quest: The Collector (in your log)".into(),
+                    color("#8bd278")
+                ),
+            ]
+        );
+        assert!(!quest_marked(&item));
+        let old = json!({"qs":[{"t":"Goldtooth", "lv":9}, {"t":"\u{0001}"}]});
+        assert_eq!(
+            quest_lines(&old, &doc),
+            [
+                ("Quest".into(), GOLD),
+                ("Goldtooth".into(), color("#8bd278")),
+            ]
+        );
+        assert!(!quest_marked(&old));
+    }
+
+    #[test]
+    fn bag_quest_dot_distinguishes_unused_items_from_available_starters_and_unknowns() {
+        let grey = color(QUEST_GREY);
+        for (item, line) in [
+            (json!({"qst":"none"}), "No quest in your log uses this"),
+            (
+                json!({"qst":"done", "qs":[{"nl":true, "dn":true, "t":"A Letter"}]}),
+                "For A Letter — quest done",
+            ),
+            (
+                json!({"qst":"notlog", "qs":[{"nl":true}]}),
+                "For a quest — not in your log",
+            ),
+            (
+                json!({"qst":"start", "qs":[{"st":true, "ws":"done"}]}),
+                "Starts a quest (already done)",
+            ),
+        ] {
+            assert!(quest_marked(&item));
+            assert_eq!(quest_lines(&item, &Value::Null), [(line.into(), grey)]);
+        }
+        for item in [
+            json!({"quest":true}),
+            json!({"qst":"start"}),
+            json!({"qst":"start", "qs":[{"st":true,"ws":"done"},{"st":true}]}),
+            json!({"qst":"start", "qs":[{"st":true, "ws":"log"}]}),
+        ] {
+            assert!(!quest_marked(&item));
+        }
+        assert!(quest_lines(&json!({"quest":true}), &Value::Null).is_empty());
+    }
 }

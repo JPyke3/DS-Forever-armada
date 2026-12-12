@@ -22,6 +22,7 @@ jobs:
           luajit armada/tests/character-portrait.lua
           luajit armada/tests/dungeon-journal.lua
           luajit armada/tests/controller-gesture.lua
+          luajit armada/tests/bags-trash.lua
           clang -std=c11 -Wall -Wextra -Werror armada/touch/test_post.c -o "$RUNNER_TEMP/test-post"
           "$RUNNER_TEMP/test-post"
       - name: Test and build Armada

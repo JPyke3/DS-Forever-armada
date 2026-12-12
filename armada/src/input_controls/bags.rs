@@ -25,6 +25,15 @@ impl Slot {
             })
         })
     }
+
+    pub(crate) fn item(self, bags: &Value) -> Option<&Value> {
+        let mut matches = bags["items"]
+            .as_array()?
+            .iter()
+            .filter(|row| Self::parse(row) == Some(self));
+        let row = matches.next()?;
+        matches.next().is_none().then_some(row)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,18 +56,15 @@ impl Item {
         if !self.slot.is_in(bags) {
             return None;
         }
-        let mut matches = bags["items"]
-            .as_array()?
-            .iter()
-            .filter(|row| Slot::parse(row) == Some(self.slot));
-        let row = matches.next()?;
-        (Self::parse(row) == Some(self) && matches.next().is_none()).then_some(row)
+        let row = self.slot.item(bags)?;
+        (Self::parse(row) == Some(self)).then_some(row)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Grid,
+    Trash,
     Menu,
     DestroyPicker,
     Destroy,
@@ -78,6 +84,7 @@ pub(crate) enum Mode {
 impl Mode {
     pub(crate) fn parse(ctl: &Value) -> Option<Self> {
         (ctl["on"] == true).then(|| match ctl["mode"].as_str() {
+            Some("grid") if ctl["trash"] == true => Self::Trash,
             Some("grid") => Self::Grid,
             Some("menu") => Self::Menu,
             Some("dpick") => Self::DestroyPicker,
@@ -210,6 +217,9 @@ pub(crate) enum Action {
     Put(Slot),
     Drop,
     Menu(Menu),
+    EnterTrash,
+    Suggested,
+    RequestDestroy(Item),
     ConfirmDestroy(Item),
     Accept(Mode),
     Back(Mode),
@@ -238,6 +248,7 @@ impl ReportKey {
 pub(crate) struct Intent {
     key: Option<ReportKey>,
     action: Action,
+    confirm_col: Option<u32>,
 }
 
 impl Intent {
@@ -245,6 +256,7 @@ impl Intent {
         Self {
             key: ReportKey::parse(ctl),
             action,
+            confirm_col: integer(&ctl["confirmCol"], 8, 9),
         }
     }
 
@@ -307,7 +319,10 @@ fn move_cursor(slot: Slot, enhanced: bool) -> Option<Vec<Cell>> {
 
 fn routed_use(ctl: &Value) -> Option<Cell> {
     let request = &ctl["use"];
-    if ctl["on"] != true || request["seq"].as_u64()? != ctl["seq"].as_u64()? {
+    if ctl["on"] != true
+        || ctl["trash"] == true
+        || request["seq"].as_u64()? != ctl["seq"].as_u64()?
+    {
         return None;
     }
     let inventory_cell = if request["stop"] == true {
@@ -335,6 +350,14 @@ pub(crate) fn destroy_item(ctl: &Value, item: Item) -> bool {
             .is_none_or(|n| item.count.map(u64::from) == Some(n))
 }
 
+pub(crate) fn selected_suggestion(ctl: &Value, bags: &Value) -> Option<Item> {
+    let picker = &ctl["dpick"];
+    let index = integer(&picker["sel"], 1, 240)? as usize - 1;
+    let entry = &picker["list"][index];
+    let item = Item::parse(Slot::parse(entry)?.item(bags)?)?;
+    (entry["id"] == item.id).then_some(item)
+}
+
 fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<Cell>> {
     if intent.key != ReportKey::parse(ctl) || ctl["covered"] == true {
         return None;
@@ -353,12 +376,16 @@ fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<
     };
     let touch = |col| Some(vec![Cell::new("bmvq", col)]);
     let enhanced = ctl["armada"] == true;
+    let can_destroy = enhanced && intent.key.is_some() && !combat && ctl["pick"].is_null();
     let accept = || enhanced.then(|| vec![Cell::new("bagsort", 7)]);
     let utility = || (enhanced && ctl["utilityCol"] == 16).then(|| vec![Cell::new("bagsort", 16)]);
     match intent.action {
         Action::Select(slot)
             if slot.is_in(bags)
-                && (grid || mode == Some(Mode::DestroyPicker) || mode == Some(Mode::Bulk)) =>
+                && matches!(
+                    mode,
+                    Some(Mode::Grid | Mode::Trash | Mode::DestroyPicker | Mode::Bulk)
+                ) =>
         {
             move_cursor(slot, enhanced)
         }
@@ -399,25 +426,47 @@ fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<
             Menu::Compare => utility(),
             _ => None,
         },
+        Action::EnterTrash if grid && can_destroy && ctl["trash"] == false => {
+            Some(vec![Cell::new("bmvq", 27), Cell::new("bmvq", 11)])
+        }
+        Action::Suggested if mode == Some(Mode::Trash) && can_destroy && ctl["bar"].is_null() => {
+            touch(32)
+        }
+        Action::RequestDestroy(item) if can_destroy => {
+            let selected = match mode {
+                Some(Mode::Trash) => {
+                    cursor == Some(item.slot)
+                        && ctl["bar"].is_null()
+                        && ctl["cursorItem"] == item.id
+                }
+                Some(Mode::DestroyPicker) => selected_suggestion(ctl, bags) == Some(item),
+                _ => false,
+            };
+            if !selected || item.count.is_none() || item.find(bags)?["locked"] == true {
+                return None;
+            }
+            // Armada's A cell opens the item's prompt and is inert in a confirmation.
+            accept()
+        }
         Action::ConfirmDestroy(item)
-            if enhanced
-                && !combat
+            if can_destroy
                 && mode == Some(Mode::Destroy)
                 && ctl["rare"] != true
                 && ctl["itemCount"].is_u64()
                 && destroy_item(ctl, item) =>
         {
             let row = item.find(bags)?;
-            if integer(&row["quality"], 0, 2).is_none() || row["locked"] == true {
+            let col = intent.confirm_col?;
+            if ctl["confirmCol"] != col
+                || integer(&row["quality"], 0, 2).is_none()
+                || row["locked"] == true
+            {
                 return None;
             }
-            Some(vec![Cell::new(
-                "bagsort",
-                integer(&ctl["confirmCol"], 8, 9)?,
-            )])
+            Some(vec![Cell::new("bagsort", col)])
         }
         Action::Accept(expected) if mode == Some(expected) => match expected {
-            Mode::DestroyPicker | Mode::Split | Mode::Bind | Mode::Equip | Mode::Target => accept(),
+            Mode::Split | Mode::Bind | Mode::Equip | Mode::Target => accept(),
             _ => None,
         },
         Action::Back(expected) if mode == Some(expected) && expected != Mode::Grid => touch(33),
@@ -504,7 +553,9 @@ impl BagFeed {
 
     fn still_waiting(&self, intent: Intent, now: Instant) -> bool {
         self.sent.is_some_and(|(key, action, until)| {
-            (key == intent.key || action == Action::Sort) && action == intent.action && now < until
+            (key == intent.key || action == Action::Sort)
+                && action == intent.action
+                && (now < until || matches!(action, Action::ConfirmDestroy(_)))
         })
     }
 }
@@ -540,8 +591,11 @@ impl InputControls {
     }
 
     pub(crate) fn bag_action(&mut self, intent: Intent, bags: &Value) {
+        self.bag_action_at(intent, bags, Clock::now());
+    }
+
+    pub(super) fn bag_action_at(&mut self, intent: Intent, bags: &Value, now: Clock) {
         self.collect_reply();
-        let now = Clock::now();
         let result = self.bag_taps(intent, bags, now).and_then(|taps| {
             self.post_batch(taps, PostOrigin::Bag, now.steady)
                 .map_err(|_| "WoW touch transport is unavailable.")
