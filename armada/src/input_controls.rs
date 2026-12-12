@@ -26,6 +26,8 @@ mod quests;
 mod quit;
 use quit::Quit;
 mod settings;
+mod single;
+pub(crate) use single::PartyAction;
 pub(crate) mod spellbook;
 pub(crate) use pad::{PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut};
 use pad::{PadLayout, PadRelay, PadTap};
@@ -806,6 +808,7 @@ struct ControlState {
     bars: bars::Bars,
     spells: spellbook::SpellFeed,
     book: book::Book,
+    single: single::SingleScreen,
     quests: quests::QuestFeed,
     bags: bags::BagFeed,
     professions: professions::Feed,
@@ -837,6 +840,7 @@ impl ControlState {
             bars: Default::default(),
             spells: Default::default(),
             book: Default::default(),
+            single: Default::default(),
             quests: Default::default(),
             bags: Default::default(),
             professions: Default::default(),
@@ -857,6 +861,7 @@ impl ControlState {
 
     fn reset_log(&mut self) {
         self.phase = WorldPhase::Ready;
+        self.single = Default::default();
         self.placement = Default::default();
         self.invalidate_log();
         self.hub_first = None;
@@ -960,6 +965,7 @@ impl ControlState {
                 if boot != self.boot {
                     if self.boot.is_some() {
                         self.interrupt_quit();
+                        self.single = Default::default();
                         self.spells = Default::default();
                         self.bags.reset_reports();
                         self.portrait_cell = None;
@@ -1085,6 +1091,7 @@ impl ControlState {
                         && let Some(dpad) = doc.get("m").and_then(|m| m.get("dpad"))
                     {
                         self.bars.observe(dpad);
+                        self.single.observe(dpad);
                     }
                     self.spells.observe(doc, stamp);
                     self.book.observe(doc, stamp);

@@ -34,12 +34,20 @@ pub(crate) fn follow_disenchant(bulk: &Value) -> Task<Message> {
 }
 
 impl<'a> BagActions<'a> {
+    fn resuming(&self) -> bool {
+        self.ctl["resume"] == true && self.ctl["bulk"].is_object()
+    }
+
+    pub fn disenchant_open(&self) -> bool {
+        self.mode == Some(Mode::Disenchant) || self.resuming()
+    }
+
     pub fn disenchant(&self, art: &Art) -> Option<Pane<'a>> {
-        let bulk = &self.ctl["bulk"];
-        let resume = self.ctl["resume"] == true && bulk.is_object();
-        if self.mode != Some(Mode::Disenchant) && !resume {
+        if !self.disenchant_open() {
             return None;
         }
+        let resume = self.resuming();
+        let bulk = &self.ctl["bulk"];
         let list = bulk["list"]
             .as_array()
             .map(Vec::as_slice)

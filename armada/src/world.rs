@@ -556,6 +556,7 @@ impl World {
                 });
                 self.merge("padmap", padmap)
             }),
+            "lbmap" => self.set("lbmap", Some(Value::Object(doc))),
             "partybox" => {
                 if self.fields["party"]["on"].as_bool() == Some(true) {
                     doc.remove("b")
