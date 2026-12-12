@@ -869,7 +869,7 @@ fn character_record<'a>(
     art: &Art,
     fill: Option<f64>,
 ) {
-    let mut card = entry_detail(entry, art, false);
+    let mut card = entry_detail(entry, art);
     if let Some(fill) = fill {
         card = card.push(progress_bar(0.0..=1.0, fill as f32).height(5));
     }

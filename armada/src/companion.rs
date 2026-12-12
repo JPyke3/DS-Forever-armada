@@ -152,6 +152,10 @@ const CONTROLLER: Room = Room {
     key: "controller",
     title: "Controller",
 };
+const MACROS: Room = Room {
+    key: "macros",
+    title: "Macros",
+};
 const RIGHT_ROOMS: &[Room] = &[
     Room {
         key: "character",
@@ -163,10 +167,7 @@ const RIGHT_ROOMS: &[Room] = &[
         key: "social",
         title: "Social",
     },
-    Room {
-        key: "macros",
-        title: "Macros",
-    },
+    MACROS,
 ];
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -768,6 +769,15 @@ impl Companion {
                             self.dashboard
                                 .set_task(self.rooms.professions.tracker.home(&self.log.world));
                         }
+                        rooms::Message::Macro(event)
+                            if room == MACROS && self.log.world.in_world =>
+                        {
+                            self.rooms.macros.update(
+                                event,
+                                &self.log.world.fields["macros"],
+                                self.controls.as_mut(),
+                            );
+                        }
                         rooms::Message::Collections(event)
                             if room == COLLECTIONS && self.log.world.in_world =>
                         {
@@ -1027,6 +1037,9 @@ impl Companion {
                 self.context = Some(context::Wheel::new(menu));
             }
         }
+        if changed && self.page == Page::Room(MACROS) {
+            self.rooms.macros.sync(&self.log.world.fields["macros"]);
+        }
         if changed || was_in_world != self.log.world.in_world {
             self.rooms.quests.sync(&self.log.world);
             self.rooms.professions.tracker.sync(&self.log.world);
@@ -1130,7 +1143,7 @@ impl Companion {
                 .is_some_and(|c| c.controller_released() || c.bar_added())
         {
             self.show(Page::Home)
-        } else if matches!(self.page, Page::Room(LEGACY | COLLECTIONS))
+        } else if matches!(self.page, Page::Room(LEGACY | COLLECTIONS | MACROS))
             && self.controls.as_mut().is_some_and(InputControls::book_back)
         {
             self.show(Page::Home)
@@ -1320,8 +1333,10 @@ impl Companion {
         if !relayed
             && !self.relayed_pad
             && !self.game_has_spellbook_pad()
-            && !(matches!(self.page, Page::Room(LEGACY | COLLECTIONS | PROFESSIONS))
-                && self.controls.is_some())
+            && !(matches!(
+                self.page,
+                Page::Room(LEGACY | COLLECTIONS | PROFESSIONS | MACROS)
+            ) && self.controls.is_some())
             && !(matches!(self.page, Page::Room(room) if room.key == "bags")
                 && self.log.world.fields["bagsctl"]["on"] == true
                 && self.controls.is_some())
@@ -1386,7 +1401,7 @@ impl Companion {
                 Page::Settings
                     | Page::EditHome(_)
                     | Page::HomeMenu
-                    | Page::Room(LEGACY | COLLECTIONS | PROFESSIONS)
+                    | Page::Room(LEGACY | COLLECTIONS | PROFESSIONS | MACROS)
             )
             || self
                 .controls
@@ -1428,7 +1443,8 @@ impl Companion {
             pad.set_active(
                 self.focused
                     && !self.relayed_pad
-                    && !(self.controller_room() && self.controls.is_some()),
+                    && !((self.controller_room() || self.page == Page::Room(MACROS))
+                        && self.controls.is_some()),
             );
         }
     }
@@ -1774,6 +1790,10 @@ impl Companion {
             controls.clear_touch_placement();
         }
         let book = match page {
+            Page::Room(MACROS) => {
+                self.rooms.macros.sync(&self.log.world.fields["macros"]);
+                Some(BookPage::Macros)
+            }
             Page::Room(LEGACY) => {
                 self.rooms.legacy = Default::default();
                 self.rooms.legacy.from_talents = self.page == Page::Room(TALENTS);
@@ -1791,7 +1811,7 @@ impl Companion {
         if book.is_some() {
             self.release_relayed_pad();
         }
-        if (book.is_some() || matches!(self.page, Page::Room(LEGACY | COLLECTIONS)))
+        if (book.is_some() || matches!(self.page, Page::Room(LEGACY | COLLECTIONS | MACROS)))
             && let Some(controls) = &mut self.controls
         {
             controls.book_page(book);
@@ -2017,6 +2037,12 @@ impl Companion {
             && let Some(controls) = &mut self.controls
         {
             controls.close_collection_window();
+        }
+        if self.page == Page::Room(MACROS)
+            && let Some(controls) = &mut self.controls
+            && controls.macro_back(&self.log.world.fields["macros"])
+        {
+            return Task::none();
         }
         if self.page == Page::Room(COLLECTIONS) && self.rooms.collections.back() {
             return Task::none();
@@ -2274,6 +2300,14 @@ impl Companion {
         }
         let layout = self.settings.bottom.layout();
         let back = match self.page {
+            Page::Room(MACROS)
+                if self.controls.is_some()
+                    && self.log.world.fields["macros"]["mode"]
+                        .as_str()
+                        .is_some_and(|mode| mode != "grid") =>
+            {
+                Some("Back")
+            }
             Page::Room(room) => self.rooms.back_label(room.key),
             _ => None,
         };
