@@ -2988,6 +2988,7 @@ impl LevelSmith {
 
 #[derive(Debug, PartialEq)]
 pub struct Mount {
+    pub raw: usize,
     pub id: i64,
     pub name: String,
     pub icon: Option<i64>,
@@ -2999,6 +3000,7 @@ pub struct Mount {
 
 #[derive(Debug, PartialEq)]
 pub struct Pet {
+    pub raw: usize,
     pub guid: String,
     pub name: String,
     pub species: Option<String>,
@@ -3011,6 +3013,7 @@ pub struct Pet {
 
 #[derive(Debug, PartialEq)]
 pub struct Toy {
+    pub raw: usize,
     pub id: i64,
     pub name: String,
     pub icon: Option<i64>,
@@ -3110,15 +3113,14 @@ impl CollectionAck {
 #[derive(Debug, PartialEq)]
 pub struct CollectionPress {
     pub version: Option<String>,
-    /// The tapped cell's column, or the reason the hold was lost.
-    pub key: Option<i64>,
+    pub key: Option<String>,
     pub count: i64,
     pub lost: Option<String>,
 }
 
 impl CollectionPress {
-    fn parse(doc: &Map<String, Value>) -> Option<Self> {
-        let key = doc_whole(doc, "k");
+    pub(crate) fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let key = doc_id(doc, "k");
         let lost = doc_text(doc, "lost", 120);
         (key.is_some() || lost.is_some()).then(|| Self {
             version: doc_text(doc, "v", 8),
@@ -3134,6 +3136,7 @@ pub struct Collections {
     pub version: Option<String>,
     pub combat: bool,
     pub full: bool,
+    pub revision: u64,
     pub mounts: Option<Vec<Mount>>,
     pub mount_state: Option<MountState>,
     pub pets: Option<Vec<Pet>>,
@@ -3148,6 +3151,20 @@ pub struct Collections {
     pub doors: Option<(Option<i64>, Option<i64>)>,
     pub ack: Option<CollectionAck>,
     pub press: Option<CollectionPress>,
+}
+
+fn collection_rows<'a>(
+    parts: &'a Map<String, Value>,
+    key: &str,
+) -> impl Iterator<Item = (usize, &'a Map<String, Value>)> {
+    parts
+        .get(key)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(MAX_COLLECTION_ITEMS)
+        .enumerate()
+        .filter_map(|(raw, value)| Some((raw, value.as_object()?)))
 }
 
 impl Collections {
@@ -3169,14 +3186,24 @@ impl Collections {
         changed |= full != self.full;
         self.full = full;
 
-        if parts.contains_key("m") {
+        macro_rules! clear_absent {
+            ($($key:literal => $field:ident),+) => {
+                $(if parts.get($key) == Some(&Value::Bool(false)) || (full && !parts.contains_key($key)) {
+                    changed |= self.$field.take().is_some();
+                })+
+            };
+        }
+        clear_absent!("ms" => mount_state, "ps" => pet_state, "h" => heirlooms, "t" => toys,
+                      "ctl" => ctl, "sel" => selection, "keys" => keys, "door" => doors,
+                      "m" => mounts, "p" => pets, "a" => looks, "str" => words);
+        if parts.get("m").is_some_and(Value::is_array) {
             changed |= keep(
                 &mut self.mounts,
                 Some(
-                    doc_rows(parts, "m", MAX_COLLECTION_ITEMS)
-                        .into_iter()
-                        .filter_map(|mount| {
+                    collection_rows(parts, "m")
+                        .filter_map(|(raw, mount)| {
                             Some(Mount {
+                                raw,
                                 id: doc_whole(mount, "id").filter(|&id| id > 0)?,
                                 name: doc_text(mount, "n", 120)?,
                                 icon: doc_whole(mount, "i"),
@@ -3203,14 +3230,14 @@ impl Collections {
                 }),
             );
         }
-        if parts.contains_key("p") {
+        if parts.get("p").is_some_and(Value::is_array) {
             changed |= keep(
                 &mut self.pets,
                 Some(
-                    doc_rows(parts, "p", MAX_COLLECTION_ITEMS)
-                        .into_iter()
-                        .filter_map(|pet| {
+                    collection_rows(parts, "p")
+                        .filter_map(|(raw, pet)| {
                             Some(Pet {
+                                raw,
                                 guid: doc_text(pet, "g", 80)?,
                                 name: doc_text(pet, "n", 120)?,
                                 species: doc_text(pet, "sn", 120),
@@ -3243,10 +3270,10 @@ impl Collections {
                 Some(Toys {
                     total: doc_whole(toys, "n"),
                     shown: doc_whole(toys, "fl").unwrap_or(0),
-                    list: doc_rows(toys, "l", MAX_COLLECTION_ITEMS)
-                        .into_iter()
-                        .filter_map(|toy| {
+                    list: collection_rows(toys, "l")
+                        .filter_map(|(raw, toy)| {
                             Some(Toy {
+                                raw,
                                 id: doc_whole(toy, "id").filter(|&id| id > 0)?,
                                 name: doc_text(toy, "n", 120)?,
                                 icon: doc_whole(toy, "i"),
@@ -3280,7 +3307,7 @@ impl Collections {
                 }),
             );
         }
-        if parts.contains_key("a") {
+        if parts.get("a").is_some_and(Value::is_array) {
             changed |= keep(
                 &mut self.looks,
                 Some(
@@ -3339,7 +3366,8 @@ impl Collections {
             changed |= keep(
                 &mut self.keys,
                 Some(CollectionKeys {
-                    on: doc_flag(keys, "on"),
+                    on: keys.get("row").and_then(Value::as_str) == Some("coll")
+                        && doc_flag(keys, "on"),
                     columns: doc_object(keys, "cols")
                         .map(|cols| {
                             cols.iter()
@@ -3377,6 +3405,9 @@ impl Collections {
                 Some((doc_whole(door, "open"), doc_whole(door, "close"))),
             );
         }
+        if changed {
+            self.revision += 1;
+        }
         changed
     }
 }
@@ -3391,7 +3422,10 @@ fn pairs(doc: &Map<String, Value>, key: &str, max: usize) -> Vec<(String, String
                 .take(max)
                 .filter_map(|pair| {
                     Some((
-                        pair.first()?.as_str()?.chars().take(80).collect(),
+                        match pair.first()? {
+                            Value::String(id) => id.chars().take(80).collect(),
+                            value => integer(value)?.to_string(),
+                        },
                         pair.get(1)?.as_str()?.chars().take(200).collect(),
                     ))
                 })
@@ -5470,7 +5504,10 @@ mod tests {
             collections.ack.as_ref().unwrap().why.as_deref(),
             Some("indoors")
         );
-        assert_eq!(collections.press.as_ref().unwrap().key, Some(12));
+        assert_eq!(
+            collections.press.as_ref().unwrap().key.as_deref(),
+            Some("12")
+        );
 
         let legacy = &reader.world.docs.legacy;
         let room = legacy.room.as_ref().unwrap();

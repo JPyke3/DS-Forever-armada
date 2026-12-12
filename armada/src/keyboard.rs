@@ -191,7 +191,7 @@ pub(crate) struct Board {
     symbols: bool,
     shift: Shift,
     cursor: Option<(usize, usize)>,
-    accents: bool,
+    chat: bool,
     held: bool,
     held_typed: bool,
     pick: Option<Pick>,
@@ -233,7 +233,7 @@ impl Board {
     /// word list out instead (this board never learns or suggests).
     pub(crate) fn chat() -> Self {
         Self {
-            accents: true,
+            chat: true,
             ..Self::default()
         }
     }
@@ -244,7 +244,7 @@ impl Board {
     }
 
     fn accents_at(&self, ch: char) -> Option<Vec<char>> {
-        if !self.accents {
+        if !self.chat {
             return None;
         }
         let base = ch.to_ascii_lowercase();
@@ -276,7 +276,7 @@ impl Board {
         };
     }
 
-    fn rows(&self, chat: bool) -> Vec<KeyRow> {
+    fn rows(&self) -> Vec<KeyRow> {
         use Message::{Backspace, Character, Enter, Shift, Symbols, Tab};
         let letters = if self.symbols { SYMBOLS } else { LETTERS };
         let mut rows: Vec<_> = letters
@@ -298,7 +298,7 @@ impl Board {
             .collect();
         let (left, right) = if self.symbols { ('?', '>') } else { (',', '.') };
         let mut keys = vec![(Symbols, 3)];
-        if !chat {
+        if !self.chat {
             keys.push((Tab, 3));
         }
         keys.extend([
@@ -309,14 +309,14 @@ impl Board {
         if self.symbols {
             keys.push((Character('.'), 2));
         }
-        if !chat {
+        if !self.chat {
             keys.push((Enter, 4));
         }
         rows.push(KeyRow { keys, inset: 0 });
         rows
     }
 
-    fn navigate(&mut self, button: PadButton) -> Option<Message> {
+    pub(crate) fn navigate(&mut self, button: PadButton) -> Option<Message> {
         if let Some(pick) = &mut self.pick {
             return match button {
                 PadButton::Left => {
@@ -332,7 +332,7 @@ impl Board {
                 _ => None,
             };
         }
-        let rows = self.rows(false);
+        let rows = self.rows();
         let (row, column) = *self.cursor.get_or_insert((2, 0));
         let current = &rows[row];
         let next = match button {
@@ -390,7 +390,7 @@ impl Board {
             Message::Symbols => {
                 self.symbols = !self.symbols;
                 if let Some((row, column)) = self.cursor {
-                    self.cursor = Some((row, column.min(self.rows(false)[row].keys.len() - 1)));
+                    self.cursor = Some((row, column.min(self.rows()[row].keys.len() - 1)));
                 }
                 return None;
             }
@@ -511,7 +511,7 @@ impl Board {
             ));
             keys = keys.push(strip);
         }
-        for (index, row) in self.rows(chat).into_iter().enumerate() {
+        for (index, row) in self.rows().into_iter().enumerate() {
             let mut controls = Row::new().spacing(4);
             if row.inset > 0 {
                 controls = controls.push(Space::with_width(Length::FillPortion(row.inset)));
