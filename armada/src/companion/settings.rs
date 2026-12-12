@@ -1,22 +1,22 @@
 mod addons;
 mod cards;
+mod navigation;
 mod theme;
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use iced::widget::{
-    Column, Row, button, column, container, horizontal_rule, image, row, scrollable, text, tooltip,
-};
+use iced::widget::{Column, Row, button, column, container, image, row, scrollable, text, tooltip};
 use iced::{Alignment, Element, Fill, Length, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{Companion, Display, Message, Page, bottom, controller, focus};
 use crate::input_controls::professions::{Action, Intent};
-use crate::input_controls::{Choice, GameMenuAction, Group};
+use crate::input_controls::{Choice, GameMenuAction, Group, PadPress};
 use crate::launch::{LaunchChoice, LaunchPreferences, Settings};
 use crate::localization::{Choice as LanguageChoice, tr, tr_format};
+use crate::platform::PadButton;
 use crate::skin::{self, ButtonArt};
 
 pub(super) use cards::{Card, Picture, card_row, section};
@@ -57,6 +57,22 @@ impl Tab {
         }
     }
 
+    fn picture(self) -> Picture {
+        match self {
+            Self::General => Picture::Theme,
+            Self::Bottom => Picture::Rest,
+            Self::Top => Picture::Hud,
+            Self::Controller => Picture::Buttons,
+            Self::Addons => Picture::Polestar,
+            Self::Performance => Picture::Frames,
+        }
+    }
+
+    fn step(self, forward: bool) -> Self {
+        let offset = if forward { 1 } else { Self::ALL.len() - 1 };
+        Self::ALL[(self as usize + offset) % Self::ALL.len()]
+    }
+
     fn id(self) -> &'static str {
         match self {
             Self::General => "settings-general",
@@ -72,6 +88,8 @@ impl Tab {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Preference {
     Display(Display),
+    ReducedMotion(bool),
+    FullWings(bool),
     Lighter(bool),
     Polestar(bool),
     InlineMap(bool),
@@ -196,6 +214,8 @@ impl Event {
 #[serde(default)]
 pub(super) struct Preferences {
     pub(super) display: Option<Display>,
+    reduced_motion: bool,
+    full_wings: bool,
     pub(super) lighter: bool,
     pub(super) polestar: crate::terrain_view::GuideOptions,
     pub(super) typing: crate::rooms::typing::Options,
@@ -233,6 +253,8 @@ impl Preferences {
         };
         match change {
             Preference::Display(display) => prefs.display = Some(display),
+            Preference::ReducedMotion(value) => prefs.reduced_motion = value,
+            Preference::FullWings(value) => prefs.full_wings = value,
             Preference::Lighter(lighter) => prefs.lighter = lighter,
             Preference::Polestar(value) => prefs.polestar.enabled = value,
             Preference::InlineMap(value) => prefs.polestar.inline = value,
@@ -318,12 +340,15 @@ impl State {
             )
         };
         column![
-            choices([
-                option(LanguageChoice::System),
-                option(LanguageChoice::OVERRIDES[0]),
-                option(LanguageChoice::OVERRIDES[1]),
-                option(LanguageChoice::OVERRIDES[2]),
-            ]),
+            choices_with_widths(
+                [
+                    option(LanguageChoice::System),
+                    option(LanguageChoice::OVERRIDES[0]),
+                    option(LanguageChoice::OVERRIDES[1]),
+                    option(LanguageChoice::OVERRIDES[2]),
+                ],
+                [7, 4, 4, 4]
+            ),
             note(tr("Reopen DS Forever to apply language changes.")),
         ]
         .spacing(5)
@@ -391,6 +416,30 @@ impl State {
 }
 
 impl Companion {
+    pub(super) fn reduced_motion(&self) -> bool {
+        self.settings.prefs.reduced_motion
+    }
+
+    pub(super) fn full_wings(&self) -> bool {
+        self.settings.prefs.full_wings
+    }
+
+    pub(super) fn settings_press(&mut self, press: PadPress) -> Option<Task<Message>> {
+        if self.page != Page::Settings {
+            return None;
+        }
+        let tab = self.settings.tab;
+        match press {
+            PadPress::TriggerLeft | PadPress::TriggerRight => {
+                let next = tab.step(press == PadPress::TriggerRight);
+                Some(self.settings.select(next, &self.log_path))
+            }
+            PadPress::Navigate(PadButton::Back) => self.settings.cancel_prompt(),
+            PadPress::Navigate(button) => Some(navigation::navigate(tab, button)),
+            _ => None,
+        }
+    }
+
     pub(super) fn update_settings(&mut self, event: Event) -> Task<Message> {
         match event {
             Event::Theme(choice) => self.settings.theme.choose(choice),
@@ -401,6 +450,9 @@ impl Companion {
                 self.settings.bottom.dismiss_confirmation();
                 self.settings.open_card =
                     (self.settings.open_card != Some(picture)).then_some(picture);
+                if self.settings.open_card.is_some() {
+                    return navigation::focus_control(cards::OPEN_CARD);
+                }
             }
             Event::Scroll(down) if self.page == Page::Settings => {
                 return scrollable::scroll_by(
@@ -533,7 +585,7 @@ impl Companion {
             }
             Event::ConfirmGameExit(confirm) => {
                 self.settings.game_exit_confirmation = confirm && self.log.world.in_world;
-                return focus::set(if self.settings.game_exit_confirmation {
+                return navigation::focus_control(if self.settings.game_exit_confirmation {
                     "settings-cancel-game-exit"
                 } else {
                     "settings-game-exit"
@@ -555,7 +607,7 @@ impl Companion {
                         Intent::new(&self.log.world, 0, 0, Action::ResetSkills),
                     )
                 });
-                return focus::set(match scope {
+                return navigation::focus_control(match scope {
                     Some(scope) => scope.cancel_id(),
                     None => Reset::Settings.id(),
                 });
@@ -603,42 +655,66 @@ impl Companion {
     }
 
     pub(super) fn settings_view(&self) -> Element<'_, Message> {
-        let compact = self.viewport.width < 1100.0;
-        let tabs = Row::with_children(Tab::ALL.into_iter().zip([6, 11, 10, 9, 7, 10]).map(
-            |(tab, width)| {
-                let active = tab == self.settings.tab;
-                focus::button_with_id(
-                    self.button_art
-                        .tab(
-                            text(tr(tab.label()))
-                                .font(skin::body_font())
-                                .size((self.viewport.width / 52.).clamp(12., 24.))
-                                .line_height(1.0)
-                                .center()
-                                .width(Fill)
-                                .height(Fill),
-                            active,
-                            move |theme, status| cards::tab_style(theme, status, active),
-                        )
-                        .width(Length::FillPortion(width))
-                        .height(if compact { 42 } else { 60 }),
-                    Message::Settings(Event::Tab(tab)),
-                    Some(tab.id()),
-                )
-            },
-        ))
-        .spacing(if compact { 4 } else { 8 });
-        let tabs = tabs.padding([0, if compact { 12 } else { 28 }]);
-
+        let active = self.settings.tab;
+        let [left, right] = self.controller.display().glyphs.shoulders().1;
+        let page = |label: String, forward| {
+            focus::button(
+                self.button_art
+                    .tab(
+                        text(label).size(14).center().width(Fill).height(Fill),
+                        false,
+                        |theme, status| skin::button_style(theme, skin::Button::Bronze, status),
+                    )
+                    .width(54)
+                    .height(36),
+                Message::Settings(Event::Tab(active.step(forward))),
+            )
+        };
+        let tabs =
+            Column::with_children(Tab::ALL.map(|tab| cards::tab(tab, tab == active))).spacing(3);
+        let categories = column![
+            tabs,
+            row![
+                page(format!("‹  {left}"), false),
+                note(format!("{} / {}", active as usize + 1, Tab::ALL.len()))
+                    .center()
+                    .width(Fill),
+                page(format!("{right}  ›"), true),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .width(198)
+        .height(Fill)
+        .padding([8, 5])
+        .spacing(7);
         let open = self.settings.open_card;
-        let content = match self.settings.tab {
-            Tab::General => Column::new()
-                .push_maybe(self.game_menu_controls())
-                .push(self.general_settings().spacing(14)),
-            Tab::Bottom => self.bottom_settings(),
+        let content = match active {
+            Tab::General => self.general_settings(),
+            Tab::Bottom => {
+                let rest = self.settings.bottom.layout().rest;
+                column![
+                    section("Wings"),
+                    cards::line(
+                        "Idle wings",
+                        column![choices(bottom::Rest::OPTIONS.map(|(label, mode)| (
+                            label,
+                            rest == mode,
+                            bottom::Event::Layout(bottom::LayoutChange::Rest(mode))
+                        )))]
+                    ),
+                    cards::line(
+                        "Wing size",
+                        column![choices([
+                            ("Compact", !self.full_wings(), Preference::FullWings(false)),
+                            ("Full", self.full_wings(), Preference::FullWings(true)),
+                        ])]
+                    ),
+                    self.bottom_settings().spacing(8),
+                ]
+            }
             Tab::Top => self.top_settings(),
             Tab::Controller => column![self.reticle_tooltip_setting()]
-                .push(self.controller.view(&self.button_art, open).spacing(14))
+                .push(self.controller.view(&self.button_art, open).spacing(8))
                 .push(section("Combat helpers"))
                 .push(card_row(
                     open,
@@ -663,36 +739,38 @@ impl Companion {
                             ("On", enabled, Preference::Polestar(true)),
                         ]),
                     ].spacing(8)),
-                    self.settings.addons.view(&self.button_art, open).spacing(14),
+                    self.settings.addons.view(&self.button_art, open).spacing(8),
                 ]
             }
             Tab::Performance => self.performance_settings(),
         };
-        let content = scrollable(content.spacing(14).padding([16, 22]).width(Fill))
+        let content = scrollable(content.spacing(8).padding([8, 14]).width(Fill))
             .id(scrollable::Id::new(SCROLL))
             .height(Fill);
 
         container(
-            column![
-                row![
-                    skin::heading(tr("Settings"), if compact { 32 } else { 44 }).width(Fill),
-                    control(&self.button_art, "Back to Home", Message::Show(Page::Home)),
-                ]
-                .align_y(Alignment::Center)
-                .padding([if compact { 10 } else { 12 }, 28]),
-                tabs,
-                horizontal_rule(1).style(|theme| iced::widget::rule::Style {
-                    color: skin::colors(theme).edge_dim,
-                    ..iced::widget::rule::default(theme)
-                }),
-                cards::ground(content, self.settings.ground.clone()),
-            ]
-            .push_maybe((!self.settings.feedback.is_empty()).then(|| {
-                container(note(&self.settings.feedback))
-                    .width(Fill)
-                    .padding([7, 16])
-            }))
-            .height(Fill),
+            Column::new()
+                .push_maybe((!self.log.world.in_world).then(|| {
+                    row![
+                        skin::heading(tr("Settings"), 28).width(Fill),
+                        control(&self.button_art, "Back to Home", Message::Show(Page::Home)),
+                    ]
+                    .align_y(Alignment::Center)
+                    .padding([8, 14])
+                }))
+                .push(
+                    row![
+                        categories,
+                        cards::ground(content, self.settings.ground.clone())
+                    ]
+                    .height(Fill),
+                )
+                .push_maybe((!self.settings.feedback.is_empty()).then(|| {
+                    container(note(&self.settings.feedback))
+                        .width(Fill)
+                        .padding([7, 16])
+                }))
+                .height(Fill),
         )
         .style(|theme| {
             let colors = skin::colors(theme);
@@ -814,6 +892,21 @@ impl Companion {
                 ]
             ),
             cards::line("Language", self.settings.language_picker()),
+            cards::line(
+                "Motion",
+                column![choices([
+                    (
+                        "Full",
+                        !self.reduced_motion(),
+                        Preference::ReducedMotion(false)
+                    ),
+                    (
+                        "Reduced",
+                        self.reduced_motion(),
+                        Preference::ReducedMotion(true)
+                    ),
+                ])],
+            ),
             section("Typing"),
             cards::line(
                 "Suggestions",
@@ -848,7 +941,10 @@ impl Companion {
             section("Account"),
             cards::line("Game account", account),
             section("Help"),
-            cards::line("Game connection", column![connection]),
+            Column::new()
+                .push_maybe(self.game_menu_controls())
+                .push(cards::line("Game connection", column![connection]))
+                .spacing(8),
             cards::line("Reload game UI", column![note(tr("Use /reload in WoW."))]),
             cards::line(
                 "Problem report",
@@ -869,7 +965,8 @@ impl Companion {
                 ),
                 control(art, "Close companion", Message::Close),
             ]
-            .spacing(10),
+            .spacing(10)
+            .wrap(),
         ]
     }
 
@@ -877,35 +974,16 @@ impl Companion {
         let open = self.settings.open_card;
         column![
             self.combat_layout(),
-            section("Your HUD"),
             card_row(
                 open,
                 5,
-                [self.game_group(Picture::Hud, "Your HUD", Group::Hud)]
-            ),
-            section("Target"),
-            card_row(
-                open,
-                5,
-                [self.game_group(Picture::Target, "Target", Group::Target)]
-            ),
-            section("Party"),
-            card_row(
-                open,
-                5,
-                [self.game_group(Picture::Party, "Party", Group::Party)]
-            ),
-            section("Navigation"),
-            card_row(
-                open,
-                5,
-                [self.game_group(Picture::Navigation, "Navigation", Group::Navigation)]
-            ),
-            section("Game windows"),
-            card_row(
-                open,
-                5,
-                [self.game_group(Picture::Windows, "Game windows", Group::Windows)]
+                [
+                    self.game_group(Picture::Hud, "Your HUD", Group::Hud),
+                    self.game_group(Picture::Target, "Target", Group::Target),
+                    self.game_group(Picture::Party, "Party", Group::Party),
+                    self.game_group(Picture::Navigation, "Navigation", Group::Navigation),
+                    self.game_group(Picture::Windows, "Game windows", Group::Windows),
+                ]
             ),
         ]
     }
@@ -1143,10 +1221,10 @@ fn choices_with_widths<const N: usize>(
                     skin::Button::Bronze
                 };
                 focus::button(
-                    button(text(tr(label)).size(13).center().width(Fill))
+                    button(text(tr(label)).size(14).center().width(Fill))
                         .style(move |theme, status| skin::button_style(theme, style, status))
                         .width(Length::FillPortion(width))
-                        .padding([6, 4]),
+                        .padding([9, 3]),
                     change.into(),
                 )
             }),
@@ -1157,6 +1235,51 @@ fn choices_with_widths<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn triggers_wrap_settings_categories_and_leave_room_bumpers_to_the_app() {
+        let profile = tempfile::tempdir().unwrap();
+        let (mut app, _) = Companion::new(
+            profile.path().join("_retail_"),
+            Display::Windowed,
+            Display::Windowed,
+            profile.path().join("assets"),
+            false,
+            None,
+            iced::Size::new(740., 470.),
+            State::new(),
+        );
+        assert!(app.settings_press(PadPress::TriggerRight).is_none());
+        app.page = Page::Settings;
+        for press in [PadPress::PageLeft, PadPress::PageRight, PadPress::Start] {
+            assert!(app.settings_press(press).is_none());
+        }
+        let _ = app.update_settings(Event::ConfirmReset(Some(Reset::Everything)));
+        let _ = app.settings_press(PadPress::TriggerLeft).unwrap();
+        assert_eq!(app.settings.tab, Tab::Performance);
+        assert!(app.settings.reset_confirmation.is_none());
+        for tab in Tab::ALL {
+            let _ = app.settings_press(PadPress::TriggerRight).unwrap();
+            assert_eq!(app.settings.tab, tab);
+        }
+    }
+
+    #[test]
+    fn room_preferences_default_to_full_motion_and_compact_wings_and_reset_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(&path, br#"{"lighter":true,"thin_controller":true}"#).unwrap();
+        let read = || Preferences::read(&path).unwrap();
+        assert!(!read().reduced_motion && !read().full_wings);
+        Preferences::update(&path, Preference::ReducedMotion(true)).unwrap();
+        assert!(read().reduced_motion && !read().full_wings);
+        Preferences::update(&path, Preference::FullWings(true)).unwrap();
+        Preferences::update(&path, Preference::Suggestions(false)).unwrap();
+        assert!(read().reduced_motion && read().full_wings && read().lighter);
+        assert_eq!(read().legacy_thin_controller, Some(true));
+        Preferences::update(&path, Preference::Reset(Reset::Settings)).unwrap();
+        assert!(!read().reduced_motion && !read().full_wings);
+    }
 
     #[test]
     fn polestar_opt_out_survives_an_unrelated_update_and_can_be_reenabled() {

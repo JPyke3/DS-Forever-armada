@@ -385,7 +385,7 @@ impl State {
                 Picture::LevelSmith,
                 Picture::QuestTrail,
             ];
-            let cards: Vec<Card> = PACKAGES
+            let cards = PACKAGES
                 .into_iter()
                 .zip(pictures)
                 .map(|(package, picture)| {
@@ -423,16 +423,8 @@ impl State {
                         }
                     };
                     Card::new(picture, package.title, value, content)
-                })
-                .collect();
-            let mut cards = cards.into_iter();
-            loop {
-                let row: Vec<Card> = (&mut cards).take(5).collect();
-                if row.is_empty() {
-                    break;
-                }
-                list = list.push(card_row(open, 5, row));
-            }
+                });
+            list = list.push(card_row(open, 5, cards));
         }
         let mut imports = column![].spacing(8);
         if self.inventory.imports.is_empty() {

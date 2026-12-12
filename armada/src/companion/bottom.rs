@@ -55,7 +55,18 @@ macro_rules! choices {
     };
 }
 
-choices!(Rest { Thin => "Thin row", Diamonds => "Diamonds" });
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) enum Rest {
+    #[serde(rename = "Thin row")]
+    Thin,
+    Diamonds,
+}
+
+impl Rest {
+    pub(super) const OPTIONS: [(&str, Self); 2] =
+        [("Diamonds", Self::Diamonds), ("Rows", Self::Thin)];
+}
+
 choices!(Combat { Grow => "Grow", SameSize => "Same size", Top => "Top screen" });
 choices!(Quest {
     AboveMap => "Above map", Map => "On map", FootMap => "Map foot",
@@ -700,20 +711,6 @@ impl Companion {
                 [
                     edit_home,
                     Card::new(
-                        Picture::Rest,
-                        "Rest controller",
-                        Rest::OPTIONS
-                            .iter()
-                            .find(|(_, value)| *value == layout.rest)
-                            .map_or("", |(label, _)| *label),
-                        column![choice(
-                            "Rest controller",
-                            layout.rest,
-                            Rest::OPTIONS,
-                            |value| { local(LayoutChange::Rest(value)) }
-                        )],
-                    ),
-                    Card::new(
                         Picture::Swing,
                         "Swing timer",
                         enabled(prefs.swing_timer),
@@ -835,7 +832,7 @@ impl Companion {
                 self.dashboard.has_party(),
                 &self.button_art
             ),
-            choice("Rest controller", draft.rest, Rest::OPTIONS, |value| local(
+            choice("Idle wings", draft.rest, Rest::OPTIONS, |value| local(
                 LayoutChange::Rest(value)
             )),
             choice("Combat layout", draft.combat, Combat::OPTIONS, |value| {
@@ -1089,6 +1086,17 @@ fn stepper(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_wing_choices_keep_the_saved_layout_names() {
+        for (rest, stored) in [(Rest::Thin, "Thin row"), (Rest::Diamonds, "Diamonds")] {
+            assert_eq!(serde_json::to_value(rest).unwrap(), stored);
+            assert_eq!(
+                Layout::decode(Layout::default(), Some(&serde_json::json!({"rest":stored}))).rest,
+                rest
+            );
+        }
+    }
 
     #[test]
     fn party_growth_tracks_group_mode_and_combat_size_without_losing_the_size() {
