@@ -57,6 +57,12 @@ impl Input {
         self.pointed = false;
     }
 
+    pub(in crate::companion) fn cancel_press(&mut self) {
+        self.opener_down = false;
+        self.arrows = [false; 4];
+        self.clear_aim();
+    }
+
     pub(in crate::companion) fn pointed(&mut self, pointed: bool) {
         self.pointed = pointed;
     }

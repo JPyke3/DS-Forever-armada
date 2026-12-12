@@ -125,6 +125,10 @@ impl State {
         self.quantity = None;
         self.receipt = None;
         self.revision = self.revision.wrapping_add(1);
+        self.cancel_hold();
+    }
+
+    pub(super) fn cancel_hold(&mut self) {
         self.charge = None;
         self.sent = None;
         self.acknowledged = false;
@@ -360,6 +364,9 @@ impl Companion {
         if changed {
             self.interact.modal_revision = revision;
             self.interact.changed_window(self.log.world.docs.space());
+        }
+        if self.combat_overlay.blocks_page() {
+            return Task::none();
         }
         if !self.covered() {
             if !self.interact.charging() {

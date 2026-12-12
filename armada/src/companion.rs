@@ -30,6 +30,7 @@ use crate::world::{LogObservation, WorldLog};
 use crate::{rooms, skin};
 
 mod bottom;
+mod combat_overlay;
 pub(crate) mod controller;
 mod dashboard;
 pub(crate) mod focus;
@@ -44,6 +45,7 @@ mod tips;
 mod trackpad;
 mod wings;
 
+use combat_overlay::CombatOverlay;
 use controller::{Kind as WheelKind, wheel};
 use dashboard::{Dashboard, Mode as DashboardMode};
 use navigation::{Navigation, PauseWheel, Screens, WheelControl, context};
@@ -239,6 +241,7 @@ enum Message {
     GameExited,
     Wheel(wheel::Action),
     Key(Named, keyboard::Modifiers, bool),
+    CapturedKeyRelease(Named, keyboard::Modifiers),
     Close,
     Animate,
     Frame,
@@ -255,6 +258,7 @@ enum Message {
     Bottom(bottom::Event),
     HomeBags(dashboard::bags::Event),
     TouchCast(TouchCast),
+    CombatCast(Instant, TouchCast),
     Belt(dashboard::belt::Event),
     Room(rooms::Message),
     Interact(u64, crate::input_controls::interact::Action),
@@ -264,6 +268,31 @@ enum Message {
     TipClipped(Option<tips::Clipped>),
     PortraitLoaded(SystemTime, Option<iced::widget::image::Handle>),
     DashboardMap(terrain_view::Message),
+}
+
+impl Message {
+    fn runs_while_page_paused(&self) -> bool {
+        matches!(
+            self,
+            Self::Opened(_)
+                | Self::Window(..)
+                | Self::WingsHandle(..)
+                | Self::Focused(_)
+                | Self::Frame
+                | Self::Tick
+                | Self::CheckNavigationArt
+                | Self::Close
+                | Self::GameExited
+                | Self::Resized(_)
+                | Self::ScaleFactor(_)
+                | Self::HudWindowConfirmed(..)
+                | Self::Monitors(_)
+                | Self::Shaped(_)
+                | Self::TipClipped(_)
+                | Self::PortraitLoaded(..)
+                | Self::Room(rooms::Message::JournalPortraitsLoaded(_))
+        ) || matches!(self, Self::Settings(event) if event.is_background_result())
+    }
 }
 
 pub fn run(
@@ -392,6 +421,7 @@ struct Companion {
     before_npc: Option<Page>,
     settings: settings::State,
     dashboard: Dashboard,
+    combat_overlay: CombatOverlay,
     wings: wings::Layer,
     keyboard: Keyboard,
     trackpad: trackpad::Trackpad,
@@ -524,6 +554,7 @@ impl Companion {
                 before_npc: None,
                 settings,
                 dashboard,
+                combat_overlay: CombatOverlay::default(),
                 wings: Default::default(),
                 keyboard,
                 trackpad,
@@ -605,7 +636,11 @@ impl Companion {
                     key: Key::Named(key),
                     modifiers,
                     ..
-                }) => Some(Message::Key(key, modifiers, false)),
+                }) => Some(if status == event::Status::Ignored {
+                    Message::Key(key, modifiers, false)
+                } else {
+                    Message::CapturedKeyRelease(key, modifiers)
+                }),
                 _ => None,
             }),
         ];
@@ -649,10 +684,15 @@ impl Companion {
             && self.context.is_none()
             && self.pause_tool().is_none();
         let separate = self.display != Display::Single;
-        let home = visible && separate && matches!(self.page, Page::Home | Page::HomeMenu);
+        let combat_overlay = self.combat_overlay.blocks_page();
+        let home = combat_overlay
+            || (visible && separate && matches!(self.page, Page::Home | Page::HomeMenu));
         let cast = visible && separate && !matches!(self.page, Page::EditHome(_));
-        self.dashboard
-            .animating(home, cast, self.settings.bottom.preferences())
+        self.dashboard.animating(
+            home,
+            cast || combat_overlay,
+            self.settings.bottom.preferences(),
+        ) || self.combat_overlay.moving()
             || (visible && (home || !separate) && self.dashboard_map.minimap_animating())
             || self.interact.charging()
             || self.single.animating()
@@ -662,6 +702,11 @@ impl Companion {
         let now = Instant::now();
         let moving_wings = self.dashboard.top.moving();
         self.dashboard.frame(now);
+        let paused = self.combat_overlay.blocks_page();
+        self.combat_overlay.tick(now);
+        if paused && !self.combat_overlay.blocks_page() {
+            self.sync_local_pad();
+        }
         if self.display == Display::Single && self.single.finish_fades(now) {
             return self.sync_overlay();
         }
@@ -669,6 +714,56 @@ impl Companion {
             return self.sync_wings_frame();
         }
         Task::none()
+    }
+
+    fn sync_combat_overlay(&mut self) {
+        let was_paused = self.combat_overlay.blocks_page();
+        if self.display == Display::Single
+            || !self.log.world.in_world
+            || self.power != Power::Idle
+            || self.closing_at.is_some()
+        {
+            self.combat_overlay = CombatOverlay::default();
+        } else {
+            let obscured = self.page != Page::Home
+                || self.covered()
+                || self.wheel.is_some()
+                || self.context.is_some()
+                || self.pause_tool().is_some()
+                || self.dashboard.bags.active()
+                || self.dashboard.editor.is_interacting()
+                || self.rooms.chat.menu_open();
+            let combat = self.log.world.fields["actionbar"]["hudS"]["c"]
+                .as_bool()
+                .unwrap_or_else(|| single::combat(&self.log.world));
+            let active = combat && (was_paused || obscured);
+            if self.combat_overlay.show(active, Instant::now()) {
+                self.interact.cancel_hold();
+                self.interact.down = None;
+                self.interrupt_chat();
+                self.wheel_keys.clear();
+                if let Some(wheel) = &mut self.wheel {
+                    wheel.input.cancel_press();
+                }
+                if let Some(context) = &mut self.context {
+                    context.cancel_press();
+                }
+                if let Some(controls) = &mut self.controls {
+                    controls.clear_touch_placement();
+                }
+            }
+        }
+        if was_paused != self.combat_overlay.blocks_page() {
+            self.sync_local_pad();
+        }
+    }
+
+    fn touch_cast(&mut self, cell: TouchCast) {
+        if let Some(controls) = &mut self.controls
+            && let Err(error) = controls.touch_cast(cell)
+        {
+            eprintln!("DS Forever touch cast: {error}");
+        }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -679,6 +774,7 @@ impl Companion {
         if frame {
             return task;
         }
+        self.sync_combat_overlay();
         if self.display == Display::Single && covered != self.covered() {
             task = task.chain(if covered {
                 self.focus_page()
@@ -696,7 +792,23 @@ impl Companion {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
+        let message = match message {
+            Message::CapturedKeyRelease(key, modifiers) if self.display == Display::Single => {
+                Message::Key(key, modifiers, false)
+            }
+            Message::CapturedKeyRelease(..) => return Task::none(),
+            message => message,
+        };
         if self.closing_at.is_some() && !matches!(message, Message::Tick) {
+            return Task::none();
+        }
+        if let Message::CombatCast(started, cell) = message {
+            if self.combat_overlay.started == Some(started) {
+                self.touch_cast(cell);
+            }
+            return Task::none();
+        }
+        if self.combat_overlay.blocks_page() && !message.runs_while_page_paused() {
             return Task::none();
         }
         if !self.covered()
@@ -716,27 +828,11 @@ impl Companion {
                     }
                     return Task::none();
                 }
-                Message::Opened(_)
-                | Message::Window(..)
-                | Message::WingsHandle(..)
-                | Message::Focused(_)
-                | Message::Frame
-                | Message::Tick
-                | Message::CheckNavigationArt
-                | Message::Close
-                | Message::GameExited
-                | Message::Resized(_)
-                | Message::ScaleFactor(_)
-                | Message::HudWindowConfirmed(..)
-                | Message::Monitors(_)
-                | Message::Shaped(_)
-                | Message::Interact(..)
+                Message::Interact(..)
                 | Message::Hold(..)
                 | Message::Quantity(..)
-                | Message::ToggleCommerce(..)
-                | Message::TipClipped(_)
-                | Message::PortraitLoaded(..)
-                | Message::Room(rooms::Message::JournalPortraitsLoaded(_)) => {}
+                | Message::ToggleCommerce(..) => {}
+                _ if message.runs_while_page_paused() => {}
                 _ => return Task::none(),
             }
         }
@@ -812,7 +908,7 @@ impl Companion {
             Message::Focused(focused) => {
                 let changed = self.focused != focused;
                 self.focused = focused;
-                if !focused {
+                if !focused && !self.combat_overlay.blocks_page() {
                     self.interact.interrupt();
                     self.interact.down = None;
                     self.interrupt_chat();
@@ -820,6 +916,7 @@ impl Companion {
                 }
                 if changed
                     && self.relayed_pad
+                    && !self.combat_overlay.blocks_page()
                     && !self.covered()
                     && (focused || self.power == Power::Idle)
                 {
@@ -829,7 +926,7 @@ impl Companion {
                     }
                 }
                 self.sync_local_pad();
-                if !focused {
+                if !focused && !self.combat_overlay.blocks_page() {
                     self.dashboard.editor.dismiss();
                     self.wheel_keys.clear();
                     if self.power == Power::Idle {
@@ -918,6 +1015,7 @@ impl Companion {
                 self.context_key(key, modifiers, pressed)
             }
             Message::Key(key, modifiers, pressed) => self.key(key, modifiers, pressed),
+            Message::CapturedKeyRelease(..) => unreachable!("handled before page input"),
             Message::Close => self.begin_close(),
             Message::Animate => {
                 self.loading.advance();
@@ -993,13 +1091,12 @@ impl Companion {
                     && self.context.is_none()
                     && self.log.world.in_world
                     && !self.dashboard.editor.editing()
-                    && let Some(controls) = &mut self.controls
-                    && let Err(error) = controls.touch_cast(cell)
                 {
-                    eprintln!("DS Forever touch cast: {error}");
+                    self.touch_cast(cell);
                 }
                 Task::none()
             }
+            Message::CombatCast(..) => unreachable!("handled before page input"),
             Message::Room(rooms::Message::Chat(event)) => {
                 use rooms::chat::{Menu, Message as Chat};
                 let home = self.page == Page::Home
@@ -1376,6 +1473,8 @@ impl Companion {
         let covered = self.covered();
         let npc_open = rooms::npc::window(&self.log.world).is_some();
         let changed = self.poll_log();
+        self.sync_combat_overlay();
+        let paused = self.combat_overlay.blocks_page();
         let modal_scroll = self.refresh_modal();
         if covered != self.covered() {
             if !covered {
@@ -1386,15 +1485,18 @@ impl Companion {
         }
         let opened = std::mem::take(&mut self.log.world.profession_opened)
             && rooms::professions::active(&self.log.world).is_some();
-        if opened && self.page == Page::Room(PROFESSIONS) {
+        if !paused && opened && self.page == Page::Room(PROFESSIONS) {
             self.rooms.professions.enter(&self.log.world);
         }
-        if !self.log.world.in_world || self.log.world.fields["actionbar"]["hudS"]["c"] == true {
+        if !paused
+            && (!self.log.world.in_world || self.log.world.fields["actionbar"]["hudS"]["c"] == true)
+        {
             if self.context.take().is_some() {
                 self.release_relayed_pad();
             }
             self.log.world.docs.polestar.menu = None;
-        } else if self.controls.is_none()
+        } else if !paused
+            && self.controls.is_none()
             && let Some(menu) = self.log.world.docs.polestar.menu.take()
         {
             self.context = None;
@@ -1415,12 +1517,14 @@ impl Companion {
             rooms::legacy::locked(&self.log.world.docs.legacy).map(str::to_owned);
         let current_bags = &self.log.world.fields["bagsctl"];
         let searching = Mode::parse(current_bags) == Some(Mode::Search);
-        if self.page == Page::Room(BAGS) && searching != was_searching {
+        if !paused && self.page == Page::Room(BAGS) && searching != was_searching {
             self.rooms
                 .bag_search_mode(&self.log.world.fields, searching);
         }
         let bulk = &current_bags["bulk"];
-        let follow_grid = if self.page == Page::Room(BAGS)
+        let follow_grid = if paused {
+            Task::none()
+        } else if self.page == Page::Room(BAGS)
             && bulk.is_object()
             && previous_grid != grid_position(bulk)
         {
@@ -1441,9 +1545,11 @@ impl Companion {
         };
         let bags_opened = !bags_were_open && current_bags["on"] == true;
         let bags_closed = bags_were_open && current_bags["note"] == "left-B";
-        if previous_bag_cursor != crate::input_controls::bags::Slot::parse(&current_bags["cur"])
-            || bags_opened
-            || (!was_trashing && current_bags["trash"] == true)
+        if !paused
+            && (previous_bag_cursor
+                != crate::input_controls::bags::Slot::parse(&current_bags["cur"])
+                || bags_opened
+                || (!was_trashing && current_bags["trash"] == true))
         {
             self.rooms.follow_bag_cursor();
         }
@@ -1495,6 +1601,8 @@ impl Companion {
             && (character_changed || !in_world)
         {
             self.show(origin.return_page())
+        } else if paused {
+            Task::none()
         } else if !npc_open
             && in_world
             && rooms::npc::window(&self.log.world).is_some()
@@ -1566,7 +1674,8 @@ impl Companion {
         } else {
             Task::none()
         };
-        let npc_focus = if self.page == Page::Room(NPC)
+        let npc_focus = if !paused
+            && self.page == Page::Room(NPC)
             && let Some(w) = rooms::npc::window(&self.log.world)
         {
             self.rooms.npc.sync(w).map(Message::Room)
@@ -1616,8 +1725,10 @@ impl Companion {
         }
         if in_world {
             self.dashboard.tick(now);
-            self.sync_belt_edit();
-            self.sync_home_bags();
+            if !paused {
+                self.sync_belt_edit();
+                self.sync_home_bags();
+            }
             if let Some(terrain) = &self.terrain {
                 self.icons.poll(terrain);
             }
@@ -1700,7 +1811,10 @@ impl Companion {
             }),
         };
         let mut transition = Task::none();
-        if in_world && let Some(controls) = &mut self.controls {
+        if in_world
+            && !paused
+            && let Some(controls) = &mut self.controls
+        {
             if self.page == Page::Room(PROFESSIONS)
                 && let Some(intent) = controls.take_profession_disenchant()
                 && self
@@ -1847,7 +1961,8 @@ impl Companion {
         if self.dungeon_visit.before.is_some() && self.rooms.quest_room("map") {
             self.dungeon_visit.moved();
         }
-        let blocked = self.wheel.is_some()
+        let blocked = self.combat_overlay.blocks_page()
+            || self.wheel.is_some()
             || self.context.is_some()
             || self.dashboard.bags.active()
             || self.dashboard.editor.editing()
@@ -1907,6 +2022,7 @@ impl Companion {
             pad.set_active(
                 self.focused
                     && !self.covered()
+                    && !self.combat_overlay.blocks_page()
                     && !self.relayed_pad
                     && !((self.controller_room() || self.page == Page::Room(MACROS))
                         && self.controls.is_some()),
@@ -1928,6 +2044,18 @@ impl Companion {
     }
 
     fn handle_relayed_pad(&mut self, event: PadEvent) -> Task<Message> {
+        if self.combat_overlay.blocks_page() {
+            match event {
+                PadEvent::Released => self.relayed_pad = false,
+                PadEvent::Acquired | PadEvent::Touch | PadEvent::HomeBags | PadEvent::Context => {
+                    if let Some(controls) = &mut self.controls {
+                        controls.close_armada_pad();
+                    }
+                }
+                _ => {}
+            }
+            return Task::none();
+        }
         if self.covered() {
             if event == PadEvent::Released {
                 self.relayed_pad = false;
@@ -2078,7 +2206,7 @@ impl Companion {
     }
 
     fn navigate_pad(&mut self, press: PadPress) -> Task<Message> {
-        if self.covered() {
+        if self.covered() || self.combat_overlay.blocks_page() {
             return Task::none();
         }
         use PadPress::Navigate;
@@ -2884,10 +3012,35 @@ impl Companion {
         if id != self.window {
             return self.wings_view();
         }
-        stack![self.page_view()]
+        let page = stack![self.page_view()]
             .push_maybe(self.tip_view())
-            .push_maybe(self.modal_view())
+            .push_maybe(self.modal_view());
+        if self.display == Display::Single {
+            return page.into();
+        }
+        let paused = self.combat_overlay.blocks_page();
+        let scale = self.page_scale();
+        stack![combat_overlay::page(page.into(), paused, self.focused)]
+            .push_maybe(paused.then(|| {
+                self.dashboard.combat_overlay(
+                    scale,
+                    self.controller.display(),
+                    self.settings.bottom.preferences(),
+                    self.combat_overlay.progress(),
+                    self.combat_overlay.started.filter(|_| {
+                        self.controls
+                            .as_ref()
+                            .is_some_and(InputControls::can_touch_cast)
+                    }),
+                )
+            }))
             .into()
+    }
+
+    fn page_scale(&self) -> f32 {
+        (self.viewport.width / 1240.0)
+            .min(self.viewport.height / 960.0)
+            .clamp(0.01, 1.0)
     }
 
     fn page_view(&self) -> Element<'_, Message> {
@@ -2920,9 +3073,7 @@ impl Companion {
         if let Some(tool) = self.pause_tool() {
             return self.pause_tool_view(tool);
         }
-        let scale = (self.viewport.width / 1240.0)
-            .min(self.viewport.height / 960.0)
-            .clamp(0.01, 1.0);
+        let scale = self.page_scale();
         if matches!(self.page, Page::EditHome(_)) {
             return self.edit_home_view(scale);
         }
@@ -3182,5 +3333,58 @@ mod dungeon_tests {
         visit.moved();
         assert_eq!(visit.observe(Some(33), false), None);
         assert_eq!(visit.observe(None, false), None);
+    }
+}
+
+#[cfg(test)]
+mod combat_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn live_combat_pauses_a_room_without_navigating_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut companion, _) = Companion::new(
+            dir.path().into(),
+            Display::Windowed,
+            Display::Windowed,
+            dir.path().into(),
+            false,
+            None,
+            REFERENCE_LAYOUT_SIZE,
+            settings::State::new(),
+        );
+        companion.log.world.in_world = true;
+        companion.log.world.fields = json!({
+            "actionbar": {"hudS": {"c": false, "aa": true}},
+            "padmap": {"fight": true}
+        });
+        let _ = companion.update(Message::Show(Page::Room(BAGS)));
+        assert!(!companion.combat_overlay.blocks_page());
+
+        companion.log.world.fields["actionbar"]["hudS"]["c"] = json!(true);
+        companion.sync_combat_overlay();
+        assert!(companion.combat_overlay.blocks_page());
+        let _ = companion.update(Message::Show(Page::Home));
+        assert_eq!(companion.page, Page::Room(BAGS));
+        let _ = companion.navigate_pad(PadPress::Navigate(PadButton::Back));
+        assert_eq!(companion.page, Page::Room(BAGS));
+
+        companion.log.world.fields["actionbar"]["hudS"]["c"] = json!(false);
+        companion.sync_combat_overlay();
+        companion
+            .combat_overlay
+            .tick(Instant::now() + Duration::from_millis(240));
+        assert_eq!(companion.page, Page::Room(BAGS));
+        let _ = companion.update(Message::Show(Page::Home));
+        assert_eq!(companion.page, Page::Home);
+
+        companion.log.world.fields["actionbar"]["hudS"]["c"] = json!(true);
+        companion.sync_combat_overlay();
+        assert!(!companion.combat_overlay.blocks_page());
+        companion.display = Display::Single;
+        companion.page = Page::Room(MAP);
+        companion.sync_combat_overlay();
+        assert!(!companion.combat_overlay.blocks_page());
     }
 }

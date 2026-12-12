@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 pub(crate) mod commerce;
 
 pub(crate) fn supported(version: Option<&str>) -> bool {
-    matches!(version, Some("i193" | "i194"))
+    matches!(version, Some("i193" | "i194" | "i195"))
 }
 
 impl Docs {

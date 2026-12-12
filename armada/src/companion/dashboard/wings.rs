@@ -4,14 +4,14 @@ use crate::world::Wings;
 use iced::{Point, Rectangle, Size, Vector};
 
 #[derive(Default)]
-pub(super) struct Slide {
+pub(in crate::companion) struct Slide {
     target: bool,
     progress: f32,
     last: Option<Instant>,
 }
 
 impl Slide {
-    pub(super) fn set(&mut self, target: bool, now: Instant) {
+    pub(in crate::companion) fn set(&mut self, target: bool, now: Instant) {
         if self.target != target {
             self.tick(now);
             self.target = target;
@@ -19,18 +19,18 @@ impl Slide {
         }
     }
 
-    pub(super) fn moving(&self) -> bool {
+    pub(in crate::companion) fn moving(&self) -> bool {
         self.last.is_some()
     }
 
-    pub(super) fn tick(&mut self, now: Instant) {
+    pub(in crate::companion) fn tick(&mut self, now: Instant) {
         let Some(last) = self.last else { return };
         let step = now.saturating_duration_since(last).as_secs_f32() / 0.240;
         self.progress = (self.progress + if self.target { step } else { -step }).clamp(0., 1.);
         self.last = (self.progress != if self.target { 1. } else { 0. }).then_some(now);
     }
 
-    pub(super) fn eased(&self) -> f32 {
+    pub(in crate::companion) fn eased(&self) -> f32 {
         let t = self.progress;
         t * t * (3. - 2. * t)
     }

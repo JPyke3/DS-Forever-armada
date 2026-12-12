@@ -174,6 +174,21 @@ pub(super) enum Event {
     Addons(addons::Event),
 }
 
+impl Event {
+    pub(super) fn is_background_result(&self) -> bool {
+        matches!(
+            self,
+            Self::Feedback(_)
+                | Self::Addons(
+                    addons::Event::Picked(_)
+                        | addons::Event::Reviewed(_)
+                        | addons::Event::Notices(_)
+                        | addons::Event::Finished(_)
+                )
+        )
+    }
+}
+
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Preferences {
