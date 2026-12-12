@@ -12,6 +12,7 @@
 //! Use [RgbaImage::handle] to draw the image with Iced. The worker handles all
 //! game reads, decoding, and scaling.
 
+mod interior;
 mod loose;
 mod render;
 
@@ -173,6 +174,7 @@ pub(crate) struct MapRequest {
     width: i32,
     height: i32,
     framing: Framing,
+    indoors: bool,
 }
 
 impl MapRequest {
@@ -197,9 +199,6 @@ impl MapRequest {
         zoom: f64,
         offset: (f64, f64),
     ) -> Option<Self> {
-        if place["indoors"].as_bool() == Some(true) {
-            return None;
-        }
         Self::from_map(place, width, height, Framing::Room { zoom, offset })
     }
 
@@ -241,6 +240,7 @@ impl MapRequest {
             width: ((f64::from(width) * factor) as i32).max(2),
             height: ((f64::from(height) * factor) as i32).max(2),
             framing,
+            indoors: place["indoors"] == true,
         })
     }
 
@@ -296,9 +296,15 @@ impl MapProjection {
     }
 
     pub(crate) fn with_width(self, width: f64) -> Self {
+        let scale = width / self.width;
         Self {
             width,
-            height: self.height * (width / self.width),
+            height: self.height * scale,
+            center: WorldPoint {
+                west: self.player.west + (self.center.west - self.player.west) * scale,
+                north: self.player.north + (self.center.north - self.player.north) * scale,
+                ..self.center
+            },
             ..self
         }
     }
@@ -349,6 +355,20 @@ pub(crate) struct RgbaImage {
 }
 
 impl RgbaImage {
+    fn from_skia(image: tiny_skia::Pixmap) -> Self {
+        let rgba: Vec<_> = image
+            .pixels()
+            .iter()
+            .map(|p| {
+                let p = p.demultiply();
+                [p.red(), p.green(), p.blue(), p.alpha()]
+            })
+            .collect();
+        Self {
+            handle: Handle::from_rgba(image.width(), image.height(), rgba.into_flattened()),
+        }
+    }
+
     fn from_pixbuf(image: Pixbuf) -> Self {
         let width = image.width();
         let height = image.height();
@@ -373,6 +393,7 @@ pub(crate) struct MapFrame {
     pub(crate) image: RgbaImage,
     pub(crate) map_id: Option<u32>,
     pub(crate) projection: MapProjection,
+    pub(crate) interior: Option<interior::FloorId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -387,6 +408,7 @@ type FrameResult = Result<Option<MapFrame>, String>;
 struct MapSlot {
     request: Option<MapRequest>,
     generation: u64,
+    interior_epoch: u64,
     result: Option<FrameResult>,
     retry_at: Option<Instant>,
 }
@@ -398,10 +420,12 @@ struct Queue {
     pending_icons: VecDeque<u32>,
     icon_ids: HashSet<u32>,
     icons: VecDeque<(u32, Option<RgbaImage>)>,
+    interior_map: Option<(Option<u32>, Option<u32>)>,
+    interior_epoch: u64,
 }
 
 enum Job {
-    Map(MapView, u64, MapRequest),
+    Map(MapView, u64, u64, MapRequest),
     Icon(u32),
 }
 
@@ -411,7 +435,7 @@ impl Queue {
             let slot = &self.maps[view as usize];
             return slot
                 .request
-                .map(|request| Job::Map(view, slot.generation, request));
+                .map(|request| Job::Map(view, slot.generation, slot.interior_epoch, request));
         }
         self.pending_icons.pop_front().map(Job::Icon)
     }
@@ -447,14 +471,29 @@ impl TerrainWorker {
         Ok(Self { shared })
     }
 
+    pub(crate) fn observe_map(&self, place: &Value) {
+        let interior = (place["indoors"] == true && place["ok"] != false)
+            .then(|| (id(&place["mapID"]), id(&place["cont"])));
+        let mut queue = self.shared.queue.lock().unwrap();
+        if queue.interior_map != interior {
+            queue.interior_map = interior;
+            queue.interior_epoch = queue.interior_epoch.wrapping_add(1);
+        }
+    }
+
     /// Replace the pending request for this view. Repeated requests avoid duplicate renders.
     pub(crate) fn request_frame(&self, view: MapView, request: Option<MapRequest>) {
         let mut queue = self.shared.queue.lock().unwrap();
+        let epoch = queue.interior_epoch;
         let slot = &mut queue.maps[view as usize];
-        if slot.request == request && slot.retry_at.is_none_or(|time| Instant::now() < time) {
+        if slot.request == request
+            && (slot.interior_epoch == epoch || !request.is_some_and(|request| request.indoors))
+            && slot.retry_at.is_none_or(|time| Instant::now() < time)
+        {
             return;
         }
         slot.request = request;
+        slot.interior_epoch = epoch;
         slot.generation = slot.generation.wrapping_add(1);
         slot.result = None;
         slot.retry_at = None;
@@ -534,6 +573,7 @@ fn run(shared: &Shared, helper: &Path, root: &Path, cache_root: Option<&Path>) {
     let mut live = cache_root.and_then(|dir| live_cache::Cache::open(dir, root));
     let mut build = None;
     let mut terrain = Terrain::default();
+    let mut interior_epoch = 0;
     let mut open_error: Option<(Instant, String)> = None;
     let mut attempted = HashSet::new();
     while let Some(mut job) = shared.next_job(None) {
@@ -543,7 +583,7 @@ fn run(shared: &Shared, helper: &Path, root: &Path, cache_root: Option<&Path>) {
         };
         let mut reader = None;
         loop {
-            let current = live.as_ref().and_then(|_| live_cache::Build::read(root));
+            let current = live_cache::Build::read(root);
             if build != current {
                 build = current;
                 reader = None;
@@ -606,11 +646,16 @@ fn run(shared: &Shared, helper: &Path, root: &Path, cache_root: Option<&Path>) {
                 }
             };
             match job {
-                Job::Map(view, generation, request) => {
+                Job::Map(view, generation, epoch, request) => {
+                    if interior_epoch != epoch {
+                        terrain.reset_interior();
+                        interior_epoch = epoch;
+                    }
                     let result = terrain.render(request, &mut read);
                     let mut queue = shared.queue.lock().unwrap();
+                    let current_interior = queue.interior_epoch == epoch;
                     let slot = &mut queue.maps[view as usize];
-                    if slot.generation == generation {
+                    if slot.generation == generation && (!request.indoors || current_interior) {
                         if !matches!(&result, Ok(Some(_))) {
                             slot.retry_at = Some(Instant::now() + RETRY);
                         }

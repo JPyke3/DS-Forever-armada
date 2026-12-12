@@ -1704,6 +1704,13 @@ impl Companion {
         } else {
             Task::none()
         };
+        if let Some(worker) = &self.terrain {
+            worker.observe_map(if in_world {
+                &self.log.world.fields["map"]
+            } else {
+                &Value::Null
+            });
+        }
         self.refresh_dashboard_map();
         let map = &self.log.world.fields["map"];
         let spot = self.rooms.journal_map(&self.log.world.docs);

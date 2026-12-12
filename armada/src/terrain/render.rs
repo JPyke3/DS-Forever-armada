@@ -1,5 +1,6 @@
 use super::{
-    FrameResult, Framing, MAP_DB2, MINIMAP_MAX_PX, MapFrame, MapRequest, RgbaImage, minimap_width,
+    FrameResult, Framing, MAP_DB2, MINIMAP_MAX_PX, MapFrame, MapRequest, RgbaImage, WorldPoint,
+    interior, minimap_width,
 };
 use crate::art::{db2, pixels};
 use gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
@@ -7,7 +8,7 @@ use glib::Bytes;
 use std::collections::{HashMap, VecDeque};
 
 const MAP_WDT_FIELD: usize = 21;
-const ADT_YARDS: f64 = 533.33333;
+pub(super) const ADT_YARDS: f64 = 1600.0 / 3.0;
 const MAX_SPAN: f64 = 4.0 * ADT_YARDS;
 const GRID: i32 = 64;
 const TILE_PX: i32 = 512;
@@ -15,16 +16,21 @@ const TILE_PX: i32 = 512;
 #[derive(Default)]
 pub(super) struct Terrain {
     wdts: Option<HashMap<u32, u32>>,
-    indices: HashMap<u32, Vec<u32>>,
+    indices: HashMap<u32, Wdt>,
     tiles: VecDeque<(u32, Pixbuf)>,
+    interiors: interior::Interiors,
 }
 
 impl Terrain {
-    fn index(
+    pub(super) fn reset_interior(&mut self) {
+        self.interiors.reset();
+    }
+
+    fn load_index(
         &mut self,
         continent: u32,
         read: &mut impl FnMut(u32) -> Result<Option<Vec<u8>>, String>,
-    ) -> Result<Option<&[u32]>, String> {
+    ) -> Result<(), String> {
         if self.wdts.is_none() {
             let data = read(MAP_DB2)?.ok_or("Map.db2 is unavailable")?;
             let mut wdts = HashMap::new();
@@ -37,17 +43,17 @@ impl Terrain {
         }
         let wdts = self.wdts.as_ref().unwrap();
         let Some(&fid) = wdts.get(&continent).filter(|&&fid| fid != 0) else {
-            return Ok(None);
+            return Ok(());
         };
         if let std::collections::hash_map::Entry::Vacant(entry) = self.indices.entry(continent) {
             let Some(data) = read(fid)? else {
-                return Ok(None);
+                return Ok(());
             };
-            let tiles =
-                maid(&data).map_err(|err| format!("Read WDT for continent {continent}: {err}"))?;
-            entry.insert(tiles);
+            let index = Wdt::parse(&data)
+                .map_err(|err| format!("Read WDT for continent {continent}: {err}"))?;
+            entry.insert(index);
         }
-        Ok(Some(&self.indices[&continent]))
+        Ok(())
     }
 
     fn tile(
@@ -124,8 +130,34 @@ impl Terrain {
             height = (f64::from(height) * pixels).round() as i32;
         }
         let center = projection.center;
-        let col = f64::from(GRID) / 2.0 - center.west / ADT_YARDS;
-        let row = f64::from(GRID) / 2.0 - center.north / ADT_YARDS;
+        let (col, row) = adt_position(center);
+        self.load_index(center.continent, read)?;
+        let Some(index) = self.indices.get(&center.continent) else {
+            return Ok(None);
+        };
+        if request.indoors
+            && let Some(building) = self.interiors.at(
+                projection.player,
+                index.object_at(projection.player),
+                &index.global,
+                read,
+            )
+        {
+            let room_zoom = match request.framing {
+                Framing::Room { zoom, .. } => Some(zoom),
+                Framing::Minimap(_) => None,
+            };
+            if let Some((image, floor, projection)) =
+                building.draw(projection, width as u32, height as u32, room_zoom)
+            {
+                return Ok(Some(MapFrame {
+                    image: RgbaImage::from_skia(image),
+                    map_id: request.map_id,
+                    projection,
+                    interior: Some(floor),
+                }));
+            }
+        }
         if !(0.0..f64::from(GRID)).contains(&col) || !(0.0..f64::from(GRID)).contains(&row) {
             return Ok(None);
         }
@@ -138,15 +170,13 @@ impl Terrain {
             right.ceil() as i32,
             bottom.ceil() as i32,
         );
-        let Some(index) = self.index(center.continent, read)? else {
-            return Ok(None);
-        };
         let mut visible = Vec::new();
         for row in r0.max(0)..r1.min(GRID) {
             for col in c0.max(0)..c1.min(GRID) {
-                let fid = index[(row * GRID + col) as usize];
-                if fid != 0 {
-                    visible.push((col, row, fid));
+                if let Some(tile) = index.tiles.get((row * GRID + col) as usize)
+                    && tile.minimap != 0
+                {
+                    visible.push((col, row, tile.minimap));
                 }
             }
         }
@@ -200,30 +230,86 @@ impl Terrain {
             image: RgbaImage::from_pixbuf(image),
             map_id: request.map_id,
             projection,
+            interior: None,
         }))
     }
 }
 
-fn maid(mut wdt: &[u8]) -> Result<Vec<u32>, &'static str> {
-    const ENTRIES: usize = (GRID * GRID) as usize;
-    while !wdt.is_empty() {
-        let (header, rest) = wdt
-            .split_at_checked(8)
-            .ok_or("Truncated WDT chunk header")?;
-        let size = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
-        let (chunk, rest) = rest.split_at_checked(size).ok_or("Truncated WDT chunk")?;
-        if &header[..4] == b"DIAM" {
-            if size != ENTRIES * 32 {
-                return Err("Invalid WDT MAID size");
-            }
-            return Ok(chunk
-                .chunks_exact(32)
-                .map(|entry| u32::from_le_bytes(entry[28..].try_into().unwrap()))
-                .collect());
+fn adt_position(point: WorldPoint) -> (f64, f64) {
+    (
+        f64::from(GRID) / 2.0 - point.west / ADT_YARDS,
+        f64::from(GRID) / 2.0 - point.north / ADT_YARDS,
+    )
+}
+
+#[derive(Default)]
+struct Wdt {
+    tiles: Vec<Adt>,
+    global: Vec<interior::Placement>,
+}
+
+struct Adt {
+    obj: u32,
+    minimap: u32,
+}
+
+impl Wdt {
+    fn object_at(&self, player: WorldPoint) -> u32 {
+        let (col, row) = adt_position(player);
+        if (0.0..f64::from(GRID)).contains(&col) && (0.0..f64::from(GRID)).contains(&row) {
+            self.tiles
+                .get((row as i32 * GRID + col as i32) as usize)
+                .map_or(0, |tile| tile.obj)
+        } else {
+            0
         }
-        wdt = rest;
     }
-    Ok(vec![0; ENTRIES])
+
+    fn parse(data: &[u8]) -> Result<Self, &'static str> {
+        let mut wdt = Self::default();
+        let mut global = false;
+        for chunk in chunks(data) {
+            let (tag, bytes) = chunk?;
+            match tag {
+                b"DHPM" => global = bytes.first().is_some_and(|flags| flags & 1 != 0),
+                b"DIAM" if bytes.len() == (GRID * GRID * 32) as usize => {
+                    wdt.tiles = bytes
+                        .chunks_exact(32)
+                        .map(|entry| Adt {
+                            obj: u32::from_le_bytes(entry[4..8].try_into().unwrap()),
+                            minimap: u32::from_le_bytes(entry[28..32].try_into().unwrap()),
+                        })
+                        .collect();
+                }
+                b"DIAM" => return Err("Invalid WDT MAID size"),
+                _ => {}
+            }
+        }
+        if global {
+            wdt.global = interior::placements(data);
+        }
+        Ok(wdt)
+    }
+}
+
+pub(super) fn chunks(
+    mut data: &[u8],
+) -> impl Iterator<Item = Result<(&[u8; 4], &[u8]), &'static str>> {
+    std::iter::from_fn(move || {
+        if data.is_empty() {
+            return None;
+        }
+        let rest = std::mem::take(&mut data);
+        let Some((header, rest)) = rest.split_at_checked(8) else {
+            return Some(Err("Truncated chunk header"));
+        };
+        let size = u32::from_le_bytes(header[4..].try_into().unwrap()) as usize;
+        let Some((body, tail)) = rest.split_at_checked(size) else {
+            return Some(Err("Truncated chunk"));
+        };
+        data = tail;
+        Some(Ok((header[..4].try_into().unwrap(), body)))
+    })
 }
 
 #[cfg(test)]
@@ -244,8 +330,18 @@ mod tests {
         }
         let mut terrain = Terrain {
             wdts: Some(HashMap::from([(0, 1)])),
-            indices: HashMap::from([(0, index)]),
+            indices: HashMap::from([(
+                0,
+                Wdt {
+                    tiles: index
+                        .into_iter()
+                        .map(|minimap| Adt { obj: 0, minimap })
+                        .collect(),
+                    ..Wdt::default()
+                },
+            )]),
             tiles: VecDeque::from([(2, tile), (3, east)]),
+            ..Terrain::default()
         };
         let place = json!({
             "mapID":27,"x":0.4985,"y":0.5,

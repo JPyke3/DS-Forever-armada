@@ -34,6 +34,7 @@ enum Storage {
 
 pub(crate) struct Record<'a, const N: usize> {
     pub values: [i64; N],
+    pub parent: Option<u32>,
     bits: [usize; N],
     strings: &'a [u8],
     string_offset: i64,
@@ -200,15 +201,25 @@ pub(crate) fn rows<const N: usize>(
             .checked_add(section.records * stride)
             .ok_or(INVALID)?;
         let ids = strings.checked_add(section.strings).ok_or(INVALID)?;
-        let Some(end) = section.copies.checked_mul(8).and_then(|copies| {
-            ids.checked_add(section.ids)?
-                .checked_add(section.relationships)?
-                .checked_add(copies)
-        }) else {
-            return Err(INVALID);
-        };
-        if end > data.len() {
-            return Err(INVALID);
+        let related = ids
+            .checked_add(section.ids)
+            .and_then(|offset| offset.checked_add(section.copies.checked_mul(8)?))
+            .ok_or(INVALID)?;
+        let related = data
+            .get(related..)
+            .and_then(|tail| tail.get(..section.relationships))
+            .ok_or(INVALID)?;
+        let mut parents = HashMap::new();
+        if let Some(pairs) = related.get(12..)
+            && word(related, 0).checked_mul(8) == Some(pairs.len())
+            && word(related, 0) <= section.records
+        {
+            for pair in pairs.chunks_exact(8) {
+                let row = word(pair, 4);
+                if row < section.records {
+                    parents.insert(row, word(pair, 0) as u32);
+                }
+            }
         }
 
         let inline_id = formats
@@ -235,6 +246,7 @@ pub(crate) fn rows<const N: usize>(
                 id,
                 Record {
                     values,
+                    parent: parents.get(&row).copied(),
                     bits,
                     strings: &data[strings..ids],
                     string_offset: (row as i64 - count as i64) * stride as i64,
