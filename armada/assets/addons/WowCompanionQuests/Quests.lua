@@ -3600,7 +3600,7 @@ end
 -- ships in the app; everything comes from the player's own install at runtime. READ ONLY: the game's completed-quest list
 -- (C_QuestLog.GetAllCompletedQuestIDs, else GetQuestsCompleted), the log, titles (C_QuestLog.GetTitleForQuestID, else QuestieDB's name),
 -- area names (C_Map.GetAreaInfo, else the zone map's name); no cell, no pad row, no CVar / binding / macro, nothing saved.
--- WHEN: the quests guest taken (the room shows) - WC.qie.shown from holdGuest - and, while it holds, a turn-in / an accepted / a dropped
+-- WHEN: the Armada snapshot stream or the quests guest, then a turn-in / an accepted / a dropped
 -- quest (SOON_S later). One build at a time, in slices (sliced, calm: it waits out a fight), and only when something changed or the last
 -- complete send is AGAIN_S old (an app made again has no pages). The documents, one a frame:
 --   {"type":"qie","v":QV,"ok":true,"set":n,"st":"indexing"}                        QuestieDB is there, its index not built yet
@@ -3707,6 +3707,7 @@ WC.qie = (function()
     end
     local function send(d) pcall(function() WC.send(WC.encode(d)); WC.push() end) end
     local function held()
+        if M.streaming then return true end
         local g = guest.quests
         return g and (g.held or g.pending) and true or false
     end
@@ -4253,8 +4254,14 @@ WC.djt = (function()
     return M
 end)()
 
--- Armada rooms also read the journal without taking a controller guest.
+-- Armada reads both books without taking the Android controller guest.
 if WC.onSnapshot then
+    WC.onSnapshot("questie", function(reason)
+        if RIDE[reason] then
+            WC.qie.streaming = true
+            WC.qie.want()
+        end
+    end)
     WC.onSnapshot("dungeon-journal", function(reason)
         if RIDE[reason] then WC.djt.want(reason == "manual") end
     end)

@@ -377,7 +377,23 @@ fn armada_pad_replays_only_current_boot_navigation_between_take_and_release() {
     assert_eq!(
         send(
             &mut fixture,
-            armada_pad_event(12, 6, "released", None),
+            armada_pad_event(12, 6, "repeat", Some("PAD1")),
+            live
+        ),
+        None
+    );
+    assert_eq!(
+        send(
+            &mut fixture,
+            armada_pad_event(12, 6, "repeat", Some("PADDUP")),
+            live
+        ),
+        Some(PadEvent::Repeat(PadButton::Up))
+    );
+    assert_eq!(
+        send(
+            &mut fixture,
+            armada_pad_event(12, 7, "released", None),
             live
         ),
         Some(PadEvent::Released)
@@ -1937,5 +1953,45 @@ fn bag_destroy_release_cannot_retarget_a_new_prompt_or_repeat_a_delete() {
     fixture.advance(seconds(2));
     fixture.controls.bag_action_at(current, &bags, fixture.now);
     assert!(fixture.controls.pending.is_none());
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn polestar_frames_use_the_live_pnav_row_and_checksum() {
+    use polestar::Command;
+    let mut fixture = Fixture::new();
+    let mut report = hub();
+    let command = Command::Continue { stamp: 893, tab: 2 };
+    fixture.observe(report.clone());
+    assert!(fixture.controls.polestar_at(command, fixture.now).is_err());
+    report["hub"]["pad"]["rows"]["pnav"] = json!(21);
+    report["hub"]["pad"]["sizes"]["pnav"] = json!(40);
+    fixture.observe(report.clone());
+    fixture.controls.polestar_at(command, fixture.now).unwrap();
+    for col in [38, 12, 18, 24, 29, 2, 1] {
+        let x = 360. + 6. * f64::from(col);
+        assert_eq!(coordinates(&fixture.receive()), (x, 54., x + 6., 56.));
+    }
+    for invalid in [
+        Command::Step { stamp: 10, step: 2 },
+        Command::Choose {
+            stamp: 500,
+            option: 36,
+        },
+        Command::Load {
+            stamp: 500,
+            guide: 0,
+        },
+        Command::Navigate {
+            map: 47,
+            x: 1.1,
+            y: 0.5,
+        },
+    ] {
+        assert!(fixture.controls.polestar_at(invalid, fixture.now).is_err());
+    }
+    report["hub"]["combat"] = json!(true);
+    fixture.observe(report);
+    assert!(fixture.controls.polestar_at(command, fixture.now).is_err());
     assert!(fixture.taps.try_recv().is_err());
 }

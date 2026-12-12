@@ -1892,7 +1892,7 @@ do
     local KEYS = { PAD1 = true, PAD2 = true, PADLSHOULDER = true, PADRSHOULDER = true }
     local TRIGGERS = { PADLTRIGGER = true, PADRTRIGGER = true }
     local expires, loading, seq = 0, false, 0
-    local phase, dpadDown, startDown
+    local phase, dpadDown, startDown, repeatAt
     local left, right, handoffUntil = 0, 0, nil
     local aiming, pointed, stable, since
     local function available()
@@ -1964,6 +1964,7 @@ do
         elseif DPAD[key] then
             if down then
                 dpadDown = key
+                repeatAt = GetTime() + 0.4
                 if phase ~= "wheel" then emit("press", key) end
             elseif dpadDown == key then
                 dpadDown = nil
@@ -2082,6 +2083,9 @@ do
         local holder = WC.capture and WC.capture.state().holder
         if phase and (inCombat() or holder ~= ID or not leased() or not WC.padMap.armadaWorld()) then
             release(false)
+        elseif phase == "room" and (dpadDown == "PADDUP" or dpadDown == "PADDDOWN") and GetTime() >= repeatAt then
+            emit("repeat", dpadDown)
+            repeatAt = GetTime() + 0.15
         elseif not phase and holder == ID and not inCombat() then
             WC.capture.release(ID)
         end

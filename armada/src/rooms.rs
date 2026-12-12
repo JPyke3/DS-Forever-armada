@@ -26,6 +26,7 @@ pub(crate) mod chat;
 mod inventory;
 mod journal;
 pub(crate) mod portrait;
+mod quests;
 mod records;
 
 type Pane<'a> = Element<'a, Message>;
@@ -34,7 +35,7 @@ type Pane<'a> = Element<'a, Message>;
 pub enum Message {
     Aura(auras::Event),
     Chat(chat::Message),
-    Quest(QuestKey),
+    Quest(quests::Action),
     Journal(journal::Message),
     JournalPortraitsLoaded(journal::PortraitResult),
     BagQuery(String),
@@ -56,7 +57,7 @@ pub enum Message {
 pub struct RoomState {
     pub(crate) auras: auras::State,
     pub(crate) chat: chat::State,
-    quest: Option<QuestKey>,
+    pub(crate) quests: quests::State,
     journal: journal::State,
     bags: inventory::BagState,
     character_page: usize,
@@ -75,7 +76,7 @@ impl RoomState {
         Self {
             auras: auras::State::default(),
             chat: chat::State::default(),
-            quest: None,
+            quests: Default::default(),
             journal: journal::State::new(addons),
             bags: Default::default(),
             character_page: 0,
@@ -93,7 +94,7 @@ impl RoomState {
     pub fn update(&mut self, message: Message, docs: &Docs) -> Task<Message> {
         match message {
             Message::Chat(message) => return self.chat.update(message),
-            Message::Quest(quest) => self.quest = Some(quest),
+            Message::Quest(_) => {}
             Message::Journal(message) => return self.journal.update(message, docs),
             Message::JournalPortraitsLoaded(result) => self.journal.finish_portraits(result),
             Message::BagQuery(query) => {
@@ -134,6 +135,20 @@ impl RoomState {
         Task::none()
     }
 
+    pub(crate) fn quest_room(&self, room: &str) -> bool {
+        matches!(room, "map" | "quests") && !self.journal.is_open(room)
+    }
+
+    pub(crate) fn back_label(&self, room: &str) -> Option<&'static str> {
+        if self.journal.is_open(room) {
+            Some("Back")
+        } else if self.quest_room(room) && self.quests.back_action(room).is_some() {
+            Some(if room == "map" { "Close quest" } else { "Back" })
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn poll_journal(&mut self, room: &str, docs: &Docs) -> Task<Message> {
         if self.journal.is_open(room) {
             self.journal.poll(docs)
@@ -150,6 +165,7 @@ impl RoomState {
 
     pub(crate) fn leave_room(&mut self, room: &str) {
         self.journal.close();
+        self.quests.leave();
         self.dismiss_detail(room);
     }
 
@@ -204,7 +220,12 @@ pub fn view<'a>(
         "map" | "quests" if state.journal.is_open(room) => {
             journal::view(room, &world.docs, &art, &state.journal)
         }
-        "map" => map_room(&fields["map"], map, auras::widget(world, &art, 6)),
+        "map" => state.quests.map_view(
+            world,
+            &art,
+            map,
+            controller.glyphs.badge(controller::Face::A),
+        ),
         "buffs" => auras::view(
             world,
             &art,
@@ -220,7 +241,9 @@ pub fn view<'a>(
             &state.bags,
             controls.filter(|_| world.live_bags),
         ),
-        "quests" => quests(&fields["quests"], &art, state.quest.as_ref()),
+        "quests" => state
+            .quests
+            .view(world, &art, controller.glyphs.badge(controller::Face::A)),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
         "chat" => state.chat.view(&fields["chat"], ui_scale),
         "controller" => records::controller(world, &art, state, controller, controls),
@@ -716,359 +739,4 @@ fn location(place: &Value) -> String {
         .map(|(x, y)| format!("{:.1}%, {:.1}%", x * 100., y * 100.))
         .unwrap_or_default();
     joined([zone, subzone, coordinates])
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuestKey {
-    id: Option<u64>,
-    title: String,
-}
-
-struct Quest<'a> {
-    key: QuestKey,
-    source: &'a Value,
-    zone: String,
-    status: &'static str,
-    tag: &'static str,
-    objectives: Vec<Objective>,
-}
-
-impl Quest<'_> {
-    fn title(&self) -> &str {
-        if self.key.title.is_empty() {
-            tr("Untitled quest")
-        } else {
-            &self.key.title
-        }
-    }
-}
-
-struct Objective {
-    line: String,
-    have: u64,
-    need: u64,
-    done: bool,
-}
-
-fn quests<'a>(doc: &Value, art: &Art, selected: Option<&QuestKey>) -> Pane<'a> {
-    let focus_id = count(&doc["focus"]).filter(|id| *id > 0);
-    let sources: Vec<_> = rows(&doc["list"], 100).collect();
-    let focused = focus_id
-        .and_then(|id| {
-            sources
-                .iter()
-                .position(|quest| count(&quest["id"]) == Some(id))
-        })
-        .or_else(|| sources.iter().position(|quest| flag(&quest["focus"])));
-    let quests: Vec<_> = sources
-        .into_iter()
-        .enumerate()
-        .map(|(index, quest)| {
-            let id = count(&quest["id"]).filter(|id| *id > 0);
-            let status = if flag(&quest["failed"]) {
-                "Failed"
-            } else if flag(&quest["ready"]) || flag(&quest["done"]) {
-                "Ready to turn in"
-            } else {
-                ""
-            };
-            let tag = if focused == Some(index) {
-                tr("Focused")
-            } else if count(&quest["watch"]).is_some() {
-                tr("Tracked")
-            } else {
-                ""
-            };
-            let objectives = rows(&quest["obj"], 32)
-                .map(|obj| {
-                    let have = count(&obj["have"]);
-                    let need = count(&obj["need"]).unwrap_or(0);
-                    let title = word(&obj["t"]);
-                    let progress = have.filter(|_| need > 0).map(|n| format!("{n}/{need}"));
-                    let line = match progress {
-                        Some(progress) if !title.contains(&progress) => joined([title, progress]),
-                        _ => title,
-                    };
-                    Objective {
-                        line: or(line, || tr("Objective").into()),
-                        have: have.unwrap_or(0),
-                        need,
-                        done: flag(&obj["f"]),
-                    }
-                })
-                .collect();
-            Quest {
-                key: QuestKey {
-                    id,
-                    title: word(&quest["title"]),
-                },
-                source: quest,
-                zone: word(&quest["zone"]),
-                status,
-                tag,
-                objectives,
-            }
-        })
-        .collect();
-    let total = count(&doc["maxQ"])
-        .filter(|n| *n > 0)
-        .map(|total| format!("{} / {total}", quests.len()));
-    let page = column![
-        row![heading(tr("Quests")).size(22)]
-            .push_maybe(total.map(note))
-            .push(iced::widget::horizontal_space())
-            .push(journal::door("Dungeon Journal"))
-            .spacing(9)
-            .align_y(iced::Alignment::Center),
-    ]
-    .spacing(5)
-    .height(Fill);
-    let selected_index = selected
-        .and_then(|key| {
-            quests.iter().position(|quest| match key.id {
-                Some(id) => quest.key.id == Some(id),
-                None => quest.key == *key,
-            })
-        })
-        .or(focused)
-        .unwrap_or(0);
-    let Some(selected) = quests.get(selected_index) else {
-        return page
-            .push(surface(
-                note(if doc["list"].is_array() {
-                    tr("Your quest log is empty.")
-                } else {
-                    tr("Waiting for quests")
-                }),
-                Surface::List,
-            ))
-            .into();
-    };
-
-    let mut list = column![].spacing(5);
-    let mut previous_zone = "";
-    for (index, quest) in quests.iter().enumerate() {
-        if !quest.zone.is_empty() && quest.zone != previous_zone {
-            list = list.push(note(quest.zone.clone()));
-        }
-        previous_zone = &quest.zone;
-        let mut face = column![
-            heading(quest.title())
-                .size(21)
-                .color(color(quest_color(quest.source, doc)))
-        ]
-        .spacing(4)
-        .width(Fill);
-        let pending: Vec<_> = quest.objectives.iter().filter(|obj| !obj.done).collect();
-        let summary = if !quest.status.is_empty() {
-            tr(quest.status).into()
-        } else {
-            match pending.as_slice() {
-                [] => word(&quest.source["wp"]),
-                [one] => one.line.clone(),
-                [one, rest @ ..] => tr_format(
-                    "{objective}  +{count} more",
-                    &[("objective", &one.line), ("count", &rest.len())],
-                ),
-            }
-        };
-        add_text(&mut face, joined([summary, quest.tag.into()]), MUTED);
-        if !quest.objectives.is_empty() {
-            let have: u64 = quest
-                .objectives
-                .iter()
-                .map(|obj| {
-                    if obj.need > 0 {
-                        obj.have.min(obj.need)
-                    } else {
-                        u64::from(obj.done)
-                    }
-                })
-                .sum();
-            let need: u64 = quest.objectives.iter().map(|obj| obj.need.max(1)).sum();
-            face = face.push(
-                progress_bar(0.0..=1.0, (have as f64 / need as f64) as f32)
-                    .height(4)
-                    .style(|_| progress_bar::Style {
-                        background: skin::INK.into(),
-                        bar: GOLD.into(),
-                        border: iced::Border::default(),
-                    }),
-            );
-        }
-        list = list.push(press(
-            action(
-                row![heading("!").size(24), face]
-                    .spacing(10)
-                    .align_y(iced::Alignment::Center),
-                index == selected_index,
-            )
-            .width(Fill),
-            Message::Quest(quest.key.clone()),
-        ));
-    }
-    let detail = quest_detail(selected, doc, art);
-    page.push(
-        row![
-            surface_art(pane_scroll(list), Surface::List, art.kit("pane_left"))
-                .width(Length::FillPortion(7)),
-            surface_art(pane_scroll(detail), Surface::Detail, art.kit("pane_right"))
-                .width(Length::FillPortion(5))
-        ]
-        .spacing(8)
-        .height(Fill),
-    )
-    .into()
-}
-
-fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Message> {
-    let mut detail =
-        column![heading(quest.title()).color(color(quest_color(quest.source, doc)))].spacing(9);
-    add_text(
-        &mut detail,
-        joined([
-            count(&quest.source["lv"])
-                .filter(|n| *n > 0)
-                .map(|n| tr_format("Level {level}", &[("level", &n)]))
-                .unwrap_or_default(),
-            quest.zone.clone(),
-            quest.tag.into(),
-        ]),
-        MUTED,
-    );
-    add_text(
-        &mut detail,
-        tr(quest.status),
-        if flag(&quest.source["failed"]) {
-            color("#ff8273")
-        } else {
-            color("#8bd278")
-        },
-    );
-    let waypoint = word(&quest.source["wp"]);
-    if !waypoint.is_empty() {
-        detail =
-            detail.push(text(tr_format("Next: {waypoint}", &[("waypoint", &waypoint)])).color(INK));
-    }
-    if !quest.objectives.is_empty() {
-        detail = detail.push(heading(tr("Objectives")).size(16));
-        for objective in &quest.objectives {
-            let (mark, tint) = if objective.done {
-                ("✓", color("#8bd278"))
-            } else {
-                ("•", INK)
-            };
-            detail = detail.push(text(format!("{mark} {}", objective.line)).color(tint));
-        }
-    }
-    if let Some(rewards) = quest_rewards(&quest.source["rw"], art) {
-        detail = detail.push(panel(rewards).style(|theme| Surface::Paper.style(theme)));
-    }
-    let description = clean(&quest.source["desc"], 4000, false);
-    if !description.is_empty() {
-        detail = detail.push(panel(
-            column![
-                heading(tr("Description")).size(16),
-                text(description).color(INK)
-            ]
-            .spacing(6),
-        ));
-    }
-    detail
-}
-
-fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> {
-    let mut paper = column![heading(tr("Rewards")).size(21).color(PAPER_INK)].spacing(6);
-    let mut has_rewards = false;
-    for (key, name, limit) in [
-        ("ch", tr("Choose one"), 10),
-        (
-            "it",
-            if rewards["ch"]
-                .as_array()
-                .is_some_and(|choices| !choices.is_empty())
-            {
-                tr("You will also receive")
-            } else {
-                tr("You will receive")
-            },
-            10,
-        ),
-        ("sp", tr("You will learn"), 4),
-    ] {
-        let mut header = false;
-        for reward in rows(&rewards[key], limit) {
-            let mut title = word(&reward["n"]);
-            if title.is_empty() {
-                if key == "sp" || icon_id(&reward["id"]).is_none() {
-                    continue;
-                }
-                title = "…".into();
-            }
-            if !header {
-                paper = paper.push(note(name).color(PAPER_INK));
-                header = true;
-                has_rewards = true;
-            }
-            let tint = if reward["u"].as_bool() == Some(false) {
-                title.push_str(tr(" · Unusable"));
-                color("#ff8273")
-            } else {
-                let colors = [
-                    "#aaa59f", "#fff4dc", "#86e25e", "#81bbff", "#d096fa", "#ffb653", "#ead4aa",
-                    "#9fe1f1",
-                ];
-                color(colors[number(&reward["q"], 0, 7).unwrap_or(1) as usize])
-            };
-            let mut reward_row = row![].spacing(7).align_y(iced::Alignment::Center);
-            if let Some(icon) = art.icon(icon_id(&reward["ic"])) {
-                reward_row = reward_row.push(image_at(icon, 32));
-            }
-            reward_row = reward_row.push(text(title).color(tint));
-            if let Some(quantity) = count(&reward["c"]).filter(|n| *n > 1) {
-                reward_row = reward_row.push(note(format!("×{quantity}")));
-            }
-            paper = paper.push(panel(reward_row).padding([5, 8]));
-        }
-    }
-    let amount = |key, name| {
-        count(&rewards[key])
-            .filter(|n| *n > 0)
-            .map(|n| format!("{name} {n}"))
-            .unwrap_or_default()
-    };
-    let summary = joined([
-        amount("xp", tr("Experience")),
-        coin_text(count(&rewards["m"]).unwrap_or(0)),
-        amount("hon", tr("Honor")),
-    ]);
-    has_rewards |= !summary.is_empty();
-    add_text(&mut paper, summary, PAPER_INK);
-    has_rewards.then_some(paper)
-}
-
-fn map_room<'a>(place: &Value, map: &'a TerrainView, buffs: Option<Pane<'a>>) -> Pane<'a> {
-    let title = or(word(&place["subzone"]), || word(&place["zone"]));
-    let header = Row::new()
-        .push(heading(title).width(Fill))
-        .push_maybe(buffs)
-        .push(journal::door("Dungeons"))
-        .spacing(9)
-        .align_y(iced::Alignment::Center);
-    let mut page = column![header].spacing(4).height(Fill);
-    if place.is_null() || place["ok"].as_bool() == Some(false) {
-        return page
-            .push(panel(note(tr("Waiting for map data"))).height(Fill))
-            .into();
-    }
-    page = page.push(
-        panel(map.view(1.0).map(Message::Map))
-            .padding(0)
-            .height(Fill),
-    );
-    let current = location(place);
-    if !current.is_empty() {
-        page = page.push(note(current));
-    }
-    page.height(Fill).into()
 }

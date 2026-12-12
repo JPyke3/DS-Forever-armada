@@ -298,6 +298,17 @@ impl MapProjection {
         (point.continent == self.center.continent).then(|| self.project(point))
     }
 
+    pub(crate) fn world_marker(self, continent: i64, north: f64, west: f64) -> Option<(f64, f64)> {
+        let continent = u32::try_from(continent).ok()?;
+        (continent == self.center.continent).then(|| {
+            self.project(WorldPoint {
+                continent,
+                north,
+                west,
+            })
+        })
+    }
+
     pub(crate) fn scale(self, yards: f64) -> (f64, f64) {
         (yards / self.width, yards / self.height)
     }

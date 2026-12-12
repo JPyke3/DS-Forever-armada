@@ -921,6 +921,10 @@ pub struct Docs {
 }
 
 impl Docs {
+    pub(crate) fn corpse_run(&self) -> bool {
+        self.death.is_some() || self.polestar.path.as_ref().is_some_and(|path| path.death)
+    }
+
     fn accept(&mut self, doc: Map<String, Value>) -> bool {
         match doc.get("type").and_then(Value::as_str).unwrap_or_default() {
             "dmeter" => keep(&mut self.damage, DamageMeter::parse(&doc)),
@@ -934,6 +938,10 @@ impl Docs {
             "pgop" => keep(&mut self.polestar.answer, PolestarAnswer::parse(&doc)),
             "pmenu" => keep(&mut self.polestar.menu, PlayerMenu::parse(&doc)),
             "pstep" => self.polestar.step(&doc),
+            "pnavroute" => read_optional(
+                &mut self.polestar.path,
+                NavPath::read(&doc, self.death.is_some()),
+            ),
             "pnav" => keep(&mut self.polestar.nav, NavAnswer::parse(&doc)),
             "pskip" => keep(&mut self.polestar.skip, SkipAnswer::parse(&doc)),
             "qdbavail" => keep(&mut self.questie.available, AvailQuests::parse(&doc)),
@@ -946,7 +954,20 @@ impl Docs {
             "djt" => self.journal.header(&doc),
             "djtd" => self.journal.store_page(&doc),
             "dungeon" => keep(&mut self.dungeon, Dungeon::parse(&doc)),
-            "pdeath" => read_optional(&mut self.death, DeathAdvice::parse(&doc)),
+            "pdeath" => {
+                let Some(advice) = DeathAdvice::parse(&doc) else {
+                    return false;
+                };
+                let stale = self
+                    .polestar
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| p.death != advice.is_some());
+                if stale {
+                    self.polestar.path = None;
+                }
+                read_optional(&mut self.death, Some(advice)) || stale
+            }
             "lsguide" => keep(&mut self.levelsmith, LevelSmith::parse(&doc)),
             "coll" => self.collections.collect(&doc),
             "collack" => keep(&mut self.collections.ack, CollectionAck::parse(&doc)),
@@ -1442,6 +1463,7 @@ pub struct Polestar {
     pub answer: Option<PolestarAnswer>,
     pub menu: Option<PlayerMenu>,
     pub nav: Option<NavAnswer>,
+    pub path: Option<NavPath>,
     pub skip: Option<SkipAnswer>,
     pub step: Option<PolestarStep>,
     pub step_why: Option<String>,
@@ -1456,13 +1478,36 @@ impl Polestar {
         let Some(next) = Guide::parse(doc) else {
             return false;
         };
-        if self
-            .guide
-            .as_ref()
-            .is_some_and(|guide| guide.stamp != next.stamp)
+        if !next.have
+            || next.none
+            || self
+                .guide
+                .as_ref()
+                .is_some_and(|old| old.stamp != next.stamp)
         {
-            self.titles.clear();
-            self.details.clear();
+            // A new pass can publish its titles before its summary.
+            self.titles.retain(|stamp, _| *stamp == next.stamp);
+            self.details.retain(|(stamp, _), _| *stamp == next.stamp);
+            self.step = None;
+            // Repeated "no guide" snapshots can coexist with a manual quest route.
+            if self.path.as_ref().is_some_and(|path| !path.death)
+                && self.guide.as_ref().is_none_or(|old| {
+                    old.have != next.have || old.none != next.none || old.stamp != next.stamp
+                })
+            {
+                self.path = None;
+            }
+        }
+        if !next.have {
+            self.list = None;
+        }
+        if !next.route
+            || self
+                .route
+                .as_ref()
+                .is_some_and(|r| r.stamp != next.route_stamp)
+        {
+            self.route = None;
         }
         keep(&mut self.guide, Some(next))
     }
@@ -1515,13 +1560,6 @@ impl Polestar {
         if self.details.len() >= MAX_STEPS && !self.details.contains_key(&key) {
             return false;
         }
-        if self
-            .guide
-            .as_ref()
-            .is_some_and(|guide| guide.stamp != detail.stamp)
-        {
-            self.details.clear();
-        }
         self.details.insert(key, detail);
         true
     }
@@ -1530,7 +1568,14 @@ impl Polestar {
         if doc_flag(doc, "none") {
             return self.route.take().is_some();
         }
-        keep(&mut self.route, Route::parse(doc))
+        keep(
+            &mut self.route,
+            Route::parse(doc).filter(|route| {
+                self.guide
+                    .as_ref()
+                    .is_some_and(|guide| guide.route && guide.route_stamp == route.stamp)
+            }),
+        )
     }
 
     fn step(&mut self, doc: &Map<String, Value>) -> bool {
@@ -1900,6 +1945,48 @@ impl PolestarStep {
     }
 }
 
+/// Polestar's walking geometry (pnavroute), distinct from a guide's path choices (pgroute).
+#[derive(Debug, PartialEq)]
+pub struct NavPath {
+    pub death: bool,
+    pub legs: Vec<NavLeg>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct NavLeg {
+    pub continent: i64,
+    pub points: Vec<(f64, f64)>,
+}
+
+impl NavPath {
+    fn read(doc: &Map<String, Value>, dead: bool) -> Option<Option<Self>> {
+        if doc_flag(doc, "none") {
+            return Some(None);
+        }
+        let legs = doc.get("legs")?.as_array()?;
+        let mut budget = 2000usize;
+        let mut path = Self {
+            death: doc.get("death").and_then(Value::as_bool).unwrap_or(dead),
+            legs: Vec::new(),
+        };
+        for leg in legs {
+            let leg = leg.as_object()?;
+            let continent = doc_whole(leg, "c")?;
+            let coords = leg.get("p")?.as_array()?;
+            if coords.len() < 4 || coords.len() % 2 != 0 {
+                return None;
+            }
+            budget = budget.checked_sub(coords.len() / 2)?;
+            let points = coords
+                .chunks_exact(2)
+                .map(|p| Some((number(p.first())?, number(p.get(1))?)))
+                .collect::<Option<Vec<_>>>()?;
+            path.legs.push(NavLeg { continent, points });
+        }
+        Some((!path.legs.is_empty()).then_some(path))
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct NavAnswer {
     pub version: Option<String>,
@@ -2196,7 +2283,14 @@ pub struct DoneQuest {
     pub name: String,
     pub level: i64,
     pub zone: i64,
-    pub flags: i64,
+    pub chain: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainStatus {
+    Upcoming,
+    InLog,
+    Completed,
 }
 
 #[derive(Debug, PartialEq)]
@@ -2204,16 +2298,16 @@ pub struct ChainStep {
     pub id: i64,
     pub name: String,
     pub level: i64,
-    pub zone: i64,
+    pub status: ChainStatus,
 }
 
 #[derive(Debug, PartialEq)]
 pub struct QuestieZone {
     pub id: i64,
-    pub name: i64,
     pub done: i64,
     pub total: i64,
-    pub flag: i64,
+    pub level: i64,
+    pub map: i64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -2286,10 +2380,10 @@ impl Questie {
                         .take(MAX_ZONES)
                         .map(|zone| QuestieZone {
                             id: zone.first().and_then(integer).unwrap_or(0) as i64,
-                            name: zone.get(1).and_then(integer).unwrap_or(0) as i64,
-                            done: zone.get(2).and_then(integer).unwrap_or(0) as i64,
-                            total: zone.get(3).and_then(integer).unwrap_or(0) as i64,
-                            flag: zone.get(4).and_then(integer).unwrap_or(0) as i64,
+                            done: zone.get(1).and_then(integer).unwrap_or(0) as i64,
+                            total: zone.get(2).and_then(integer).unwrap_or(0) as i64,
+                            level: zone.get(3).and_then(integer).unwrap_or(0) as i64,
+                            map: zone.get(4).and_then(integer).unwrap_or(0) as i64,
                         })
                         .collect()
                 })
@@ -2308,14 +2402,10 @@ impl Questie {
                 })
                 .unwrap_or_default(),
         };
-        let cleared = !next.ok || next.set < self.header.as_ref().map_or(-1, |header| header.set);
-        if cleared {
-            self.done.clear();
-            self.chains.clear();
-        } else if self
-            .header
-            .as_ref()
-            .is_some_and(|header| header.set != next.set)
+        if !next.ok
+            || next.indexing
+            || next.failed
+            || self.header.as_ref().is_none_or(|old| old.set != next.set)
         {
             self.done.clear();
             self.chains.clear();
@@ -2325,30 +2415,37 @@ impl Questie {
         changed
     }
 
+    fn page(&self, doc: &Map<String, Value>, chains: bool) -> Option<i64> {
+        let header = self.header.as_ref()?;
+        if !header.ok || header.failed || header.indexing || doc_whole(doc, "set")? != header.set {
+            return None;
+        }
+        let count = if chains {
+            header.chain_pages
+        } else {
+            header.pages
+        };
+        doc_whole(doc, "p").filter(|page| (1..=count).contains(page))
+    }
+
     fn done_page(&mut self, doc: &Map<String, Value>) -> bool {
-        let Some(page) = doc_whole(doc, "p").filter(|&page| page > 0) else {
+        let Some(page) = self.page(doc, false) else {
             return false;
         };
-        let set = doc_whole(doc, "set").unwrap_or(-1);
-        if let Some(header) = &self.header
-            && set < header.set
-        {
-            return false;
-        }
         let quests: Vec<DoneQuest> = doc_field(doc, "q")
             .and_then(Value::as_array)
             .map(|quests| {
                 quests
                     .iter()
                     .filter_map(Value::as_array)
-                    .take(MAX_AREA_QUESTS)
+                    .take(120)
                     .filter_map(|quest| {
                         Some(DoneQuest {
                             id: i64::try_from(integer(quest.first()?)?).ok()?,
                             name: quest.get(1)?.as_str()?.chars().take(200).collect(),
-                            level: quest.get(2).and_then(integer).unwrap_or(0) as i64,
-                            zone: quest.get(3).and_then(integer).unwrap_or(0) as i64,
-                            flags: quest.get(4).and_then(integer).unwrap_or(0) as i64,
+                            zone: quest.get(2).and_then(integer).unwrap_or(0) as i64,
+                            level: quest.get(3).and_then(integer).unwrap_or(0) as i64,
+                            chain: quest.get(4).and_then(integer).unwrap_or(0) as i64,
                         })
                     })
                     .collect()
@@ -2357,15 +2454,12 @@ impl Questie {
         if self.done.get(&page) == Some(&quests) {
             return false;
         }
-        if self.done.len() >= MAX_QUEST_PAGES && !self.done.contains_key(&page) {
-            return false;
-        }
         self.done.insert(page, quests);
         true
     }
 
     fn chain_page(&mut self, doc: &Map<String, Value>) -> bool {
-        let Some(page) = doc_whole(doc, "p").filter(|&page| page > 0) else {
+        let Some(page) = self.page(doc, true) else {
             return false;
         };
         let chains: Vec<Vec<ChainStep>> = doc_field(doc, "c")
@@ -2374,18 +2468,23 @@ impl Questie {
                 chains
                     .iter()
                     .filter_map(Value::as_array)
-                    .take(MAX_AREA_QUESTS)
+                    .take(20)
                     .map(|chain| {
                         chain
                             .iter()
                             .filter_map(Value::as_array)
-                            .take(MAX_AREA_QUESTS)
+                            .take(25)
                             .filter_map(|step| {
                                 Some(ChainStep {
                                     id: i64::try_from(integer(step.first()?)?).ok()?,
                                     name: step.get(1)?.as_str()?.chars().take(200).collect(),
                                     level: step.get(2).and_then(integer).unwrap_or(0) as i64,
-                                    zone: step.get(3).and_then(integer).unwrap_or(0) as i64,
+                                    status: match step.get(3).and_then(integer)? {
+                                        0 => ChainStatus::Upcoming,
+                                        1 => ChainStatus::InLog,
+                                        2 => ChainStatus::Completed,
+                                        _ => return None,
+                                    },
                                 })
                             })
                             .collect()
@@ -2394,9 +2493,6 @@ impl Questie {
             })
             .unwrap_or_default();
         if self.chains.get(&page) == Some(&chains) {
-            return false;
-        }
-        if self.chains.len() >= MAX_QUEST_PAGES && !self.chains.contains_key(&page) {
             return false;
         }
         self.chains.insert(page, chains);
@@ -4901,7 +4997,7 @@ mod tests {
         log.send(3, json!({"type": "pgstep", "v": "pg4", "gs": 900, "i": 2, "t": "A step", "nt": "Note",
             "st": "upcoming", "sk": true,
             "g": [{"g": 1, "s": "done", "x": "Kill 3", "c": 3, "m": 10, "tk": true, "ti": false, "it": "item:5"}]}));
-        log.send(4, json!({"type": "pgroute", "v": "pg4", "fs": 902, "ft": "Dwarf", "j": "Dun Morogh",
+        log.send(4, json!({"type": "pgroute", "v": "pg4", "fs": 901, "ft": "Dwarf", "j": "Dun Morogh",
             "o": [{"t": "Loch Modan", "z": "Loch Modan", "zm": 1432, "lo": 10, "hi": 20, "sec": 900,
                    "q": 12, "n": 40, "rec": true, "ch": false, "pt": "Quiet", "pr": ["Safe", "Short"],
                    "cn": ["Long"]}]}));
@@ -4989,6 +5085,44 @@ mod tests {
     }
 
     #[test]
+    fn navigation_withdraws_at_guide_and_corpse_boundaries() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        let path = json!({"type":"pnavroute","v":"pn9","legs":[{"k":"walk","c":0,"p":[-800.5,17.5,-802,17]}]});
+        log.send(
+            1,
+            json!({"type":"pguide","have":true,"gs":500,"rc":true,"fs":501}),
+        );
+        log.send(2, json!({"type":"pgroute","fs":501,"o":[{"t":"Road"}]}));
+        log.send(3, path.clone());
+        assert!(reader.poll());
+        assert_eq!(
+            reader.world.docs.polestar.path.as_ref().unwrap().legs[0].points[1],
+            (-802., 17.)
+        );
+        log.send(4, json!({"type":"pguide","have":true,"none":true}));
+        assert!(reader.poll());
+        assert!(reader.world.docs.polestar.path.is_none());
+        assert!(reader.world.docs.polestar.route.is_none());
+        log.send(
+            5,
+            json!({"type":"pdeath","c":"corpse","x":-802,"y":17,"cn":0}),
+        );
+        log.send(6, path.clone());
+        log.send(7, json!({"type":"pguide","have":false}));
+        assert!(reader.poll());
+        assert!(reader.world.docs.polestar.path.as_ref().unwrap().death);
+        log.send(8, json!({"type":"pdeath","none":true}));
+        assert!(reader.poll());
+        assert!(reader.world.docs.polestar.path.is_none());
+        assert!(reader.world.docs.death.is_none());
+        log.send(9, path);
+        log.send(10, json!({"type":"pnavroute","legs":[]}));
+        assert!(reader.poll());
+        assert!(reader.world.docs.polestar.path.is_none());
+    }
+
+    #[test]
     fn set_529_questie_journal_and_atlas_documents_keep_their_pages() {
         let log = TestLog::new();
         let mut reader = log.reader();
@@ -5017,12 +5151,12 @@ mod tests {
         log.send(
             6,
             json!({"type": "qiedone", "v": "q83", "set": 80000, "p": 1,
-            "q": [[45, "A quest", 30, 1426, 1]]}),
+            "q": [[45, "A quest", 1426, 30, 1]]}),
         );
         log.send(
             7,
             json!({"type": "qiechain", "v": "q83", "set": 80000, "p": 1,
-            "c": [[[45, "A quest", 30, 1426], [46, "Next", 31, 1426]]]}),
+            "c": [[[45, "A quest", 30, 2], [46, "Next", 31, 1]]]}),
         );
         log.send(
             8,
@@ -5066,7 +5200,11 @@ mod tests {
             questie.header.as_ref().unwrap().zone_names[&1426],
             "Dun Morogh"
         );
+        let zone = &questie.header.as_ref().unwrap().zones[0];
+        assert_eq!((zone.done, zone.total, zone.level), (1, 3, 10));
         assert_eq!(questie.done[&1][0].zone, 1426);
+        assert_eq!(questie.done[&1][0].level, 30);
+        assert_eq!(questie.chains[&1][0][1].status, ChainStatus::InLog);
         assert_eq!(questie.chains[&1][0].len(), 2);
 
         let journal = &reader.world.docs.journal;
@@ -5096,6 +5234,8 @@ mod tests {
             12,
             json!({"type": "djtd", "v": "q83", "set": 1, "k": 1, "b": [], "q": []}),
         );
+        log.send(13, json!({"type":"qiechain", "set":1, "p":1, "c":[]}));
+        log.send(14, json!({"type":"qiedone", "set":80001, "p":1, "q":[]}));
         assert!(!reader.poll());
         assert_eq!(reader.world.docs.questie.done[&1].len(), 1);
         assert_eq!(reader.world.docs.journal.pages[&1].bosses.len(), 1);
