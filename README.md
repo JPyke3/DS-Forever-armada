@@ -55,6 +55,8 @@ For Preview 4 or earlier, set the shortcut’s **Launch Options** to `DSF_PROTON
 
 In Thor Gaming Mode, the upper display shows setup, Battle.net entry, and the launcher controls. The lower display shows the checks and offers touch shortcuts, including **Play** and **Battle.net login** when the game is ready. The Steam overlay and virtual keyboard stay on the upper display. After you select **Play**, Gamescope runs WoW on the upper display and the companion on the lower display. The lower-screen shell returns when the launcher session ends. With one display, the launcher shows setup and checks together.
 
+On a single Steam display with X11 or XWayland, the companion appears over the game when you enter the world. Tap **Chat**, **Quests**, the map or **Bags** to open a room. In Chat, **Type** opens the companion keyboard. On the map, **Y** switches between the compact view and the larger map with buffs, debuffs and mail. Press **B** to close a detail or return to the game. Hold a party row to set focus. Starting Armada outside Steam on one display keeps the companion windowed.
+
 In Desktop Mode or Gaming Mode, press **Start** while WoW has focus and you're out of combat to open the companion's pause wheel. Use the D-pad to move the selection, the bumpers to change wheel pages, and **A** to open the selected room. The D-pad and **A** also navigate room controls. Press **B** or **Start** to give the controller back to WoW. Entering combat returns it automatically.
 
 In **Chat**, check the channel before you select **Send**. Joining a party or raid changes the destination for chat and **Hold to Talk**. Leaving returns both to Say. Standalone mode keeps the draft local and offers **Copy draft**.

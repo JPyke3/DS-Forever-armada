@@ -5086,3 +5086,54 @@ fn interact_can_offer_timed_loot_but_never_confirms_a_trade() {
     );
     assert!(f.taps.try_recv().is_err());
 }
+
+#[test]
+fn single_screen_waits_for_support_and_renews_only_out_of_combat() {
+    let mut f = Fixture::new();
+    f.observe(book_hub(false));
+    let report = |ss| json!({"type":"padmap","m":{"dpad":{"ss":ss}}});
+    f.controls.sync_single_at(true, f.now);
+    f.observe(report(0));
+    f.observe(book_hub(true));
+    f.controls.sync_single_at(true, f.now);
+    assert!(f.controls.pending.is_none());
+    f.observe(book_hub(false));
+    f.controls.sync_single_at(true, f.now);
+    f.expect_cells(2, &[39, 38, 0, 1]);
+    f.observe(report(1));
+    f.advance(seconds(599));
+    f.observe(book_hub(false));
+    assert!(f.controls.sync_single_at(true, f.now));
+    f.advance(seconds(1));
+    f.controls.sync_single_at(true, f.now);
+    f.expect_cells(2, &[39, 38, 0, 1]);
+    f.advance(seconds(2));
+    f.controls.sync_single_at(false, f.now);
+    f.expect_cells(2, &[39, 38, 0, 0]);
+    f.observe(report(0));
+    assert!(f.controls.sync_single_at(false, f.now));
+}
+
+#[test]
+fn single_party_uses_the_shown_unit_and_advertised_pad() {
+    let mut f = Fixture::new();
+    let mut hub = book_hub(false);
+    hub["hub"]["pad"]["rows"]["party"] = json!(12);
+    hub["hub"]["pad"]["sizes"]["party"] = json!(40);
+    f.observe(hub);
+    f.observe(json!({"type":"padmap","m":{"dpad":{"ss":1}}}));
+    let mut fields = json!({"partycfg":{"pad":{"row":"party","pick":0,"focus":12}},
+        "party":{"on":true,"m":[{"u":"player"},{"u":"party4"}]}});
+    let pick = |f: &mut Fixture, fields: &Value, unit, action| {
+        f.controls.party_action_at(fields, unit, action, f.now)
+    };
+    assert!(pick(&mut f, &fields, 2, PartyAction::Pick).is_err());
+    pick(&mut f, &fields, 4, PartyAction::Pick).unwrap();
+    f.expect_cells(12, &[4]);
+    f.advance(seconds(1));
+    pick(&mut f, &fields, 4, PartyAction::Focus).unwrap();
+    f.expect_cells(12, &[16]);
+    f.advance(seconds(1));
+    fields["partycfg"]["pad"]["focus"] = json!(13);
+    assert!(pick(&mut f, &fields, 4, PartyAction::Focus).is_err());
+}

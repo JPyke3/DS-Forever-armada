@@ -356,6 +356,27 @@ impl RoomState {
         self.art(root).icon(Some(id))
     }
 
+    pub(crate) fn bag_pod<'a>(
+        &'a self,
+        world: &'a World,
+        root: &Path,
+        controls: Option<&'a crate::input_controls::InputControls>,
+        typing: typing::Options,
+    ) -> (Pane<'a>, Option<Pane<'a>>) {
+        let (grid, detail) = inventory::bags(
+            &world.fields,
+            &self.art(root),
+            &self.bags,
+            controls.filter(|_| world.live_bags),
+        )
+        .pod();
+        (with_search(grid, &self.bags.search, typing), detail)
+    }
+
+    pub(crate) fn bag_detail(&self, world: &World) -> bool {
+        self.bags.has_detail(&world.fields)
+    }
+
     pub(crate) fn aura_widget(&self, world: &World, root: &Path) -> Option<Pane<'static>> {
         auras::widget(world, &self.art(root), 4)
     }
@@ -410,7 +431,8 @@ pub fn view<'a>(
             &art,
             &state.bags,
             controls.filter(|_| world.live_bags),
-        ),
+        )
+        .page(),
         "quests" => column![]
             .push_maybe(state.professions.tracker.list())
             .push(
@@ -441,7 +463,13 @@ pub fn view<'a>(
         .spacing(5)
         .into(),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
-        "chat" => state.chat.view(&fields["chat"], ui_scale, controls, typing),
+        "chat" => state.chat.view(
+            &fields["chat"],
+            ui_scale,
+            controls,
+            typing,
+            chat::Layout::Room,
+        ),
         "controller" => records::controller(world, &art, state, controller, controls),
         name => records::view(
             name,
@@ -458,11 +486,7 @@ pub fn view<'a>(
         _ => None,
     };
     let contents = if let Some(search) = search {
-        column![contents]
-            .push_maybe(search.keyboard(typing))
-            .height(Fill)
-            .spacing(4)
-            .into()
+        with_search(contents, search, typing)
     } else {
         contents
     };
@@ -470,6 +494,18 @@ pub fn view<'a>(
         .padding([0, 4])
         .width(Fill)
         .height(Fill)
+        .into()
+}
+
+fn with_search<'a>(
+    contents: Pane<'a>,
+    search: &'a search::Search,
+    typing: typing::Options,
+) -> Pane<'a> {
+    column![contents]
+        .push_maybe(search.keyboard(typing))
+        .height(Fill)
+        .spacing(4)
         .into()
 }
 
