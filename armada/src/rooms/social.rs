@@ -6,6 +6,9 @@ use crate::world::social::{Action, Id, Row as Member, Selection, Tab};
 use iced::widget::column;
 use std::cmp::Reverse;
 
+mod friends;
+use friends::{Layout, Menu, Scope};
+
 const LIST: &str = "social-list";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -18,15 +21,32 @@ enum Sort {
     Rank,
 }
 
+impl Sort {
+    fn label(self) -> &'static str {
+        tr(match self {
+            Sort::Default => "Default",
+            Sort::Name => "Name",
+            Sort::Level => "Level",
+            Sort::Zone => "Zone",
+            Sort::Rank => "Rank",
+        })
+    }
+}
+
 #[derive(Default)]
 struct Filter {
-    online: bool,
+    scope: Scope,
     sort: Sort,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     Tab(Tab),
+    Menu(Menu),
+    Show(Scope),
+    Layout,
+    Focus(Selection),
+    Back,
     Online,
     Sort,
     Select(Selection),
@@ -36,14 +56,33 @@ pub(crate) enum Event {
     Cancel,
 }
 
-#[derive(Default)]
 pub(crate) struct State {
     tab: Tab,
     friends: Filter,
+    layout: Layout,
+    menu: Option<(Menu, Event)>,
     guild: Filter,
     selected: Option<Selection>,
     focus: Option<Event>,
     confirm: Option<(Pick, Action)>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            tab: Tab::Friends,
+            friends: Filter {
+                scope: Scope::All,
+                sort: Sort::Name,
+            },
+            layout: Layout::Overview,
+            menu: None,
+            guild: Filter::default(),
+            selected: None,
+            focus: None,
+            confirm: None,
+        }
+    }
 }
 
 fn main_tab(tab: Tab) -> Tab {
@@ -65,6 +104,17 @@ fn label(tab: Tab) -> &'static str {
     })
 }
 
+fn tab_caption(tab: Tab, doc: &Value) -> String {
+    if tab == Tab::Requests {
+        let n = count(&doc["requests"]["n"])
+            .or_else(|| count(&doc["friends"]["req"]))
+            .unwrap_or_default();
+        tr_format("Requests ({n})", &[("n", &n)])
+    } else {
+        label(tab).into()
+    }
+}
+
 fn title(id: &Id) -> &str {
     match id {
         Id::Request(_) => tr("Friend request"),
@@ -75,6 +125,13 @@ fn title(id: &Id) -> &str {
 
 fn zone(data: &Value) -> String {
     or(word(&data["zone"]), || word(&data["area"]))
+}
+
+fn class_icon(art: &Art, data: &Value) -> Option<Handle> {
+    let cls = data["cls"].as_str().filter(|cls| {
+        !cls.is_empty() && cls.len() <= 24 && cls.bytes().all(|b| b.is_ascii_alphabetic())
+    })?;
+    art.kit(&format!("classicon_{}", cls.to_lowercase()))
 }
 
 fn action_name(act: Action) -> &'static str {
@@ -112,9 +169,7 @@ impl State {
     fn members<'a>(&self, doc: &'a Value) -> Vec<Member<'a>> {
         let mut rows: Vec<_> = self.tab.rows(&doc[self.tab.part()]).collect();
         if let Some(filter) = self.filter() {
-            if filter.online {
-                rows.retain(|r| flag(&r.data["on"]));
-            }
+            rows.retain(filter.scope.predicate(doc));
             if filter.sort != Sort::Default {
                 rows.sort_by_cached_key(|r| title(&r.id).to_lowercase());
                 match filter.sort {
@@ -127,7 +182,9 @@ impl State {
                     Sort::Rank => rows.sort_by_key(|r| count(&r.data["ri"]).unwrap_or(u64::MAX)),
                 }
             }
-            rows.sort_by_key(|r| !flag(&r.data["on"]));
+            if self.tab == Tab::Guild || filter.sort == Sort::Default {
+                rows.sort_by_key(|r| !flag(&r.data["on"]));
+            }
         }
         rows
     }
@@ -135,10 +192,9 @@ impl State {
     fn visible(&self, doc: &Value, sel: &Selection) -> bool {
         sel.tab == self.tab
             && self.tab.available(&doc["me"])
-            && sel.row(&doc[self.tab.part()]).is_some_and(|row| {
-                self.filter()
-                    .is_none_or(|f| !f.online || row.data["on"] == true)
-            })
+            && sel
+                .row(&doc[self.tab.part()])
+                .is_some_and(|row| self.filter().is_none_or(|f| f.scope.predicate(doc)(&row)))
     }
 
     fn header(&self, doc: &Value) -> Vec<Event> {
@@ -151,7 +207,7 @@ impl State {
                     .map(Event::Tab),
             );
         }
-        if self.filter().is_some() {
+        if self.tab == Tab::Guild {
             entries.extend([Event::Online, Event::Sort]);
         }
         entries
@@ -184,6 +240,7 @@ impl State {
 
     pub(crate) fn enter(&mut self, controls: Option<&mut InputControls>) {
         self.tab = Tab::Friends;
+        self.menu = None;
         self.focus = None;
         self.selected = None;
         self.confirm = None;
@@ -223,6 +280,9 @@ impl State {
     }
 
     pub(crate) fn back(&mut self, controls: Option<&mut InputControls>) -> bool {
+        if self.menu.take().is_some() {
+            return true;
+        }
         if self.confirm.take().is_some() {
             self.focus = self.selected.clone().map(Event::Select);
         } else if let Some(sel) = self.selected.take() {
@@ -230,6 +290,8 @@ impl State {
             if let Some(c) = controls {
                 c.clear_social();
             }
+        } else if self.tab == Tab::Friends && self.friends.scope != Scope::All {
+            self.friends.scope = Scope::All;
         } else if Tab::SUB.contains(&self.tab) {
             let previous = self.tab;
             self.enter(controls);
@@ -255,8 +317,35 @@ impl State {
         doc: &Value,
         controls: Option<&mut InputControls>,
     ) -> Task<Message> {
+        let browsing = self.tab == Tab::Friends && self.selected.is_none();
         match event {
+            Event::Back => {
+                self.back(controls);
+                return Task::none();
+            }
+            Event::Menu(menu) if browsing => {
+                self.open_menu(menu, doc);
+                return Task::none();
+            }
+            Event::Focus(sel) if browsing && self.menu.is_none() && self.visible(doc, &sel) => {
+                self.focus = Some(Event::Select(sel));
+                return Task::none();
+            }
+            Event::Layout if browsing => {
+                self.layout = self.layout.other();
+                self.menu = None;
+                return Task::none();
+            }
+            Event::Show(scope) if browsing => {
+                self.friends.scope = scope;
+                self.menu = None;
+                return Task::none();
+            }
             Event::Tab(tab) if self.header(doc).contains(&Event::Tab(tab)) => {
+                self.menu = None;
+                if tab == Tab::Friends && self.tab == Tab::Friends {
+                    return Task::none();
+                }
                 self.tab = if tab == self.tab && Tab::SUB.contains(&tab) {
                     Tab::Friends
                 } else {
@@ -271,7 +360,11 @@ impl State {
                     &mut self.friends
                 };
                 if event == Event::Online {
-                    f.online = !f.online;
+                    f.scope = if f.scope == Scope::Online {
+                        Scope::All
+                    } else {
+                        Scope::Online
+                    };
                 } else {
                     f.sort = match f.sort {
                         Sort::Default => Sort::Name,
@@ -281,9 +374,15 @@ impl State {
                         Sort::Zone => Sort::Default,
                     };
                 }
+                if browsing {
+                    if let Some((_, focus)) = &mut self.menu {
+                        *focus = event;
+                    }
+                    return Task::none();
+                }
                 self.focus = Some(event);
             }
-            Event::Select(sel) if self.visible(doc, &sel) => {
+            Event::Select(sel) if self.menu.is_none() && self.visible(doc, &sel) => {
                 self.focus = Some(Event::Select(sel.clone()));
                 self.confirm = None;
                 if let Some(c) = controls {
@@ -345,7 +444,7 @@ impl State {
         use PadButton::*;
         use PadPress::*;
         let activate = |e| Task::done(Message::Social(e));
-        let forward = matches!(press, Navigate(Right | Down) | PageRight);
+        let forward = matches!(press, Navigate(Right | Down));
         let cycle = |events: &[Event], active: &Event| {
             let i = events.iter().position(|e| e == active).unwrap_or(0);
             events[(i + if forward { 1 } else { events.len() - 1 }) % events.len()].clone()
@@ -368,11 +467,10 @@ impl State {
             }
             return Task::none();
         }
-        if matches!(press, PageRight | PageLeft) {
-            return activate(cycle(
-                &Tab::MAIN.map(Event::Tab),
-                &Event::Tab(main_tab(self.tab)),
-            ));
+        if self.tab == Tab::Friends {
+            return self
+                .navigate_friends(press, doc, controls)
+                .map_or_else(Task::none, activate);
         }
         if press == Navigate(Accept) {
             return activate(current);
@@ -466,6 +564,50 @@ fn ago(hours: u64) -> String {
     }
 }
 
+fn last_online(data: &Value) -> Option<u64> {
+    count(&data["ago"]).or_else(|| {
+        let at = count(&data["last"]).filter(|t| *t > 0)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        Some(now.saturating_sub(at) / 3600)
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Presence {
+    Online,
+    Away,
+    Busy,
+    Offline,
+}
+
+impl Presence {
+    fn label(self) -> &'static str {
+        tr(match self {
+            Self::Online => "Online",
+            Self::Away => "Away",
+            Self::Busy => "Do not disturb",
+            Self::Offline => "Offline",
+        })
+    }
+}
+
+fn presence(data: &Value) -> Option<Presence> {
+    if data["on"] == false {
+        Some(Presence::Offline)
+    } else if flag(&data["dnd"]) || data["st"] == 2 {
+        Some(Presence::Busy)
+    } else if flag(&data["afk"]) || data["st"] == 1 {
+        Some(Presence::Away)
+    } else if flag(&data["on"]) {
+        Some(Presence::Online)
+    } else {
+        None
+    }
+}
+
 fn summary(r: &Member<'_>) -> String {
     let data = r.data;
     if matches!(r.id, Id::Request(_)) {
@@ -474,14 +616,9 @@ fn summary(r: &Member<'_>) -> String {
             word(&data["note"]),
         ]);
     }
-    let status = if flag(&data["dnd"]) || data["st"] == 2 {
-        tr("Do not disturb")
-    } else if flag(&data["afk"]) || data["st"] == 1 {
-        tr("Away")
-    } else if data["on"] == false {
-        tr("Offline")
-    } else {
-        ""
+    let status = match presence(data) {
+        Some(Presence::Online) | None => "",
+        Some(p) => p.label(),
     };
     joined([
         status.into(),
@@ -528,15 +665,7 @@ fn detail(r: &Member<'_>, tab: Tab) -> Column<'static, Message> {
             field("Last met", ago(hours));
         }
     } else if data["on"] == false {
-        let hours = count(&data["ago"]).or_else(|| {
-            let at = count(&data["last"]).filter(|t| *t > 0)?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?
-                .as_secs();
-            Some(now.saturating_sub(at) / 3600)
-        });
-        if let Some(hours) = hours {
+        if let Some(hours) = last_online(data) {
             field("Last online", ago(hours));
         }
     }
@@ -567,163 +696,8 @@ fn empty(tab: Tab, part: &Value) -> &'static str {
 }
 
 impl State {
-    pub(super) fn view(
-        &self,
-        doc: &Value,
-        art: &Art,
-        controls: Option<&InputControls>,
-    ) -> Pane<'static> {
-        if !doc.is_object() {
-            return column![
-                heading(tr("Social")),
-                panel(note(tr("Waiting for this room's data from WoW."))).height(Fill)
-            ]
-            .into();
-        }
+    fn card(&self, doc: &Value, controls: Option<&InputControls>) -> Column<'static, Message> {
         let part = &doc[self.tab.part()];
-        let mut top = row![heading(tr("Social"))]
-            .align_y(iced::Alignment::Center)
-            .spacing(7);
-        let mut tools = row![].spacing(6).align_y(iced::Alignment::Center);
-        let mut filters = row![].spacing(6);
-        for event in self.header(doc) {
-            let focused = self.focus.as_ref() == Some(&event);
-            let button = |caption: String, selected: bool| {
-                tab(caption, focused || selected, Message::Social(event.clone()))
-            };
-            match event {
-                Event::Tab(t) if Tab::MAIN.contains(&t) => {
-                    let icon = match t {
-                        Tab::Guild => "tab_guild",
-                        Tab::Group => "tab_raid",
-                        _ => "tab_friends",
-                    };
-                    let face = row![]
-                        .push_maybe(art.kit(icon).map(|h| image_at(h, 24)))
-                        .push(text(label(t)).font(SERIF).size(16))
-                        .spacing(5)
-                        .align_y(iced::Alignment::Center);
-                    top = top.push(press(
-                        action(face, focused || main_tab(self.tab) == t),
-                        Message::Social(event),
-                    ));
-                }
-                Event::Tab(t) => {
-                    let caption = if t == Tab::Requests {
-                        let n = count(&doc["requests"]["n"])
-                            .or_else(|| count(&doc["friends"]["req"]))
-                            .unwrap_or_default();
-                        tr_format("Requests ({n})", &[("n", &n)])
-                    } else {
-                        label(t).into()
-                    };
-                    tools = tools.push(button(caption, self.tab == t));
-                }
-                Event::Online => {
-                    let online = self.filter().unwrap().online;
-                    filters = filters.push(button(
-                        tr(if online { "Online" } else { "All" }).into(),
-                        online,
-                    ));
-                }
-                Event::Sort => {
-                    let sort = match self.filter().unwrap().sort {
-                        Sort::Default => "Default",
-                        Sort::Name => "Name",
-                        Sort::Level => "Level",
-                        Sort::Zone => "Zone",
-                        Sort::Rank => "Rank",
-                    };
-                    filters = filters.push(button(format!("{} · {}", tr("Sort"), tr(sort)), false));
-                }
-                _ => {}
-            }
-        }
-        let mut page = column![top].spacing(6).height(Fill);
-        if main_tab(self.tab) == Tab::Friends {
-            page = page.push(tools);
-        }
-        if flag(&doc["me"]["lock"]) {
-            page = page.push(note(tr("WoW reports a chat messaging lockdown.")));
-        }
-        if self.tab == Tab::Guild {
-            let guild = joined([
-                word(&part["name"]),
-                word(&part["rank"]),
-                stat("Other members not sent:", &part["cut"]),
-            ]);
-            if !guild.is_empty() {
-                page = page.push(note(guild));
-            }
-        }
-        let rows = self.members(doc);
-        let mut list = column![].spacing(4);
-        let grouped = self.filter().is_some();
-        let online = rows.iter().take_while(|r| flag(&r.data["on"])).count();
-        if grouped
-            && part.is_object()
-            && !flag(&part["failed"])
-            && !flag(&part["hidden"])
-            && part["inGuild"] != false
-        {
-            list = list.push(note(format!("{} ({online})", tr("Online"))));
-        }
-        if rows.is_empty() {
-            list = list.push(note(empty(self.tab, part)));
-        }
-        for (i, r) in rows.iter().enumerate() {
-            if grouped && i == online {
-                list = list.push(note(format!("{} ({})", tr("Offline"), rows.len() - online)));
-            }
-            let sel = Selection {
-                tab: self.tab,
-                id: r.id.clone(),
-            };
-            let event = Event::Select(sel.clone());
-            let active =
-                self.focus.as_ref() == Some(&event) || self.selected.as_ref() == Some(&sel);
-            let mut face = row![].spacing(8).align_y(iced::Alignment::Center);
-            if let Some(cls) = r.data["cls"].as_str()
-                && cls.len() <= 24
-                && cls.bytes().all(|b| b.is_ascii_alphabetic())
-                && let Some(icon) = art.kit(&format!("classicon_{}", cls.to_lowercase()))
-            {
-                face = face.push(image_at(icon, 28));
-            }
-            let title = text(title(&r.id).to_owned())
-                .font(SERIF)
-                .size(18)
-                .wrapping(text::Wrapping::None);
-            let title = if flag(&r.data["on"]) {
-                title.color(color("#8ee394"))
-            } else {
-                title
-            };
-            let sub = summary(r);
-            let words = column![
-                title,
-                text(sub).size(14).height(18).wrapping(text::Wrapping::None)
-            ]
-            .spacing(2)
-            .clip(true);
-            face = face.push(words.width(Fill));
-            list = list.push(confirm_button(
-                action(face, active).width(Fill),
-                Message::Social(event),
-            ));
-        }
-        let mut body = column![].spacing(6);
-        if grouped {
-            body = body.push(filters);
-        } else {
-            let caption = match (self.tab, part["kind"].as_str()) {
-                (Tab::Group, Some("party")) => tr("Party"),
-                (Tab::Group, Some("raid")) => tr("Raid"),
-                _ => label(self.tab),
-            };
-            body = body.push(heading(caption).size(18));
-        }
-        body = body.push(pane_scroll(list).id(scrollable::Id::new(LIST)));
         let mut card = column![].spacing(8);
         if let Some(sel) = &self.selected
             && let Some(r) = sel.row(part)
@@ -784,6 +758,146 @@ impl State {
                 "Select a player"
             })));
         }
+        card
+    }
+
+    pub(super) fn view(
+        &self,
+        doc: &Value,
+        art: &Art,
+        controls: Option<&InputControls>,
+    ) -> Pane<'static> {
+        if self.tab == Tab::Friends {
+            return self.friends_view(doc, art, controls);
+        }
+        let part = &doc[self.tab.part()];
+        let mut top = row![heading(tr("Social"))]
+            .align_y(iced::Alignment::Center)
+            .spacing(7);
+        let mut tools = row![].spacing(6).align_y(iced::Alignment::Center);
+        let mut filters = row![].spacing(6);
+        for event in self.header(doc) {
+            let focused = self.focus.as_ref() == Some(&event);
+            let button = |caption: String, selected: bool| {
+                tab(caption, focused || selected, Message::Social(event.clone()))
+            };
+            match event {
+                Event::Tab(t) if Tab::MAIN.contains(&t) => {
+                    let icon = match t {
+                        Tab::Guild => "tab_guild",
+                        Tab::Group => "tab_raid",
+                        _ => "tab_friends",
+                    };
+                    let face = row![]
+                        .push_maybe(art.kit(icon).map(|h| image_at(h, 24)))
+                        .push(text(label(t)).font(SERIF).size(16))
+                        .spacing(5)
+                        .align_y(iced::Alignment::Center);
+                    top = top.push(press(
+                        action(face, focused || main_tab(self.tab) == t),
+                        Message::Social(event),
+                    ));
+                }
+                Event::Tab(t) => {
+                    let caption = tab_caption(t, doc);
+                    tools = tools.push(button(caption, self.tab == t));
+                }
+                Event::Online => {
+                    let online = self.filter().unwrap().scope == Scope::Online;
+                    filters = filters.push(button(
+                        tr(if online { "Online" } else { "All" }).into(),
+                        online,
+                    ));
+                }
+                Event::Sort => {
+                    let sort = self.filter().unwrap().sort.label();
+                    filters = filters.push(button(format!("{} · {sort}", tr("Sort")), false));
+                }
+                _ => {}
+            }
+        }
+        let mut page = column![top].spacing(6).height(Fill);
+        if main_tab(self.tab) == Tab::Friends {
+            page = page.push(tools);
+        }
+        if flag(&doc["me"]["lock"]) {
+            page = page.push(note(tr("WoW reports a chat messaging lockdown.")));
+        }
+        if self.tab == Tab::Guild {
+            let guild = joined([
+                word(&part["name"]),
+                word(&part["rank"]),
+                stat("Other members not sent:", &part["cut"]),
+            ]);
+            if !guild.is_empty() {
+                page = page.push(note(guild));
+            }
+        }
+        let rows = self.members(doc);
+        let mut list = column![].spacing(4);
+        let grouped = self.filter().is_some();
+        let online = rows.iter().take_while(|r| flag(&r.data["on"])).count();
+        if grouped
+            && part.is_object()
+            && !flag(&part["failed"])
+            && !flag(&part["hidden"])
+            && part["inGuild"] != false
+        {
+            list = list.push(note(format!("{} ({online})", tr("Online"))));
+        }
+        if rows.is_empty() {
+            list = list.push(note(empty(self.tab, part)));
+        }
+        for (i, r) in rows.iter().enumerate() {
+            if grouped && i == online {
+                list = list.push(note(format!("{} ({})", tr("Offline"), rows.len() - online)));
+            }
+            let sel = Selection {
+                tab: self.tab,
+                id: r.id.clone(),
+            };
+            let event = Event::Select(sel.clone());
+            let active =
+                self.focus.as_ref() == Some(&event) || self.selected.as_ref() == Some(&sel);
+            let mut face = row![].spacing(8).align_y(iced::Alignment::Center);
+            if let Some(icon) = class_icon(art, r.data) {
+                face = face.push(image_at(icon, 28));
+            }
+            let title = text(title(&r.id).to_owned())
+                .font(SERIF)
+                .size(18)
+                .wrapping(text::Wrapping::None);
+            let title = if flag(&r.data["on"]) {
+                title.color(color("#8ee394"))
+            } else {
+                title
+            };
+            let sub = summary(r);
+            let words = column![
+                title,
+                text(sub).size(14).height(18).wrapping(text::Wrapping::None)
+            ]
+            .spacing(2)
+            .clip(true);
+            face = face.push(words.width(Fill));
+            list = list.push(confirm_button(
+                action(face, active).width(Fill),
+                Message::Social(event),
+            ));
+        }
+        let mut body = column![].spacing(6);
+        if grouped {
+            body = body.push(filters);
+        } else {
+            let caption = match (self.tab, part["kind"].as_str()) {
+                (Tab::Group, Some("party")) => tr("Party"),
+                (Tab::Group, Some("raid")) => tr("Raid"),
+                _ => label(self.tab),
+            };
+            body = body.push(heading(caption).size(18));
+        }
+        body = body.push(pane_scroll(list).id(scrollable::Id::new(LIST)));
+        let card = self.card(doc, controls);
         page.push(
             row![
                 surface(body, Surface::List).width(Length::FillPortion(7)),
@@ -815,18 +929,21 @@ mod tests {
                 .map(|m| title(&m.id).to_owned())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(names(&state), ["Zed", "Ash", "First"]);
-        let _ = state.update(Event::Sort, &doc, None);
-        let _ = state.update(Event::Online, &doc, None);
+        assert_eq!(names(&state), ["Ash", "First", "Zed"]);
+        let _ = state.update(Event::Show(Scope::Online), &doc, None);
         assert_eq!(names(&state), ["Ash", "Zed"]);
-        let _ = state.navigate(PadPress::Navigate(PadButton::Down), &doc, None);
-        let _ = state.update(state.focus.clone().unwrap(), &doc, None);
+        let select = state
+            .navigate_friends(PadPress::Navigate(PadButton::Accept), &doc, None)
+            .unwrap();
+        let _ = state.update(select, &doc, None);
         let ash = Selection {
             tab: Tab::Friends,
             id: Id::Player("Ash".into()),
         };
         assert_eq!(state.whisper(&doc, &ash).as_deref(), Some("Ash"));
         let _ = state.navigate(PadPress::Navigate(PadButton::Down), &doc, None);
+        assert_eq!(state.focus, Some(Event::Whisper(ash.clone())));
+        assert!(state.back(None));
         assert_eq!(state.whisper(&doc, &ash), None);
         let _ = state.update(Event::Tab(Tab::Guild), &doc, None);
         assert_eq!(names(&state), ["Zed", "Ash", "C"]);
