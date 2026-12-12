@@ -75,7 +75,7 @@ pub(crate) enum Mode {
     BindAsk,
     Equipping,
     Target,
-    Bulk,
+    Disenchant,
     Search,
     BagMenu,
     Unknown,
@@ -96,12 +96,80 @@ impl Mode {
             Some("bindask") => Self::BindAsk,
             Some("equipping") => Self::Equipping,
             Some("target") => Self::Target,
-            Some("bulk") => Self::Bulk,
+            Some("bulk") => Self::Disenchant,
             Some("search") => Self::Search,
             Some("barmenu") => Self::BagMenu,
             _ => Self::Unknown,
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DisenchantTarget {
+    pub slot: Slot,
+    pub id: u32,
+    pub quality: u32,
+}
+
+impl DisenchantTarget {
+    pub(crate) fn parse(entry: &Value) -> Option<Self> {
+        Some(Self {
+            slot: Slot {
+                bag: integer(&entry["b"], 0, 5)?,
+                slot: integer(&entry["s"], 1, 40)?,
+            },
+            id: integer(&entry["id"], 1, u32::MAX)?,
+            quality: integer(&entry["q"], 2, 8)?,
+        })
+    }
+
+    pub(crate) fn item(self, bags: &Value) -> Option<&Value> {
+        let item = self.slot.item(bags)?;
+        (item["id"] == self.id && item["quality"] == self.quality).then_some(item)
+    }
+
+    pub(crate) fn selected(ctl: &Value) -> Option<Self> {
+        let bulk = &ctl["bulk"];
+        let index = integer(&bulk["sel"], 1, 100)? as usize - 1;
+        let entry = &bulk["list"][index];
+        let target = Self::parse(entry)?;
+        (Slot::parse(&ctl["cur"]) == Some(target.slot) && ctl["cursorItem"] == target.id)
+            .then_some(target)
+    }
+
+    fn ready(ctl: &Value, bags: &Value) -> Option<Self> {
+        let bulk = &ctl["bulk"];
+        let target = Self::selected(ctl)?;
+        let row = target.item(bags)?;
+        let mut entries = bulk["list"]
+            .as_array()?
+            .iter()
+            .filter(|entry| Self::parse(entry).is_some_and(|other| other.slot == target.slot));
+        (entries.next()?["lk"] != true
+            && entries.next().is_none()
+            && target.slot.is_in(bags)
+            && row["count"] == 1
+            && row["locked"] != true
+            && bulk["loot"] != true
+            && bulk["lw"].is_null())
+        .then_some(target)
+    }
+}
+
+fn disenchant_active(ctl: &Value) -> bool {
+    let bulk = &ctl["bulk"];
+    Mode::parse(ctl) == Some(Mode::Disenchant)
+        && ctl["armada"] == true
+        && ctl["trash"] == false
+        && ctl["bar"].is_null()
+        && ctl["pick"].is_null()
+        && ctl["covered"] != true
+        && ctl["resume"] != true
+        && bulk["fight"] != true
+        && bulk["busy"] != true
+        && bulk["cast"].is_null()
+        && bulk["nxt"] != true
+        && bulk["xh"] != true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,8 +293,24 @@ pub(crate) enum Action {
     Back(Mode),
     Step(Mode, Direction),
     Sort,
-    Disenchant,
+    OpenDisenchant,
+    Disenchant(DisenchantTarget),
+    ConfirmDisenchant(DisenchantTarget),
+    LootAll,
     EndSearch,
+}
+
+impl Action {
+    fn offer(self, ctl: &Value) -> Option<u32> {
+        match self {
+            Self::ConfirmDestroy(_) => integer(&ctl["confirmCol"], 8, 9),
+            Self::Disenchant(_) | Self::ConfirmDisenchant(_) => {
+                integer(&ctl["bulk"]["col"], 40, 59)
+            }
+            Self::LootAll => integer(&ctl["bulk"]["lw"]["col"], 40, 59),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,7 +332,7 @@ impl ReportKey {
 pub(crate) struct Intent {
     key: Option<ReportKey>,
     action: Action,
-    confirm_col: Option<u32>,
+    offer: Option<u32>,
 }
 
 impl Intent {
@@ -256,7 +340,7 @@ impl Intent {
         Self {
             key: ReportKey::parse(ctl),
             action,
-            confirm_col: integer(&ctl["confirmCol"], 8, 9),
+            offer: action.offer(ctl),
         }
     }
 
@@ -317,11 +401,69 @@ fn move_cursor(slot: Slot, enhanced: bool) -> Option<Vec<Cell>> {
     ])
 }
 
-fn routed_use(ctl: &Value) -> Option<Cell> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RoutedUse {
+    Bag(Slot, u32),
+    Inventory(u32),
+    Disenchant(DisenchantTarget, u32),
+}
+
+impl RoutedUse {
+    fn cell(self, ctl: &Value, bags: &Value, combat: bool) -> Option<Cell> {
+        if ctl["covered"] == true || routed_use(ctl)? != self {
+            return None;
+        }
+        match self {
+            Self::Bag(slot, id) if slot.is_in(bags) && slot.item(bags)?["id"] == id => {
+                Some(Cell::bag(slot))
+            }
+            Self::Inventory(col) => Some(Cell::new("binv", col)),
+            Self::Disenchant(target, col)
+                if !combat && DisenchantTarget::ready(ctl, bags)? == target =>
+            {
+                Some(Cell::new("binv", col))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn routed_use(ctl: &Value) -> Option<RoutedUse> {
     let request = &ctl["use"];
     if ctl["on"] != true
         || ctl["trash"] == true
         || request["seq"].as_u64()? != ctl["seq"].as_u64()?
+    {
+        return None;
+    }
+    if Mode::parse(ctl) == Some(Mode::Disenchant) {
+        return match ctl["note"].as_str()? {
+            "de-stop" if request["stopcast"] == true && ctl["bulk"]["stop"] == true => {
+                Some(RoutedUse::Inventory(39))
+            }
+            "de-stopping" if request["stop"] == true => Some(RoutedUse::Inventory(19)),
+            "de-go" | "de-go-asked"
+                if disenchant_active(ctl)
+                    && ctl["bulk"]["pending"] == true
+                    && ctl["bulk"]["ask"].is_null() =>
+            {
+                let target = DisenchantTarget::selected(ctl)?;
+                if Slot::parse(request)? != target.slot
+                    || request["id"] != target.id
+                    || (target.quality >= 3) != (ctl["note"] == "de-go-asked")
+                {
+                    return None;
+                }
+                Some(RoutedUse::Disenchant(
+                    target,
+                    integer(&request["cell"], 20, 38)?,
+                ))
+            }
+            _ => None,
+        };
+    }
+    if matches!(ctl["note"].as_str(), Some("de-go" | "de-go-asked"))
+        || (!request["cell"].is_null() && !request["id"].is_null())
     {
         return None;
     }
@@ -334,12 +476,12 @@ fn routed_use(ctl: &Value) -> Option<Cell> {
             .map(|slot| slot - 1)
             .or_else(|| integer(&request["cell"], 20, 38))
     };
-    inventory_cell
-        .map(|col| Cell::new("binv", col))
-        .or_else(|| {
-            integer(&request["id"], 1, u32::MAX)?;
-            Slot::parse(request).map(Cell::bag)
-        })
+    inventory_cell.map(RoutedUse::Inventory).or_else(|| {
+        Some(RoutedUse::Bag(
+            Slot::parse(request)?,
+            integer(&request["id"], 1, u32::MAX)?,
+        ))
+    })
 }
 
 pub(crate) fn destroy_item(ctl: &Value, item: Item) -> bool {
@@ -359,7 +501,10 @@ pub(crate) fn selected_suggestion(ctl: &Value, bags: &Value) -> Option<Item> {
 }
 
 fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<Cell>> {
-    if intent.key != ReportKey::parse(ctl) || ctl["covered"] == true {
+    if intent.key != ReportKey::parse(ctl)
+        || ctl["covered"] == true
+        || intent.offer != intent.action.offer(ctl)
+    {
         return None;
     }
     let mode = Mode::parse(ctl);
@@ -377,15 +522,15 @@ fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<
     let touch = |col| Some(vec![Cell::new("bmvq", col)]);
     let enhanced = ctl["armada"] == true;
     let can_destroy = enhanced && intent.key.is_some() && !combat && ctl["pick"].is_null();
+    let bulk = &ctl["bulk"];
+    let can_press =
+        || intent.key.is_some() && !combat && disenchant_active(ctl) && bulk["pending"] != true;
     let accept = || enhanced.then(|| vec![Cell::new("bagsort", 7)]);
     let utility = || (enhanced && ctl["utilityCol"] == 16).then(|| vec![Cell::new("bagsort", 16)]);
     match intent.action {
         Action::Select(slot)
             if slot.is_in(bags)
-                && matches!(
-                    mode,
-                    Some(Mode::Grid | Mode::Trash | Mode::DestroyPicker | Mode::Bulk)
-                ) =>
+                && matches!(mode, Some(Mode::Grid | Mode::Trash | Mode::DestroyPicker)) =>
         {
             move_cursor(slot, enhanced)
         }
@@ -456,11 +601,8 @@ fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<
                 && destroy_item(ctl, item) =>
         {
             let row = item.find(bags)?;
-            let col = intent.confirm_col?;
-            if ctl["confirmCol"] != col
-                || integer(&row["quality"], 0, 2).is_none()
-                || row["locked"] == true
-            {
+            let col = intent.offer?;
+            if integer(&row["quality"], 0, 2).is_none() || row["locked"] == true {
                 return None;
             }
             Some(vec![Cell::new("bagsort", col)])
@@ -479,7 +621,51 @@ fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<
         Action::Sort if !combat && !carrying && (mode.is_none() || grid) => {
             Some(vec![Cell::new("bagsort", 0)])
         }
-        Action::Disenchant if !combat && grid && !carrying && bags["de"].is_object() => utility(),
+        Action::OpenDisenchant if !combat && grid && !carrying && bags["de"].is_object() => {
+            utility()
+        }
+        Action::Select(slot)
+            if can_press()
+                && bulk["ask"].is_null()
+                && bulk["loot"] != true
+                && bulk["lw"].is_null()
+                && slot.is_in(bags)
+                && bulk["list"]
+                    .as_array()?
+                    .iter()
+                    .take(100)
+                    .filter_map(DisenchantTarget::parse)
+                    .any(|entry| entry.slot == slot && entry.item(bags).is_some()) =>
+        {
+            move_cursor(slot, enhanced)
+        }
+        Action::Disenchant(target) | Action::ConfirmDisenchant(target)
+            if can_press() && DisenchantTarget::ready(ctl, bags)? == target =>
+        {
+            match intent.action {
+                Action::Disenchant(_) if bulk["ask"].is_null() => touch(intent.offer?),
+                Action::ConfirmDisenchant(_)
+                    if target.quality >= 3 && DisenchantTarget::parse(&bulk["ask"])? == target =>
+                {
+                    touch(intent.offer?)
+                }
+                _ => None,
+            }
+        }
+        Action::LootAll
+            if can_press()
+                && bulk["loot"] == true
+                && bulk["ask"].is_null()
+                && bulk["lw"]["own"] == true
+                && bulk["lw"]["taking"] != true
+                && bulk["lw"]["items"].as_array()?.iter().take(20).any(|item| {
+                    integer(&item["s"], 1, 20).is_some()
+                        && integer(&item["i"], 1, u32::MAX).is_some()
+                        && item["lk"] != true
+                }) =>
+        {
+            touch(intent.offer?)
+        }
         Action::EndSearch if mode == Some(Mode::Search) => utility(),
         _ => None,
     }
@@ -488,7 +674,7 @@ fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<
 #[derive(Default)]
 pub(super) struct BagFeed {
     current: Option<(SystemTime, Value)>,
-    use_request: Option<(SystemTime, Cell, Option<(Slot, u32)>)>,
+    use_request: Option<(SystemTime, RoutedUse)>,
     visit: Visit,
     sent: Option<(Option<ReportKey>, Action, Instant)>,
     pub(super) status: String,
@@ -528,11 +714,7 @@ impl BagFeed {
                     return;
                 }
                 if new.seq > old.seq {
-                    self.use_request = routed_use(ctl).map(|cell| {
-                        let request = &ctl["use"];
-                        let slot = Slot::parse(request).zip(integer(&request["id"], 1, u32::MAX));
-                        (stamp, cell, slot)
-                    });
+                    self.use_request = routed_use(ctl).map(|request| (stamp, request));
                     self.status.clear();
                 }
             } else {
@@ -555,7 +737,7 @@ impl BagFeed {
         self.sent.is_some_and(|(key, action, until)| {
             (key == intent.key || action == Action::Sort)
                 && action == intent.action
-                && (now < until || matches!(action, Action::ConfirmDestroy(_)))
+                && (now < until || intent.offer.is_some())
         })
     }
 }
@@ -645,7 +827,7 @@ impl InputControls {
             .iter()
             .map(|cell| {
                 let mut tap = hub.tap(cell.aim(&hub.data["pad"])?, now);
-                if matches!(intent.action, Action::Use(..) | Action::ConfirmDestroy(_)) {
+                if matches!(intent.action, Action::Use(..)) || intent.offer.is_some() {
                     tap.expires = tap.expires.min(now.wall + USE_WINDOW);
                 }
                 Ok(tap)
@@ -681,7 +863,9 @@ impl InputControls {
         let mut new_visit = None;
         let mut drop_use = false;
         match self.state.bags.visit {
-            Visit::Taking { .. } if ctl["on"] == true => new_visit = Some(Visit::Inside),
+            Visit::Taking { .. } if ctl["on"] == true || ctl["resume"] == true => {
+                new_visit = Some(Visit::Inside)
+            }
             Visit::Taking {
                 retry,
                 expires,
@@ -725,17 +909,9 @@ impl InputControls {
             }
             Visit::Leaving(_) => {}
             _ => {
-                if let Some((stamp, cell, slot)) = &self.state.bags.use_request {
-                    let matches = slot.is_none_or(|(slot, id)| {
-                        slot.is_in(bags)
-                            && bags["items"].as_array().is_some_and(|items| {
-                                items
-                                    .iter()
-                                    .any(|row| Slot::parse(row) == Some(slot) && row["id"] == id)
-                            })
-                    });
-                    if matches && ctl["covered"] != true {
-                        attempt = Some((cell.clone(), Some(*stamp + USE_WINDOW)));
+                if let Some((stamp, request)) = self.state.bags.use_request {
+                    if let Some(cell) = request.cell(ctl, bags, hub.data["combat"] == true) {
+                        attempt = Some((cell, Some(stamp + USE_WINDOW)));
                     } else {
                         drop_use = true;
                     }

@@ -835,6 +835,8 @@ impl Companion {
         let previous_bags = &self.log.world.fields["bagsctl"];
         let bags_were_open = previous_bags["on"] == true;
         let was_trashing = previous_bags["trash"] == true;
+        let grid_position = |bulk: &Value| (bulk["sel"].as_u64(), bulk["xs"].as_u64());
+        let previous_grid = grid_position(&previous_bags["bulk"]);
         let previous_bag_cursor = crate::input_controls::bags::Slot::parse(&previous_bags["cur"]);
         let changed = self.poll_log();
         if changed || was_in_world != self.log.world.in_world {
@@ -843,6 +845,15 @@ impl Companion {
         self.pause.legacy_lock =
             rooms::legacy::locked(&self.log.world.docs.legacy).map(str::to_owned);
         let current_bags = &self.log.world.fields["bagsctl"];
+        let bulk = &current_bags["bulk"];
+        let follow_grid = if self.page == Page::Room(BAGS)
+            && bulk.is_object()
+            && previous_grid != grid_position(bulk)
+        {
+            rooms::follow_disenchant(bulk).map(Message::Room)
+        } else {
+            Task::none()
+        };
         let bags_opened = !bags_were_open && current_bags["on"] == true;
         let bags_closed = bags_were_open && current_bags["note"] == "left-B";
         if previous_bag_cursor != crate::input_controls::bags::Slot::parse(&current_bags["cur"])
@@ -1042,7 +1053,13 @@ impl Companion {
         } else {
             Task::none()
         };
-        Task::batch([page_focus.chain(navigation), hud, portrait, journal])
+        Task::batch([
+            page_focus.chain(navigation),
+            hud,
+            portrait,
+            journal,
+            follow_grid,
+        ])
     }
 
     fn controller_room(&self) -> bool {

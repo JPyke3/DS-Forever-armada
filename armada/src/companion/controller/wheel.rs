@@ -520,7 +520,8 @@ impl Companion {
         {
             use crate::input_controls::PadPress;
             use crate::platform::PadButton;
-            if (quest_room || buffs || collections) && matches!(key, Named::PageUp | Named::PageDown)
+            if (quest_room || buffs || collections)
+                && matches!(key, Named::PageUp | Named::PageDown)
             {
                 return self.navigate_pad(if key == Named::PageUp {
                     PadPress::PageLeft

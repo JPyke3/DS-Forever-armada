@@ -1,3 +1,6 @@
+mod disenchant;
+pub(crate) use disenchant::follow_disenchant;
+
 use iced::widget::{Column, Row, Space, column, container, row, text};
 use iced::{Color, Fill};
 use serde_json::Value;
@@ -13,7 +16,7 @@ use crate::localization::{tr, tr_format};
 
 use super::{
     GOLD, INK, Message, Pane, action, add_text, clean, coin_text, count, heading, joined, list,
-    note, number, or, press, rows, skin, word,
+    note, or, press, rows, skin, word,
 };
 
 pub(super) struct BagActions<'a> {
@@ -460,35 +463,7 @@ impl<'a> BagActions<'a> {
                 .push(directions(true))
                 .push(row![accept("Apply"), cancel()].spacing(8))
             }
-            Mode::Bulk => {
-                let bulk = &self.ctl["bulk"];
-                let mut card = if bulk["ask"].is_object() {
-                    column![heading(tr("Disenchant this item?")), note(name())].spacing(8)
-                } else {
-                    self.choices("Disenchant", bulk, "sel", |entry| {
-                        let slot = number(&entry["b"], 0, 5)
-                            .zip(number(&entry["s"], 1, 40))
-                            .map(|(bag, slot)| Slot {
-                                bag: bag as u32,
-                                slot: slot as u32,
-                            });
-                        (
-                            slot.and_then(|slot| self.item(slot))
-                                .map(item_name)
-                                .unwrap_or_else(|| item_name(entry)),
-                            slot,
-                        )
-                    })
-                };
-                if bulk["busy"] == true || bulk["loot"] == true {
-                    card = card.push(note(tr("Waiting for WoW.")));
-                } else if bulk["ask"].is_object() || rows(&bulk["list"], 1).next().is_some() {
-                    card = card.push(note(tr(
-                        "Press A on your controller to disenchant the selected item.",
-                    )));
-                }
-                card.push(back())
-            }
+            Mode::Disenchant => return None,
             Mode::Search => column![
                 heading(tr("Search bags")),
                 note(tr("Type in the search box above.")),

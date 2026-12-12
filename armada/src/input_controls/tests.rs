@@ -2402,3 +2402,158 @@ fn collections_in_combat_takes_and_returns_the_pad_without_firing_actions() {
     f.expect_cells(2, &[39, 38, 0, 8]);
     f.expect_cells(9, &[24]);
 }
+
+fn disenchant_fixture() -> (Fixture, Value, Value) {
+    let mut fixture = Fixture::new();
+    let mut hub = bag_test_hub();
+    hub["hub"]["pad"]["sizes"]["bmvq"] = json!(60);
+    fixture.observe(hub);
+    let mut bags = bag_test_items();
+    bags["items"] = json!([{"bag":2, "slot":4, "id":101, "quality":2, "count":1}]);
+    let mut ctl = bag_ctl(1, "bulk");
+    ctl["trash"] = json!(false);
+    ctl["covered"] = json!(false);
+    ctl["bulk"] = json!({"list":[{"b":2,"s":4,"id":101,"q":2}], "sel":1, "col":42});
+    fixture.observe(json!({"type":"bagsctl", "ctl":ctl}));
+    (fixture, bags, ctl)
+}
+
+#[test]
+fn disenchant_press_is_for_one_confirmed_target_or_one_loot_window() {
+    use bags::{Action, DisenchantTarget, Intent, Mode};
+    let (mut fixture, bags, ctl) = disenchant_fixture();
+    let target = DisenchantTarget::selected(&ctl).unwrap();
+    let intent = Intent::new(&ctl, Action::Disenchant(target));
+    let can = |f: &Fixture, i| f.controls.bag_taps(i, &bags, f.now).is_ok();
+    assert!(can(&fixture, intent));
+    assert!(!can(
+        &fixture,
+        Intent::new(&ctl, Action::Accept(Mode::Disenchant))
+    ));
+    assert!(!can(&fixture, Intent::new(&ctl, Action::LootAll)));
+    for (path, value) in [
+        ("/bulk/sel", json!(0)),
+        ("/bulk/col", json!(43)),
+        ("/cursorItem", json!(99)),
+        ("/cur/slot", json!(3)),
+        ("/bulk/list/0/id", json!(99)),
+        ("/trash", json!(true)),
+        ("/bulk/list/0/q", json!(3)),
+        ("/covered", json!(true)),
+    ] {
+        let mut changed = ctl.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        fixture.observe(json!({"type":"bagsctl","ctl":changed}));
+        assert!(!can(&fixture, intent), "{path}");
+    }
+    for key in ["loot", "nxt", "busy", "fight", "xh", "pending"] {
+        let mut changed = ctl.clone();
+        changed["bulk"][key] = json!(true);
+        fixture.observe(json!({"type":"bagsctl", "ctl":changed}));
+        assert!(!can(&fixture, intent), "{key}");
+    }
+    fixture.observe(json!({"type":"bagsctl", "ctl":ctl}));
+    fixture.controls.bag_action_at(intent, &bags, fixture.now);
+    assert_eq!(coordinates(&fixture.receive()), (612., 18., 618., 20.));
+    fixture.advance(seconds(2));
+    assert!(!can(&fixture, intent), "the same offer cannot be repeated");
+    let mut loot = ctl.clone();
+    loot["seq"] = json!(2);
+    loot["bulk"] = json!({"list":[], "sel":0, "loot":true, "lw":{"col":44, "own":true, "items":[{"s":1,"i":123,"n":"Dust"}]}});
+    fixture.observe_at(json!({"type":"bagsctl","ctl":loot}), fixture.now.wall);
+    let take = Intent::new(&loot, Action::LootAll);
+    for (key, value) in [
+        ("taking", json!(true)),
+        ("own", json!(false)),
+        ("items", json!([])),
+        ("items", json!([{"s":1,"i":123,"lk":true}])),
+    ] {
+        let mut changed = loot.clone();
+        changed["bulk"]["lw"][key] = value;
+        fixture.observe_at(json!({"type":"bagsctl","ctl":changed}), fixture.now.wall);
+        assert!(!can(&fixture, take));
+    }
+    fixture.observe_at(json!({"type":"bagsctl","ctl":loot}), fixture.now.wall);
+    assert!(
+        can(&fixture, take),
+        "loot remains available when the grid is empty"
+    );
+    assert!(!can(&fixture, intent));
+    fixture.controls.bag_action_at(take, &bags, fixture.now);
+    assert_eq!(coordinates(&fixture.receive()), (624., 18., 630., 20.));
+    fixture.advance(COOLDOWN);
+    let mut next = ctl.clone();
+    next["seq"] = json!(3);
+    fixture.observe_at(json!({"type":"bagsctl","ctl":next}), fixture.now.wall);
+    fixture.controls.advance_bags_at(fixture.now, &bags, true);
+    assert!(fixture.taps.try_recv().is_err());
+    assert!(!can(&fixture, take));
+    assert!(can(
+        &fixture,
+        Intent::new(&next, Action::Disenchant(target))
+    ));
+}
+
+#[test]
+fn disenchant_rare_prompt_and_secure_cell_require_the_same_live_item() {
+    use bags::{Action, DisenchantTarget, Intent};
+    let (mut fixture, mut bags, mut ctl) = disenchant_fixture();
+    bags["items"][0]["quality"] = json!(3);
+    ctl["bulk"]["list"][0]["q"] = json!(3);
+    ctl["bulk"]["ask"] = ctl["bulk"]["list"][0].clone();
+    fixture.observe(json!({"type":"bagsctl","ctl":ctl}));
+    let target = DisenchantTarget::selected(&ctl).unwrap();
+    let yes = Intent::new(&ctl, Action::ConfirmDisenchant(target));
+    assert!(fixture.controls.bag_taps(yes, &bags, fixture.now).is_ok());
+    assert!(
+        fixture
+            .controls
+            .bag_taps(
+                Intent::new(&ctl, Action::Disenchant(target)),
+                &bags,
+                fixture.now
+            )
+            .is_err()
+    );
+    ctl["bulk"]["ask"]["id"] = json!(99);
+    fixture.observe(json!({"type":"bagsctl","ctl":ctl}));
+    assert!(fixture.controls.bag_taps(yes, &bags, fixture.now).is_err());
+
+    ctl["bulk"]["ask"] = Value::Null;
+    ctl["bulk"]["col"] = Value::Null;
+    ctl["bulk"]["pending"] = json!(true);
+    ctl["note"] = json!("de-go-asked");
+    ctl["use"] = json!({"bag":2,"slot":4,"id":101,"cell":23});
+    for seq in 2..=9 {
+        let mut report = ctl.clone();
+        let mut inventory = bags.clone();
+        report["seq"] = json!(seq);
+        report["use"]["seq"] = json!(seq);
+        match seq {
+            2 => report["use"]["cell"] = json!(39),
+            3 => report["use"]["id"] = json!(102),
+            4 => report["note"] = json!("de-go"),
+            5 => inventory["items"][0]["locked"] = json!(true),
+            6 => report["bulk"]["list"][0]["lk"] = json!(true),
+            7 => report["bulk"]["loot"] = json!(true),
+            8 => inventory["items"][0]["id"] = json!(102),
+            _ => {}
+        }
+        fixture.observe_at(json!({"type":"bagsctl","ctl":report}), fixture.now.wall);
+        fixture
+            .controls
+            .advance_bags_at(fixture.now, &inventory, true);
+        if seq == 9 {
+            assert_eq!(coordinates(&fixture.receive()), (498., 24., 504., 26.));
+            fixture.advance(COOLDOWN);
+            fixture.observe_at(json!({"type":"bagsctl","ctl":report}), fixture.now.wall);
+            fixture
+                .controls
+                .advance_bags_at(fixture.now, &inventory, true);
+        }
+        assert!(
+            fixture.controls.pending.is_none() && fixture.taps.try_recv().is_err(),
+            "seq {seq}"
+        );
+    }
+}
