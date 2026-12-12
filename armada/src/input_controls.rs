@@ -24,6 +24,7 @@ mod quests;
 mod quit;
 use quit::Quit;
 mod settings;
+pub(crate) mod social;
 pub(crate) mod spellbook;
 pub(crate) use pad::{PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut};
 use pad::{PadLayout, PadRelay, PadTap};
@@ -116,6 +117,7 @@ enum PostOrigin {
     Bag,
     Aura,
     Profession,
+    Social,
     Context,
     Polestar,
     Book,
@@ -720,6 +722,7 @@ impl InputControls {
                     self.state.spells.status = error.to_string();
                 }
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
+                PostOrigin::Social => self.state.social.fail(&error.to_string()),
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Quest => self.state.quests.failed(error),
@@ -793,6 +796,7 @@ struct ControlState {
     quests: quests::QuestFeed,
     bags: bags::BagFeed,
     professions: professions::Feed,
+    social: social::Feed,
     auras: auras::AuraFeed,
     portrait_cell: Option<(SystemTime, u32)>,
     setting: Option<Attempt>,
@@ -824,6 +828,7 @@ impl ControlState {
             quests: Default::default(),
             bags: Default::default(),
             professions: Default::default(),
+            social: Default::default(),
             auras: Default::default(),
             portrait_cell: None,
             setting: None,
@@ -864,6 +869,7 @@ impl ControlState {
         self.placement.cancel();
         self.quests = Default::default();
         self.professions = Default::default();
+        self.social = Default::default();
         self.auras = Default::default();
         self.book.invalidate();
         self.setting = None;
@@ -960,6 +966,7 @@ impl ControlState {
                     self.attack_seen = 0;
                 }
                 if hub["combat"] != false || hub["typing"] != false {
+                    self.social.cancel();
                     self.auras = Default::default();
                 }
                 let pad_layout = if hub["combat"].as_bool() == Some(false)
@@ -1054,6 +1061,9 @@ impl ControlState {
             }
             kind if self.phase == WorldPhase::Ready => {
                 let stamp = stamp();
+                if matches!(kind, Some("social" | "socialack")) {
+                    self.social.observe(doc, stamp, now);
+                }
                 if let Some(
                     kind @ ("prof" | "profrec" | "profpad" | "profack" | "interact" | "dsfreset"),
                 ) = kind

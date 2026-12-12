@@ -11,7 +11,7 @@ pub(crate) enum Tab {
     Ignore,
 }
 
-pub(super) fn valid_part(part: &str, data: &Value) -> bool {
+pub(crate) fn valid_part(part: &str, data: &Value) -> bool {
     if part == "me" {
         return super::nonempty_object(data);
     }

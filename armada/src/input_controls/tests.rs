@@ -3512,3 +3512,181 @@ fn context_rejects_unadvertised_conflicting_or_reserved_actions() {
         assert!(f.taps.try_recv().is_err());
     }
 }
+
+mod social {
+    use super::*;
+    use crate::world::social::{Action, Id, Selection, Tab};
+
+    fn session(tab: Tab, part: Value) -> (Fixture, Value) {
+        let mut f = Fixture::new();
+        let mut report = hub();
+        let pad = &mut report["hub"]["pad"];
+        pad["popupTop"] = json!(120);
+        pad["rows"] = json!({"spick":44,"sact":45});
+        pad["sizes"] = json!({"spick":40,"sact":40});
+        let mut doc = json!({"me":{"view":tab.part(),"rows":true,"n":"Me","pad":pad,"sys":{"recentAllies":true,"titleFriends":true},
+            "codes":{"invite":0,"addfriend":5,"ignore":7,"gremove":10,"vreq":24,"vallies":25,"accept":26,"decline":31,"swdn":34,"swup":35}}});
+        doc[tab.part()] = part;
+        f.observe(report);
+        for key in ["me", tab.part()] {
+            f.observe(json!({"type":"social","v":"so17","k":key,"s":doc[key]}));
+        }
+        (f, doc)
+    }
+
+    impl Fixture {
+        fn select(&mut self, doc: &Value, sel: &Selection) {
+            self.controls.select_social();
+            self.controls
+                .advance_social_at(doc, sel.tab, Some(sel), self.now);
+        }
+
+        fn expect_cell(&mut self, row: u32, col: u32) {
+            let x = 360. + 6. * f64::from(col);
+            let y = 12. + 2. * f64::from(row);
+            assert_eq!(coordinates(&self.receive()), (x, y, x + 6., y + 2.));
+            self.advance(COOLDOWN);
+        }
+
+        fn ack(&mut self, mut ack: Value) {
+            ack["type"] = json!("socialack");
+            ack["v"] = json!("so17");
+            ack["ok"] = json!(true);
+            self.observe_at(ack, self.now.wall);
+        }
+    }
+
+    #[test]
+    fn request_actions_need_the_current_anonymous_pick_and_consume_it_once() {
+        for (action, col) in [(Action::Accept, 26), (Action::Decline, 31)] {
+            let (mut f, doc) = session(
+                Tab::Requests,
+                json!({"list":[{"slot":0,"rk":7},{"slot":1,"rk":8}]}),
+            );
+            let sel = Selection {
+                tab: Tab::Requests,
+                id: Id::Request(8),
+            };
+            for ack in [
+                json!({"op":"pick","k":"requests","col":1,"rk":7}),
+                json!({"op":"pick","k":"allies","col":1,"rk":8}),
+                json!({"op":"pick","k":"requests","col":0,"rk":8}),
+            ] {
+                f.select(&doc, &sel);
+                f.expect_cell(44, 1);
+                f.ack(ack);
+                assert!(f.controls.social_pick().is_none());
+            }
+            f.select(&doc, &sel);
+            f.expect_cell(44, 1);
+            f.ack(json!({"op":"pick","k":"requests","col":1,"rk":8}));
+            let pick = f.controls.social_pick().unwrap().clone();
+            assert!(f.taps.try_recv().is_err());
+            f.controls
+                .social_action_at(&doc, &pick, Action::Invite, f.now);
+            f.controls.social_action_at(&doc, &pick, action, f.now);
+            f.expect_cell(45, col);
+            f.controls.social_action_at(&doc, &pick, action, f.now);
+            assert!(f.controls.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn a_slide_waits_for_the_new_window_and_never_sends_a_game_action() {
+        let members = |base: usize| {
+            let list: Vec<_> = (0..71)
+                .map(|i| {
+                    let mut x = json!({"n":format!("Scout{i}")});
+                    if (base..base + 40).contains(&i) {
+                        x["slot"] = json!(i - base);
+                    }
+                    x
+                })
+                .collect();
+            json!({"inGuild":true,"list":list,"sn":71,"sb":base,"can":{"remove":true}})
+        };
+        let (mut f, mut doc) = session(Tab::Guild, members(0));
+        let sel = Selection {
+            tab: Tab::Guild,
+            id: Id::Player("Scout70".into()),
+        };
+        f.select(&doc, &sel);
+        for base in [20, 40] {
+            f.expect_cell(45, 34);
+            doc["guild"] = members(base);
+            f.observe_at(
+                json!({"type":"social","v":"so17","k":"guild","s":doc["guild"]}),
+                f.now.wall,
+            );
+            f.controls
+                .advance_social_at(&doc, sel.tab, Some(&sel), f.now);
+            assert!(f.controls.pending.is_none());
+            f.ack(json!({"op":"slots","k":"guild","sb":base,"was":base-20}));
+            f.controls
+                .advance_social_at(&doc, sel.tab, Some(&sel), f.now);
+        }
+        f.expect_cell(44, 30);
+        f.ack(json!({"op":"pick","k":"guild","n":"Scout70","col":30}));
+        let pick = f.controls.social_pick().unwrap().clone();
+        f.ack(json!({"op":"slots","k":"guild","sb":20,"was":40}));
+        f.controls
+            .social_action_at(&doc, &pick, Action::Remove, f.now);
+        assert!(f.controls.pending.is_none());
+        f.select(
+            &doc,
+            &Selection {
+                tab: Tab::Guild,
+                id: Id::Player("Scout0".into()),
+            },
+        );
+        f.expect_cell(45, 35);
+    }
+
+    #[test]
+    fn ally_actions_recheck_the_live_view_identity_geometry_and_session() {
+        for (action, col) in [
+            (Action::Invite, 0),
+            (Action::AddFriend, 5),
+            (Action::Ignore, 7),
+        ] {
+            let (mut f, mut doc) = session(
+                Tab::Allies,
+                json!({"ready":true,"on":true,"list":[{"n":"Scout-Field","slot":5,"on":true}]}),
+            );
+            let sel = Selection {
+                tab: Tab::Allies,
+                id: Id::Player("Scout-Field".into()),
+            };
+            f.select(&doc, &sel);
+            f.expect_cell(44, 5);
+            f.ack(json!({"op":"pick","k":"allies","col":5,"n":"Scout-Field"}));
+            let pick = f.controls.social_pick().unwrap().clone();
+            for path in [
+                "/me/view",
+                "/me/rows",
+                "/me/pad/pw",
+                "/me/sys/recentAllies",
+                "/allies/list/0/n",
+                "/allies/list/0/slot",
+                "/allies/ready",
+            ] {
+                let value = doc.pointer_mut(path).unwrap().take();
+                f.controls.social_action_at(&doc, &pick, action, f.now);
+                assert!(f.controls.pending.is_none(), "{path}");
+                *doc.pointer_mut(path).unwrap() = value;
+            }
+            f.controls.social_action_at(&doc, &pick, action, f.now);
+            f.expect_cell(45, col);
+            f.select(&doc, &sel);
+            f.expect_cell(44, 5);
+            f.ack(json!({"op":"pick","k":"allies","col":5,"n":"Scout-Field"}));
+            f.controls.social_action_at(&doc, &pick, action, f.now);
+            assert!(
+                f.controls.pending.is_none(),
+                "a previous press must not reuse a later pick"
+            );
+            f.controls.invalidate_log();
+            assert!(f.controls.social_pick().is_none());
+        }
+    }
+}
