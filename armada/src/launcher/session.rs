@@ -1,4 +1,5 @@
 use std::fs::{self, DirBuilder, OpenOptions, TryLockError};
+use std::io;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -101,6 +102,14 @@ pub(super) struct Request {
 }
 
 impl Request {
+    pub(super) fn checks_armada_update(options: &LauncherOptions) -> bool {
+        options.game_root.is_none()
+            && options.region.is_none()
+            && !options.choose
+            && !options.download
+            && !options.update
+    }
+
     pub(super) fn new(root: PathBuf, operation: Operation) -> Self {
         Self {
             root,
@@ -143,6 +152,18 @@ impl Request {
             missing_folder,
         }
     }
+}
+
+pub(super) fn start_armada_update_job<T: Send + 'static>(
+    job: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<mpsc::Receiver<io::Result<T>>> {
+    let (send, result) = mpsc::channel();
+    thread::Builder::new()
+        .name("armada-appimage-update".into())
+        .spawn(move || {
+            let _ = send.send(job());
+        })?;
+    Ok(result)
 }
 
 pub(super) const MISSING_SAVED_FOLDER: &str =

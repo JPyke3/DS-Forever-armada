@@ -5,8 +5,9 @@
 //! Submit `None` when the view closes or loses the player's position.
 //! Poll [TerrainWorker::take_frame] on the UI thread. Keep the last image
 //! during movement and clear it when the world or map changes, or when a
-//! completed request returns no terrain. Draw the overlays with the frame's
-//! projection while displaying its image.
+//! completed request returns no terrain. Use the frame's projection for both
+//! the image and overlays. A minimap frame includes terrain beyond its viewport
+//! where the terrain limits allow it.
 //!
 //! Use [RgbaImage::handle] to draw the image with Iced. The worker handles all
 //! game reads, decoding, and scaling.
@@ -16,14 +17,14 @@ mod render;
 
 use render::Terrain;
 
-use crate::art::{HarvestControl, casc, pixels};
+use crate::art::{HarvestControl, casc, live_cache, pixels};
 use gdk_pixbuf::{InterpType, Pixbuf};
 use iced::widget::image::Handle;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread;
@@ -148,6 +149,15 @@ impl TryFrom<u16> for MinimapZoom {
     }
 }
 
+fn minimap_width(zoom: MinimapZoom, rect: Option<MapRect>) -> f64 {
+    let yards = f64::from(zoom.yards());
+    rect.map_or(yards, |MapRect(_, _, _, left, right)| {
+        let zone_width = left - right;
+        // Android clamps compact mode to between 1/160 and all of the zone.
+        yards.clamp(zone_width / 160.0, zone_width)
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Framing {
     Minimap(MinimapZoom),
@@ -250,15 +260,7 @@ impl MapRequest {
         };
         let (width, offset) = match self.framing {
             Framing::Room { zoom, offset } => (ROOM_YARDS / zoom, offset),
-            Framing::Minimap(zoom) => {
-                let yards = f64::from(zoom.yards());
-                let width = rect.map_or(yards, |MapRect(_, _, _, left, right)| {
-                    let zone_width = left - right;
-                    // Android clamps compact mode to between 1/160 and all of the zone.
-                    yards.clamp(zone_width / 160.0, zone_width)
-                });
-                (width, (0.0, 0.0))
-            }
+            Framing::Minimap(zoom) => (minimap_width(zoom, rect), (0.0, 0.0)),
         };
         if !offset.0.is_finite() || !offset.1.is_finite() {
             return Err("Invalid terrain pan".into());
@@ -289,6 +291,18 @@ pub(crate) struct MapProjection {
 }
 
 impl MapProjection {
+    pub(crate) fn width(self) -> f64 {
+        self.width
+    }
+
+    pub(crate) fn with_width(self, width: f64) -> Self {
+        Self {
+            width,
+            height: self.height * (width / self.width),
+            ..self
+        }
+    }
+
     pub(crate) fn player(self) -> (f64, f64) {
         self.project(self.player)
     }
@@ -422,7 +436,14 @@ impl TerrainWorker {
         let thread_state = shared.clone();
         thread::Builder::new()
             .name("armada-terrain".into())
-            .spawn(move || run(&thread_state, &helper, &root, cache_root().as_deref()))?;
+            .spawn(move || {
+                run(
+                    &thread_state,
+                    &helper,
+                    &root,
+                    crate::art::cache_root().as_deref(),
+                )
+            })?;
         Ok(Self { shared })
     }
 
@@ -507,11 +528,11 @@ impl Shared {
     }
 }
 
-fn cache_root() -> Option<PathBuf> {
-    crate::art::cache_root().map(|root| root.join("map-objects"))
-}
-
-fn run(shared: &Shared, helper: &Path, root: &Path, cache: Option<&Path>) {
+fn run(shared: &Shared, helper: &Path, root: &Path, cache_root: Option<&Path>) {
+    let loose_cache = cache_root.map(|dir| dir.join("map-objects"));
+    let cache = loose_cache.as_deref();
+    let mut live = cache_root.and_then(|dir| live_cache::Cache::open(dir, root));
+    let mut build = None;
     let mut terrain = Terrain::default();
     let mut open_error: Option<(Instant, String)> = None;
     let mut attempted = HashSet::new();
@@ -522,7 +543,23 @@ fn run(shared: &Shared, helper: &Path, root: &Path, cache: Option<&Path>) {
         };
         let mut reader = None;
         loop {
+            let current = live.as_ref().and_then(|_| live_cache::Build::read(root));
+            if build != current {
+                build = current;
+                reader = None;
+                open_error = None;
+                attempted.clear();
+                terrain = Terrain::default();
+            }
             let mut read = |fid| {
+                control.check()?;
+                if let Some(data) = live
+                    .as_ref()
+                    .zip(build.as_ref())
+                    .and_then(|(cache, build)| cache.read(build, fid))
+                {
+                    return Ok(Some(data));
+                }
                 if reader.is_none() {
                     if let Some((retry_at, err)) = &open_error
                         && Instant::now() < *retry_at
@@ -550,7 +587,14 @@ fn run(shared: &Shared, helper: &Path, root: &Path, cache: Option<&Path>) {
                     result = reader.as_mut().unwrap().read(fid);
                 }
                 match result {
-                    Ok(Ok(blob)) => Ok(Some(blob.data)),
+                    Ok(Ok(blob)) => {
+                        if let Some((cache, build)) = live.as_mut().zip(build.as_ref())
+                            && live_cache::Build::read(root).as_ref() == Some(build)
+                        {
+                            let _ = cache.store(build, fid, &blob.data);
+                        }
+                        Ok(Some(blob.data))
+                    }
                     Ok(Err(missing)) if fid == MAP_DB2 => loose::map_sections(cache, &missing)
                         .map(Some)
                         .map_err(|err| format!("Read Map.db2: {missing}. {err}")),
@@ -592,5 +636,105 @@ fn run(shared: &Shared, helper: &Path, root: &Path, cache: Option<&Path>) {
             };
             job = next;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    const ICON: u32 = 42;
+
+    struct IconFixture {
+        root: tempfile::TempDir,
+        game: PathBuf,
+        helper: PathBuf,
+    }
+
+    impl IconFixture {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let game = root.path().join("game");
+            let helper = root.path().join("dsf-casc-read");
+            fs::create_dir(&game).unwrap();
+            fs::write(game.join(".build.info"), b"build one").unwrap();
+            fs::write(
+                &helper,
+                b"#!/bin/sh\nprintf 'ready\\n'\nwhile IFS= read -r fid; do cat \"$1/response\"; done\n",
+            )
+            .unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+            Self { root, game, helper }
+        }
+
+        fn offer_icon(&self, [r, g, b, a]: [u8; 4]) {
+            let mut blp = vec![0; 152];
+            blp[..9].copy_from_slice(b"BLP2\x01\0\0\0\x03");
+            for (offset, value) in [(12, 1u32), (16, 1), (20, 148), (84, 4)] {
+                blp[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            blp[148..].copy_from_slice(&[b, g, r, a]);
+            let mut response = format!("ok {} {:x}\n", blp.len(), md5::compute(&blp)).into_bytes();
+            response.extend(blp);
+            fs::write(self.game.join("response"), response).unwrap();
+        }
+
+        fn worker_icon(&self, helper: &Path, fid: u32) -> Option<[u8; 4]> {
+            thread::scope(|scope| {
+                let worker = TerrainWorker {
+                    shared: Arc::new(Shared::default()),
+                };
+                let shared = worker.shared.clone();
+                scope.spawn(move || run(&shared, helper, &self.game, Some(self.root.path())));
+                worker.request_icon(fid);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                loop {
+                    if let Some((id, image)) = worker.take_icon() {
+                        assert_eq!(id, fid);
+                        let Handle::Rgba { pixels, .. } = image?.handle() else {
+                            panic!("expected a decoded icon");
+                        };
+                        return Some(pixels[..4].try_into().unwrap());
+                    }
+                    assert!(Instant::now() < deadline, "icon worker did not finish");
+                    thread::sleep(Duration::from_millis(5));
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn cached_icon_survives_worker_restart_and_tracks_build_and_file_id() {
+        let fixture = IconFixture::new();
+        let absent_helper = fixture.root.path().join("absent");
+        let previous = [12, 34, 56, 255];
+        fixture.offer_icon(previous);
+        assert_eq!(fixture.worker_icon(&fixture.helper, ICON), Some(previous));
+        assert_eq!(fixture.worker_icon(&absent_helper, ICON), Some(previous));
+        assert_eq!(fixture.worker_icon(&absent_helper, ICON + 1), None);
+
+        fs::write(fixture.game.join(".build.info"), b"build two").unwrap();
+        assert_eq!(fixture.worker_icon(&absent_helper, ICON), None);
+        let updated = [65, 43, 21, 255];
+        fixture.offer_icon(updated);
+        assert_eq!(fixture.worker_icon(&fixture.helper, ICON), Some(updated));
+        assert_eq!(fixture.worker_icon(&absent_helper, ICON), Some(updated));
+    }
+
+    #[test]
+    fn missing_icon_can_be_loaded_on_the_next_worker() {
+        let fixture = IconFixture::new();
+        fs::write(
+            fixture.game.join("response"),
+            b"error missing fixture icon\n",
+        )
+        .unwrap();
+        assert_eq!(fixture.worker_icon(&fixture.helper, ICON), None);
+        let icon = [12, 34, 56, 255];
+        fixture.offer_icon(icon);
+        assert_eq!(fixture.worker_icon(&fixture.helper, ICON), Some(icon));
     }
 }

@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::f32::consts::TAU;
+use std::time::{Duration, Instant};
 
 use iced::widget::{Space, Stack, button, canvas, column, container, image, text};
 use iced::{
@@ -11,9 +12,12 @@ use serde_json::Value;
 
 use crate::localization::tr;
 use crate::skin;
-use crate::terrain::{MapFrame, MapRequest, MapView, MinimapZoom, TerrainWorker, map_dimensions};
+use crate::terrain::{
+    MapFrame, MapProjection, MapRequest, MapView, MinimapZoom, TerrainWorker, map_dimensions,
+};
 
 const GRID_YARDS: f64 = 50.0;
+const MINIMAP_ZOOM_DURATION: Duration = Duration::from_millis(180);
 
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
@@ -66,15 +70,53 @@ pub(crate) enum Navigation<'a> {
 struct MapCanvas<'a> {
     view: &'a TerrainView,
     navigation: Option<Navigation<'a>>,
+    frame: Option<&'a MapFrame>,
+    range: f64,
+}
+
+struct MinimapRaster<'a> {
+    frame: &'a MapFrame,
+    range: f64,
+}
+
+#[derive(Clone, Copy)]
+struct MinimapScale {
+    zoom: MinimapZoom,
+    target: f64,
+    transition: Option<ZoomTransition>,
+}
+
+#[derive(Clone, Copy)]
+struct ZoomTransition {
+    from: f64,
+    start: Instant,
+}
+
+impl MinimapScale {
+    fn range(self, now: Instant) -> f64 {
+        let Some(transition) = self.transition else {
+            return self.target;
+        };
+        let progress = now
+            .saturating_duration_since(transition.start)
+            .as_secs_f64()
+            / MINIMAP_ZOOM_DURATION.as_secs_f64();
+        if progress >= 1.0 {
+            return self.target;
+        }
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        transition.from + (self.target - transition.from) * eased
+    }
 }
 
 pub(crate) struct TerrainView {
     mode: Option<MapView>,
     place: Value,
     current: Option<MapFrame>,
+    wider_minimap_frame: Option<MapFrame>,
     viewport: Viewport,
     canvas_size: Cell<Size>,
-    minimap_zoom: Option<MinimapZoom>,
+    minimap: Option<MinimapScale>,
     pixel_scale: f32,
 }
 
@@ -84,15 +126,16 @@ impl TerrainView {
             mode: None,
             place: Value::Null,
             current: None,
+            wider_minimap_frame: None,
             viewport: Viewport::default(),
             canvas_size: Cell::default(),
-            minimap_zoom: None,
+            minimap: None,
             pixel_scale,
         }
     }
 
     pub(crate) fn refresh(&mut self, worker: Option<&TerrainWorker>, view: MapView, place: &Value) {
-        self.refresh_view(worker, view, place, None);
+        self.refresh_view(worker, view, place, None, Instant::now());
     }
 
     pub(crate) fn refresh_minimap(
@@ -101,7 +144,19 @@ impl TerrainView {
         place: &Value,
         zoom: MinimapZoom,
     ) {
-        self.refresh_view(worker, MapView::Dashboard, place, Some(zoom));
+        self.refresh_view(
+            worker,
+            MapView::Dashboard,
+            place,
+            Some(zoom),
+            Instant::now(),
+        );
+    }
+
+    pub(crate) fn minimap_animating(&self) -> bool {
+        self.minimap
+            .and_then(|scale| scale.transition)
+            .is_some_and(|transition| transition.start.elapsed() < MINIMAP_ZOOM_DURATION)
     }
 
     pub(crate) fn set_pixel_scale(&mut self, scale: f32) {
@@ -114,9 +169,9 @@ impl TerrainView {
         view: MapView,
         place: &Value,
         minimap_zoom: Option<MinimapZoom>,
+        now: Instant,
     ) {
         let map_changed = self.mode != Some(view)
-            || self.minimap_zoom != minimap_zoom
             || ["mapID", "cont", "indoors", "rect"]
                 .iter()
                 .any(|&key| self.place[key] != place[key]);
@@ -129,37 +184,87 @@ impl TerrainView {
             self.viewport = Viewport::default();
         }
         self.mode = Some(view);
-        self.minimap_zoom = minimap_zoom;
         if self.place != *place {
             self.place.clone_from(place);
         }
+        let previous_minimap = self.minimap;
+        self.minimap = minimap_zoom.and_then(|zoom| {
+            let projection = MapRequest::minimap(place, 2, 2, zoom)
+                .and_then(|request| request.projection().ok().flatten());
+            let target = projection.map_or(f64::from(zoom.yards()), MapProjection::width);
+            if projection.is_none() && self.position().is_none() {
+                return None;
+            }
+            let previous = previous_minimap.filter(|_| !map_changed);
+            if let Some(scale) = previous
+                && scale.zoom == zoom
+                && scale.target == target
+            {
+                return Some(scale);
+            }
+            let from = previous.map_or(target, |scale| scale.range(now));
+            Some(MinimapScale {
+                zoom,
+                target,
+                transition: (from != target).then_some(ZoomTransition { from, start: now }),
+            })
+        });
 
-        let Some(worker) = worker else {
-            self.current = None;
-            return;
-        };
         let request = self.request(self.canvas_size.get());
-        if map_changed || request.is_none() {
+        if map_changed || request.is_none() || worker.is_none() {
             self.current = None;
-            worker.request_frame(view, None);
+            self.wider_minimap_frame = None;
+            if let Some(worker) = worker {
+                worker.request_frame(view, None);
+            }
         }
+        let Some(worker) = worker else { return };
+        let mut previous = None;
         if let Some(result) = worker.take_frame(view) {
-            self.current = result
+            let frame = result
                 .ok()
                 .flatten()
                 .filter(|frame| request.is_some_and(|request| request.map_id() == frame.map_id));
+            let zoom_changed = previous_minimap.map(|scale| scale.zoom) != minimap_zoom;
+            if frame.is_some() || !zoom_changed {
+                previous = std::mem::replace(&mut self.current, frame);
+            }
         }
+        self.retain_wider_minimap_frame(previous, now);
         worker.request_frame(view, request);
+    }
+
+    fn retain_wider_minimap_frame(&mut self, previous: Option<MapFrame>, now: Instant) {
+        let wider = self.wider_minimap_frame.take();
+        if let (Some(scale), Some(frame)) = (self.minimap, &self.current) {
+            let width = frame.projection.width();
+            if scale.range(now).max(scale.target) > width {
+                self.wider_minimap_frame = previous
+                    .into_iter()
+                    .chain(wider)
+                    .filter(|frame| frame.projection.width() > width)
+                    .max_by(|a, b| a.projection.width().total_cmp(&b.projection.width()));
+            }
+        }
+    }
+
+    fn frame(&self, range: f64) -> Option<&MapFrame> {
+        let frame = self.current.as_ref()?;
+        if frame.projection.width() < range {
+            self.wider_minimap_frame.as_ref().or(Some(frame))
+        } else {
+            Some(frame)
+        }
     }
 
     fn request(&self, size: Size) -> Option<MapRequest> {
         let size = size * self.pixel_scale;
-        if let Some(zoom) = self.minimap_zoom {
+        if self.mode == Some(MapView::Dashboard) {
             MapRequest::minimap(
                 &self.place,
                 size.width.round() as i32,
                 size.height.round() as i32,
-                zoom,
+                self.minimap?.zoom,
             )
         } else {
             MapRequest::room(
@@ -209,7 +314,13 @@ impl TerrainView {
                 .into();
         }
 
-        let image: Element<'_, Message> = match &self.current {
+        let range = self
+            .minimap
+            .map_or(f64::from(MinimapZoom::OUTDOORS.yards()), |scale| {
+                scale.range(Instant::now())
+            });
+        let frame = self.frame(range);
+        let image: Element<'_, Message> = match frame.filter(|_| room) {
             Some(frame) => image(frame.image.handle())
                 .width(Fill)
                 .height(Fill)
@@ -224,12 +335,22 @@ impl TerrainView {
                 container::Style::default()
             }
         });
-        let mut map = Stack::new()
-            .push(background)
+        let mut map = Stack::new().push(background);
+        // Iced draws a canvas's images over its paths, so the raster has its own layer.
+        if !room && let Some(frame) = frame {
+            map = map.push(
+                canvas(MinimapRaster { frame, range })
+                    .width(Fill)
+                    .height(Fill),
+            );
+        }
+        let mut map = map
             .push(
                 canvas(MapCanvas {
                     view: self,
                     navigation,
+                    frame,
+                    range,
                 })
                 .width(Fill)
                 .height(Fill),
@@ -237,9 +358,9 @@ impl TerrainView {
             .width(Fill)
             .height(Fill);
         if has_position {
-            let (can_zoom_in, can_zoom_out) = self.minimap_zoom.map_or(
+            let (can_zoom_in, can_zoom_out) = self.minimap.map_or(
                 (self.viewport.zoom < 4.0, self.viewport.zoom > 1.0),
-                |zoom| (zoom.step(-1).is_some(), zoom.step(1).is_some()),
+                |scale| (scale.zoom.step(-1).is_some(), scale.zoom.step(1).is_some()),
             );
             let zoom_in = can_zoom_in.then_some(Message::ZoomIn);
             let zoom_out = can_zoom_out.then_some(Message::ZoomOut);
@@ -276,7 +397,7 @@ impl TerrainView {
         }
         column![map]
             .push_maybe(
-                self.current
+                frame
                     .is_none()
                     .then(|| text(tr("Terrain unavailable")).size(12)),
             )
@@ -484,22 +605,48 @@ impl canvas::Program<Message> for MapCanvas<'_> {
                 bounds.y.max(0.0) + bounds.height,
             ),
         );
-        self.view
-            .draw_overlays(&mut layer, bounds.size(), self.navigation);
+        self.view.draw_overlays(
+            &mut layer,
+            bounds.size(),
+            self.navigation,
+            self.frame,
+            self.range,
+        );
+        vec![layer.into_geometry()]
+    }
+}
+
+impl canvas::Program<Message> for MinimapRaster<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &Self::State,
+        renderer: &Renderer,
+        _: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut layer = crate::companion::paint::frame(renderer, bounds);
+        let size = bounds.size() * (self.frame.projection.width() / self.range) as f32;
+        let position = Point::new(
+            (bounds.width - size.width) / 2.0,
+            (bounds.height - size.height) / 2.0,
+        );
+        layer.draw_image(Rectangle::new(position, size), &self.frame.image.handle());
         vec![layer.into_geometry()]
     }
 }
 
 impl TerrainView {
-    fn projection(&self, size: Size) -> Option<crate::terrain::MapProjection> {
-        self.current
-            .as_ref()
+    fn projection(&self, size: Size, frame: Option<&MapFrame>) -> Option<MapProjection> {
+        frame
             .map(|f| f.projection)
             .or_else(|| self.request(size)?.projection().ok().flatten())
     }
 
     fn quest_at(&self, tap: Point, size: Size) -> Option<u64> {
-        let projection = self.projection(size);
+        let projection = self.projection(size, self.current.as_ref());
         self.place["quests"]
             .as_array()?
             .iter()
@@ -524,12 +671,20 @@ impl TerrainView {
         layer: &mut canvas::Frame,
         size: Size,
         navigation: Option<Navigation<'_>>,
+        frame: Option<&MapFrame>,
+        range: f64,
     ) {
         let room = self.mode == Some(MapView::Room);
         let center = Point::new(size.width / 2.0, size.height / 2.0);
         let radius = size.width.min(size.height) * 0.35;
         let position = self.position();
-        let projection = self.projection(size);
+        let projection = self.projection(size, frame).map(|projection| {
+            if room {
+                projection
+            } else {
+                projection.with_width(range)
+            }
+        });
         let pixel = |(x, y): (f64, f64)| Point::new(size.width * x as f32, size.height * y as f32);
         let player = projection
             .map(|projection| pixel(projection.player()))
@@ -542,7 +697,6 @@ impl TerrainView {
                     }
                 })
             });
-        let range = f64::from(self.minimap_zoom.unwrap_or(MinimapZoom::OUTDOORS).yards());
         let marker_scale = map_dimensions(&self.place).map_or_else(
             || {
                 let scale = f64::from(radius) * 8.0 * 80.0 / range;
@@ -566,12 +720,12 @@ impl TerrainView {
             (dx.hypot(dy) <= radius).then_some(center + Vector::new(dx, dy))
         };
         if let Some(projection) = projection {
-            let grid_color = if self.current.is_some() {
+            let grid_color = if frame.is_some() {
                 Color::from_rgba(0.74, 0.81, 0.88, 0.28)
             } else {
                 Color::from_rgb(0.22, 0.31, 0.46)
             };
-            if room || self.current.is_none() {
+            if room || frame.is_none() {
                 draw_grid(
                     layer,
                     size,
@@ -597,11 +751,12 @@ impl TerrainView {
                 Color::from_rgb(0.25, 0.22, 0.15),
             );
         } else {
+            let step = 0.25 * f64::from(MinimapZoom::OUTDOORS.yards()) / range;
             draw_grid(
                 layer,
                 size,
-                (0.0, 0.0),
-                (0.25, 0.25),
+                (0.5, 0.5),
+                (step, step),
                 Color::from_rgb(0.19, 0.27, 0.51),
             );
         }
@@ -853,6 +1008,50 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn minimap_without_terrain_eases_into_each_range_from_the_visible_range() {
+        let mut view = TerrainView::new(1.);
+        let place = json!({"x":0.5,"y":0.5});
+        let initial = MinimapZoom::OUTDOORS;
+        let wider = initial.step(1).unwrap();
+        let start = Instant::now();
+
+        view.refresh_view(None, MapView::Dashboard, &place, Some(initial), start);
+        view.refresh_view(None, MapView::Dashboard, &place, Some(wider), start);
+
+        let interrupted = start + Duration::from_millis(45);
+        let visible = view.minimap.unwrap().range(interrupted);
+        assert_eq!(visible, 126.25);
+        view.refresh_view(None, MapView::Dashboard, &place, Some(initial), interrupted);
+        assert_eq!(view.minimap.unwrap().range(interrupted), visible);
+
+        let midway = interrupted + Duration::from_millis(90);
+        view.refresh_view(None, MapView::Dashboard, &place, Some(initial), midway);
+        assert_eq!(view.minimap.unwrap().range(midway), 123.125);
+        assert_eq!(
+            view.minimap
+                .unwrap()
+                .range(interrupted + MINIMAP_ZOOM_DURATION),
+            120.0
+        );
+
+        view.refresh_view(
+            None,
+            MapView::Dashboard,
+            &json!({"ok":false,"x":0.5,"y":0.5}),
+            Some(wider),
+            midway,
+        );
+        assert!(view.minimap.is_none());
+        view.refresh_view(None, MapView::Dashboard, &place, Some(wider), midway);
+        assert_eq!(view.minimap.unwrap().range(midway), 160.0);
+
+        let other_map = json!({"mapID":27,"x":0.5,"y":0.5,
+            "rect":{"c":0,"t":32_000,"b":0,"l":32_000,"r":0}});
+        view.refresh_view(None, MapView::Dashboard, &other_map, Some(initial), midway);
+        assert_eq!(view.minimap.unwrap().range(midway), 200.0);
+    }
+
+    #[test]
     fn turn_in_taps_and_world_route_endpoints_share_the_terrain_projection() {
         let mut view = TerrainView::new(1.);
         let place = json!({"mapID":47,"x":0.25,"y":0.6,
@@ -860,7 +1059,7 @@ mod tests {
             "quests":[{"questID":101,"done":true,"x":0.15,"y":0.6,"tx":0.35,"ty":0.55}]});
         view.refresh(None, MapView::Room, &place);
         let size = Size::new(400., 400.);
-        let projection = view.projection(size).unwrap();
+        let projection = view.projection(size, None).unwrap();
         assert_eq!(projection.world_marker(0, 450., 650.), Some((0.75, 0.375)));
         assert_eq!(projection.world_marker(1, 450., 650.), None);
         assert_eq!(view.quest_at(Point::new(300., 150.), size), Some(101));

@@ -3,7 +3,9 @@ mod session;
 mod view;
 
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, mpsc};
 use std::thread;
@@ -16,6 +18,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::appearance::{Appearance, Presentation};
+use crate::appimage::{self, AppImage, RestartNotice};
 use crate::launch::{
     self, Game, LaunchChoice, LaunchPreferences, LoginCredentials, Region, Settings,
 };
@@ -43,6 +46,7 @@ pub struct LauncherOptions {
 }
 
 pub fn run(options: LauncherOptions, assets: PathBuf) -> Result<(), String> {
+    let (restart, restarted) = mpsc::channel();
     iced::daemon(Launcher::title, Launcher::update, view::render)
         .settings(IcedSettings {
             id: Some("io.github.JPyke3.DSForeverArmada".into()),
@@ -50,8 +54,16 @@ pub fn run(options: LauncherOptions, assets: PathBuf) -> Result<(), String> {
         })
         .theme(|launcher: &Launcher, _| launcher.appearance.theme.clone())
         .subscription(Launcher::subscription)
-        .run_with(move || Launcher::start(options, assets))
-        .map_err(|error| error.to_string())
+        .run_with(move || Launcher::start(options, assets, restart))
+        .map_err(|error| error.to_string())?;
+    // Keep the original AppImage invocation alive for Steam and extract-and-run.
+    if let Ok(mut child) = restarted.try_recv() {
+        let status = child.wait().map_err(|error| error.to_string())?;
+        if !status.success() {
+            return Err(format!("The restarted Armada exited with {status}."));
+        }
+    }
+    Ok(())
 }
 
 impl Region {
@@ -104,6 +116,8 @@ enum Action {
     ConfigureLogin,
     ManualLogin,
     Update,
+    UpdateArmada,
+    SkipArmadaUpdate,
     Retry,
     CancelSetup,
     Play,
@@ -131,6 +145,7 @@ enum Message {
     LoginStored(Result<Option<PathBuf>, String>),
     Key(window::Id, PadButton),
     WindowOpened(window::Id),
+    RestartWindowDrawn(window::Id),
     WindowResized(window::Id, Size),
     WindowFocused(window::Id, bool),
     CloseRequested(window::Id),
@@ -141,15 +156,28 @@ enum Message {
 }
 
 enum Page {
+    ArmadaUpdate {
+        request: Request,
+        state: ArmadaUpdate,
+    },
     Folder(String),
     Working,
-    Opening { show_startup_hint: bool },
+    Opening {
+        show_startup_hint: bool,
+    },
     Ready,
     Menu,
     Graphics,
     Failed(String),
     UpdateRequired(String),
     UpdateCheckFailed,
+}
+
+enum ArmadaUpdate {
+    Checking(mpsc::Receiver<io::Result<Option<appimage::Update>>>),
+    Available(appimage::Update),
+    Installing(mpsc::Receiver<io::Result<Child>>),
+    Failed(String),
 }
 
 enum Overlay {
@@ -235,10 +263,16 @@ struct Launcher {
     active: Option<Active>,
     login: Login,
     checks: Checks,
+    restart: mpsc::Sender<Child>,
+    restart_notice: Option<RestartNotice>,
 }
 
 impl Launcher {
-    fn start(options: LauncherOptions, assets: PathBuf) -> (Self, Task<Message>) {
+    fn start(
+        options: LauncherOptions,
+        assets: PathBuf,
+        restart: mpsc::Sender<Child>,
+    ) -> (Self, Task<Message>) {
         let paths = Arc::new(Paths::new(assets));
         let stored = Settings::read(&paths.settings());
         let configured = options
@@ -306,6 +340,8 @@ impl Launcher {
                 progress: None,
             },
             art: art.clone(),
+            restart,
+            restart_notice: RestartNotice::from_env(),
         };
 
         let windows = Task::batch([
@@ -322,6 +358,18 @@ impl Launcher {
             launcher.last_request = Some(request);
             launcher.ask_folder(reason);
             return (launcher, windows);
+        }
+        if launcher.restart_notice.is_none()
+            && Request::checks_armada_update(&options)
+            && let Some(image) = AppImage::running(&launcher.paths.assets)
+        {
+            match session::start_armada_update_job(move || image.check()) {
+                Ok(result) => {
+                    launcher.show_armada_update(request, ArmadaUpdate::Checking(result));
+                    return (launcher, windows);
+                }
+                Err(error) => eprintln!("Could not start Armada’s update check: {error}"),
+            }
         }
         let setup = launcher.begin(request);
         (launcher, Task::batch([windows, setup]))
@@ -402,8 +450,20 @@ impl Launcher {
             _ => None,
         });
         if self.main_window.is_some() {
+            let redraw = if self.restart_notice.is_some() {
+                event::listen_raw(|event, _, id| {
+                    matches!(
+                        event,
+                        iced::Event::Window(window::Event::RedrawRequested(_))
+                    )
+                    .then_some(Message::RestartWindowDrawn(id))
+                })
+            } else {
+                Subscription::none()
+            };
             Subscription::batch([
                 input,
+                redraw,
                 self.scene.frames().map(|_| Message::Animate),
                 time::every(Duration::from_millis(90)).map(|_| Message::Tick),
             ])
@@ -431,6 +491,16 @@ impl Launcher {
                 }
             }
             Message::WindowOpened(_) => Task::none(),
+            Message::RestartWindowDrawn(id) => {
+                if self.main_window == Some(id)
+                    && let Some(notice) = self.restart_notice.take()
+                    && let Err(error) = notice.ready(&self.paths.assets)
+                {
+                    eprintln!("Could not confirm the restarted Armada is ready: {error}");
+                    return iced::exit();
+                }
+                Task::none()
+            }
             Message::WindowResized(id, size) => {
                 if self.main_window == Some(id) {
                     self.main_size = size;
@@ -502,7 +572,11 @@ impl Launcher {
                 Task::none()
             }
             Message::Tick => {
-                let mut tasks = vec![self.poll_worker(), self.poll_art()];
+                let mut tasks = vec![
+                    self.poll_armada_update(),
+                    self.poll_worker(),
+                    self.poll_art(),
+                ];
                 match self.lower.as_mut().map(LowerWindow::poll) {
                     Some(Ok(presses)) => {
                         for press in presses {
@@ -599,6 +673,13 @@ impl Launcher {
                 return None;
             }
             match self.page {
+                Page::ArmadaUpdate { ref state, .. } => match state {
+                    ArmadaUpdate::Available(_) => Some(Action::UpdateArmada),
+                    ArmadaUpdate::Checking(_) | ArmadaUpdate::Failed(_) => {
+                        Some(Action::SkipArmadaUpdate)
+                    }
+                    _ => None,
+                },
                 Page::Folder(_) => self.region.map(|_| Action::Install),
                 Page::Ready => Some(Action::Play),
                 Page::Menu => Some(Action::Choose),
@@ -679,6 +760,8 @@ impl Launcher {
                 })
             }
             Action::Update => self.begin_ready(Operation::Update),
+            Action::UpdateArmada => self.install_armada_update(),
+            Action::SkipArmadaUpdate => self.skip_armada_update(),
             Action::Retry => self
                 .last_request
                 .clone()
@@ -860,6 +943,13 @@ impl Launcher {
                     self.focus = Some(Action::Graphics);
                 }
                 Page::Menu => self.show(Page::Ready),
+                Page::ArmadaUpdate {
+                    state:
+                        ArmadaUpdate::Checking(_) | ArmadaUpdate::Available(_) | ArmadaUpdate::Failed(_),
+                    ..
+                } => {
+                    return self.skip_armada_update();
+                }
                 Page::Working => return self.close(),
                 _ => {}
             }
@@ -868,7 +958,15 @@ impl Launcher {
     }
 
     fn close(&mut self) -> Task<Message> {
-        if matches!(&self.overlay, Some(Overlay::Login(form)) if form.busy) {
+        if matches!(&self.overlay, Some(Overlay::Login(form)) if form.busy)
+            || matches!(
+                self.page,
+                Page::ArmadaUpdate {
+                    state: ArmadaUpdate::Installing(_),
+                    ..
+                }
+            )
+        {
             return Task::none();
         }
         if let Some(active) = &self.active {
@@ -905,6 +1003,72 @@ impl Launcher {
         self.checks.art_ready = false;
         self.checks.status = "Waiting for the game folder".into();
         self.show(Page::Folder(detail.into()));
+    }
+
+    fn show_armada_update(&mut self, request: Request, state: ArmadaUpdate) {
+        self.checks.status = match state {
+            ArmadaUpdate::Checking(_) => "Checking GitHub for a newer DS Forever Armada…",
+            ArmadaUpdate::Available(_) => "Choose whether to update Armada on the upper screen.",
+            ArmadaUpdate::Installing(_) => "Updating DS Forever Armada",
+            ArmadaUpdate::Failed(_) => "See the upper screen for error details.",
+        }
+        .into();
+        self.show(Page::ArmadaUpdate { request, state });
+    }
+
+    fn install_armada_update(&mut self) -> Task<Message> {
+        let Page::ArmadaUpdate {
+            request,
+            state: ArmadaUpdate::Available(update),
+        } = std::mem::replace(&mut self.page, Page::Working)
+        else {
+            unreachable!("UpdateArmada is available only when there is an update");
+        };
+        let state = match session::start_armada_update_job(move || update.install()) {
+            Ok(result) => ArmadaUpdate::Installing(result),
+            Err(error) => ArmadaUpdate::Failed(error.to_string()),
+        };
+        self.show_armada_update(request, state);
+        Task::none()
+    }
+
+    fn skip_armada_update(&mut self) -> Task<Message> {
+        if let Page::ArmadaUpdate { request, .. } = &self.page {
+            return self.begin(request.clone());
+        }
+        Task::none()
+    }
+
+    fn poll_armada_update(&mut self) -> Task<Message> {
+        let Page::ArmadaUpdate { request, state } = &self.page else {
+            return Task::none();
+        };
+        let state = match state {
+            ArmadaUpdate::Checking(result) => match result.try_recv() {
+                Ok(Ok(Some(update))) => ArmadaUpdate::Available(update),
+                Ok(Ok(None)) => return self.skip_armada_update(),
+                Ok(Err(error)) => {
+                    eprintln!("Could not check for Armada updates: {error}");
+                    return self.skip_armada_update();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => return self.skip_armada_update(),
+                Err(mpsc::TryRecvError::Empty) => return Task::none(),
+            },
+            ArmadaUpdate::Installing(result) => match result.try_recv() {
+                Ok(Ok(child)) => {
+                    let _ = self.restart.send(child);
+                    return iced::exit();
+                }
+                Ok(Err(error)) => ArmadaUpdate::Failed(error.to_string()),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    ArmadaUpdate::Failed("The Armada update worker stopped unexpectedly.".into())
+                }
+                Err(mpsc::TryRecvError::Empty) => return Task::none(),
+            },
+            _ => return Task::none(),
+        };
+        self.show_armada_update(request.clone(), state);
+        Task::none()
     }
 
     fn begin_ready(&mut self, operation: Operation) -> Task<Message> {
