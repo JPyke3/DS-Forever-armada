@@ -79,14 +79,9 @@ pub(super) fn placements(data: &[u8]) -> Vec<Placement> {
             } else {
                 1.0
             };
-            // MODF uses file IDs here. Tilted placements need a 3D inverse transform.
-            if fid == 0
-                || flags & 8 == 0
-                || flags & 128 != 0
-                || pitch.abs() > 0.001
-                || roll.abs() > 0.001
-                || scale == 0.0
-            {
+            let uses_file_id = flags & 8 != 0;
+            let tilted = pitch.abs() > 0.001 || roll.abs() > 0.001;
+            if fid == 0 || !uses_file_id || flags & 128 != 0 || tilted || scale == 0.0 {
                 return None;
             }
             let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
@@ -190,16 +185,15 @@ struct Triangle {
 }
 
 impl Triangle {
-    fn new(points: [[f32; 3]; 3]) -> Option<Self> {
+    fn from_walkable_face(points: [[f32; 3]; 3]) -> Option<Self> {
         let [a, b, c] = points;
         let u: [f32; 3] = std::array::from_fn(|i| b[i] - a[i]);
         let v: [f32; 3] = std::array::from_fn(|i| c[i] - a[i]);
-        let area = u[0] * v[1] - u[1] * v[0];
-        let slope = (u[1] * v[2] - u[2] * v[1]).hypot(u[2] * v[0] - u[0] * v[2]);
-        // Upward winding keeps ceilings out. Steep walls cannot support a foot.
-        (area > 0.0001 && slope <= area).then(|| Self {
+        let normal_z = u[0] * v[1] - u[1] * v[0];
+        let normal_xy = (u[1] * v[2] - u[2] * v[1]).hypot(u[2] * v[0] - u[0] * v[2]);
+        (normal_z > 0.0001 && normal_xy <= normal_z).then(|| Self {
             points,
-            area,
+            area: normal_z,
             z_min: a[2].min(b[2]).min(c[2]),
             z_max: a[2].max(b[2]).max(c[2]),
         })
@@ -247,7 +241,7 @@ fn group_triangles(data: &[u8], remaining: usize) -> Option<Vec<Triangle>> {
                     .get(usize::from(half(&face[offset..offset + 2])))?,
             )
         };
-        if let Some(triangle) = Triangle::new([vertex(0)?, vertex(2)?, vertex(4)?]) {
+        if let Some(triangle) = Triangle::from_walkable_face([vertex(0)?, vertex(2)?, vertex(4)?]) {
             if triangles.len() == remaining {
                 return None;
             }
@@ -418,12 +412,12 @@ impl Building {
                 };
                 let (previous_z, was_inside) = triangle.sample(foot.local);
                 let delta = z - foot.height;
-                // Follow a ramp from its approach, including where a flat floor runs under it.
-                let ramp = triangle.z_max - triangle.z_min > 0.15
+                let continuous_ramp = triangle.z_max - triangle.z_min > 0.15
                     && delta.abs() > 0.025
                     && (previous_z - foot.height).abs() <= 0.18;
                 let tread = !was_inside && (0.08..=0.55).contains(&delta);
-                Some((ramp || tread, delta.abs(), z))
+                let follows_stairs = continuous_ramp || tread;
+                Some((follows_stairs, delta.abs(), z))
             })
             .min_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)))
             .map(|(_, _, z)| z);
@@ -509,14 +503,16 @@ impl Building {
             let world_height = (w * cos + h * sin) * self.place.scale;
             let aspect = projection.width / projection.height;
             let span = (world_width + 8.0).max((world_height + 8.0) * aspect);
-            let center = self.place.world(
-                f64::from(bounds.left()) + w / 2.0,
-                f64::from(bounds.top()) + h / 2.0,
-                projection.player.continent,
-            );
             projection = projection.with_width(span.clamp(24.0, 240.0) / zoom);
-            projection.center.north += center.north - projection.player.north;
-            projection.center.west += center.west - projection.player.west;
+            if span <= projection.width {
+                let center = self.place.world(
+                    f64::from(bounds.left()) + w / 2.0,
+                    f64::from(bounds.top()) + h / 2.0,
+                    projection.player.continent,
+                );
+                projection.center.north += center.north - projection.player.north;
+                projection.center.west += center.west - projection.player.west;
+            }
         }
         let mut image = Pixmap::new(width, height)?;
         let project = |x, y| {
@@ -616,4 +612,54 @@ fn word(bytes: &[u8]) -> u32 {
 
 fn half(bytes: &[u8]) -> u16 {
     u16::from_le_bytes(bytes.try_into().unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_floor_keeps_player_in_view_and_tracks_stairs_above_ground() {
+        let place = Placement {
+            fid: 1,
+            uid: 2,
+            origin: [0., 0.],
+            bounds: [[0.; 3]; 2],
+            sin: 0.,
+            cos: 1.,
+            scale: 1.,
+        };
+        let triangles: Vec<_> = [
+            [[0., 0., 0.], [400., 0., 0.], [0., 40., 0.]],
+            [[0., 0., 0.], [12., 0., 6.], [12., 10., 6.]],
+            [[12., 0., 6.], [60., 0., 6.], [12., 40., 6.]],
+        ]
+        .map(|points| Triangle::from_walkable_face(points).unwrap())
+        .into();
+        let mut building = Building {
+            place,
+            wmo: 1,
+            group_boxes: vec![],
+            floors: floors(&triangles),
+            triangles,
+            foot: None,
+            art: vec![],
+        };
+        let player = place.world(0., 0., 0);
+        assert!(building.track(player));
+        let map = MapProjection {
+            center: player,
+            player,
+            rect: None,
+            width: 400.,
+            height: 300.,
+        };
+        let (_, floor, projected) = building.draw(map, 320, 240, Some(1.)).unwrap();
+        assert_eq!(floor.2, 0);
+        assert_eq!(projected.player(), (0.5, 0.5));
+        for x in 1..=14 {
+            assert!(building.track(place.world(f64::from(x), 0., 0)));
+        }
+        assert_eq!(building.foot.unwrap().floor, 1);
+    }
 }
