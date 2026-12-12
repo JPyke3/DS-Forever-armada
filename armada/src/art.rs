@@ -19,10 +19,11 @@ const MAX_BUILD_INFO: u64 = 1 << 20;
 const HARVEST_TIMEOUT: Duration = Duration::from_secs(75);
 
 pub fn cached_art(game_root: &Path) -> Option<PathBuf> {
-    if let Some(override_dir) = art_override() {
-        return ready_pack(override_dir);
-    }
-    ready_pack(cache_location(&read_build_info(game_root).ok()?)?)
+    ready_pack(art_override().or_else(|| cached_art_path(game_root))?)
+}
+
+pub(crate) fn cached_art_path(game_root: &Path) -> Option<PathBuf> {
+    cache_location(&read_build_info(game_root).ok()?)
 }
 
 /// Prepare the optional local art pack using the Armada resource root.
@@ -117,7 +118,11 @@ fn private_cache_parent(parent: &Path, game: &Path) -> Result<PathBuf, String> {
 }
 
 fn ready_pack(pack: PathBuf) -> Option<PathBuf> {
-    pack.join("manifest.json").is_file().then_some(pack)
+    pack_ready(&pack).then_some(pack)
+}
+
+pub(crate) fn pack_ready(pack: &Path) -> bool {
+    pack.join("manifest.json").is_file()
 }
 
 fn art_override() -> Option<PathBuf> {

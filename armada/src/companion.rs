@@ -242,6 +242,7 @@ enum Message {
     Close,
     Animate,
     Tick,
+    CheckNavigationArt,
     Pick(Page),
     Show(Page),
     Back,
@@ -410,6 +411,7 @@ struct Companion {
     focused: bool,
     relayed_pad: bool,
     navigation: Navigation,
+    pending_navigation_art: Option<PathBuf>,
     pause: PauseWheel,
     context: Option<context::Wheel>,
     controller: controller::State,
@@ -459,9 +461,15 @@ impl Companion {
         let addons = flavor.join("Interface/AddOns");
         let mut loading = LoadingScene::new(&assets);
         let game_root = flavor.parent().unwrap_or(&flavor);
-        let pack = std::env::var_os("DSF_ART_DIR")
-            .map(PathBuf::from)
-            .or_else(|| crate::art::cached_art(game_root));
+        let override_pack = std::env::var_os("DSF_ART_DIR").map(PathBuf::from);
+        let (pack, pending_navigation_art) = if override_pack.is_some() {
+            (override_pack, None)
+        } else {
+            match crate::art::cached_art_path(game_root) {
+                Some(pack) if crate::art::pack_ready(&pack) => (Some(pack), None),
+                pending => (None, pending),
+            }
+        };
         loading.set_art(pack.as_deref());
         settings.load_ground(pack.as_deref());
         let button_art = skin::ButtonArt::load(pack.as_deref(), ui_scale);
@@ -490,7 +498,7 @@ impl Companion {
             .flatten();
         let icons = Rc::new(icons::LiveIcons::new(terrain.is_some()));
         let dashboard = Dashboard::new(&assets, pack.as_deref(), Rc::clone(&icons), ui_scale);
-        let navigation = Navigation::new(&assets);
+        let navigation = Navigation::new(&assets, pack);
         let controller = controller::State::new();
         let pause = PauseWheel::new(&assets, controller.display().glyphs);
         let trackpad = trackpad::Trackpad::new(flavor.clone(), &assets, game_controls);
@@ -535,6 +543,7 @@ impl Companion {
                 focused: false,
                 relayed_pad: false,
                 navigation,
+                pending_navigation_art,
                 pause,
                 context: None,
                 controller,
@@ -602,6 +611,11 @@ impl Companion {
         ];
         if self.managed {
             subscriptions.push(platform::game_exit_signal().map(|()| Message::GameExited));
+        }
+        if self.pending_navigation_art.is_some() && self.closing_at.is_none() {
+            subscriptions.push(
+                iced::time::every(Duration::from_secs(1)).map(|_| Message::CheckNavigationArt),
+            );
         }
         if self.display == Display::Single {
             if self.single.animating() {
@@ -674,6 +688,7 @@ impl Companion {
                 | Message::WingsHandle(..)
                 | Message::Focused(_)
                 | Message::Tick
+                | Message::CheckNavigationArt
                 | Message::Close
                 | Message::GameExited
                 | Message::Resized(_)
@@ -876,6 +891,15 @@ impl Companion {
                 Task::none()
             }
             Message::Tick => self.refresh(),
+            Message::CheckNavigationArt => {
+                if let Some(pack) = self
+                    .pending_navigation_art
+                    .take_if(|pack| crate::art::pack_ready(pack))
+                {
+                    self.navigation.set_pack(&self.assets, pack);
+                }
+                Task::none()
+            }
             Message::Pick(Page::Room(_)) if matches!(self.page, Page::EditHome(_)) => Task::none(),
             Message::Pick(requested) => {
                 let page = match (self.page, requested) {
