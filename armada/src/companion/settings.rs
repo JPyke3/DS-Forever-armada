@@ -13,6 +13,7 @@ use iced::{Alignment, Element, Fill, Length, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{Companion, Display, Message, Page, bottom, controller, focus};
+use crate::input_controls::professions::{Action, Intent};
 use crate::input_controls::{Choice, GameMenuAction, Group};
 use crate::launch::{LaunchChoice, LaunchPreferences, Settings};
 use crate::localization::{Choice as LanguageChoice, tr, tr_format};
@@ -74,23 +75,27 @@ pub(super) enum Preference {
     Reset(Reset),
 }
 
-/// The General tab's Reset rows (upstream SettingsTabs RESET): each one asks before it runs. Upstream's
-/// fourth row, Reset skills, has no Armada counterpart: a character's skills live in the add-on's own
-/// saved variables, which the companion never writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reset {
     Settings,
     Layouts,
+    Skills,
     Everything,
 }
 
 impl Reset {
-    const ALL: [Self; 3] = [Self::Settings, Self::Layouts, Self::Everything];
+    const ALL: [Self; 4] = [
+        Self::Settings,
+        Self::Layouts,
+        Self::Skills,
+        Self::Everything,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Settings => "Reset settings",
             Self::Layouts => "Reset layouts",
+            Self::Skills => "Reset skills",
             Self::Everything => "Reset everything",
         }
     }
@@ -103,7 +108,12 @@ impl Reset {
             Self::Layouts => {
                 "Reset the Bottom screen layouts of every character to their defaults?"
             }
-            Self::Everything => "Reset every setting and layout to its default?",
+            Self::Skills => {
+                "Reset this character’s skill bindings, cast bars, radial pins, and recipe favorites?"
+            }
+            Self::Everything => {
+                "Reset every companion setting and layout, plus this character’s skills and recipe favorites when connected?"
+            }
         }
     }
 
@@ -111,6 +121,7 @@ impl Reset {
         match self {
             Self::Settings => "settings-reset-settings",
             Self::Layouts => "settings-reset-layouts",
+            Self::Skills => "settings-reset-skills",
             Self::Everything => "settings-reset-everything",
         }
     }
@@ -119,6 +130,7 @@ impl Reset {
         match self {
             Self::Settings => "settings-cancel-reset-settings",
             Self::Layouts => "settings-cancel-reset-layouts",
+            Self::Skills => "settings-cancel-reset-skills",
             Self::Everything => "settings-cancel-reset-everything",
         }
     }
@@ -127,11 +139,12 @@ impl Reset {
         matches!(self, Self::Settings | Self::Everything)
     }
 
-    fn bottom(self) -> bottom::Defaults {
+    fn bottom(self) -> Option<bottom::Defaults> {
         match self {
-            Self::Settings => bottom::Defaults::Settings,
-            Self::Layouts => bottom::Defaults::Layouts,
-            Self::Everything => bottom::Defaults::Everything,
+            Self::Settings => Some(bottom::Defaults::Settings),
+            Self::Layouts => Some(bottom::Defaults::Layouts),
+            Self::Skills => None,
+            Self::Everything => Some(bottom::Defaults::Everything),
         }
     }
 }
@@ -219,7 +232,7 @@ pub(super) struct State {
     path: PathBuf,
     addons: addons::State,
     launch_preferences: Option<LaunchPreferences>,
-    reset_confirmation: Option<Reset>,
+    reset_confirmation: Option<(Reset, Option<Intent>)>,
     pub(super) game_exit_confirmation: bool,
     pub(super) feedback: String,
 }
@@ -333,7 +346,7 @@ impl State {
             Some(self.focus())
         } else if std::mem::take(&mut self.game_exit_confirmation) {
             Some(focus::set("settings-game-exit"))
-        } else if let Some(scope) = std::mem::take(&mut self.reset_confirmation) {
+        } else if let Some((scope, _)) = self.reset_confirmation.take() {
             Some(focus::set(scope.id()))
         } else if self.bottom.dismiss_confirmation() {
             Some(focus::set("home-reset"))
@@ -377,7 +390,15 @@ impl Companion {
                     Preference::Reset(scope) => Some(scope),
                     _ => None,
                 };
-                // a layouts reset leaves the companion's own preferences alone
+                if let Some(scope) = reset
+                    && !self
+                        .settings
+                        .reset_confirmation
+                        .as_ref()
+                        .is_some_and(|(pending, _)| *pending == scope)
+                {
+                    return Task::none();
+                }
                 let prefs = if reset.is_some_and(|scope| !scope.settings()) {
                     self.settings.prefs
                 } else {
@@ -393,7 +414,11 @@ impl Companion {
                     }
                 };
                 self.settings.feedback.clear();
-                self.settings.reset_confirmation = None;
+                let skills = self
+                    .settings
+                    .reset_confirmation
+                    .take()
+                    .and_then(|(_, intent)| intent);
                 self.settings.prefs = prefs;
                 if let Some(scope) = reset {
                     if scope.settings() {
@@ -406,7 +431,27 @@ impl Companion {
                         // resetting the controller's own preferences never asks for work
                         let _ = self.update_controller(controller::Change::Defaults);
                     }
-                    if let Err(error) = self.settings.bottom.reset(scope.bottom()) {
+                    if scope == Reset::Skills
+                        || (scope == Reset::Everything
+                            && self.controls.is_some()
+                            && self.log.world.in_world)
+                    {
+                        let posted = self
+                            .controls
+                            .as_mut()
+                            .zip(skills.as_ref())
+                            .ok_or(
+                                "Start WoW with Armada and wait for this character’s skill data.",
+                            )
+                            .and_then(|(c, intent)| c.reset_skills(&self.log.world, intent));
+                        self.settings.feedback = match posted {
+                            Ok(()) => "Waiting for WoW to confirm the skill reset.".into(),
+                            Err(reason) => format!("Skills unchanged. {reason}"),
+                        };
+                    }
+                    if let Some(defaults) = scope.bottom()
+                        && let Err(error) = self.settings.bottom.reset(defaults)
+                    {
                         self.settings.feedback =
                             format!("Could not reset Bottom screen settings. {error}");
                     }
@@ -469,7 +514,12 @@ impl Companion {
                 return focus::set("settings-game-exit");
             }
             Event::ConfirmReset(scope) => {
-                self.settings.reset_confirmation = scope;
+                self.settings.reset_confirmation = scope.map(|scope| {
+                    (
+                        scope,
+                        Intent::new(&self.log.world, 0, 0, Action::ResetSkills),
+                    )
+                });
                 return focus::set(match scope {
                     Some(scope) => scope.cancel_id(),
                     None => Reset::Settings.id(),
@@ -646,8 +696,8 @@ impl Companion {
                 .padding(8),
             tooltip::Position::Bottom,
         );
-        let reset = match self.settings.reset_confirmation {
-            Some(scope) => column![
+        let reset = match &self.settings.reset_confirmation {
+            Some((scope, _)) => column![
                 note(tr(scope.prompt())),
                 row![
                     named_control(
@@ -656,7 +706,7 @@ impl Companion {
                         Message::Settings(Event::ConfirmReset(None)),
                         Some(scope.cancel_id()),
                     ),
-                    control(art, scope.label(), Preference::Reset(scope).into()),
+                    control(art, scope.label(), Preference::Reset(*scope).into()),
                 ]
                 .spacing(8),
             ],

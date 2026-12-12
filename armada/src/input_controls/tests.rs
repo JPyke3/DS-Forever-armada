@@ -110,8 +110,11 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::starting(UNIX_EPOCH + seconds(1_796_472_000))
+    }
+
+    fn starting(start: SystemTime) -> Self {
         let (transport, taps) = mpsc::channel();
-        let start = UNIX_EPOCH + seconds(1_796_472_000);
         let controls = InputControls::with_transport(start, move |tap| {
             transport.send(tap).unwrap();
             Ok(())
@@ -3081,4 +3084,176 @@ fn bar_drop_checks_revision_and_keeps_order_until_the_game_replies() {
         assert!(f.controls.spell_action_at(action, f.now).is_err());
         assert!(f.taps.try_recv().is_err());
     }
+}
+
+fn profession_fixture() -> (Fixture, crate::world::World) {
+    // Bag handoffs consult the running clock. Use whole log ticks for the
+    // simulated requests and leave room for the delayed acknowledgements.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut f = Fixture::starting(UNIX_EPOCH + seconds(now - 7));
+    f.now.steady -= seconds(5);
+    let mut report = armada_pad_hub();
+    let pad = &mut report["hub"]["pad"];
+    pad["popupTop"] = json!(126);
+    pad["rows"] = json!({"prof":47,"profsel":48,"profopen":49,"iact":8,"pause":10,"bagsort":4});
+    pad["sizes"] = json!({"prof":40,"profsel":40,"profopen":4,"iact":40,"pause":60,"bagsort":40});
+    let mut w = crate::world::World::default();
+    w.in_world = true;
+    w.fields = json!({
+        "professions":{"v":"p30","cb":false,"held":true,"who":"Test-Realm","open":165,"list":[{"id":165,"craft":true,"oslot":2}],
+            "ctl":{"make:1":0,"make:2":1,"all":26,"page":30,"free":31,"space":38,"fav":39},"pad":pad},
+        "recipes":{"v":"p30","who":"Test-Realm","id":165,"r":[{"id":10,"n":3,"slot":2}]}
+    });
+    f.observe(report);
+    f.observe(json!({"type":"prof","p":w.fields["professions"]}));
+    f.observe(json!({"type":"profrec","p":w.fields["recipes"]}));
+    (f, w)
+}
+
+#[test]
+fn professions_select_then_create_only_the_confirmed_recipe_on_a_new_press() {
+    use professions::{Action, Intent};
+    let (mut f, mut w) = profession_fixture();
+    let select = Intent::new(&w, 165, 10, Action::Select).unwrap();
+    f.controls.profession_action_at(&w, &select, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (372., 108., 378., 110.));
+    f.advance(seconds(1));
+    f.observe(json!({"type":"profack","v":"p30","op":"select","id":10,"ok":true}));
+    assert!(Intent::new(&w, 165, 10, Action::Create(1)).is_none());
+    w.fields["professions"]["sel"] = json!(10);
+    f.observe(json!({"type":"prof","p":w.fields["professions"]}));
+    assert!(f.taps.try_recv().is_err());
+    let create = Intent::new(&w, 165, 10, Action::Create(2)).unwrap();
+    assert!(Intent::new(&w, 165, 10, Action::Create(4)).is_none());
+    for (key, bad) in [
+        ("sel", json!(11)),
+        ("busy", json!({"id":10})),
+        ("foreign", json!(true)),
+        ("cb", json!(true)),
+        ("held", json!(false)),
+        ("who", json!("Other-Realm")),
+    ] {
+        let p = &mut w.fields["professions"];
+        let old = p[key].take();
+        p[key] = bad;
+        assert!(f.controls.profession_action_at(&w, &create, f.now).is_err());
+        w.fields["professions"][key] = old;
+    }
+    f.controls.profession_action_at(&w, &create, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (366., 106., 372., 108.));
+    f.advance(seconds(1));
+    assert!(f.controls.profession_action_at(&w, &create, f.now).is_err());
+    f.observe(json!({"type":"profack","v":"p30","op":"make","id":10,"ok":false,"why":"bags full"}));
+    assert_eq!(f.controls.profession_status(), "bags full");
+    assert!(f.taps.try_recv().is_err());
+    f.controls.invalidate_log();
+    assert!(f.controls.profession_action_at(&w, &create, f.now).is_err());
+}
+
+#[test]
+fn professions_full_bag_return_only_checks_space_for_the_original_recipe() {
+    use professions::{Action, Intent};
+    let (mut f, mut w) = profession_fixture();
+    w.fields["professions"]["sel"] = json!(10);
+    w.fields["professions"]["list"][0]["name"] = json!("Leatherworking");
+    let make = Intent::new(&w, 165, 10, Action::All).unwrap();
+    f.controls.profession_action_at(&w, &make, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (516., 106., 522., 108.));
+    f.advance(seconds(1));
+    f.observe(json!({"type":"profack","v":"p30","op":"all","id":10,"ok":false,"space":true,"why":"bags full"}));
+    let dialog = json!({"type":"interact","iv":"i193","holder":"npc","under":"professions","pad":w.fields["professions"]["pad"],"craft":{"k":5,"prof":"Leatherworking","de":true,"space":{"bags":[],"act":{"back":7,"de":9}}}});
+    f.observe(dialog.clone());
+    w.docs.interact = crate::world::Interact::parse(dialog.as_object().unwrap());
+    assert!(f.controls.profession_action_at(&w, &make, f.now).is_err());
+    assert!(Intent::new(&w, 165, 10, Action::Disenchant(5)).is_none());
+    w.live_bags = true;
+    w.fields["bags"] = json!({"de":{}});
+    let de = Intent::new(&w, 165, 10, Action::Disenchant(5)).unwrap();
+    assert!(Intent::new(&w, 165, 10, Action::Disenchant(6)).is_none());
+    f.controls.profession_action_at(&w, &de, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (414., 28., 420., 30.));
+    f.advance(seconds(1));
+    f.observe(json!({"type":"profack","v":"p30","op":"space","id":10,"ok":false,"res":"de"}));
+    w.docs.interact = None;
+    let request = f.controls.take_profession_disenchant().unwrap();
+    assert!(f.controls.take_profession_disenchant().is_none());
+    let check = request.recheck_space(&w).unwrap();
+    let mut room = crate::rooms::professions::State::default();
+    room.enter(&w);
+    assert!(room.start_disenchant(&w, request));
+    w.fields["bagsctl"] = bag_ctl(1, "grid");
+    w.fields["bagsctl"]["covered"] = json!(true);
+    f.observe(json!({"type":"bagsctl","ctl":w.fields["bagsctl"]}));
+    assert!(!room.advance_trip(&w, &mut f.controls));
+    assert!(f.controls.pending.is_none());
+    w.fields["bagsctl"] = bag_ctl(2, "grid");
+    f.observe(json!({"type":"bagsctl","ctl":w.fields["bagsctl"]}));
+    assert!(!room.advance_trip(&w, &mut f.controls));
+    assert_eq!(coordinates(&f.receive()), (456., 20., 462., 22.));
+    w.fields["bagsctl"] = bag_ctl(3, "bulk");
+    assert!(!room.advance_trip(&w, &mut f.controls));
+    w.fields["bagsctl"] = bag_ctl(4, "grid");
+    assert!(room.advance_trip(&w, &mut f.controls));
+    room.resume();
+    w.fields["professions"]["mode"] = json!("page");
+    f.controls.state.next = None; // The tap cooldown elapsed during the bag visit.
+    assert!(!room.advance_trip(&w, &mut f.controls));
+    assert!(f.controls.pending.is_none());
+    w.fields["bagsctl"]["on"] = json!(false);
+    w.fields["professions"]["sel"] = json!(11);
+    assert!(f.controls.profession_action_at(&w, &check, f.now).is_err());
+    w.fields["professions"]["sel"] = json!(10);
+    assert!(!room.advance_trip(&w, &mut f.controls));
+    assert!(!room.from_craft());
+    assert_eq!(coordinates(&f.receive()), (588., 106., 594., 108.));
+    f.now = Clock::now();
+    f.advance(seconds(2));
+    f.observe(json!({"type":"profack","v":"p30","op":"space","id":10,"ok":true,"res":"room"}));
+    assert!(f.controls.profession_status().contains("Press Create"));
+    assert!(!room.advance_trip(&w, &mut f.controls));
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn professions_favorite_never_toggles_a_changed_recipe_or_an_already_marked_one() {
+    use professions::{Action, Intent};
+    let (mut f, mut w) = profession_fixture();
+    assert!(Intent::new(&w, 165, 10, Action::Favorite(true)).is_none());
+    w.fields["professions"]["sel"] = json!(10);
+    let mark = Intent::new(&w, 165, 10, Action::Favorite(true)).unwrap();
+    w.fields["recipes"]["fav"] = json!([10]);
+    assert!(f.controls.profession_action_at(&w, &mark, f.now).is_err());
+    let unmark = Intent::new(&w, 165, 10, Action::Favorite(false)).unwrap();
+    f.controls.profession_action_at(&w, &unmark, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (594., 106., 600., 108.));
+}
+
+#[test]
+fn professions_skills_reset_is_bound_to_the_confirmed_character_and_receipt() {
+    use professions::{Action, Intent};
+    let (mut f, mut w) = profession_fixture();
+    let request = Intent::new(&w, 0, 0, Action::ResetSkills).unwrap();
+    w.fields["professions"]["who"] = json!("Other-Realm");
+    assert!(
+        f.controls
+            .profession_action_at(&w, &request, f.now)
+            .is_err()
+    );
+    w.fields["professions"]["who"] = json!("Test-Realm");
+    f.controls
+        .profession_action_at(&w, &request, f.now)
+        .unwrap();
+    assert_eq!(coordinates(&f.receive()), (492., 32., 498., 34.));
+    f.advance(seconds(1));
+    f.observe(json!({"type":"dsfreset","col":26,"ok":true}));
+    assert_eq!(f.controls.skill_reset_reply(), None);
+    f.observe(json!({"type":"dsfreset","col":22,"ok":true}));
+    assert_eq!(
+        f.controls.skill_reset_reply(),
+        Some(Ok("Test-Realm".into()))
+    );
+    assert_eq!(f.controls.skill_reset_reply(), None);
 }

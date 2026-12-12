@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::input_controls::book::Page as BookPage;
+use crate::input_controls::professions::Action as ProfessionAction;
 use crate::input_controls::{
     HUD_CLOSE_TIME, HudPlacement, InputControls, PadEvent, PadPhase, PadPress, PauseAction,
     TouchCast, WheelShortcut,
@@ -33,7 +34,7 @@ mod dashboard;
 pub(crate) mod focus;
 pub(crate) mod icons;
 mod navigation;
-mod paint;
+pub(crate) mod paint;
 mod power;
 mod settings;
 mod trackpad;
@@ -124,6 +125,10 @@ const BAGS: Room = Room {
     key: "bags",
     title: "Bags",
 };
+const PROFESSIONS: Room = Room {
+    key: "professions",
+    title: "Professions",
+};
 const LEFT_ROOMS: &[Room] = &[
     MAP,
     Room {
@@ -135,10 +140,7 @@ const LEFT_ROOMS: &[Room] = &[
         title: "Spellbook",
     },
     TALENTS,
-    Room {
-        key: "professions",
-        title: "Professions",
-    },
+    PROFESSIONS,
     Room {
         key: "groupfinder",
         title: "Group Finder",
@@ -656,6 +658,17 @@ impl Companion {
             Message::Tool(tool) if self.pause_tool().is_some() => self.open_pause_tool(tool),
             Message::Tool(_) => Task::none(),
             Message::Settings(event) => self.update_settings(event),
+            Message::Bottom(bottom::Event::TapQuest)
+                if self.page == Page::Home
+                    && self.log.world.in_world
+                    && let Some(key) = self.rooms.professions.tracker.focus() =>
+            {
+                let owner = self.log.world.fields["professions"]["who"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                self.open_tracked(&owner, key)
+            }
             Message::Bottom(event) => self.update_bottom(event),
             Message::Belt(event) => self.belt_event(event),
             Message::HomeBags(event) => self.home_bags(event),
@@ -679,6 +692,26 @@ impl Companion {
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
                     match message {
+                        rooms::Message::OpenTracked(owner, key) if room.key == "quests" => {
+                            return self.open_tracked(&owner, key);
+                        }
+                        rooms::Message::Profession(event)
+                            if (room == PROFESSIONS
+                                || (room.key == "quests"
+                                    && matches!(
+                                        event,
+                                        rooms::professions::Event::Track(_, _, false)
+                                    )))
+                                && self.log.world.in_world =>
+                        {
+                            self.rooms.professions.update(
+                                event,
+                                &self.log.world,
+                                self.controls.as_mut(),
+                            );
+                            self.dashboard
+                                .set_task(self.rooms.professions.tracker.home(&self.log.world));
+                        }
                         rooms::Message::Collections(event)
                             if room == COLLECTIONS && self.log.world.in_world =>
                         {
@@ -763,6 +796,10 @@ impl Companion {
                         }
                         rooms::Message::Chat(_) if room != CHAT || !self.log.world.in_world => {}
                         rooms::Message::Quest(action) if self.rooms.quest_room(room.key) => {
+                            if action.takes_focus() {
+                                self.rooms.professions.tracker.release();
+                                self.dashboard.set_task(None);
+                            }
                             return self
                                 .rooms
                                 .quests
@@ -805,6 +842,19 @@ impl Companion {
                 Task::none()
             }
         }
+    }
+
+    fn open_tracked(&mut self, owner: &str, key: rooms::professions::Target) -> Task<Message> {
+        if !self
+            .rooms
+            .professions
+            .can_open_tracked(&self.log.world, owner, key)
+        {
+            return Task::none();
+        }
+        let show = self.show(Page::Room(PROFESSIONS));
+        self.rooms.professions.open_tracked(&self.log.world, key);
+        show
     }
 
     fn aura_event(&mut self, event: AuraEvent) -> Task<Message> {
@@ -894,9 +944,25 @@ impl Companion {
         let grid_position = |bulk: &Value| (bulk["sel"].as_u64(), bulk["xs"].as_u64());
         let previous_grid = grid_position(&previous_bags["bulk"]);
         let previous_bag_cursor = crate::input_controls::bags::Slot::parse(&previous_bags["cur"]);
+        let previous_space = self
+            .log
+            .world
+            .docs
+            .interact
+            .as_ref()
+            .and_then(|d| d.craft.as_ref())
+            .and_then(|d| d.cursor.clone());
         let changed = self.poll_log();
+        let opened = std::mem::take(&mut self.log.world.profession_opened)
+            && rooms::professions::active(&self.log.world).is_some();
+        if opened && self.page == Page::Room(PROFESSIONS) {
+            self.rooms.professions.enter(&self.log.world);
+        }
         if changed || was_in_world != self.log.world.in_world {
             self.rooms.quests.sync(&self.log.world);
+            self.rooms.professions.tracker.sync(&self.log.world);
+            self.dashboard
+                .set_task(self.rooms.professions.tracker.home(&self.log.world));
         }
         self.pause.legacy_lock =
             rooms::legacy::locked(&self.log.world.docs.legacy).map(str::to_owned);
@@ -907,6 +973,17 @@ impl Companion {
             && previous_grid != grid_position(bulk)
         {
             rooms::follow_disenchant(bulk).map(Message::Room)
+        } else if self.page == Page::Room(PROFESSIONS)
+            && let Some(space) = self
+                .log
+                .world
+                .docs
+                .interact
+                .as_ref()
+                .and_then(|d| d.craft.as_ref())
+            && previous_space != space.cursor
+        {
+            rooms::professions::follow_space(space).map(Message::Room)
         } else {
             Task::none()
         };
@@ -954,6 +1031,11 @@ impl Companion {
             } else {
                 self.show(Page::Home)
             }
+        } else if opened
+            && (self.page == Page::Home
+                || matches!(self.page, Page::Room(room) if matches!(room.key, "spellbook" | "controller")))
+        {
+            self.show(Page::Room(PROFESSIONS))
         } else if self.page == Page::Room(BUFFS) {
             if self.rooms.auras.selected.is_some()
                 && self.log.world.visible_auras().is_none_or(|(a, _)| {
@@ -981,7 +1063,11 @@ impl Companion {
         {
             self.show(Page::Home)
         } else if bags_closed && matches!(self.page, Page::Room(room) if room.key == "bags") {
-            self.show(Page::Home)
+            self.show(if self.rooms.professions.from_craft() {
+                Page::Room(PROFESSIONS)
+            } else {
+                Page::Home
+            })
         } else if bags_opened && self.controls.is_some() && self.page == Page::Home {
             self.show(Page::Room(BAGS))
         } else {
@@ -1034,6 +1120,27 @@ impl Companion {
             if arranging && !controls.arranging_bar() && !controls.spell_status().is_empty() {
                 self.dashboard.editor.hint(controls.spell_status());
             }
+            controls.advance_professions(&self.log.world);
+            if let Some(reply) = controls.skill_reset_reply() {
+                self.settings.feedback = match reply {
+                    Ok(owner) if self.log.world.fields["professions"]["who"] == owner => {
+                        for book in self
+                            .log
+                            .world
+                            .last_books
+                            .values_mut()
+                            .chain(std::iter::once(&mut self.log.world.fields["recipes"]))
+                        {
+                            if let Some(book) = book.as_object_mut() {
+                                book.remove("fav");
+                            }
+                        }
+                        "Skills and recipe favorites reset. Reload the WoW interface to refresh bindings.".into()
+                    }
+                    Ok(_) => "WoW confirmed the previous character’s reset.".into(),
+                    Err(why) => format!("Skill reset unconfirmed. {why}"),
+                };
+            }
             if self.page == Page::Room(BUFFS) {
                 controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
             }
@@ -1056,6 +1163,24 @@ impl Companion {
                 self.rooms.portrait.transport_failed(requested, error);
             }
         }
+        let mut transition = Task::none();
+        if in_world && let Some(controls) = &mut self.controls {
+            if self.page == Page::Room(PROFESSIONS)
+                && let Some(intent) = controls.take_profession_disenchant()
+                && self
+                    .rooms
+                    .professions
+                    .start_disenchant(&self.log.world, intent)
+            {
+                transition = self.show(Page::Room(BAGS));
+            } else if self
+                .rooms
+                .professions
+                .advance_trip(&self.log.world, controls)
+            {
+                transition = self.show(Page::Room(PROFESSIONS));
+            }
+        }
         let hud = if self.controls.is_some() && self.secondary_display() {
             let display = self.display;
             let confirmed = if display == Display::GamingMode {
@@ -1070,6 +1195,14 @@ impl Companion {
         };
         let mut navigation = Task::none();
         let mut relayed = false;
+        if let Some(controls) = &mut self.controls {
+            for press in controls.profession_presses() {
+                if self.page != Page::Room(PROFESSIONS) {
+                    break;
+                }
+                navigation = navigation.chain(self.navigate_pad(press));
+            }
+        }
         if self.page == Page::Room(COLLECTIONS) {
             self.rooms
                 .collections
@@ -1094,7 +1227,8 @@ impl Companion {
         if !relayed
             && !self.relayed_pad
             && !self.game_has_spellbook_pad()
-            && !(matches!(self.page, Page::Room(LEGACY | COLLECTIONS)) && self.controls.is_some())
+            && !(matches!(self.page, Page::Room(LEGACY | COLLECTIONS | PROFESSIONS))
+                && self.controls.is_some())
             && !(matches!(self.page, Page::Room(room) if room.key == "bags")
                 && self.log.world.fields["bagsctl"]["on"] == true
                 && self.controls.is_some())
@@ -1127,7 +1261,10 @@ impl Companion {
             Task::none()
         };
         Task::batch([
-            page_focus.chain(dungeon_focus).chain(navigation),
+            page_focus
+                .chain(dungeon_focus)
+                .chain(transition)
+                .chain(navigation),
             hud,
             portrait,
             journal,
@@ -1155,7 +1292,7 @@ impl Companion {
                 Page::Settings
                     | Page::EditHome(_)
                     | Page::HomeMenu
-                    | Page::Room(LEGACY | COLLECTIONS)
+                    | Page::Room(LEGACY | COLLECTIONS | PROFESSIONS)
             )
             || self
                 .controls
@@ -1338,6 +1475,11 @@ impl Companion {
         {
             return task;
         }
+        if self.page == Page::Room(PROFESSIONS)
+            && let Some(event) = self.rooms.professions.shortcut(press, &self.log.world)
+        {
+            return self.update(Message::Room(rooms::Message::Profession(event)));
+        }
         if self.page == Page::Room(COLLECTIONS) {
             if press == Navigate(PadButton::Back) {
                 return self.back();
@@ -1445,6 +1587,8 @@ impl Companion {
                 controls.leave_spellbook();
             } else if matches!(self.page, Page::Room(room) if room.key == "bags") {
                 controls.leave_bags();
+            } else if self.page == Page::Room(PROFESSIONS) {
+                controls.profession_visit(ProfessionAction::Free);
             }
         }
         if let Some(pad) = &self.pad {
@@ -1461,7 +1605,11 @@ impl Companion {
         let released = self.controls.as_mut().is_none_or(|controls| {
             let spellbook_released = controls.finish_spellbook();
             let pad_releasing = controls.service_pad_release();
-            spellbook_released && controls.finish_book() && controls.finish_bags() && !pad_releasing
+            spellbook_released
+                && controls.finish_book()
+                && controls.finish_bags()
+                && controls.finish_professions(&self.log.world)
+                && !pad_releasing
         });
         released && self.hud_restored()
     }
@@ -1515,6 +1663,37 @@ impl Companion {
             && let Some(controls) = &mut self.controls
         {
             controls.leave_auras();
+        }
+        if self.page == Page::Room(PROFESSIONS)
+            && let Some(controls) = &mut self.controls
+        {
+            controls.profession_visit(
+                if page == Page::Room(BAGS) && self.rooms.professions.from_craft() {
+                    ProfessionAction::Free
+                } else {
+                    ProfessionAction::Close
+                },
+            );
+        }
+        if page == Page::Room(PROFESSIONS) {
+            self.release_relayed_pad();
+            if self.page == Page::Room(BAGS) && self.rooms.professions.from_craft() {
+                self.rooms.professions.resume();
+            } else {
+                self.rooms.professions.enter(&self.log.world);
+            }
+            if let Some(controls) = &mut self.controls {
+                controls.profession_visit(
+                    if rooms::professions::active(&self.log.world).is_some() {
+                        ProfessionAction::Page
+                    } else {
+                        ProfessionAction::Book
+                    },
+                );
+            }
+        }
+        if !matches!(page, Page::Room(PROFESSIONS | BAGS)) {
+            self.rooms.professions.leave_trip();
         }
         if page == Page::Room(BUFFS) {
             self.rooms.auras = Default::default();
@@ -1678,6 +1857,15 @@ impl Companion {
                     return Task::none();
                 }
             }
+        }
+        if self.page == Page::Room(BAGS) && self.rooms.professions.from_craft() {
+            return self.show(Page::Room(PROFESSIONS));
+        }
+        if self.page == Page::Room(PROFESSIONS)
+            && let Some(controls) = &mut self.controls
+            && self.rooms.professions.back_space(&self.log.world, controls)
+        {
+            return Task::none();
         }
         if self.page == Page::Room(BUFFS) {
             return if self.rooms.auras.back() {

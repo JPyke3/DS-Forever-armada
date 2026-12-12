@@ -63,7 +63,6 @@ impl Section {
 pub enum Scope {
     Spellbook,
     Talents,
-    Professions,
     GroupFinder,
     Social,
     Macros,
@@ -125,12 +124,6 @@ pub(super) fn view<'a>(
             Scope::Talents,
             talents(&fields["talents"], &fields["talentsel"]),
             tr("Select a talent"),
-        ),
-        "professions" => (
-            tr("Professions"),
-            Scope::Professions,
-            professions(&fields["professions"], &fields["recipes"]),
-            tr("Select a recipe"),
         ),
         "group finder" | "groupfinder" => (
             tr("Group Finder"),
@@ -387,7 +380,6 @@ fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) 
         let fallback = match (scope, i) {
             (Scope::Spellbook, _) => "icon_spellbook",
             (Scope::Talents, _) => "icon_talents",
-            (Scope::Professions, 0) => "prof_overview",
             (Scope::GroupFinder, 0) => "tab_listing",
             (Scope::GroupFinder, 1) => "tab_browse",
             (Scope::GroupFinder, _) => "tab_wholist",
@@ -395,7 +387,7 @@ fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) 
             (Scope::Social, 1) => "tab_guild",
             (Scope::Social, 2) => "tab_raid",
             (Scope::Social, _) => "icon_social",
-            (Scope::Macros | Scope::Professions | Scope::Controller(_), _) => "",
+            (Scope::Macros | Scope::Controller(_), _) => "",
         };
         if let Some(icon) = art
             .icon(section.icon)
@@ -453,43 +445,6 @@ fn lock_status<'a>(message: String, art: &Art) -> Pane<'a> {
     .into()
 }
 
-fn profession_overview<'a>(message: String, art: &Art) -> Pane<'a> {
-    let card = |title: &'static str, artwork: &'static str| {
-        surface_art(
-            container(
-                column![
-                    heading(title).size(22),
-                    note(tr("Visit a profession trainer in WoW."))
-                ]
-                .spacing(5)
-                .align_x(iced::Alignment::Center),
-            )
-            .center_x(Fill)
-            .center_y(Fill),
-            Surface::Detail,
-            art.kit(artwork),
-        )
-    };
-    surface(
-        column![
-            card(tr("First Profession"), "prof_card"),
-            card(tr("Second Profession"), "prof_card"),
-            row![
-                card(tr("Cooking"), "prof_small_cooking"),
-                card(tr("Fishing"), "prof_small_fishing"),
-                card(tr("First Aid"), "prof_small_firstaid"),
-            ]
-            .spacing(4)
-            .height(Fill),
-            note(message),
-        ]
-        .spacing(4)
-        .height(Fill),
-        Surface::List,
-    )
-    .into()
-}
-
 fn section_view<'a>(
     section: &Section,
     scope: Scope,
@@ -498,9 +453,6 @@ fn section_view<'a>(
     prompt: &str,
     art: &Art,
 ) -> Pane<'a> {
-    if scope == Scope::Professions && section_index == 0 && section.entries.is_empty() {
-        return profession_overview(section.message.clone(), art);
-    }
     let book = scope == Scope::Spellbook;
     let paper = matches!(scope, Scope::Spellbook | Scope::Controller(_));
     let (list_surface, detail_surface, art_left, art_right) = if paper {
@@ -1173,150 +1125,6 @@ fn prefixed(prefix: &'static str, text: String) -> String {
     } else {
         format!("{}{text}", tr(prefix))
     }
-}
-
-fn skill(item: &Value) -> String {
-    let modifier = item["mod"]
-        .as_i64()
-        .filter(|value| *value != 0)
-        .map(|value| format!("{value:+} modifier"))
-        .unwrap_or_default();
-    joined([
-        prefixed("Skill ", fraction(&item["rank"], &item["max"])),
-        modifier,
-    ])
-}
-
-fn professions(overview: &Value, book: &Value) -> Room {
-    if !overview["list"].is_array() {
-        return Room::default();
-    }
-    let active = icon_id(&overview["open"]);
-    let entries: Vec<_> = rows(&overview["list"], 7)
-        .filter_map(|item| {
-            let id = icon_id(&item["id"])?;
-            let details = rows(&item["btn"], 2)
-                .filter_map(|control| {
-                    let name = word(&control["n"]);
-                    if name.is_empty() {
-                        return None;
-                    }
-                    Some(match number(&control["trk"], 0, 1) {
-                        Some(1) => tr_format("{name} (on)", &[("name", &name)]),
-                        Some(0) => tr_format("{name} (off)", &[("name", &name)]),
-                        _ => name,
-                    })
-                })
-                .collect();
-            Some(Entry {
-                title: or(word(&item["name"]), || {
-                    tr_format("Profession {id}", &[("id", &id)])
-                }),
-                subtitle: skill(item),
-                icon: icon_id(&item["icon"]),
-                highlighted: active == Some(id),
-                details,
-                ..Entry::default()
-            })
-        })
-        .collect();
-    let empty = if entries.is_empty() {
-        tr("No professions were reported.")
-    } else {
-        ""
-    };
-    let mut room = Room {
-        sections: vec![Section::new(tr("Overview"), entries, empty)],
-        ..Room::default()
-    };
-    if active.is_none() {
-        room.message = tr("Open a profession in WoW to receive its recipes.").into();
-        return room;
-    }
-    if active != icon_id(&book["id"])
-        || word(&overview["who"]) != word(&book["who"])
-        || flag(&overview["foreign"]) != flag(&book["foreign"])
-        || !book["r"].is_array()
-    {
-        room.message = joined([
-            word(&overview["openName"]),
-            tr("Waiting for WoW to send the open recipe book.").into(),
-        ]);
-        return room;
-    }
-    let categories: HashMap<_, _> = rows(&book["cats"], 512)
-        .filter_map(|item| count(&item["id"]).map(|id| (id, word(&item["name"]))))
-        .collect();
-    let entries: Vec<_> = rows(&book["r"], 2000)
-        .filter_map(|recipe| {
-            let id = icon_id(&recipe["id"])?;
-            let category = count(&recipe["cat"])
-                .and_then(|id| categories.get(&id))
-                .cloned()
-                .unwrap_or_default();
-            let subtitle = joined([
-                category,
-                stat("Craftable:", &recipe["n"]),
-                visible(flag(&recipe["track"]), "Tracked"),
-            ]);
-            let mut details = vec![
-                clean(&recipe["desc"], 1000, false),
-                stat("Cooldown, seconds:", &recipe["cd"]),
-                word(&recipe["why"]),
-            ];
-            details.extend(
-                rows(&recipe["tip"], 16).map(|item| joined([word(&item["t"]), word(&item["r"])])),
-            );
-            details.extend(
-                rows(&recipe["req"], 32)
-                    .filter(|req| !flag(&req["met"]))
-                    .map(|req| prefixed("Requires: ", word(&req["name"]))),
-            );
-            let reagents = rows(&recipe["reag"], 32)
-                .filter_map(|reagent| {
-                    let name = or(word(&reagent["name"]), || {
-                        if let Some(item) = icon_id(&reagent["item"]) {
-                            tr_format("Item {item}", &[("item", &item)])
-                        } else if let Some(currency) = icon_id(&reagent["cur"]) {
-                            tr_format("Currency {currency}", &[("currency", &currency)])
-                        } else {
-                            String::new()
-                        }
-                    });
-                    if name.is_empty() {
-                        return None;
-                    }
-                    Some(
-                        count(&reagent["need"])
-                            .map(|n| format!("{n} × {name}"))
-                            .unwrap_or(name),
-                    )
-                })
-                .collect::<Vec<_>>();
-            details.push(prefixed("Reagents: ", reagents.join(", ")));
-            Some(Entry {
-                title: or(word(&recipe["name"]), || {
-                    tr_format("Recipe {id}", &[("id", &id)])
-                }),
-                subtitle,
-                details,
-                icon: icon_id(&recipe["icon"]).or_else(|| icon_id(&recipe["out"]["icon"])),
-                highlighted: icon_id(&overview["sel"]) == Some(id),
-                ..Entry::default()
-            })
-        })
-        .collect();
-    let note = joined([
-        skill(book),
-        visible(flag(&book["foreign"]), "Foreign recipe book"),
-        visible(entries.is_empty(), "No learned recipes reported."),
-    ]);
-    room.sections.push(Section::new(
-        or(word(&book["name"]), || tr("Recipes").into()),
-        entries,
-        note,
-    ));
-    room
 }
 
 fn member_bits(item: &Value) -> String {

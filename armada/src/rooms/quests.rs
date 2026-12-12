@@ -56,6 +56,22 @@ pub enum Action {
     Idle,
 }
 
+impl Action {
+    pub(crate) fn takes_focus(&self) -> bool {
+        matches!(
+            self,
+            Self::Select(_)
+                | Self::Command(
+                    Command::Continue { .. }
+                        | Command::Load { .. }
+                        | Command::Step { .. }
+                        | Command::Choose { .. }
+                        | Command::Navigate { .. }
+                )
+        )
+    }
+}
+
 fn msg(action: Action) -> Message {
     Message::Quest(action)
 }

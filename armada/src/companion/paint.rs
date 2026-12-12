@@ -1,7 +1,7 @@
 use iced::widget::canvas;
 use iced::{Color, Font, Point, Rectangle, Renderer, Size, Vector, alignment};
 
-pub(in crate::companion) fn frame(renderer: &Renderer, bounds: Rectangle) -> canvas::Frame {
+pub(crate) fn frame(renderer: &Renderer, bounds: Rectangle) -> canvas::Frame {
     // Tiny-Skia intersects the geometry clip against window-space damage.
     // Keep drawing in local coordinates and extend the clip to the widget's far edge.
     canvas::Frame::new(
@@ -17,7 +17,7 @@ pub(in crate::companion) fn at(center: Point, side: f32) -> Rectangle {
     )
 }
 
-pub(in crate::companion) fn polygon(points: impl IntoIterator<Item = Point>) -> canvas::Path {
+pub(crate) fn polygon(points: impl IntoIterator<Item = Point>) -> canvas::Path {
     canvas::Path::new(|path| {
         let mut points = points.into_iter();
         if let Some(first) = points.next() {
