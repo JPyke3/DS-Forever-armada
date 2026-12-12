@@ -787,6 +787,7 @@ impl InputControls {
             match self.state.spells.visit {
                 Visit::Queued(deadline) if now.wall < deadline => {
                     if self.pending.is_none()
+                        && !self.state.book.releasing_macros()
                         && self.state.setting.is_none()
                         && let Err(error) = self.open_controller(now, deadline)
                     {

@@ -3512,3 +3512,280 @@ fn context_rejects_unadvertised_conflicting_or_reserved_actions() {
         assert!(f.taps.try_recv().is_err());
     }
 }
+
+mod macros {
+    use super::*;
+    use book::macros::Action::*;
+
+    fn report(f: &mut Fixture, m: &mut Value) {
+        m["n"] = json!(m["n"].as_u64().unwrap_or(0) + 1);
+        f.observe_at(json!({"type":"macros","v":"s22","m":m}), f.now.wall);
+    }
+
+    fn session() -> (Fixture, Value) {
+        let mut f = Fixture::new();
+        f.open_book_room(book::Page::Macros, false, &[39, 34]);
+        let mut pad = book_hub(false)["hub"]["pad"].take();
+        for (name, row, size) in [
+            ("mac", 46, 38),
+            ("chq", 23, 40),
+            ("chr", 24, 40),
+            ("chs", 25, 40),
+            ("chcmd", 26, 4),
+        ] {
+            pad["rows"][name] = json!(row);
+            pad["sizes"][name] = json!(size);
+        }
+        let mut m = json!({"v":"s22","armada":"mac1","ack":0,"mode":"grid","ready":true,"tab":"g",
+            "keys":{"h":0,"f":1,"fb":2,"a":3,"x":4,"b":5,"tg":6,"tc":7,"pp":8,"pn":9,"kx":10,"wx":11,"y":12,"ok":13,"s0":14,"n":24},
+            "pad":pad,"ctl":{"want":false},"cells":[{"n":"Heal"}],"mac":{"n":"Heal","lines":["#showtooltip","/cast Heal"]}});
+        report(&mut f, &mut m);
+        f.controls.advance_book(f.now);
+        f.expect_cells(46, &[0]);
+        f.advance(seconds(1));
+        let mut h = book_hub(false);
+        h["hub"]["pad"] = m["pad"].clone();
+        f.observe_at(h, f.now.wall);
+        m["ctl"] = json!({"want":true,"held":true});
+        report(&mut f, &mut m);
+        assert!(f.controls.macro_capture_at(&m, f.now).is_none());
+        f.observe_at(json!({"type":"interact","holder":"macros"}), f.now.wall);
+        (f, m)
+    }
+
+    fn capture(f: &Fixture, m: &Value) -> book::macros::Capture {
+        f.controls.macro_capture_at(m, f.now).unwrap()
+    }
+
+    #[test]
+    fn release_macro_lease_before_opening_controller() {
+        let (mut f, m) = session();
+        let mut hub = armada_pad_hub();
+        hub["hub"]["pad"] = m["pad"].clone();
+        hub["hub"]["pad"]["rows"]["pause"] = json!(10);
+        hub["hub"]["pad"]["sizes"]["pause"] = json!(60);
+        hub["hub"]["pad"]["rows"]["spells"] = json!(3);
+        hub["hub"]["pad"]["sizes"]["spells"] = json!(40);
+        f.observe_at(hub, f.now.wall);
+        f.observe_at(
+            json!({"type":"spells","s":{"win":{"armada":"c1","croom":9}}}),
+            f.now.wall,
+        );
+        f.controls.book_page_at(None, f.now.steady);
+        f.controls.enter_controller_at(f.now);
+        f.controls.tick_at(true, f.now);
+        f.expect_cells(46, &[1]);
+        f.advance(COOLDOWN);
+        f.controls.tick_at(true, f.now);
+        f.expect_cells(3, &[9]);
+        f.observe_at(
+            json!({"type":"spellsctl","ctl":controller_report()}),
+            f.now.wall,
+        );
+        assert_eq!(f.controls.controller_capture(), Some(8));
+        assert!(f.taps.try_recv().is_err());
+    }
+
+    #[test]
+    fn first_open_during_combat_waits_for_the_row_to_be_available() {
+        let mut f = Fixture::new();
+        f.observe(book_hub(true));
+        f.controls.book_page(Some(book::Page::Macros));
+        f.controls.advance_book(f.now);
+        assert!(f.taps.try_recv().is_err());
+        f.advance(seconds(1));
+        f.observe(book_hub(false));
+        f.controls.advance_book(f.now);
+        f.expect_cells(2, &[39, 34]);
+    }
+
+    #[test]
+    fn row_lease_and_revision_gate_taps_and_release() {
+        let (mut f, mut m) = session();
+        let old = capture(&f, &m);
+        assert!(f.controls.macro_at(&m, old, Pick(0), f.now));
+        f.expect_cells(46, &[14, 3]);
+        assert!(f.controls.macro_capture_at(&m, f.now).is_none());
+        f.advance(seconds(1));
+        report(&mut f, &mut m);
+        assert!(f.controls.macro_capture_at(&m, f.now).is_none());
+        m["mode"] = json!("edit");
+        report(&mut f, &mut m);
+        assert!(!f.controls.macro_at(&m, old, Pick(2), f.now));
+        let current = capture(&f, &m);
+        assert!(!f.controls.macro_at(&m, current, Pick(4), f.now));
+        assert!(!f.controls.macro_at(&m, current, Move(2), f.now));
+        assert!(f.controls.macro_at(&m, current, Move(3), f.now));
+        f.expect_cells(46, &[17, 12]);
+        f.advance(seconds(1));
+        report(&mut f, &mut m);
+        m["mode"] = json!("move");
+        report(&mut f, &mut m);
+        assert!(!f.controls.macro_at(&m, capture(&f, &m), Pick(2), f.now));
+        f.controls.book_page_at(None, f.now.steady);
+        f.controls.advance_book(f.now);
+        f.expect_cells(46, &[1]);
+        assert!(f.controls.book_capture(book::Page::Macros).is_none());
+        assert!(f.taps.try_recv().is_err());
+    }
+
+    #[test]
+    fn refuse_stale_keys_wrong_holder_and_reassigned_row() {
+        let (mut f, mut m) = session();
+        let c = capture(&f, &m);
+        f.observe_at(json!({"type":"interact","holder":"spells"}), f.now.wall);
+        assert!(!f.controls.macro_at(&m, c, Pick(0), f.now));
+        f.observe_at(json!({"type":"interact","holder":"macros"}), f.now.wall);
+        m["keys"]["a"] = json!(11);
+        report(&mut f, &mut m);
+        assert!(f.controls.macro_capture_at(&m, f.now).is_none());
+        m["keys"]["a"] = json!(3);
+        report(&mut f, &mut m);
+        let c = capture(&f, &m);
+        f.advance(seconds(1));
+        let mut h = book_hub(false);
+        h["hub"]["pad"]["rows"]["coll"] = json!(46);
+        h["hub"]["pad"]["sizes"]["coll"] = json!(33);
+        f.observe_at(h, f.now.wall);
+        assert!(!f.controls.macro_at(&m, c, Pick(0), f.now));
+        f.controls.book_page_at(None, f.now.steady);
+        f.controls.advance_book(f.now);
+        assert!(f.taps.try_recv().is_err());
+    }
+
+    #[test]
+    fn back_waits_for_the_game_write_and_matching_body_report() {
+        let (mut f, mut m) = session();
+        m["mode"] = json!("build");
+        m["b"] = json!({"ln":2,"dr":true,"t":"/cast Light"});
+        report(&mut f, &mut m);
+        let c = capture(&f, &m);
+        assert!(f.controls.macro_at(&m, c, Back, f.now));
+        f.expect_cells(46, &[5]);
+        assert!(!f.controls.macro_at(&m, c, Done, f.now));
+        let msg = json!({"type":"macack","v":"s22","op":"back","ok":true,"n":1,"w":{"tab":"g","i":1,"len":24,"r":2,"f":3,"s":1,"t":1}});
+        f.observe_at(msg.clone(), f.now.wall - seconds(1));
+        f.observe_at(
+            json!({"type":"collack","v":"co3","op":"back","ok":true}),
+            f.now.wall,
+        );
+        assert!(f.controls.macro_capture_at(&m, f.now).is_none());
+        f.observe_at(msg, f.now.wall);
+        assert!(f.controls.macro_copies(&m).is_none());
+        assert!(f.controls.macro_capture_at(&m, f.now).is_none());
+        m["mode"] = json!("edit");
+        m["mac"]["len"] = json!(24);
+        m["mac"]["lines"][1] = json!("/cast Light");
+        m["b"] = Value::Null;
+        m["sv"] = json!(true);
+        m["ack"] = json!(1);
+        report(&mut f, &mut m);
+        assert_eq!(f.controls.macro_copies(&m), Some((2, 3, 1)));
+        assert!(f.controls.macro_capture_at(&m, f.now).is_some());
+        f.observe_at(
+            json!({"type":"macpad","v":"s22","k":"BACK","n":1}),
+            f.now.wall,
+        );
+        assert!(f.controls.book_back());
+        assert!(!f.controls.book_back());
+        assert!(f.taps.try_recv().is_err());
+    }
+
+    #[test]
+    fn combat_keeps_a_draft_and_only_an_active_game_prompt_can_confirm() {
+        let (mut f, mut m) = session();
+        m["mode"] = json!("build");
+        m["cb"] = json!(true);
+        m["b"] = json!({"ln":2,"dr":true,"t":"/cast Light"});
+        report(&mut f, &mut m);
+        let c = capture(&f, &m);
+        assert!(!f.controls.macro_at(&m, c, Done, f.now));
+        assert!(f.controls.macro_at(&m, c, Back, f.now));
+        f.expect_cells(46, &[5]);
+        f.observe_at(json!({"type":"macack","v":"s22","op":"keep","ok":true,"n":1,"ws":{"l":2,"why":"combat"}}),f.now.wall);
+        m["ack"] = json!(1);
+        m["mode"] = json!("edit");
+        m["cb"] = json!(false);
+        report(&mut f, &mut m);
+        f.advance(seconds(1));
+        assert!(!f.controls.macro_at(&m, capture(&f, &m), Confirm, f.now));
+        m["rem"] = json!(2);
+        report(&mut f, &mut m);
+        let prompt = capture(&f, &m);
+        assert!(!f.controls.macro_at(&m, prompt, Pick(2), f.now));
+        assert!(f.controls.macro_at(&m, prompt, Confirm, f.now));
+        f.expect_cells(46, &[3]);
+        assert!(f.taps.try_recv().is_err());
+    }
+
+    fn open_field() -> (Fixture, Value) {
+        let (mut f, mut m) = session();
+        m["mode"] = json!("kbd");
+        m["kid"] = json!(3);
+        m["kbd"] = json!({"name":"macline","max":12,"line":2,"text":"/cast Heal"});
+        report(&mut f, &mut m);
+        let c = capture(&f, &m);
+        assert!(!f.controls.start_field(&m, c, "/go".into(), f.now));
+        f.observe_at(json!({"type":"chatt","v":"chat43","ty":"FIELD","field":"macline","ok":true,"op":"field"}),f.now.wall);
+        (f, m)
+    }
+
+    #[test]
+    fn borrowed_field_checks_echo_before_done_and_keeps_a_rejected_line() {
+        for (hash, accepted) in [(0, false), (48471, true)] {
+            let (mut f, mut m) = open_field();
+            let c = capture(&f, &m);
+            assert!(!f.controls.start_field(&m, c, "/a|b".into(), f.now));
+            assert!(!f.controls.start_field(&m, c, "".into(), f.now));
+            assert!(f.controls.start_field(&m, c, "/go".into(), f.now));
+            f.expect_cells(23, &[13, 39]);
+            f.expect_cells(25, &[15, 23]);
+            f.expect_cells(23, &[15]);
+            f.advance(seconds(1));
+            f.observe_at(json!({"type":"chatt","v":"chat43","ty":"FIELD","field":"macline","ok":true,"op":"body","into":"body","len":3,"h":hash}),f.now.wall);
+            f.controls.advance_book(f.now);
+            if accepted {
+                f.expect_cells(23, &[23]);
+                f.observe_at(json!({"type":"macack","v":"s22","op":"macline","ok":false,"why":"changed","n":1}),f.now.wall);
+            }
+            assert!(f.controls.book_status().contains("Not saved"));
+            assert!(f.taps.try_recv().is_err());
+            m["ack"] = json!(1);
+            m["note"] = json!("changed");
+            report(&mut f, &mut m);
+            assert!(f.controls.macro_capture_at(&m, f.now).is_some());
+            assert!(f.controls.macro_copies(&m).is_none());
+        }
+    }
+
+    #[test]
+    fn field_replacement_or_loss_of_focus_cancels_a_verified_transfer() {
+        for interruption in [
+            json!({"type":"chatt","v":"chat43","ty":"SAY","op":"unfield"}),
+            json!({"type":"chatt","v":"chat43","ty":"FIELD","field":"macline","ok":true,"op":"key"}),
+            json!({"type":"interact","holder":"spells"}),
+            json!({"type":"macpad","v":"s22","lost":"taken"}),
+        ] {
+            let (mut f, m) = open_field();
+            assert!(
+                f.controls
+                    .start_field(&m, capture(&f, &m), "/aa".into(), f.now)
+            );
+            f.expect_cells(23, &[13, 39]);
+            f.expect_cells(25, &[9]);
+            f.expect_cells(23, &[15]);
+            f.advance(seconds(1));
+            f.observe_at(json!({"type":"chatt","v":"chat43","ty":"FIELD","field":"macline","ok":true,"op":"body","into":"body","len":2,"h":1554}),f.now.wall);
+            f.controls.advance_book(f.now);
+            f.expect_cells(25, &[9]);
+            f.expect_cells(23, &[15]);
+            f.advance(seconds(1));
+            f.observe_at(json!({"type":"chatt","v":"chat43","ty":"FIELD","field":"macline","ok":true,"op":"body","into":"body","len":3,"h":48271}),f.now.wall);
+            f.observe_at(interruption, f.now.wall);
+            f.observe_at(json!({"type":"interact","holder":"macros"}), f.now.wall);
+            f.controls.advance_book(f.now);
+            assert!(f.controls.book_status().contains("Not saved"));
+            assert!(f.taps.try_recv().is_err());
+        }
+    }
+}

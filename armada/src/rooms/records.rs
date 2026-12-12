@@ -36,7 +36,6 @@ struct Section {
     message: String,
     icon: Option<u32>,
     talent_links: BTreeMap<u64, TalentNode>,
-    macro_create: Option<(i32, i32)>,
     controller: Option<controller::Display>,
 }
 
@@ -53,7 +52,6 @@ impl Section {
             message: message.into(),
             icon: None,
             talent_links: BTreeMap::new(),
-            macro_create: None,
             controller: None,
         }
     }
@@ -65,7 +63,6 @@ pub enum Scope {
     Talents,
     GroupFinder,
     Social,
-    Macros,
     Controller(usize),
 }
 
@@ -136,12 +133,6 @@ pub(super) fn view<'a>(
             Scope::Social,
             social(&fields["social"]),
             tr("Select a player"),
-        ),
-        "macros" => (
-            tr("Macros"),
-            Scope::Macros,
-            macros(&fields["macros"]),
-            tr("Select a macro"),
         ),
         _ => return panel(note(tr(WAITING))).height(Fill).into(),
     };
@@ -387,7 +378,7 @@ fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) 
             (Scope::Social, 1) => "tab_guild",
             (Scope::Social, 2) => "tab_raid",
             (Scope::Social, _) => "icon_social",
-            (Scope::Macros | Scope::Controller(_), _) => "",
+            (Scope::Controller(_), _) => "",
         };
         if let Some(icon) = art
             .icon(section.icon)
@@ -483,7 +474,6 @@ fn section_view<'a>(
             ((book || matches!(scope, Scope::Controller(_))) && !section.entries.is_empty())
                 .then_some(0)
         });
-    let code = scope == Scope::Macros;
     let mut grid = BTreeMap::new();
     let mut entries = Vec::new();
     for (index, entry) in section.entries.iter().enumerate() {
@@ -576,21 +566,9 @@ fn section_view<'a>(
     if book {
         list = list.push(heading(section.title.clone()).size(23).color(PAPER_INK));
     }
-    if !section.message.is_empty() && section.macro_create.is_none() {
+    if !section.message.is_empty() {
         let message = text(section.message.clone()).size(15);
         list = list.push(message);
-    }
-    if let Some(position) = section.macro_create {
-        grid.insert(
-            position,
-            container(
-                column![heading("+").size(34), note(tr("New"))].align_x(iced::Alignment::Center),
-            )
-            .style(skin::panel)
-            .center_x(Fill)
-            .center_y(Fill)
-            .into(),
-        );
     }
     if scope == Scope::Controller(4)
         && !grid.is_empty()
@@ -639,21 +617,17 @@ fn section_view<'a>(
     if let Some(entry) = selected.and_then(|index| section.entries.get(index)) {
         detail = match &entry.hold {
             Some(hold) => match selection.filter(|(selection, _)| selection.title == entry.title) {
-                Some((_, true)) => {
-                    column![heading("Hold"), entry_detail(hold, art, false)].spacing(7)
-                }
-                Some((_, false)) => {
-                    column![heading("Press"), entry_detail(entry, art, false)].spacing(7)
-                }
+                Some((_, true)) => column![heading("Hold"), entry_detail(hold, art)].spacing(7),
+                Some((_, false)) => column![heading("Press"), entry_detail(entry, art)].spacing(7),
                 None => column![
                     heading("Press"),
-                    entry_detail(entry, art, false),
+                    entry_detail(entry, art),
                     heading("Hold"),
-                    entry_detail(hold, art, false)
+                    entry_detail(hold, art)
                 ]
                 .spacing(7),
             },
-            None => entry_detail(entry, art, code),
+            None => entry_detail(entry, art),
         };
         if let Some(spell) = entry.spell {
             detail = detail.push(press(
@@ -661,12 +635,6 @@ fn section_view<'a>(
                 super::Message::Spell(SpellAction::Start(spell)),
             ));
         }
-        if code && entry.details.is_empty() {
-            detail = detail.push(note(tr("Select this macro in WoW to receive its text.")));
-        }
-    }
-    if section.macro_create.is_some() {
-        detail = detail.push(note(section.message.clone()));
     }
     let list = pane_scroll(list);
     let list: Pane<'a> = if matches!(scope, Scope::Controller(_)) {
@@ -678,9 +646,7 @@ fn section_view<'a>(
         list.into()
     };
     let left = surface_art(list, list_surface, art.kit(art_left));
-    if section.entries.is_empty()
-        && !matches!(scope, Scope::Macros | Scope::Social | Scope::Controller(_))
-    {
+    if section.entries.is_empty() && !matches!(scope, Scope::Social | Scope::Controller(_)) {
         return left.into();
     }
     row![
@@ -1392,125 +1358,6 @@ fn social(doc: &Value) -> Room {
             flag(&doc["me"]["lock"]),
             "WoW reports a chat messaging lockdown.",
         ),
-        ..Room::default()
-    }
-}
-
-fn macros(doc: &Value) -> Room {
-    if !doc.is_object() {
-        return Room::default();
-    }
-    if flag(&doc["off"]) || !flag(&doc["ready"]) {
-        return Room {
-            message: if flag(&doc["off"]) {
-                tr("Macros are disabled in WoW.").into()
-            } else {
-                tr("WoW has not loaded the macros yet.").into()
-            },
-            ..Room::default()
-        };
-    }
-    let active = if doc["tab"] == "c" { "c" } else { "g" };
-    let selected = number(&doc["cur"], 0, 23);
-    let preview = &doc["mac"];
-    let name = word(&preview["n"]);
-    let body = or(
-        list(&preview["lines"], 256)
-            .filter(|line| line.is_string())
-            .map(|line| clean(line, 255, true))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        || tr("Empty macro").into(),
-    );
-    let mut attached = false;
-    let mut create = None;
-    let mut entries: Vec<_> = list(&doc["cells"], 24)
-        .enumerate()
-        .filter_map(|(index, cell)| {
-            if flag(&cell["plus"]) {
-                create = Some((index as i32 % 6, index as i32 / 6));
-                return None;
-            }
-            let title = word(&cell["n"]);
-            if title.is_empty() {
-                return None;
-            }
-            let highlighted = selected == Some(index as u64);
-            let has_preview = highlighted && title == name;
-            attached |= has_preview;
-            Some(Entry {
-                title,
-                subtitle: visible(flag(&cell["lk"]), "Locked"),
-                icon: icon_id(&cell["i"]),
-                highlighted,
-                details: if has_preview {
-                    vec![body.clone()]
-                } else {
-                    Vec::new()
-                },
-                position: Some((index as i32 % 6, index as i32 / 6)),
-                ..Entry::default()
-            })
-        })
-        .collect();
-    if !name.is_empty() && !attached {
-        entries.push(Entry {
-            title: name,
-            subtitle: joined([
-                tr("Selected in WoW").into(),
-                visible(flag(&preview["lk"]), "Locked"),
-            ]),
-            icon: icon_id(&preview["i"]),
-            highlighted: true,
-            details: vec![body],
-            ..Entry::default()
-        });
-    }
-    let initial = usize::from(active == "c");
-    let mut entries = Some(entries);
-    let sections = [
-        ("g", tr("General").into()),
-        ("c", or(word(&doc["me"]), || tr("Character").into())),
-    ]
-    .into_iter()
-    .map(|(key, title)| {
-        let counts = &doc["cnt"][key];
-        let slots = prefixed("Macro slots: ", fraction(&counts["n"], &counts["max"]));
-        let (entries, note) = if key == active {
-            let entries = entries.take().unwrap_or_default();
-            let page = count(&doc["page"])
-                .zip(count(&doc["pages"]))
-                .map(|(page, max)| {
-                    tr_format(
-                        "WoW page {page} of {max}",
-                        &[("page", &page), ("max", &max)],
-                    )
-                })
-                .unwrap_or_default();
-            let note = if create.is_some() {
-                tr("Create macros in WoW.")
-            } else if entries.is_empty() {
-                tr("No macros were reported for this view.")
-            } else {
-                ""
-            };
-            (entries, joined([slots, page, note.into()]))
-        } else {
-            (
-                Vec::new(),
-                joined([slots, tr("WoW has not sent this tab's macros.").into()]),
-            )
-        };
-        let mut section = Section::new(title, entries, note);
-        if key == active {
-            section.macro_create = create;
-        }
-        section
-    })
-    .collect();
-    Room {
-        sections,
-        initial,
         ..Room::default()
     }
 }

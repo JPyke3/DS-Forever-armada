@@ -784,7 +784,7 @@ fn day_details<'a>(
                 false,
                 super::Message::Calendar(Message::Event(day, None))
             ),
-            entry_detail(&event.event, art, false),
+            entry_detail(&event.event, art),
         ]
         .spacing(9);
     }

@@ -1,11 +1,13 @@
 use super::*;
 pub(crate) mod collections;
+pub(crate) mod macros;
 use crate::world::{Legacy, LegacySection};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
     Legacy,
     Collections,
+    Macros,
 }
 
 impl Page {
@@ -13,6 +15,7 @@ impl Page {
         match self {
             Self::Legacy => "spells",
             Self::Collections => "collections",
+            Self::Macros => "macros",
         }
     }
 
@@ -20,6 +23,7 @@ impl Page {
         match self {
             Self::Legacy => vec![39, 38, 0, 6, u32::from(!open)],
             Self::Collections => vec![39, 38, 0, if open { 7 } else { 8 }],
+            Self::Macros => vec![39, 34],
         }
     }
 }
@@ -155,6 +159,7 @@ struct Visit {
     data: Option<SystemTime>,
     owner: Option<(SystemTime, Owner)>,
     collections: collections::Feed,
+    macros: macros::Feed,
     pending: Option<Pending>,
 }
 
@@ -190,7 +195,49 @@ fn fresh(at: SystemTime, now: Clock) -> bool {
         .is_ok_and(|age| age < FRESH_TIME)
 }
 
+// Calendar's guests advertise the new tenant before the next hub catches up.
+struct SharedRow {
+    name: &'static str,
+    stamp: SystemTime,
+    padtab: TapRow,
+    row: TapRow,
+}
+
+impl SharedRow {
+    fn parse(pad: &Value, name: &'static str, columns: u32, stamp: SystemTime) -> Option<Self> {
+        let row = TapRow::parse(pad, name).ok()?;
+        if pad["rows"][name] != 46 || row.columns != columns || pad["rows"]["padtab"] != 2 {
+            return None;
+        }
+        Some(Self {
+            name,
+            stamp,
+            padtab: TapRow::parse(pad, "padtab").ok()?,
+            row,
+        })
+    }
+
+    fn current(&self, hub: &FreshHub, now: Clock) -> Option<&TapRow> {
+        let pad = &hub.data["pad"];
+        if !fresh(self.stamp, now) || self.padtab != TapRow::parse(pad, "padtab").ok()? {
+            return None;
+        }
+        if hub.published > self.stamp
+            && TapRow::parse(pad, self.name).ok().as_ref() != Some(&self.row)
+        {
+            return None;
+        }
+        Some(&self.row)
+    }
+}
+
 impl Book {
+    pub(super) fn releasing_macros(&self) -> bool {
+        self.visit
+            .as_ref()
+            .is_some_and(|v| v.page == Page::Macros && v.leaving.is_some())
+    }
+
     pub(super) fn observe(&mut self, doc: &Map<String, Value>, stamp: SystemTime) {
         if doc.get("type").and_then(Value::as_str) == Some("gwin") {
             self.collection_window(doc, stamp);
@@ -225,6 +272,7 @@ impl Book {
                 };
                 if !matches!(owner, Owner::Held | Owner::HeldInCombat) {
                     v.collections.presses.clear();
+                    v.cancel_macro_text(&mut self.status);
                 }
                 v.owner = Some((stamp, owner));
             }
@@ -256,8 +304,18 @@ impl Book {
                     self.back = true;
                 }
             }
+            Some("macros" | "macpad" | "macack" | "chatt") if v.page == Page::Macros => {
+                if v.macro_report(doc, stamp, &mut self.status) && v.leaving.is_none() {
+                    self.back = true;
+                    self.wanted = None;
+                    self.visit = None;
+                }
+            }
             Some(kind @ ("legacyack" | "collack"))
-                if (kind == "legacyack") == (v.page == Page::Legacy) =>
+                if matches!(
+                    (kind, v.page),
+                    ("legacyack", Page::Legacy) | ("collack", Page::Collections)
+                ) =>
             {
                 let Some(p) = &mut v.pending else { return };
                 let ok = doc.get("ok").and_then(Value::as_bool) == Some(true);
@@ -306,6 +364,7 @@ impl Book {
         self.status = error;
         if let Some(v) = &mut self.visit {
             v.pending = None;
+            v.macros.typing = None;
         }
     }
 }
@@ -323,6 +382,10 @@ pub(super) fn taps(
         "radial" => (32, 30),
         "talents" => (40, 40),
         "talentn" => (41, 40),
+        "chq" => (23, 40),
+        "chr" => (24, 40),
+        "chs" => (25, 40),
+        "chcmd" => (26, 4),
         _ => return Err(BAD_CELL),
     };
     let pad = &hub.data["pad"];
@@ -347,8 +410,13 @@ impl InputControls {
         book.back = false;
         book.status.clear();
         if let Some(v) = &mut book.visit {
+            if v.page == Page::Macros && !v.macros.requested() {
+                book.visit = None;
+                return;
+            }
             v.leaving = Some(now + POST_TIME);
             v.pending = None;
+            v.macros.typing = None;
         }
     }
 
@@ -403,6 +471,16 @@ impl InputControls {
         if !self.book_idle(now) {
             return;
         }
+        if self
+            .state
+            .book
+            .visit
+            .as_ref()
+            .is_some_and(|v| v.page == Page::Macros)
+            && self.advance_macros(now)
+        {
+            return;
+        }
         let Ok(hub) = self.state.fresh_hub(now) else {
             return;
         };
@@ -410,6 +488,12 @@ impl InputControls {
         let (row, columns, page) = match &book.visit {
             None => {
                 let Some(page) = book.wanted else { return };
+                // The lazy macro row cannot be created or leased in combat.
+                if page == Page::Macros && hub.data["combat"] != false {
+                    self.state.book.status =
+                        "Waiting for combat to end before opening macros.".into();
+                    return;
+                }
                 if hub.data["typing"] != false || self.state.armada_pad.releasing(now.steady) {
                     return;
                 }
@@ -470,6 +554,7 @@ impl InputControls {
                 data: None,
                 owner: None,
                 collections: Default::default(),
+                macros: Default::default(),
                 pending: None,
             });
             book.status.clear();
@@ -552,13 +637,17 @@ impl InputControls {
         if !self.book_idle(now) || hub.data["typing"] != false {
             return Err("WoW is busy. Try again.");
         }
-        let batch = if command.row == "coll" {
+        let batch = if matches!(command.row, "coll" | "mac") {
             let row = self
                 .state
                 .book
                 .visit
                 .as_ref()
-                .and_then(|v| v.collections.row(hub, now))
+                .and_then(|v| match page {
+                    Page::Collections => v.collections.row(hub, now),
+                    Page::Macros => v.macros.row.as_ref()?.current(hub, now),
+                    _ => None,
+                })
                 .ok_or(BAD_CELL)?;
             command
                 .columns

@@ -180,7 +180,7 @@ impl Action {
 
 #[derive(Default)]
 pub(super) struct Feed {
-    row: Option<(SystemTime, TapRow, TapRow)>,
+    row: Option<SharedRow>,
     seen: i64,
     pub(super) presses: VecDeque<PadPress>,
     picking: Option<Target>,
@@ -189,16 +189,7 @@ pub(super) struct Feed {
 
 impl Feed {
     pub(super) fn row(&self, hub: &FreshHub, now: Clock) -> Option<&TapRow> {
-        let (stamp, padtab, row) = self.row.as_ref()?;
-        let pad = &hub.data["pad"];
-        if !fresh(*stamp, now) || *padtab != TapRow::parse(pad, "padtab").ok()? {
-            return None;
-        }
-        // Collections leases Calendar's shared row on open. Its door reports the new tenant before the next hub.
-        if hub.published > *stamp && TapRow::parse(pad, "coll").ok().as_ref() != Some(row) {
-            return None;
-        }
-        Some(row)
+        self.row.as_ref()?.current(hub, now)
     }
 
     pub(super) fn acknowledged(&mut self, ok: bool) {
@@ -229,20 +220,10 @@ impl Visit {
                 self.collections.seen = self.collections.seen.max(ctl["n"].as_i64().unwrap_or(0));
             }
             if let Some(door) = c.get("door") {
-                let pad = &door["pad"];
-                self.collections.row = (door["p4"] == true
-                    && door["open"] == 7
-                    && door["close"] == 8
-                    && pad["rows"]["coll"] == 46
-                    && pad["sizes"]["coll"] == 33)
-                    .then(|| {
-                        Some((
-                            stamp,
-                            TapRow::parse(pad, "padtab").ok()?,
-                            TapRow::parse(pad, "coll").ok()?,
-                        ))
-                    })
-                    .flatten();
+                self.collections.row =
+                    (door["p4"] == true && door["open"] == 7 && door["close"] == 8)
+                        .then(|| SharedRow::parse(&door["pad"], "coll", 33, stamp))
+                        .flatten();
             }
             if self.confirmed
                 && (self.data.is_some() || doc.get("full") == Some(&Value::Bool(true)))

@@ -28,6 +28,7 @@ pub(crate) mod collections;
 mod inventory;
 mod journal;
 pub(crate) mod legacy;
+pub(crate) mod macros;
 pub(crate) mod portrait;
 pub(crate) mod professions;
 mod quests;
@@ -43,6 +44,7 @@ pub enum Message {
     Aura(auras::Event),
     Profession(professions::Event),
     OpenTracked(String, professions::Target),
+    Macro(macros::Event),
     OpenLegacy,
     Legacy(legacy::Event),
     Collections(collections::Event),
@@ -69,6 +71,7 @@ pub enum Message {
 pub struct RoomState {
     pub(crate) atlas: crate::art::dungeons::Atlas,
     pub(crate) auras: auras::State,
+    pub(crate) macros: macros::State,
     pub(crate) legacy: legacy::State,
     pub(crate) collections: collections::State,
     pub(crate) chat: chat::State,
@@ -96,6 +99,7 @@ impl RoomState {
         Self {
             atlas,
             auras: auras::State::default(),
+            macros: Default::default(),
             legacy: Default::default(),
             collections: Default::default(),
             chat: chat::State::default(),
@@ -165,6 +169,7 @@ impl RoomState {
             Message::Profession(_)
             | Message::OpenTracked(..)
             | Message::OpenLegacy
+            | Message::Macro(_)
             | Message::Legacy(_)
             | Message::Collections(_)
             | Message::Aura(_)
@@ -250,6 +255,9 @@ impl RoomState {
     pub(crate) fn leave_room(&mut self, room: &str) {
         self.journal.close();
         self.quests.leave();
+        if room == "macros" {
+            self.macros = Default::default();
+        }
         if room == "chat" {
             self.chat.leave();
         } else {
@@ -342,6 +350,7 @@ pub fn view<'a>(
         "collections" => {
             collections::view(&world.docs.collections, &state.collections, &art, controls)
         }
+        "macros" => macros::view(&fields["macros"], &state.macros, &art, controls),
         "legacy" => legacy::view(&world.docs.legacy, &state.legacy, &art, controls),
         "talents" => column![
             legacy::entrance(&world.docs.legacy),
@@ -791,15 +800,10 @@ fn entry_face<'a>(entry: &Entry, art: &Art, size: u16) -> Row<'a, Message> {
     content.push(words)
 }
 
-fn entry_detail<'a>(entry: &Entry, art: &Art, code: bool) -> Column<'a, Message> {
+fn entry_detail<'a>(entry: &Entry, art: &Art) -> Column<'a, Message> {
     let mut detail = column![entry_face(entry, art, 42)].spacing(7);
     for line in entry.details.iter().filter(|text| !text.is_empty()) {
-        let text = text(line.clone());
-        detail = detail.push(if code {
-            text.font(iced::Font::MONOSPACE)
-        } else {
-            text
-        });
+        detail = detail.push(text(line.clone()));
     }
     detail
 }
