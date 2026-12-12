@@ -23,6 +23,8 @@ mod quests;
 mod quit;
 use quit::Quit;
 mod settings;
+mod single;
+pub(crate) use single::PartyAction;
 pub(crate) mod spellbook;
 pub(crate) use pad::{PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut};
 use pad::{PadLayout, PadRelay, PadTap};
@@ -782,6 +784,7 @@ struct ControlState {
     feed: Feed,
     spells: spellbook::SpellFeed,
     book: book::Book,
+    single: single::SingleScreen,
     quests: quests::QuestFeed,
     bags: bags::BagFeed,
     auras: auras::AuraFeed,
@@ -811,6 +814,7 @@ impl ControlState {
             feed: Feed::default(),
             spells: Default::default(),
             book: Default::default(),
+            single: Default::default(),
             quests: Default::default(),
             bags: Default::default(),
             auras: Default::default(),
@@ -830,6 +834,7 @@ impl ControlState {
 
     fn reset_log(&mut self) {
         self.phase = WorldPhase::Ready;
+        self.single = Default::default();
         self.placement = Default::default();
         self.invalidate_log();
         self.hub_first = None;
@@ -870,6 +875,11 @@ impl ControlState {
             self.bags.observe(doc, at);
         }
         match doc.get("type").and_then(Value::as_str) {
+            Some("padmap") if self.phase == WorldPhase::Ready && stamp().is_some() => {
+                if let Some(map) = doc.get("m") {
+                    self.single.observe(&map["dpad"]);
+                }
+            }
             Some("quests" | "questack") if self.phase == WorldPhase::Ready && stamp().is_some() => {
                 self.quests.observe(doc);
             }
@@ -930,6 +940,7 @@ impl ControlState {
                 if boot != self.boot {
                     if self.boot.is_some() {
                         self.interrupt_quit();
+                        self.single = Default::default();
                         self.spells = Default::default();
                         self.bags.reset_reports();
                         self.portrait_cell = None;

@@ -1957,6 +1957,9 @@ do
             end
         end
     end
+    local function singleRoom()
+        return WC.padMap and WC.padMap.single and WC.padMap.single()
+    end
     local function press(key, down)
         if not phase then return end
         if not leased() then release(false)
@@ -1971,7 +1974,7 @@ do
                 dpadDown = nil
                 if phase == "wheel" then emit("dpad", key) end
             end
-        elseif KEYS[key] or (phase == "tool" and (TRIGGERS[key] or key == "PAD4"))
+        elseif KEYS[key] or (phase == "room" and singleRoom() and TRIGGERS[key]) or (phase == "tool" and (TRIGGERS[key] or key == "PAD4"))
             or ((phase == "homebags" or phase == "hometip") and key == "PAD4")
             or (phase == "wheel" and (key == "PADBACK" or key == "PAD3" or key == "PAD4" or key == "PADRSTICK")) then
             emit("press", key)
@@ -1981,10 +1984,10 @@ do
         local cap = WC.capture
         local extra = { "PADFORWARD", "PADLSHOULDER", "PADRSHOULDER" }
         local pass = { "PAD3", "PAD4" }
-        if target == "tool" then
+        if target == "tool" or (target == "room" and singleRoom()) then
             extra[#extra + 1] = "PADLTRIGGER"
             extra[#extra + 1] = "PADRTRIGGER"
-            pass = { "PAD3" }
+            if target == "tool" then pass = { "PAD3" } end
         elseif target == "homebags" or target == "hometip" then
             pass = { "PAD3" }
         elseif target == "wheel" then
@@ -2011,7 +2014,7 @@ do
         startDown = fromPad and "open" or nil
         left, right = catcher.sample()
         syncSticks()
-        emit(target ~= "wheel" and "homebags" or fromPad and "acquired" or "touch")
+        emit((target == "homebags" or target == "hometip") and "homebags" or fromPad and "acquired" or "touch")
     end
     local function homeBags(tooltip)
         local target = tooltip and "hometip" or "homebags"
@@ -2022,6 +2025,7 @@ do
         end
     end
     local function enter(target)
+        if not phase and target == "room" and singleRoom() then return start(false, target) end
         if not phase or phase == target then return end
         if not leased() or not WC.padMap.armadaWorld() then release(false); return end
         if not take(target) then
