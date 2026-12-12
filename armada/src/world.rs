@@ -427,6 +427,8 @@ impl World {
         let mut changed = live.is_some_and(|at| self.docs.holds.observe(&doc, at));
         if doc.get("type").is_some_and(|kind| kind == "load") {
             changed |= self.clear_live_controls();
+            changed |= self.docs.cast_layout.take().is_some();
+            changed |= self.docs.wings.take().is_some();
             changed |= self.docs.pad_tabs.take().is_some();
             changed |= self.docs.alerts.take().is_some();
         }
@@ -917,6 +919,7 @@ pub struct Docs {
     pub placement: Option<Placement>,
     pub party_geo: Option<PartyGeo>,
     pub wings: Option<Wings>,
+    pub cast_layout: Option<CastLayout>,
 }
 
 impl Docs {
@@ -994,6 +997,21 @@ impl Docs {
             "salert" => keep(&mut self.alerts, SkillAlerts::parse(&doc)),
             "padaim" => keep(&mut self.placement, Placement::parse(&doc)),
             "pfgeo" => keep(&mut self.party_geo, PartyGeo::parse(&doc)),
+            "lay" if doc.get("v").is_some_and(|v| v == "lay1") => {
+                let piece = doc
+                    .get("p")
+                    .and_then(Value::as_array)
+                    .and_then(|pieces| pieces.iter().find(|p| p["id"] == "cbar" && p["c"] == 8));
+                if piece.is_none() && doc.get("part").is_some_and(|p| p == true) {
+                    return false;
+                }
+                let next = piece.and_then(|piece| CastLayout::parse(&doc, piece));
+                if next == self.cast_layout {
+                    return false;
+                }
+                self.cast_layout = next;
+                true
+            }
             "wingsplan" => keep(&mut self.wings, Wings::parse(&doc)),
             _ => false,
         }
@@ -4091,6 +4109,48 @@ impl PartyGeo {
     }
 }
 
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct CastLayout {
+    pub screen: [f64; 2],
+    pub rect: Box4,
+    pub anchor: [f64; 2],
+    pub visible: bool,
+    pub saves: u64,
+    pub editing: bool,
+}
+
+impl CastLayout {
+    fn parse(doc: &Map<String, Value>, piece: &Value) -> Option<Self> {
+        if piece["on"] != true || piece["m"] != true || piece["g"] != false {
+            return None;
+        }
+        let width = doc_number(doc, "w")?;
+        let height = doc_number(doc, "h")?;
+        let rect = Box4::parse(piece)?;
+        let x = piece["ax"].as_f64()?;
+        let y = piece["ay"].as_f64()?;
+        if !(100. ..=16384.).contains(&width)
+            || !(100. ..=16384.).contains(&height)
+            || rect.w > width
+            || rect.h > height
+            || !(rect.x..=rect.x + rect.w).contains(&x)
+            || !(rect.y..=rect.y + rect.h).contains(&y)
+            || !(0. ..=width).contains(&x)
+            || !(0. ..=height).contains(&y)
+        {
+            return None;
+        }
+        Some(Self {
+            screen: [width, height],
+            rect,
+            anchor: [x, y],
+            visible: piece["vis"] == true,
+            saves: doc.get("saves")?.as_u64()?,
+            editing: doc.get("open")?.as_bool()?,
+        })
+    }
+}
+
 // -------------------------------------------------------- ActionBar: the wings' plan
 
 #[derive(Debug, PartialEq)]
@@ -4448,6 +4508,26 @@ mod tests {
         let mut docs = Vec::new();
         assembler.feed(data, |doc, _| docs.push(Value::Object(doc)), || {});
         docs
+    }
+
+    #[test]
+    fn top_cast_keeps_partial_updates_but_clears_on_removal_or_bad_geometry() {
+        let mut docs = Docs::default();
+        let mut lay = json!({"type":"lay","v":"lay1","open":false,"saves":1,"w":1920,"h":1080,
+            "p":[{"id":"cbar","c":8,"on":true,"m":true,"g":false,"vis":false,
+                   "x":860,"y":720,"w":200,"h":50,"ax":960,"ay":745}]});
+        assert!(docs.accept(lay.as_object().unwrap().clone()));
+        assert!(!docs.cast_layout.unwrap().visible);
+        let mut empty = json!({"type":"lay","v":"lay1","part":true,"p":[]});
+        assert!(!docs.accept(empty.as_object().unwrap().clone()));
+        assert_eq!(docs.cast_layout.unwrap().anchor, [960., 745.]);
+        empty["part"] = json!(false);
+        assert!(docs.accept(empty.as_object().unwrap().clone()));
+        assert!(docs.cast_layout.is_none());
+        assert!(docs.accept(lay.as_object().unwrap().clone()));
+        lay["p"][0]["w"] = json!(2048);
+        assert!(docs.accept(lay.as_object().unwrap().clone()));
+        assert!(docs.cast_layout.is_none());
     }
 
     #[test]

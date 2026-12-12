@@ -22,6 +22,7 @@ pub(super) use cards::{Card, Picture, card_row, section};
 
 const SCROLL: &str = "settings-scroll";
 mod game_settings;
+mod top;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -139,6 +140,7 @@ impl Reset {
 #[derive(Debug, Clone)]
 pub(super) enum Event {
     Tab(Tab),
+    Cast(top::Edit),
     ToggleCard(Picture),
     Theme(crate::appearance::Choice),
     Scroll(bool),
@@ -210,6 +212,7 @@ impl Preferences {
 
 pub(super) struct State {
     tab: Tab,
+    pub(super) cast: Option<top::Draft>,
     pub(super) open_card: Option<Picture>,
     ground: Option<image::Handle>,
     pub(super) theme: theme::Picker,
@@ -240,6 +243,7 @@ impl State {
         let bottom = bottom::State::new(&path);
         Self {
             tab: Tab::default(),
+            cast: None,
             open_card: None,
             ground: None,
             theme: theme::Picker::new(),
@@ -287,6 +291,7 @@ impl State {
 
     fn select(&mut self, tab: Tab, log_path: &Path) -> Task<Message> {
         self.tab = tab;
+        self.cast = None;
         self.open_card = None;
         self.reset_confirmation = None;
         self.game_exit_confirmation = false;
@@ -350,6 +355,7 @@ impl Companion {
         match event {
             Event::Theme(choice) => self.settings.theme.choose(choice),
             Event::Controller(change) => return self.update_controller(change),
+            Event::Cast(edit) => self.edit_cast(edit),
             Event::Tab(tab) => return self.settings.select(tab, &self.log_path),
             Event::ToggleCard(picture) => {
                 self.settings.bottom.dismiss_confirmation();
@@ -518,8 +524,8 @@ impl Companion {
     }
 
     pub(super) fn settings_view(&self) -> Element<'_, Message> {
-        let compact = self.viewport.width < 950.0;
-        let tabs = Row::with_children(Tab::ALL.into_iter().zip([7, 10, 8, 8, 7, 10]).map(
+        let compact = self.viewport.width < 1100.0;
+        let tabs = Row::with_children(Tab::ALL.into_iter().zip([6, 11, 10, 9, 7, 10]).map(
             |(tab, width)| {
                 let active = tab == self.settings.tab;
                 focus::button_with_id(
@@ -527,7 +533,7 @@ impl Companion {
                         .tab(
                             text(tr(tab.label()))
                                 .font(skin::body_font())
-                                .size(if compact { 15 } else { 24 })
+                                .size((self.viewport.width / 52.).clamp(12., 24.))
                                 .line_height(1.0)
                                 .center()
                                 .width(Fill)
@@ -543,7 +549,7 @@ impl Companion {
             },
         ))
         .spacing(if compact { 4 } else { 8 });
-        let tabs = tabs.padding([0, 28]);
+        let tabs = tabs.padding([0, if compact { 12 } else { 28 }]);
 
         let open = self.settings.open_card;
         let content = match self.settings.tab {
@@ -746,6 +752,7 @@ impl Companion {
     fn top_settings(&self) -> Column<'_, Message> {
         let open = self.settings.open_card;
         column![
+            self.combat_layout(),
             section("Your HUD"),
             card_row(
                 open,

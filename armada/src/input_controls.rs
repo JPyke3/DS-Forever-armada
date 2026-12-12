@@ -16,6 +16,7 @@ use crate::platform::touch::{TouchAim, TouchKey, bind_selected_game};
 mod auras;
 pub(crate) mod bags;
 mod bars;
+pub(crate) use bars::CombatBars;
 pub(crate) mod book;
 mod pad;
 mod placement;
@@ -781,7 +782,7 @@ struct ControlState {
     placement: placement::CastPlacement,
     hub_first: Option<SystemTime>,
     feed: Feed,
-    numbers: bars::Mirror,
+    bars: bars::Bars,
     spells: spellbook::SpellFeed,
     book: book::Book,
     quests: quests::QuestFeed,
@@ -811,7 +812,7 @@ impl ControlState {
             placement: Default::default(),
             hub_first: None,
             feed: Feed::default(),
-            numbers: Default::default(),
+            bars: Default::default(),
             spells: Default::default(),
             book: Default::default(),
             quests: Default::default(),
@@ -847,7 +848,7 @@ impl ControlState {
         self.portrait_cell = None;
         self.live_cast_hud = false;
         self.feed = Feed::default();
-        self.numbers = Default::default();
+        self.bars = Default::default();
         self.armada_pad.invalidate(false);
         self.clear_requests();
     }
@@ -899,7 +900,7 @@ impl ControlState {
                     self.bags.reset_reports();
                     self.portrait_cell = None;
                     self.feed.clear_loading();
-                    self.numbers = Default::default();
+                    self.bars = Default::default();
                     self.armada_pad.invalidate(false);
                     self.clear_requests();
                     if self.phase != WorldPhase::LoggedOut {
@@ -939,7 +940,7 @@ impl ControlState {
                         self.bags.reset_reports();
                         self.portrait_cell = None;
                         self.feed = Feed::default();
-                        self.numbers = Default::default();
+                        self.bars = Default::default();
                         self.live_cast_hud = false;
                         self.placement = Default::default();
                         self.clear_requests();
@@ -1038,7 +1039,7 @@ impl ControlState {
                     if doc["type"] == "padmap"
                         && let Some(dpad) = doc.get("m").and_then(|m| m.get("dpad"))
                     {
-                        self.numbers.observe(&dpad["cn"]);
+                        self.bars.observe(dpad);
                     }
                     self.spells.observe(doc, stamp);
                     self.book.observe(doc, stamp);
@@ -1230,7 +1231,7 @@ impl HudLayout {
         let pad = &hub["pad"];
         if hub["row"].as_str() != Some("ui")
             || pad["rows"]["ui"].as_u64() != Some(1)
-            || integer(&pad["sizes"]["ui"], 32, 40).is_none()
+            || !(integer(&pad["sizes"]["ui"], 32, 40).is_some() || pad["sizes"]["ui"] == 60)
         {
             return None;
         }

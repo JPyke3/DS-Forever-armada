@@ -55,7 +55,7 @@ macro_rules! choices {
 }
 
 choices!(Rest { Thin => "Thin row", Diamonds => "Diamonds" });
-choices!(Combat { Grow => "Grow", SameSize => "Same size" });
+choices!(Combat { Grow => "Grow", SameSize => "Same size", Top => "Top screen" });
 choices!(Quest {
     AboveMap => "Above map", Map => "On map", FootMap => "Map foot",
     Chat => "Above chat", FootChat => "Chat foot",
@@ -124,6 +124,7 @@ macro_rules! record {
 record!(Layout {
     rest: Rest = Rest::Diamonds,
     combat: Combat = Combat::Grow,
+    cast_top: bool = false,
     combat_docks: Option<Docks> = None,
     party_docks: Option<Docks> = None,
     xp_bar: bool = true,
@@ -178,6 +179,7 @@ impl Layout {
     fn classic(self) -> Self {
         Self {
             combat: self.combat,
+            cast_top: self.cast_top,
             belt: if self.belt == Belt::Split {
                 Belt::Chat
             } else {
@@ -226,6 +228,7 @@ macro_rules! changes {
 changes!(LayoutChange for Layout {
     Rest(Rest) => rest,
     Combat(Combat) => combat,
+    CastTop(bool) => cast_top,
     Xp(bool) => xp_bar,
     PartyGrow(PartyGrow) => party_grow,
     PartySize(PartySize) => party_size,
@@ -361,6 +364,10 @@ impl State {
 
     pub(super) fn layout(&self) -> Layout {
         self.store.layout(self.character.as_deref())
+    }
+
+    pub(super) fn has_character(&self) -> bool {
+        self.character.is_some()
     }
 
     pub(super) fn preferences(&self) -> Preferences {
@@ -823,6 +830,14 @@ impl Companion {
             ),
         ]
         .spacing(7);
+        if draft.combat == Combat::Top {
+            layouts = layouts.push(choice(
+                "Cast bar in fights",
+                draft.cast_top,
+                [("Bottom screen", false), ("Top screen", true)],
+                |value| local(LayoutChange::CastTop(value)),
+            ));
+        }
         layouts = layouts.push(if draft.party_grow == PartyGrow::Off {
             column![settings::note("Party size in fights · Same size")]
         } else {

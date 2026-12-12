@@ -938,6 +938,9 @@ impl Companion {
             self.leave_home_bags();
             self.dashboard.editor.dismiss();
         }
+        if character_changed || !in_world || self.log.world.docs.cast_layout.is_none() {
+            self.settings.cast = None;
+        }
         let page_focus = if let Page::EditHome(origin) = self.page
             && (character_changed || !in_world)
         {
@@ -1035,7 +1038,18 @@ impl Companion {
                 self.dashboard.editor.hint(controls.spell_status());
             }
             if in_world {
-                controls.sync_numbers(self.controller.display().cooldown_numbers);
+                let bottom = &self.settings.bottom;
+                let layout = bottom.layout();
+                controls.sync_bars(
+                    self.controller.display().cooldown_numbers,
+                    bottom
+                        .has_character()
+                        .then_some(crate::input_controls::CombatBars {
+                            top: layout.combat == bottom::Combat::Top,
+                            cast: layout.cast_top,
+                            swing: bottom.preferences().swing_timer,
+                        }),
+                );
             }
             if self.page == Page::Room(BUFFS) {
                 controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
@@ -1549,6 +1563,7 @@ impl Companion {
         self.power = Power::Idle;
         if self.page == Page::Settings {
             self.settings.bottom.dismiss_confirmation();
+            self.settings.cast = None;
             self.settings.game_exit_confirmation = false;
         }
         if matches!(self.page, Page::EditHome(_)) {

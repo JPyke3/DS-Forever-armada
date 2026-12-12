@@ -1646,6 +1646,7 @@ local function document()
         mt = type(WC.meters) == "table" and type(WC.meters.doc) == "function" and WC.meters.doc() or nil,   -- hub61: the meters
         hs = type(HS.doc) == "function" and HS.doc() or nil,       -- hub63: the controller UI, the buffs, the XP bar
         gw = hub.windowDoc and hub.windowDoc() or nil,
+        castLayout = hub.castLayoutTap and "cb1" or nil,
         gm = WC.gameMenu and WC.gameMenu.controls and WC.gameMenu.controls() or nil,
         armadapad = hub.armadaPadDoc and hub.armadaPadDoc() or nil,
         shotlog = hub.shotlogDoc(),  -- hub43: Combat Auto Shot's last moments (rides along, never a send of its own)
@@ -1704,6 +1705,7 @@ end
 -- ---------------------------------------------------------------- the pad row
 
 local function onTap(_, col)
+    if col and col >= 40 then return hub.castLayoutTap(col) end
     hub.taps = hub.taps + 1
     if type(col) == "number" and col >= 0 and col < 2 ^ MAX_BITS and col == math.floor(col) then
         hub.want = col
@@ -1773,7 +1775,7 @@ local function setup()
     -- hub55: the layout editor's pieces and its lazy row (the block at the end of this file)
     if type(WC.layEditor) == "table" and type(WC.layEditor.setup) == "function" then pcall(WC.layEditor.setup) end
     if not hub.row and WC.pad and type(WC.pad.op) == "function" then
-        hub.row = WC.pad.op(ROW, ROW, onTap)
+        hub.row = WC.pad.op(ROW, ROW, onTap, { cols = 60 })
         if hub.row and type(WC.pad.onLayout) == "function" then
             WC.pad.onLayout(function() if emitHub(false) then WC.push() end end)
         end
@@ -5530,6 +5532,35 @@ do
         LAY.saves = LAY.saves + 1
         return true
     end
+    -- Armada keeps its own controller capture. A complete press sequence on the fixed ui row
+    -- moves only cbar, without borrowing Calendar's row or clicking through the game world.
+    local spot
+    function hub.castLayoutTap(col)
+        local me = L.who()
+        if not me or not LAY.ready or LAY.open or LAY.combat or combatNow() or typing()
+            or gameEditMode() or not LAY.listed("cbar") or next(LAY.draft) then spot = nil; return end
+        if col == 40 then
+            spot = nil
+            LAY.set("cbar", false)
+        elseif col == 41 then
+            spot = { who = me, at = GetTime(), n = 0, x = 0, y = 0 }
+            return
+        else
+            if not spot or spot.who ~= me or GetTime() - spot.at > 3 then spot = nil; return end
+            local digit = col - (spot.n % 2 == 0 and 42 or 51)
+            if digit < 0 or digit >= 9 then spot = nil; return end
+            local axis = spot.n < 3 and "x" or "y"
+            spot[axis], spot.n = spot[axis] * 9 + digit, spot.n + 1
+            if spot.n < 6 then return end
+            local W, H = L.screen()
+            local x, y = LAY.keepOn("cbar", round(spot.x * W / 728), round(spot.y * H / 728))
+            spot = nil
+            local bx, by = LAY.pieces.cbar.base()
+            LAY.set("cbar", { dx = x - round(bx), dy = y - round(by), s = 100 })
+        end
+        if LAY.save() then LAY.pieces.cbar.apply(); LAY.emit(true) else LAY.draft.cbar = nil end
+    end
+
     -- Copy from character: [name]'s layout into the draft (every piece: theirs, or the default where they have none)
     function LAY.copyFrom(name)
         local src = L.store(name)

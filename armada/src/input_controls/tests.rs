@@ -3087,21 +3087,61 @@ fn bar_drop_checks_revision_and_keeps_order_until_the_game_replies() {
 fn cooldown_numbers_mirror_only_a_live_padmap_mismatch() {
     let mut f = Fixture::new();
     f.observe(book_hub(false));
-    f.controls.sync_numbers_at(true, f.now);
+    f.controls.sync_bars_at(true, None, f.now);
     assert!(f.controls.pending.is_none());
     f.observe(json!({"type":"padmap","m":{"dpad":{"cn":0}}}));
-    f.controls.sync_numbers_at(true, f.now);
+    f.controls.sync_bars_at(true, None, f.now);
     f.expect_cells(2, &[39, 38, 0, 36]);
     f.advance(seconds(1));
-    f.controls.sync_numbers_at(true, f.now);
+    f.controls.sync_bars_at(true, None, f.now);
     assert!(f.controls.pending.is_none());
     f.observe(json!({"type":"padmap","m":{"dpad":{"cn":1}}}));
     f.advance(seconds(3));
-    f.controls.sync_numbers_at(true, f.now);
+    f.controls.sync_bars_at(true, None, f.now);
     assert!(f.controls.pending.is_none());
-    f.controls.sync_numbers_at(false, f.now);
+    f.controls.sync_bars_at(false, None, f.now);
     f.expect_cells(2, &[39, 38, 0, 35]);
     f.advance(seconds(21));
-    f.controls.sync_numbers_at(false, f.now);
+    f.controls.sync_bars_at(false, None, f.now);
     assert!(f.controls.pending.is_none());
+}
+
+#[test]
+fn top_cast_uses_the_reported_character_out_of_combat_and_only_the_layout_cells() {
+    let mut f = Fixture::new();
+    let mut report = book_hub(false);
+    report["hub"]["castLayout"] = json!("cb1");
+    report["hub"]["pad"]["rows"]["ui"] = json!(1);
+    report["hub"]["pad"]["sizes"]["ui"] = json!(60);
+    f.observe(report.clone());
+    f.observe(json!({"type":"padmap","m":{"dpad":{"ct":0,"cc":0,"cs":0}}}));
+    let top = Some(CombatBars {
+        top: true,
+        cast: true,
+        swing: false,
+    });
+    f.controls.sync_bars_at(false, None, f.now);
+    assert!(f.controls.pending.is_none());
+    f.controls.sync_bars_at(false, top, f.now);
+    f.expect_cells(2, &[39, 38, 37, 23]);
+    f.advance(seconds(1));
+    f.observe(json!({"type":"padmap","m":{"dpad":{"ct":1,"cc":0,"cs":0}}}));
+    f.controls.sync_bars_at(false, top, f.now);
+    f.expect_cells(2, &[39, 38, 37, 25]);
+    f.advance(seconds(1));
+    assert!(f.controls.save_cast_at(None, f.now).is_err());
+    f.observe(json!({"type":"padmap","m":{"dpad":{"ct":1,"cc":1,"cs":0}}}));
+    f.controls.save_cast_at(Some([0.5, 0.25]), f.now).unwrap();
+    f.expect_cells(1, &[41, 46, 55, 46, 53, 44, 53]);
+    f.advance(seconds(2));
+    f.controls.save_cast_at(None, f.now).unwrap();
+    f.expect_cells(1, &[40]);
+    f.advance(seconds(1));
+    report["hub"]["combat"] = json!(true);
+    f.observe(report.clone());
+    assert!(f.controls.save_cast_at(None, f.now).is_err());
+    report["hub"]["combat"] = json!(false);
+    report["hub"]["pad"]["sizes"]["ui"] = json!(40);
+    f.observe(report);
+    assert!(f.controls.save_cast_at(None, f.now).is_err());
 }
