@@ -502,6 +502,7 @@ local function onChatEvent(event, ...)
         links = links,
         lc = lc,
     }
+    if event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM" then row.bn = true end
     if event == "CHAT_MSG_WHISPER_INFORM" or event == "CHAT_MSG_BN_WHISPER_INFORM" then row.dir = "out" end      -- "who" is the recipient
     if event == "CHAT_MSG_WHISPER" and who then WC.chatLastTell = who end   -- quick chat's Reply goes here
     if event == "CHAT_MSG_BN_WHISPER" and bnChar then WC.chatLastTell = bnChar end   -- chat28: Reply goes to the character they play

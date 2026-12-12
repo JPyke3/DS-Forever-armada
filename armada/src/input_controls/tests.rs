@@ -3791,7 +3791,10 @@ mod macros {
 }
 
 fn chat_fixture(party: bool) -> (Fixture, SystemTime) {
-    let mut f = Fixture::new();
+    chat_visit(Fixture::new(), party)
+}
+
+fn chat_visit(mut f: Fixture, party: bool) -> (Fixture, SystemTime) {
     let mut report = book_hub(false);
     let pad = &mut report["hub"]["pad"];
     for (row, index) in [
@@ -4108,6 +4111,42 @@ fn chat_checks_the_exact_whisper_name_and_joined_channel_before_send() {
             assert!(f.taps.try_recv().is_err());
         }
     }
+}
+
+#[test]
+fn chat_menu_whispers_require_explicit_target_selection_and_a_fresh_send() {
+    use crate::rooms::chat::{Menu, Message, State};
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let mut fixture = Fixture::starting(UNIX_EPOCH + seconds(now.as_secs() - 4));
+    fixture.now.steady -= seconds(2);
+    let (mut f, capture) = chat_visit(fixture, false);
+    assert_eq!(f.controls.chat_capture(), Some(capture));
+    let mut state = State::default();
+    let channel = book::chat::Channel::Whisper("Scout-Hills".into());
+    let body = "Ready".to_owned();
+    state.whisper("Scout-Hills");
+    let mut update = |message| {
+        let _ = state.update(message, Some(&mut f.controls), Default::default());
+    };
+    update(Message::Phrase("Ready"));
+    update(Message::Send(capture, channel.clone(), body.clone()));
+    update(Message::Menu(Menu::Send));
+    update(Message::Target(Menu::Send, channel.clone()));
+    update(Message::Send(
+        capture,
+        channel.clone(),
+        "Stale draft".into(),
+    ));
+    update(Message::Clear);
+    update(Message::Phrase("thankyou"));
+    update(Message::Send(capture, channel.clone(), "thankyou".into()));
+    assert!(f.taps.try_recv().is_err());
+    let _ = state.update(
+        Message::Send(capture, channel, "thank you".into()),
+        Some(&mut f.controls),
+        Default::default(),
+    );
+    f.expect_cells(23, &[22, 15, 13]);
 }
 
 mod social {

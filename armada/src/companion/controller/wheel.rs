@@ -511,6 +511,27 @@ impl Companion {
         if !pressed {
             return Task::none();
         }
+        if modifiers.is_empty() && (self.rooms.chat.menu_open() || self.page == Page::Room(CHAT)) {
+            use crate::input_controls::PadPress;
+            use crate::platform::PadButton;
+            let press = match key {
+                Named::PageUp => Some(PadPress::PageLeft),
+                Named::PageDown => Some(PadPress::PageRight),
+                Named::ArrowUp if self.rooms.chat.menu_open() => {
+                    Some(PadPress::Navigate(PadButton::Up))
+                }
+                Named::ArrowDown if self.rooms.chat.menu_open() => {
+                    Some(PadPress::Navigate(PadButton::Down))
+                }
+                Named::Enter | Named::Space if self.rooms.chat.menu_open() => {
+                    Some(PadPress::Navigate(PadButton::Accept))
+                }
+                _ => None,
+            };
+            if let Some(press) = press {
+                return self.navigate_pad(press);
+            }
+        }
         let quest_room =
             matches!(self.page, Page::Room(room) if matches!(room.key, "map" | "quests"));
         let buffs = self.page == Page::Room(crate::companion::BUFFS);
