@@ -18,7 +18,7 @@ use super::controller::{self, Face, Glyphs, skills};
 use super::icons::LiveIcons;
 use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
 use super::{CALENDAR, CHAT, MAP, Message, Navigation, Page, focus};
-use crate::input_controls::TouchCast;
+use crate::input_controls::{TouchCast, context::Unit};
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
@@ -118,6 +118,7 @@ fn spell_state(state: &Value, id: Option<i64>) -> Option<&Value> {
 }
 
 struct PartyMember {
+    unit: Option<Unit>,
     name: String,
     detail: String,
     class: String,
@@ -181,6 +182,7 @@ struct ChatLine {
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
     Play {
+        menus: bool,
         touch_cast: bool,
         height: f32,
     },
@@ -727,7 +729,9 @@ impl Dashboard {
         mode: Mode,
     ) -> Element<'a, Message> {
         let (preview, touch_cast, height) = match mode {
-            Mode::Play { touch_cast, height } => (None, touch_cast && self.controller_live, height),
+            Mode::Play {
+                touch_cast, height, ..
+            } => (None, touch_cast && self.controller_live, height),
             Mode::Preview { scene, .. } => (
                 Some(scene),
                 false,
@@ -826,6 +830,7 @@ impl Dashboard {
         } else {
             Message::Show(Page::Room(MAP))
         };
+        let menus = !combat && matches!(mode, Mode::Play { menus: true, .. });
         let map_header = row![
             stack![focus::button_with_id(
                 map_button(
@@ -849,17 +854,33 @@ impl Dashboard {
                 Some("dashboard-zone"),
             )]
             .push_maybe(map_hold()),
+        ]
+        .push_maybe(menus.then(|| {
             tooltip(
                 focus::button(
-                    map_button(iced::widget::center(calendar))
-                        .width(52.0 * scale)
-                        .height(53.0 * scale),
-                    Message::Show(Page::Room(CALENDAR)),
+                    map_button(iced::widget::center(room_glyph(
+                        "character",
+                        24.0 * scale,
+                        true,
+                    )))
+                    .width(52.0 * scale)
+                    .height(53.0 * scale),
+                    Message::ReadMenu(Unit::Player),
                 ),
-                tr("Calendar"),
+                tr("Player menu"),
                 tooltip::Position::Top,
+            )
+        }))
+        .push(tooltip(
+            focus::button(
+                map_button(iced::widget::center(calendar))
+                    .width(52.0 * scale)
+                    .height(53.0 * scale),
+                Message::Show(Page::Room(CALENDAR)),
             ),
-        ]
+            tr("Calendar"),
+            tooltip::Position::Top,
+        ))
         .spacing(8.0 * scale);
 
         let mut map = stack![Space::new(Fill, Fill)]
@@ -920,7 +941,7 @@ impl Dashboard {
                     }
                     Part::Party => panel.push_maybe(self.party.as_ref().map(|members| {
                         self.widget(
-                            self.party_view(members, scale, row_height, party_height),
+                            self.party_view(members, scale, row_height, party_height, menus),
                             Widget::Party,
                             mode,
                             scale,
@@ -1070,6 +1091,7 @@ impl Dashboard {
         scale: f32,
         row_height: f32,
         max_height: f32,
+        menus: bool,
     ) -> Element<'a, Message> {
         let mut contents: Column<'a, Message> = Column::new().spacing(3.0 * scale).width(Fill);
         if members.is_empty() {
@@ -1103,31 +1125,37 @@ impl Dashboard {
                     .style(skin::muted_text)
             }));
             let selected = member.selected;
-            contents = contents.push(
-                container(stack![
-                    row![avatar, entry]
-                        .align_y(Alignment::Center)
-                        .spacing(10.0 * scale)
-                        .padding([0.0, 11.0 * scale])
-                        .height(row_height * scale)
-                        .width(Fill),
-                    accent(move |theme| if selected {
-                        skin::colors(theme).accent
-                    } else {
-                        Color::from_rgb8(61, 182, 209)
-                    }),
-                ])
-                .width(Fill)
-                .style(move |theme| {
-                    let colors = skin::colors(theme);
-                    let color = match (selected, skin::is_classic(theme)) {
-                        (true, true) => Color::from_rgb8(43, 33, 17),
-                        (true, false) => colors.selected,
-                        (false, _) => colors.ink,
-                    };
-                    container::Style::default().background(color)
+            let plate = container(stack![
+                row![avatar, entry]
+                    .align_y(Alignment::Center)
+                    .spacing(10.0 * scale)
+                    .padding([0.0, 11.0 * scale])
+                    .height(row_height * scale)
+                    .width(Fill),
+                accent(move |theme| if selected {
+                    skin::colors(theme).accent
+                } else {
+                    Color::from_rgb8(61, 182, 209)
                 }),
-            );
+            ])
+            .width(Fill)
+            .style(move |theme| {
+                let colors = skin::colors(theme);
+                let color = match (selected, skin::is_classic(theme)) {
+                    (true, true) => Color::from_rgb8(43, 33, 17),
+                    (true, false) => colors.selected,
+                    (false, _) => colors.ink,
+                };
+                container::Style::default().background(color)
+            });
+            contents = if menus && let Some(unit) = member.unit {
+                contents.push(focus::button(
+                    button(plate).padding(0).style(button::text),
+                    Message::ReadMenu(unit),
+                ))
+            } else {
+                contents.push(plate)
+            };
         }
         container(scrollable(contents).height(Length::Shrink))
             .style(|theme| framed(theme, skin::PANEL))
@@ -1288,6 +1316,7 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
         ]);
         let name = clean_text(&member["n"]);
         members.push(PartyMember {
+            unit: Unit::parse(&unit),
             name: if name.is_empty() {
                 tr("Unknown member").into()
             } else {
@@ -1305,6 +1334,7 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
     if !has_pet && pet.is_object() {
         let name = clean_text(&pet["n"]);
         members.push(PartyMember {
+            unit: None,
             name: if name.is_empty() {
                 tr("Pet").into()
             } else {

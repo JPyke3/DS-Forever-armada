@@ -250,7 +250,11 @@ impl RoomState {
     pub(crate) fn leave_room(&mut self, room: &str) {
         self.journal.close();
         self.quests.leave();
-        self.dismiss_detail(room);
+        if room == "chat" {
+            self.chat.leave();
+        } else {
+            self.dismiss_detail(room);
+        }
     }
 
     pub(crate) fn follow_bag_cursor(&mut self) {

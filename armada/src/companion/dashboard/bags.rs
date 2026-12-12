@@ -181,6 +181,7 @@ impl Companion {
         self.page == Page::Home
             && self.log.world.in_world
             && self.wheel.is_none()
+            && self.context.is_none()
             && self.pause_tool().is_none()
             && self
                 .settings

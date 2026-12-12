@@ -9704,6 +9704,8 @@ local function partyMode()
         pcall(PM.picksSync)
         local b = PM.sendBox()
         if b.k == "menu" and b.u and type(WC.pmenu) == "table" and type(WC.pmenu.read) == "function" then
+            -- Armada owns the menu keys through capture. Leave party navigation ready for release.
+            if WC.armadaPad and WC.armadaPad.leased() and not inCombat() then PM.f.pad:SetAttribute("wc-pmenu", nil) end
             pcall(WC.pmenu.read, b.u, "party")
         end
         if b.k == "off" then PM.flipped() end
@@ -10034,6 +10036,7 @@ local function partyMode()
             btn:SetAttribute("clickbutton", (col == PM.COL.on and f.on) or (col == PM.COL.off and f.off) or f.mdone)
         elseif col >= PM.COL.focus and col <= PM.COL.focus + 4 then
             btn:SetAttribute("type", "focus"); btn:SetAttribute("unit", PM.U[col - PM.COL.focus])
+            if WC.pmenu and WC.pmenu.guardCell then WC.pmenu.guardCell(btn, "party", col) end
         elseif col == PM.COL.atk then
             btn:SetAttribute("type", "macro"); btn:SetAttribute("macrotext", "/startattack")   -- m91 (Hub's hub22)
         end

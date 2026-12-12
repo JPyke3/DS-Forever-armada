@@ -29,3 +29,20 @@ The companion previews WoW controller layers. On Thor it also offers a sign-in k
 - For offline keyboard layout coverage, build the real helper with `bash armada/touch/build-post.sh "$PWD/armada/touch/post.exe"` before launching. Use a disposable source checkout or remove the generated file after the journey.
 - A synthetic log provides controller preview data. It cannot show whether the game received a key or a tap.
 - A live tap journey needs a launcher-owned session, fresh WCB1 geometry from the current session, a verified game window, and the packaged helper. Match each frame change to `hub.rx.last` and `hub.sw` in the game log. Capture any refusal and its missing prerequisite.
+
+## Target and player menus
+
+Replay the [world fixture](companion-dashboard.md#replay-the-game-log) in a standalone companion session.
+Append one line at a time from `fixtures/context.log` to the same log.
+
+1. Append line 1. Check that **Trailkeeper-Hills** has seven available actions and **More**.
+   Select **Raid Target Icon**. Check the mark on **Circle**. Press Escape to return.
+2. Open **More**. Select **Trade** and check for **Out of range**.
+   Choose **Uninvite**. Check the name and question. Select **No** to return to **More**.
+3. Press Escape. Select **Promote to Party Leader**. Append line 2 while the question is open.
+   The dashboard should replace the question. The follow-up read must leave the wheel closed.
+4. Append line 3. Choose **Reset all instances** and press Enter to confirm.
+   Check the inspection notice. Press Escape to return home.
+5. Append line 4. Check the **Party** wheel and close it. Select **Home** and check the Pause wheel.
+
+The standalone companion can inspect the menus. Run `luajit armada/tests/context-wheel.lua` from the repository root to check simulated movement, controller capture, and secure actions.

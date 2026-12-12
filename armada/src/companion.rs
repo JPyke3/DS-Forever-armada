@@ -43,7 +43,7 @@ mod wings;
 
 use controller::{Kind as WheelKind, wheel};
 use dashboard::{Dashboard, Mode as DashboardMode};
-use navigation::{Navigation, PauseWheel, Screens, WheelControl};
+use navigation::{Navigation, PauseWheel, Screens, WheelControl, context};
 use power::{Power, PowerAction};
 
 const REFERENCE_LAYOUT_SIZE: Size = Size::new(760.0, 662.0);
@@ -215,6 +215,8 @@ enum Message {
     Resized(Size),
     ScaleFactor(f32),
     Pause(WheelControl),
+    ReadMenu(crate::input_controls::context::Unit),
+    Context(context::Touch),
     FaceTop,
     Power(PowerAction),
     GameExited,
@@ -364,6 +366,7 @@ struct Companion {
     relayed_pad: bool,
     navigation: Navigation,
     pause: PauseWheel,
+    context: Option<context::Wheel>,
     controller: controller::State,
     wheel: Option<wheel::Active>,
     wheel_keys: HashSet<WheelKind>,
@@ -474,6 +477,7 @@ impl Companion {
                 relayed_pad: false,
                 navigation,
                 pause,
+                context: None,
                 controller,
                 wheel: None,
                 wheel_keys: HashSet::new(),
@@ -637,6 +641,17 @@ impl Companion {
                 self.dashboard_map.set_pixel_scale(scale * self.ui_scale);
                 Task::none()
             }
+            Message::ReadMenu(unit) => {
+                if self.can_open_context()
+                    && let Some(controls) = &mut self.controls
+                    && let Err(error) = controls.read_menu(unit)
+                {
+                    eprintln!("DS Forever context menu: {error}");
+                }
+                Task::none()
+            }
+            Message::Context(pick) => self.context_touch(pick),
+            Message::FaceTop if self.context.is_some() => self.navigate_pad(PadPress::FaceTop),
             Message::Pause(control) if self.page == Page::HomeMenu => self.select_pause(control),
             Message::FaceTop if self.page == Page::HomeMenu => {
                 self.select_pause(WheelControl::Screens)
@@ -649,6 +664,9 @@ impl Companion {
             Message::Power(action) => self.update_power(action),
             Message::GameExited => self.game_reaped(),
             Message::Wheel(action) => self.update_wheel(action),
+            Message::Key(key, modifiers, pressed) if self.context.is_some() => {
+                self.context_key(key, modifiers, pressed)
+            }
             Message::Key(key, modifiers, pressed) => self.key(key, modifiers, pressed),
             Message::Close => self.begin_close(),
             Message::Animate => {
@@ -712,6 +730,7 @@ impl Companion {
             Message::TouchCast(cell) => {
                 if self.page == Page::Home
                     && self.wheel.is_none()
+                    && self.context.is_none()
                     && self.log.world.in_world
                     && !self.dashboard.editor.editing()
                     && let Some(controls) = &mut self.controls
@@ -994,6 +1013,19 @@ impl Companion {
             && rooms::professions::active(&self.log.world).is_some();
         if opened && self.page == Page::Room(PROFESSIONS) {
             self.rooms.professions.enter(&self.log.world);
+        }
+        if !self.log.world.in_world || self.log.world.fields["actionbar"]["hudS"]["c"] == true {
+            if self.context.take().is_some() {
+                self.release_relayed_pad();
+            }
+            self.log.world.docs.polestar.menu = None;
+        } else if self.controls.is_none()
+            && let Some(menu) = self.log.world.docs.polestar.menu.take()
+        {
+            self.context = None;
+            if !menu.again && menu.valid_unit() && self.can_open_context() {
+                self.context = Some(context::Wheel::new(menu));
+            }
         }
         if changed || was_in_world != self.log.world.in_world {
             self.rooms.quests.sync(&self.log.world);
@@ -1344,6 +1376,7 @@ impl Companion {
             self.dungeon_visit.moved();
         }
         let blocked = self.wheel.is_some()
+            || self.context.is_some()
             || self.dashboard.bags.active()
             || self.dashboard.editor.editing()
             || self.keyboard.is_open()
@@ -1400,12 +1433,41 @@ impl Companion {
         }
     }
 
+    fn can_open_context(&self) -> bool {
+        self.log.world.in_world
+            && self.page == Page::Home
+            && self.power == Power::Idle
+            && self.wheel.is_none()
+            && self.context.is_none()
+            && !self.dashboard.bags.active()
+            && !self.dashboard.editor.is_interacting()
+            && self.pause_tool().is_none()
+            && self.log.world.fields["actionbar"]["hudS"]["c"] != true
+    }
+
     fn handle_relayed_pad(&mut self, event: PadEvent) -> Task<Message> {
         match event {
             PadEvent::HomeBags => {
                 if self.dashboard.bags.active() {
                     self.relayed_pad = true;
                     self.sync_local_pad();
+                } else if let Some(controls) = &mut self.controls {
+                    controls.close_armada_pad();
+                }
+                Task::none()
+            }
+            PadEvent::Context => {
+                if self.can_open_context()
+                    && let Some(menu) = self.log.world.docs.polestar.menu.take()
+                    && !menu.again
+                    && menu.valid_unit()
+                {
+                    self.context = Some(context::Wheel::new(menu));
+                    self.relayed_pad = true;
+                    self.sync_local_pad();
+                    if let Some(controls) = &mut self.controls {
+                        controls.clear_touch_placement();
+                    }
                 } else if let Some(controls) = &mut self.controls {
                     controls.close_armada_pad();
                 }
@@ -1419,6 +1481,9 @@ impl Companion {
                 } else {
                     -48.
                 }))
+            }
+            PadEvent::Aim(sector) if self.context.is_some() => {
+                self.context_action(context::Action::Aim(sector.index()))
             }
             PadEvent::Acquired | PadEvent::Touch => {
                 if !self.log.world.in_world
@@ -1445,7 +1510,7 @@ impl Companion {
                     self.dashboard.bags = Default::default();
                     return self.focus_page();
                 }
-                if self.close_tools() {
+                if self.context.take().is_some() || self.close_tools() {
                     return self.focus_page();
                 }
                 self.return_from_relayed_pad()
@@ -1498,6 +1563,7 @@ impl Companion {
 
     fn release_relayed_pad(&mut self) {
         if self.relayed_pad {
+            self.context = None;
             self.relayed_pad = false;
             self.sync_local_pad();
             if let Some(controls) = &mut self.controls {
@@ -1515,6 +1581,9 @@ impl Companion {
     fn navigate_pad(&mut self, press: PadPress) -> Task<Message> {
         use PadPress::Navigate;
 
+        if self.context.is_some() {
+            return self.context_action(context::Action::Press(press));
+        }
         if self.power != Power::Idle {
             return match press {
                 Navigate(PadButton::Back) => self.update_power(PowerAction::Cancel),
@@ -1696,6 +1765,9 @@ impl Companion {
             return Task::none();
         }
         self.leave_home_bags();
+        if self.context.take().is_some() {
+            self.release_relayed_pad();
+        }
         if self.page == Page::Home
             && let Some(controls) = &mut self.controls
         {
@@ -2180,6 +2252,9 @@ impl Companion {
         if self.power != Power::Idle {
             return self.power_view();
         }
+        if let Some(context) = &self.context {
+            return context.view(self);
+        }
         if let Some(wheel) = &self.wheel {
             if let Some(preview) = &wheel.preview {
                 return preview.view(wheel.input.kind, self.viewport.width, |id| {
@@ -2260,6 +2335,7 @@ impl Companion {
                     .aura_widget(&self.log.world, &self.assets)
                     .map(|widget| widget.map(Message::Room)),
                 DashboardMode::Play {
+                    menus: self.controls.is_some(),
                     height: self.viewport.height / scale - Navigation::height(layout.xp_bar),
                     touch_cast: self.page == Page::Home
                         && self

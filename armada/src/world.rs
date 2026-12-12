@@ -1040,7 +1040,10 @@ impl Docs {
             "pgstep" => self.polestar.detail(&doc),
             "pgroute" => self.polestar.route(&doc),
             "pgop" => keep(&mut self.polestar.answer, PolestarAnswer::parse(&doc)),
-            "pmenu" => keep(&mut self.polestar.menu, PlayerMenu::parse(&doc)),
+            "pmenu" => {
+                self.polestar.menu = PlayerMenu::parse(&doc);
+                true
+            }
             "pstep" => self.polestar.step(&doc),
             "pnavroute" => read_optional(
                 &mut self.polestar.path,
@@ -2216,7 +2219,15 @@ impl MenuEntry {
                 Some(Self {
                     text: doc_text(entry, "t", 120)?,
                     id: doc_whole(entry, "i"),
-                    enabled: doc_whole(entry, "en") != Some(0),
+                    enabled: entry.get("en").is_none_or(|flag| flag == 1)
+                        && ["i", "sc"]
+                            .iter()
+                            .all(|key| entry.get(*key).is_none_or(Value::is_u64))
+                        && ["scr", "cf", "ap"].iter().all(|key| {
+                            entry
+                                .get(*key)
+                                .is_none_or(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                        }),
                     checked: doc_whole(entry, "ck").map(|checked| checked == 1),
                     title: doc_whole(entry, "ttl") == Some(1),
                     sub: Self::rows(entry, "sub", depth + 1),
@@ -2247,11 +2258,12 @@ pub struct PlayerMenu {
     pub full_name: Option<String>,
     pub focus: bool,
     pub again: bool,
+    pub capture: Option<u32>,
     pub entries: Vec<MenuEntry>,
 }
 
 impl PlayerMenu {
-    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+    pub(crate) fn parse(doc: &Map<String, Value>) -> Option<Self> {
         let entries = MenuEntry::rows(doc, "items", 0);
         let shaped = doc.get("items").is_some_and(Value::is_array);
         (shaped || !entries.is_empty()).then(|| PlayerMenu {
@@ -2262,8 +2274,12 @@ impl PlayerMenu {
             which: doc_text(doc, "which", 40),
             name: doc_text(doc, "nm", 120),
             full_name: doc_text(doc, "fnm", 120),
-            focus: doc_flag(doc, "focus"),
+            focus: doc_flag(doc, "focus") || doc_whole(doc, "focus") == Some(1),
             again: doc_whole(doc, "again") == Some(1),
+            capture: doc
+                .get("armada")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok()),
             entries,
         })
     }

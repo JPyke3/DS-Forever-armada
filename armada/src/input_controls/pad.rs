@@ -4,6 +4,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Map, Value};
 
 use crate::platform::PadButton;
+use crate::world::PlayerMenu;
 
 use super::{Clock, TapRow, TouchAim, boot_number, integer};
 
@@ -61,6 +62,7 @@ pub(crate) enum WheelShortcut {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PadEvent {
     Acquired,
+    Context,
     Touch,
     HomeBags,
     TipScroll { down: bool },
@@ -235,6 +237,8 @@ impl PadLayout {
 pub(super) struct PadRelay {
     events: VecDeque<PadEvent>,
     held: bool,
+    pub(super) context: Option<(PlayerMenu, SystemTime)>,
+    menu_seen: u32,
     tool: bool,
     seen: u32,
     next_attempt: Option<Instant>,
@@ -290,7 +294,25 @@ impl PadRelay {
         }
     }
 
+    pub(super) fn menu(&mut self, capture: Option<(PlayerMenu, SystemTime)>, now: Clock) {
+        if self.context.is_some() {
+            self.request_close(now.steady);
+        } else if let Some((menu, at)) = capture
+            && let Some(n) = menu.capture
+            && n > self.menu_seen
+            && !self.held
+            && !self.releasing(now.steady)
+            && now.wall.duration_since(at).is_ok_and(|age| age < EVENT_AGE)
+        {
+            self.menu_seen = n;
+            self.context = Some((menu, at));
+            self.held = true;
+            self.events.push_back(PadEvent::Context);
+        }
+    }
+
     fn end(&mut self) {
+        self.context = None;
         if self.held || !self.events.is_empty() {
             self.events.clear();
             self.events.push_back(PadEvent::Released);
@@ -299,6 +321,7 @@ impl PadRelay {
     }
 
     pub(super) fn handoff(&mut self) {
+        self.context = None;
         self.held = false;
         self.events.clear();
         self.intent = None;
@@ -317,6 +340,7 @@ impl PadRelay {
         self.release = None;
         self.intent = None;
         if new_boot {
+            self.menu_seen = 0;
             self.seen = 0;
         }
     }
