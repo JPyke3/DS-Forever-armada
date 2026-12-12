@@ -216,6 +216,7 @@ pub(super) struct Dashboard {
     location: String,
     party: Option<Vec<PartyMember>>,
     quest: Option<Quest>,
+    polestar: Option<Quest>,
     task: Option<Quest>,
 }
 
@@ -293,6 +294,7 @@ impl Dashboard {
             location: String::new(),
             party: None,
             quest: None,
+            polestar: None,
             task: None,
         }
     }
@@ -341,6 +343,7 @@ impl Dashboard {
             }
             self.previous[index].clone_from(current);
         }
+        self.polestar = guide_objective(docs);
         self.top.observe(fields, now);
         self.update_hud(fields, docs);
         if self.top.live {
@@ -678,6 +681,13 @@ impl Dashboard {
         }
     }
 
+    fn card(&self) -> Option<&Quest> {
+        self.task
+            .as_ref()
+            .or(self.quest.as_ref())
+            .or(self.polestar.as_ref())
+    }
+
     fn quest_view(
         &self,
         docks: Docks,
@@ -688,8 +698,7 @@ impl Dashboard {
         if docks.quest == QuestPlacement::Off {
             return None;
         }
-        let quest = self.task.as_ref().or(self.quest.as_ref());
-        if quest.is_none() && matches!(mode, Mode::Play { .. }) {
+        if self.card().is_none() && matches!(mode, Mode::Play { .. }) {
             return None;
         }
         let frame = self.quest_card(docks, scale, height, 1.);
@@ -697,7 +706,7 @@ impl Dashboard {
     }
 
     pub(super) fn quest_height(&self, docks: Docks, scale: f32) -> Option<f32> {
-        let quest = self.quest.as_ref()?;
+        let quest = self.card()?;
         let lines = match docks.look() {
             CardLook::Name => 0,
             CardLook::Line => usize::from(quest.next < quest.details.len()),
@@ -718,7 +727,7 @@ impl Dashboard {
         height: f32,
         alpha: f32,
     ) -> Element<'_, Message> {
-        let quest = self.quest.as_ref();
+        let quest = self.card();
         let title = quest.map_or_else(|| tr("Focused quest"), |q| &q.title);
         let look = docks.look();
         let font = scale
@@ -727,12 +736,17 @@ impl Dashboard {
             } else {
                 1.0
             };
-        let headline = text(format!("!  {title}"))
-            .font(SERIF)
-            .color(QUEST_BLUE.scale_alpha(alpha))
-            .size(29.0 * font)
-            .wrapping(text::Wrapping::None)
-            .width(Fill);
+        let guide = self.polestar.is_some() && self.task.is_none() && self.quest.is_none();
+        let headline = text(if guide {
+            title.to_owned()
+        } else {
+            format!("!  {title}")
+        })
+        .font(SERIF)
+        .color(QUEST_BLUE.scale_alpha(alpha))
+        .size(29.0 * font)
+        .wrapping(text::Wrapping::None)
+        .width(Fill);
         let mut contents =
             column![headline.line_height(iced::Pixels(34.0 * font))].spacing(3.0 * scale);
         if look != CardLook::Name
@@ -770,8 +784,21 @@ impl Dashboard {
                 .padding([7.0 * scale, 16.0 * scale]),
             bottom::Event::TapQuest.into(),
         );
+        let mut line = row![].align_y(Alignment::Center);
+        if self.polestar.is_some() {
+            let shortcut = focus::button(
+                flat_button(rooms::polestar_mark(
+                    "star",
+                    Color::from_rgb8(244, 206, 133).scale_alpha(alpha),
+                    34. * scale,
+                ))
+                .padding([7. * scale, 10. * scale]),
+                Message::OpenPolestar,
+            );
+            line = line.push(tooltip(shortcut, text("Polestar"), tooltip::Position::Top));
+        }
         container(stack![
-            card,
+            line.push(card),
             accent(move |theme| skin::colors(theme).accent.scale_alpha(alpha))
         ])
         .max_height(height)
@@ -1508,6 +1535,45 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
         });
     }
     Some(members)
+}
+
+fn guide_objective(docs: &Docs) -> Option<Quest> {
+    let ps = &docs.polestar;
+    let guide = ps.guide.as_ref().filter(|g| g.have)?;
+    let detail = guide
+        .shown
+        .or(guide.live)
+        .and_then(|step| ps.details.get(&(guide.stamp, step)));
+    let goal = detail.and_then(|d| d.goals.iter().find(|g| Some(g.goal) == d.current));
+    let step = ps.step.as_ref().filter(|_| !guide.none && !guide.complete);
+    let action = step
+        .and_then(|s| s.action.as_ref().or(s.words.as_ref()))
+        .or_else(|| goal?.text.as_ref());
+    let title = step
+        .and_then(|s| s.quest_title.as_ref())
+        .or_else(|| detail?.title.as_ref())
+        .or_else(|| step?.title.as_ref())
+        .or(guide.title.as_ref())
+        .cloned()
+        .unwrap_or_else(|| "Polestar".into());
+    let next = if guide.waiting {
+        Some(tr("Choose your path").into())
+    } else if guide.complete {
+        Some(tr("Guide complete").into())
+    } else if guide.none {
+        Some(tr("Choose guide").into())
+    } else {
+        action.cloned().or_else(|| {
+            guide
+                .shown
+                .map(|n| format!("{} {n}/{}", tr("Step"), guide.steps))
+        })
+    };
+    Some(Quest {
+        title,
+        details: next.into_iter().collect(),
+        next: 0,
+    })
 }
 
 fn focused_quest(quests: &Value) -> Option<Quest> {

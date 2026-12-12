@@ -237,6 +237,7 @@ enum Message {
     Context(context::Touch),
     FaceLeft,
     FaceTop,
+    OpenPolestar,
     Power(PowerAction),
     GameExited,
     Wheel(wheel::Action),
@@ -996,12 +997,12 @@ impl Companion {
             Message::FaceLeft if self.page == Page::HomeMenu => {
                 self.select_pause(WheelControl::EditHome)
             }
-            Message::FaceLeft if self.page == Page::Room(SOCIAL) => {
+            Message::FaceLeft if matches!(self.page, Page::Room(SOCIAL | QUESTS)) => {
                 self.navigate_pad(PadPress::FaceLeft)
             }
             Message::FaceTop
                 if self.dashboard.bags.active()
-                    || self.page == Page::Room(SOCIAL)
+                    || matches!(self.page, Page::Room(SOCIAL | QUESTS))
                     || (self.display == Display::Single && self.page == Page::Room(MAP)) =>
             {
                 self.navigate_pad(PadPress::FaceTop)
@@ -1071,6 +1072,18 @@ impl Companion {
             Message::Tool(tool) if self.pause_tool().is_some() => self.open_pause_tool(tool),
             Message::Tool(_) => Task::none(),
             Message::Settings(event) => self.update_settings(event),
+            Message::OpenPolestar => {
+                let ps = &self.log.world.docs.polestar;
+                if (self.page == Page::Home || self.display == Display::Single)
+                    && self.log.world.in_world
+                    && ps.guide.as_ref().is_some_and(|g| g.have)
+                {
+                    self.rooms.close_journal();
+                    self.rooms.quests.open_polestar(ps);
+                    return self.show(Page::Room(QUESTS));
+                }
+                Task::none()
+            }
             Message::Bottom(bottom::Event::TapQuest)
                 if self.page == Page::Home
                     && self.log.world.in_world
@@ -1783,6 +1796,16 @@ impl Companion {
             }
             if self.page == Page::Room(BUFFS) || self.single.sheet == single::Sheet::AuraDetail {
                 controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
+            }
+            if in_world {
+                let guide_visible =
+                    self.page == Page::Room(QUESTS) && self.rooms.quest_room("quests");
+                self.rooms.quests.advance_guide(
+                    guide_visible,
+                    &self.log.world.docs.polestar,
+                    controls,
+                    now,
+                );
             }
             if in_world && room_open {
                 self.rooms.quests.keep_route(&self.log.world.docs, controls);

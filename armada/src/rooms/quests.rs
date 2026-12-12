@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 mod book;
 mod guide;
+pub(crate) use guide::mark as polestar_mark;
 mod map;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,6 +38,7 @@ pub(crate) struct State {
     on_tabs: bool,
     selected: Option<QuestKey>,
     guide: guide::Cursor,
+    session: guide::Session,
     book: book::Cursor,
     map: map::Cursor,
     renew_route: Option<Instant>,
@@ -51,6 +53,7 @@ pub enum Action {
     Move(isize),
     Book(book::Cursor),
     Guide(guide::Cursor),
+    Opacity(Option<i16>),
     Map(map::Cursor),
     Command(Command),
     Idle,
@@ -60,14 +63,7 @@ impl Action {
     pub(crate) fn takes_focus(&self) -> bool {
         matches!(
             self,
-            Self::Select(_)
-                | Self::Command(
-                    Command::Continue { .. }
-                        | Command::Load { .. }
-                        | Command::Step { .. }
-                        | Command::Choose { .. }
-                        | Command::Navigate { .. }
-                )
+            Self::Select(_) | Self::Command(Command::Navigate { .. })
         )
     }
 }
@@ -189,7 +185,8 @@ impl State {
             });
         }
         let Navigate(button) = press else {
-            return None;
+            return (self.tab == Tab::Polestar && !self.on_tabs)
+                .then(|| msg(self.guide.press(&world.docs.polestar, press)));
         };
         if button == Back {
             return self.back_action(room);
@@ -209,7 +206,7 @@ impl State {
                 Down => Action::Move(1),
                 _ => Action::Idle,
             },
-            Tab::Polestar => self.guide.press(&world.docs.polestar, button),
+            Tab::Polestar => self.guide.press(&world.docs.polestar, press),
             Tab::Questie => self.book.press(&world.docs.questie, button),
         }))
     }
@@ -253,13 +250,23 @@ impl State {
             }
             Action::Book(cursor) => self.book = cursor,
             Action::Guide(cursor) => self.guide = cursor,
+            Action::Opacity(Some(value)) => {
+                self.guide.opacity = Some(value);
+                return Task::none();
+            }
+            Action::Opacity(None) => {
+                let Some(command) = self.guide.opacity_command(&world.docs.polestar) else {
+                    return Task::none();
+                };
+                return self.update(room, Action::Command(command), world, controls);
+            }
             Action::Map(cursor) => self.map = cursor,
             Action::Command(command) => {
-                if matches!(command, Command::Continue { .. }) {
-                    self.guide.focus_bar();
-                }
                 self.error = match controls {
-                    Some(input) => input.polestar(command).err().map(|error| error.to_string()),
+                    Some(input) => self
+                        .session
+                        .send(input, command, &world.docs.polestar, Instant::now())
+                        .err(),
                     None => Some(
                         tr("Inspect only. Start WoW with Armada to use Polestar controls.").into(),
                     ),
@@ -287,7 +294,12 @@ impl State {
         }
     }
 
-    pub(super) fn view<'a>(&self, world: &World, art: &Art, badge: controller::Badge) -> Pane<'a> {
+    pub(super) fn view<'a>(
+        &self,
+        world: &World,
+        art: &Art,
+        glyphs: controller::Glyphs,
+    ) -> Pane<'a> {
         let doc = &world.fields["quests"];
         let mut controls = row![].spacing(5).align_y(iced::Alignment::Center);
         for item in Tab::available(&world.docs) {
@@ -303,11 +315,11 @@ impl State {
         }
         let body = match self.tab {
             Tab::Log => log_view(doc, art, log(doc, self.selected.as_ref())),
-            Tab::Polestar => self.guide.view(&world.docs.polestar, badge),
+            Tab::Polestar => self.guide.view(&world.docs.polestar, glyphs),
             Tab::Questie => self.book.view(
                 &world.docs.questie,
                 count(&world.fields["map"]["mapID"]),
-                badge,
+                glyphs.badge(controller::Face::A),
             ),
         };
         column![
@@ -772,36 +784,47 @@ mod tests {
     }
 
     #[test]
-    fn guide_bar_flips_without_wrapping_and_returns_to_the_selected_step() {
+    fn guide_follows_live_steps_but_keeps_manual_previews_and_the_reopened_tab() {
         let mut world = replay(&[
             json!({"type":"pguide","have":true,"ta":1,"gs":489,"n":20,"s":9,"tabs":[{"s":489},{"s":893}]}),
             json!({"type":"qie","ok":true,"set":4}),
         ]);
         let mut state = State::default();
         state.sync(&world);
-        drive(&mut state, &world, "quests", &[Up, Right, Down, Down, Left]);
+        drive(&mut state, &world, "quests", &[Up, Right, Down]);
         assert_eq!(state.tab, Tab::Polestar);
-        let action = |state: &State, key| state.press("quests", &world, Navigate(key));
         assert!(matches!(
-            action(&state, Left),
-            Some(Message::Quest(Action::Idle))
-        ));
-        assert!(matches!(
-            action(&state, Right),
-            Some(Message::Quest(Action::Command(Command::Continue {
-                stamp: 893,
-                tab: 2
+            state.press("quests", &world, PadPress::TriggerLeft),
+            Some(Message::Quest(Action::Command(Command::Previous {
+                stamp: 489
             })))
         ));
+        world.docs.polestar.guide.as_mut().unwrap().shown = Some(10);
+        state.sync(&world);
+        let Some(Message::Quest(action)) = state.press("quests", &world, PadPress::FaceLeft) else {
+            panic!()
+        };
+        let _ = state.update("quests", action, &world, None);
         drive(&mut state, &world, "quests", &[Down]);
+        world.docs.polestar.guide.as_mut().unwrap().shown = Some(12);
+        state.sync(&world);
         assert!(matches!(
-            action(&state, Accept),
+            state.press("quests", &world, Navigate(Accept)),
             Some(Message::Quest(Action::Command(Command::Step {
                 stamp: 489,
-                step: 10
+                step: 11
             })))
         ));
-        drive(&mut state, &world, "quests", &[Left, Up, Right, Down]);
+        drive(&mut state, &world, "quests", &[Back]);
+        assert!(state.back_action("quests").is_none());
+        state.leave();
+        state.sync(&world);
+        assert_eq!(state.tab, Tab::Polestar);
+        assert!(matches!(
+            state.press("quests", &world, PadPress::PageRight),
+            Some(Message::Quest(Action::OpenTab(Tab::Questie)))
+        ));
+        drive(&mut state, &world, "quests", &[Up, Right, Down]);
         assert_eq!(state.tab, Tab::Questie);
         assert!(matches!(
             state.press("quests", &world, PadPress::PageRight),
@@ -812,6 +835,34 @@ mod tests {
         assert_eq!(state.tab, Tab::Log);
         world.docs.polestar.guide = None;
         assert_eq!(Tab::available(&world.docs), [Tab::Log]);
+    }
+
+    #[test]
+    fn goal_ids_survive_folding_and_inspection_never_claims_success() {
+        let world = replay(&[
+            json!({"type":"pguide","have":true,"gs":489,"n":20,"s":9}),
+            json!({"type":"pgstep","gs":489,"i":9,"cur":7,"g":[
+                {"g":2,"s":"done","tk":true},{"g":7,"s":"active","tk":true}
+            ]}),
+        ]);
+        let mut state = State::default();
+        state.open_polestar(&world.docs.polestar);
+        drive(&mut state, &world, "quests", &[Down]);
+        assert!(matches!(
+            state.press("quests", &world, Navigate(Accept)),
+            Some(Message::Quest(Action::Command(Command::Tick {
+                stamp: 489,
+                step: 9,
+                goal: 7
+            })))
+        ));
+        drive(&mut state, &world, "quests", &[Accept]);
+        assert!(state.take_error().unwrap().contains("Inspect only"));
+        drive(&mut state, &world, "quests", &[Up, Accept, Down]);
+        assert!(matches!(
+            state.press("quests", &world, Navigate(Accept)),
+            Some(Message::Quest(Action::Idle))
+        ));
     }
 
     #[test]

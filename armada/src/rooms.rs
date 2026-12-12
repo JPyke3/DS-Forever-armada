@@ -35,6 +35,7 @@ pub(crate) mod npc;
 pub(crate) mod portrait;
 pub(crate) mod professions;
 mod quests;
+pub(crate) use quests::polestar_mark;
 mod records;
 mod search;
 pub(crate) mod social;
@@ -435,11 +436,7 @@ pub fn view<'a>(
         .page(),
         "quests" => column![]
             .push_maybe(state.professions.tracker.list())
-            .push(
-                state
-                    .quests
-                    .view(world, &art, controller.glyphs.badge(controller::Face::A)),
-            )
+            .push(state.quests.view(world, &art, controller.glyphs))
             .spacing(5)
             .into(),
         "professions" => state.professions.view(world, &art, controls, typing),
