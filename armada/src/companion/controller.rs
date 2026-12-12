@@ -238,10 +238,10 @@ impl Preferences {
             Kind::Left => (self.left_open, self.left_pick),
             Kind::Right => (self.right_open, self.right_pick),
         };
-        let (default_open, default_pick) = if kind.is_class() {
-            (Open::Hold, Pick::Release)
-        } else {
-            (Open::Tap, Pick::Accept)
+        let (default_open, default_pick) = match kind {
+            Kind::Pause => (Open::Tap, Pick::Release),
+            Kind::Item | Kind::Spell => (Open::Tap, Pick::Accept),
+            Kind::Left | Kind::Right => (Open::Hold, Pick::Release),
         };
         Rules {
             open: open.unwrap_or(default_open),
