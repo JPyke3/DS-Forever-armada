@@ -25,6 +25,7 @@ pub(crate) use bag_actions::follow_disenchant;
 mod calendar;
 pub(crate) mod chat;
 pub(crate) mod collections;
+mod finder;
 mod inventory;
 mod journal;
 pub(crate) mod legacy;
@@ -45,6 +46,7 @@ pub enum Message {
     Profession(professions::Event),
     OpenTracked(String, professions::Target),
     Npc(npc::Event),
+    Finder(crate::input_controls::finder::Intent),
     OpenLegacy,
     Legacy(legacy::Event),
     Collections(collections::Event),
@@ -169,6 +171,7 @@ impl RoomState {
             Message::Profession(_)
             | Message::OpenTracked(..)
             | Message::Npc(_)
+            | Message::Finder(_)
             | Message::OpenLegacy
             | Message::Legacy(_)
             | Message::Collections(_)
@@ -353,14 +356,28 @@ pub fn view<'a>(
         "legacy" => legacy::view(&world.docs.legacy, &state.legacy, &art, controls),
         "talents" => column![
             legacy::entrance(&world.docs.legacy),
-            records::view(room, fields, &art, &state.records, &state.spell_status)
+            records::view(
+                room,
+                fields,
+                &art,
+                &state.records,
+                &state.spell_status,
+                controls
+            )
         ]
         .spacing(5)
         .into(),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
         "chat" => state.chat.view(&fields["chat"], ui_scale),
         "controller" => records::controller(world, &art, state, controller, controls),
-        name => records::view(name, fields, &art, &state.records, &state.spell_status),
+        name => records::view(
+            name,
+            fields,
+            &art,
+            &state.records,
+            &state.spell_status,
+            controls,
+        ),
     };
     container(contents)
         .padding([0, 4])

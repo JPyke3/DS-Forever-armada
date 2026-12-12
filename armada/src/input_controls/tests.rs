@@ -3854,3 +3854,121 @@ fn shop_honors_refusal_combat_old_versions_wrong_cells_and_stale_reports() {
     assert!(!f.controls.shop_at(true, f.now));
     assert!(f.taps.try_recv().is_err());
 }
+
+fn finder_hub() -> Value {
+    let mut h = window_hub();
+    h["hub"]["pad"]["popupTop"] = json!(145);
+    h["hub"]["pad"]["rows"]["gfl"] = json!(51);
+    h["hub"]["pad"]["sizes"]["gfl"] = json!(40);
+    h
+}
+
+fn finder_cat() -> Value {
+    json!({"type":"gfcat","c":{"v":"g11","cats":[{"id":2,"n":"Dungeons","grp":[{"id":285,"n":"Classic"}],
+        "acts":[{"id":796,"n":"Stockade","g":285},{"id":799,"n":"Deadmines","g":285}]}]}})
+}
+
+fn finder_doc() -> Value {
+    json!({"type":"gf","g":{"v":"g11","pad":finder_hub()["hub"]["pad"],"on":true,"prem":true,"can":true,
+        "draft":{"cat":2,"acts":[],"ticks":[{"id":796,"slot":25,"ix":0},{"id":799,"ix":23}],
+        "gticks":[{"g":285,"ix":32}],"keys":{"c2":0,"lp":9,"q2":12,"q3":13,"x2":17,"x3":18}}}})
+}
+
+impl Fixture {
+    fn finder(&self, g: &Value, target: finder::Target) -> Option<finder::Intent> {
+        self.controls.finder_intent_at(
+            &finder_cat()["c"]["cats"][0],
+            &g["g"]["draft"],
+            target,
+            self.now,
+        )
+    }
+}
+
+#[test]
+fn finder_starts_a_draft_and_ticks_direct_paged_and_group_rows() {
+    use finder::Target::*;
+    let mut f = Fixture::new();
+    f.observe(finder_hub());
+    f.observe(finder_cat());
+    let mut doc = finder_doc();
+    doc["g"]["draft"]["cat"] = Value::Null;
+    f.observe(doc.clone());
+    assert!(f.finder(&doc, Activity(799)).is_none());
+    f.controls
+        .finder_at(f.finder(&doc, Dungeons).unwrap(), f.now);
+    f.expect_cell(51, 0);
+    f.advance(seconds(1));
+    doc["g"]["draft"]["cat"] = json!(2);
+    f.observe_at(doc.clone(), f.now.wall);
+    assert!(f.finder(&doc, Dungeons).is_none());
+    for (target, cols, acts) in [
+        (Activity(796), vec![25], json!([796])),
+        (Activity(799), vec![12, 18], json!([796, 799])),
+        (Group(285), vec![13, 17], json!([])),
+    ] {
+        let intent = f.finder(&doc, target).unwrap();
+        f.controls.finder_at(intent.clone(), f.now);
+        for col in cols {
+            f.expect_cell(51, col);
+        }
+        f.advance(seconds(1));
+        f.controls.finder_at(intent.clone(), f.now);
+        assert!(f.finder(&doc, target).is_none());
+        doc["g"]["draft"]["acts"] = acts;
+        f.observe_at(doc.clone(), f.now.wall);
+        f.controls.finder_at(intent, f.now);
+        assert!(f.taps.try_recv().is_err());
+    }
+}
+
+#[test]
+fn finder_refuses_stale_changed_unavailable_or_malformed_ticks_and_reports_refusals() {
+    use finder::Target::*;
+    let mut f = Fixture::new();
+    f.observe(finder_hub());
+    f.observe(finder_cat());
+    let doc = finder_doc();
+    f.observe(doc.clone());
+    let old = f.finder(&doc, Activity(799)).unwrap();
+    for (path, bad) in [
+        ("/g/draft/keys/q2", Value::Null),
+        ("/g/draft/keys/x3", json!(9)),
+        ("/g/draft/ticks/1/ix", json!(50)),
+        ("/g/draft/ticks/1/ix", json!(-1)),
+        ("/g/can", json!(false)),
+        ("/g/pad/rows/gfl", json!(50)),
+        ("/g/v", json!("g10")),
+    ] {
+        let mut changed = doc.clone();
+        *changed.pointer_mut(path).unwrap() = bad;
+        f.observe(changed.clone());
+        assert!(f.finder(&changed, Activity(799)).is_none(), "{path}");
+        f.controls.finder_at(old.clone(), f.now);
+    }
+    let mut changed = doc.clone();
+    changed["g"]["draft"]["ticks"][0]["slot"] = json!(9);
+    f.observe(changed.clone());
+    assert!(f.finder(&changed, Activity(796)).is_none());
+    changed["g"]["grp"] = json!(true);
+    f.observe(changed.clone());
+    assert!(f.finder(&changed, Group(285)).is_none());
+    f.observe(doc.clone());
+    let mut h = finder_hub();
+    h["hub"]["combat"] = json!(true);
+    f.observe(h);
+    assert!(f.finder(&doc, Activity(799)).is_none());
+    f.observe(finder_hub());
+    let intent = f.finder(&doc, Activity(799)).unwrap();
+    f.controls.finder_at(intent.clone(), f.now);
+    f.expect_cell(51, 12);
+    f.expect_cell(51, 18);
+    f.advance(seconds(1));
+    f.observe_at(json!({"type":"gfack","v":"g11","op":"lpick","key":"x3","ok":false,"why":"tap the tick again"}),f.now.wall);
+    assert_eq!(f.controls.finder_status(), "tap the tick again");
+    f.advance(FRESH_TIME);
+    f.observe(finder_hub());
+    f.controls.finder_at(intent, f.now);
+    assert!(f.finder(&doc, Activity(799)).is_none());
+    assert!(f.taps.try_recv().is_err());
+}

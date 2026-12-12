@@ -16,6 +16,7 @@ mod bars;
 pub(crate) use bars::CombatBars;
 pub(crate) mod book;
 pub(crate) mod context;
+pub(crate) mod finder;
 pub(crate) mod npc;
 mod pad;
 mod placement;
@@ -124,6 +125,7 @@ enum PostOrigin {
     Quest,
     Npc,
     Shop,
+    Finder,
 }
 
 pub(crate) struct InputControls {
@@ -726,6 +728,7 @@ impl InputControls {
                 }
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
+                PostOrigin::Finder => self.state.finder.failed(error.to_string()),
                 PostOrigin::Shop => self.state.shop.failed(error),
                 PostOrigin::Npc => {
                     self.leave_npc();
@@ -803,6 +806,7 @@ struct ControlState {
     quests: quests::QuestFeed,
     npc: npc::Feed,
     shop: shop::Feed,
+    finder: finder::Feed,
     bags: bags::BagFeed,
     professions: professions::Feed,
     auras: auras::AuraFeed,
@@ -836,6 +840,7 @@ impl ControlState {
             quests: Default::default(),
             npc: Default::default(),
             shop: Default::default(),
+            finder: Default::default(),
             bags: Default::default(),
             professions: Default::default(),
             auras: Default::default(),
@@ -880,6 +885,7 @@ impl ControlState {
         self.professions = Default::default();
         self.npc = Default::default();
         self.shop = Default::default();
+        self.finder = Default::default();
         self.auras = Default::default();
         self.book.invalidate();
         self.setting = None;
@@ -909,6 +915,9 @@ impl ControlState {
             self.shop.observe(doc, stamp());
         }
         match doc.get("type").and_then(Value::as_str) {
+            Some("gf" | "gfcat" | "gfack") if self.phase == WorldPhase::Ready => {
+                self.finder.observe(doc, stamp());
+            }
             Some("quests" | "questack") if self.phase == WorldPhase::Ready && stamp().is_some() => {
                 self.quests.observe(doc);
             }

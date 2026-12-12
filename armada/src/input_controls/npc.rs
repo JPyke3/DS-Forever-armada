@@ -47,6 +47,7 @@ impl Cell {
             "chcmd" => (26, 4),
             "ibuy" => (27, 40),
             "iqty" => (29, 40),
+            "gfl" => (51, 40),
             _ => return Err(BAD_CELL),
         };
         let row = TapRow::parse(hub, name)?;

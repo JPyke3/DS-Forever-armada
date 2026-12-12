@@ -774,6 +774,13 @@ impl Companion {
                             self.dashboard
                                 .set_task(self.rooms.professions.tracker.home(&self.log.world));
                         }
+                        rooms::Message::Finder(intent)
+                            if room.key == "groupfinder" && self.log.world.in_world =>
+                        {
+                            if let Some(c) = &mut self.controls {
+                                c.finder_action(intent);
+                            }
+                        }
                         rooms::Message::Npc(event) if room == NPC && self.log.world.in_world => {
                             self.rooms
                                 .npc
