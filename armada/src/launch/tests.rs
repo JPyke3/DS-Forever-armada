@@ -524,6 +524,7 @@ fn reticle_tooltip_defaults_on_and_tracks_the_saved_choice_at_launch() {
 fn only_single_steam_sessions_share_the_game_display() {
     let fixture = Fixture::new();
     let game = fixture.game();
+    let scale = OsStr::new("WINIT_X11_SCALE_FACTOR");
     for display in [PlayDisplay::SteamSingle, PlayDisplay::GamescopeSingle] {
         let command = companion_command(&game, &display, None).unwrap();
         let args: Vec<_> = command.get_args().collect();
@@ -540,6 +541,7 @@ fn only_single_steam_sessions_share_the_game_display() {
             env[OsStr::new("DISABLE_GAMESCOPE_WSI")],
             Some(OsStr::new("1"))
         );
+        assert_eq!(env.get(scale), Some(&Some(OsStr::new("1"))));
     }
     let lower = PlayDisplay::SteamLower("/run/gamescope-secondary".into());
     let bottom = companion_command(&game, &lower, None).unwrap();
@@ -552,4 +554,7 @@ fn only_single_steam_sessions_share_the_game_display() {
     );
     let desktop = companion_command(&game, &PlayDisplay::Companion, None).unwrap();
     assert!(!desktop.get_args().any(|arg| arg == "--display"));
+    for command in [bottom, desktop] {
+        assert!(!command.get_envs().any(|(key, _)| key == scale));
+    }
 }
