@@ -240,6 +240,7 @@ enum Message {
     Belt(dashboard::belt::Event),
     Room(rooms::Message),
     Interact(u64, crate::input_controls::interact::Action),
+    Hold(u64, interact::Edge),
     PortraitLoaded(SystemTime, Option<iced::widget::image::Handle>),
     DashboardMap(terrain_view::Message),
 }
@@ -494,6 +495,7 @@ impl Companion {
         let mut subscriptions = vec![
             iced::time::every(Duration::from_millis(
                 if self.dashboard.charging()
+                    || self.interact.charging()
                     || self.dashboard.editor.animating()
                     || self.dashboard.top.moving()
                 {
@@ -591,12 +593,17 @@ impl Companion {
                 | Message::HudWindowConfirmed(..)
                 | Message::Monitors(_)
                 | Message::Interact(..)
+                | Message::Hold(..)
                 | Message::PortraitLoaded(..)
                 | Message::Room(rooms::Message::JournalPortraitsLoaded(_)) => {}
                 _ => return Task::none(),
             }
         }
         match message {
+            Message::Hold(revision, edge) => {
+                self.hold_edge(revision, edge);
+                Task::none()
+            }
             Message::Interact(revision, action) => {
                 self.modal_action(revision, action);
                 Task::none()
@@ -1057,6 +1064,7 @@ impl Companion {
             .and_then(|d| d.cursor.clone());
         let covered = self.covered();
         let changed = self.poll_log();
+        let modal_scroll = self.refresh_modal();
         if covered != self.covered() {
             self.sync_local_pad();
         }
@@ -1411,6 +1419,7 @@ impl Companion {
                 .chain(dungeon_focus)
                 .chain(transition)
                 .chain(navigation),
+            modal_scroll,
             hud,
             portrait,
             journal,

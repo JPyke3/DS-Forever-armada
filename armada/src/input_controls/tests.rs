@@ -3577,3 +3577,59 @@ fn interact_blocks_delays_wrong_cells_and_interrupted_geometry() {
     assert!(f.controls.interact_at(&docs, Answer(1), f.now).is_err());
     assert!(f.taps.try_recv().is_err());
 }
+
+#[test]
+fn interact_only_posts_the_current_advertised_stack_or_quest() {
+    use crate::world::interact::Target;
+    use interact::Action::{Finish, Look};
+    let mut f = Fixture::new();
+    let mut hub = book_hub(false);
+    for (name, idx) in [("isell", 28), ("iqty", 29), ("ipick", 7), ("iact", 8)] {
+        hub["hub"]["pad"]["rows"][name] = json!(idx);
+        hub["hub"]["pad"]["sizes"][name] = json!(40);
+    }
+    f.observe(hub.clone());
+    let mut doc = json!({"type":"interact","iv":"i193","mode":true,"holder":"npc","nav":{"on":true,"cur":"bag 0 3 101"},"pad":hub["hub"]["pad"],
+     "craft":{"k":1,"space":{"delete":true,"bags":[{"bag":0,"items":[{"bag":0,"slot":3,"id":101,"count":4,"quality":1}]}],
+     "cells":{"0":{"look":5,"del":9}},"confirm":{"key":"bag 0 3 101","token":4,"cell":11},"act":{"back":3}}}});
+    let target = Target::Item {
+        bag: 0,
+        slot: 3,
+        id: 101,
+    };
+    f.observe(doc.clone());
+    let docs = room_docs(&[doc.clone()]);
+    f.controls.interact_at(&docs, Look(target), f.now).unwrap();
+    f.expect_cells(29, &[2]);
+    f.expect_cells(7, &[5]);
+    f.controls
+        .interact_at(&docs, Finish(target), f.now)
+        .unwrap();
+    f.expect_cells(28, &[11]);
+    doc["craft"]["space"]["bags"][0]["items"][0]["id"] = json!(102);
+    f.observe(doc.clone());
+    assert!(
+        f.controls
+            .interact_at(&room_docs(&[doc]), Finish(target), f.now)
+            .is_err()
+    );
+    let mut quest = json!({"type":"interact","iv":"i193","mode":true,"holder":"npc","nav":{"on":true,"cur":"qfdel 12"},"pad":hub["hub"]["pad"],
+        "qfull":{"k":7,"quest":{"title":"The Offer"},"list":[{"id":12,"title":"Old quest","slot":6}]}});
+    f.observe(quest.clone());
+    f.controls
+        .interact_at(
+            &room_docs(&[quest.clone()]),
+            Finish(Target::Quest(12)),
+            f.now,
+        )
+        .unwrap();
+    f.expect_cells(7, &[6]);
+    quest["qfull"]["wait"] = json!({"id":12});
+    f.observe(quest.clone());
+    assert!(
+        f.controls
+            .interact_at(&room_docs(&[quest]), Finish(Target::Quest(12)), f.now)
+            .is_err()
+    );
+    assert!(f.taps.try_recv().is_err());
+}

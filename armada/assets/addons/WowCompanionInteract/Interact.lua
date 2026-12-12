@@ -1235,6 +1235,32 @@ LOOT.QF_LATEST = 3            -- how long an abandon waits for the server's answ
 LOOT.QF_MAX = 40              -- rows sent (the log holds 35 at most on retail, 20 on Classic)
 LOOT.QF_FULLMSG = "Your quest log is full."      -- the game's own words (ERR_QUEST_LOG_FULL) when that string cannot be read
 -- the quest log's entries that count against the game's limit: not headers, hidden, task or bounty entries
+function LOOT.armada()
+    return WC.armadaPad and WC.armadaPad.leased()
+end
+
+-- A stack may be replaced by another of the same item between press and release.
+-- The GUID and link stay in Lua. Only the short-lived offer number leaves the game.
+function LOOT.stack(key)
+    local b, sl, id = tostring(key):match("^bag (%d+) (%d+) (%d+)$")
+    b, sl, id = tonumber(b), tonumber(sl), tonumber(id)
+    if not id then return end
+    local it = S(function() return C_Container.GetContainerItemInfo(b, sl) end)
+    if type(it) ~= "table" or TN(function() return it.itemID end) ~= id then return end
+    local guid = TS(function() return C_Item.GetItemGUID(ItemLocation:CreateFromBagAndSlot(b, sl)) end)
+    local link = TS(function() return it.hyperlink end)
+    local count = TN(function() return it.stackCount end)
+    local q = TN(function() return it.quality end)
+    if not q or q >= 5 or (LOOT.armada() and (not guid or guid == "" or not count)) then return end
+    return table.concat({key, guid or "", link or "", count or "", q}, "|"), b, sl, id, q
+end
+
+function LOOT.interrupt()
+    if LOOT.hold or LOOT.QF.hold or LOOT.rareDown then LOOT.swallowA = true end
+    LOOT.hold, LOOT.QF.hold, LOOT.offer, LOOT.rareDown = nil, nil, nil, nil
+end
+WC.interruptSpace = LOOT.interrupt
+
 function LOOT.qfEntries(each)
     local okN, nE = CALL(function() return C_QuestLog.GetNumQuestLogEntries() end)
     if not (okN and type(nE) == "number") then return end
@@ -1383,11 +1409,12 @@ function LOOT.qfPad(down, cur, run)
     if down then
         Q.fired = nil
         if not Q.wait and tostring(cur() or ""):match("^qfdel %d+$") then
-            local h = { id = cur(), at = t }
+            local h = { id = cur(), at = t, armada = LOOT.armada() }
             Q.hold = h
             pcall(C_Timer.After, HOLD_SECONDS, function()
                 if Q.hold ~= h or not Q.on or Q.wait or cur() ~= h.id then return end    -- let go, moved, closed, or one under way
-                Q.hold, Q.fired = nil, h.id
+                if h.armada and not LOOT.armada() then LOOT.interrupt(); return end
+                Q.hold, Q.fired, LOOT.swallowA = nil, h.id, true
                 run(h.id)
             end)
         end
@@ -1396,7 +1423,7 @@ function LOOT.qfPad(down, cur, run)
     local h, fired = Q.hold, Q.fired
     Q.hold, Q.fired = nil, nil
     if fired then return end                                  -- the abandon went at the fill: the release is only its end
-    if h and h.id == cur() and t - h.at >= HOLD_SECONDS then run(h.id)
+    if h and h.id == cur() and t - h.at >= HOLD_SECONDS and (not h.armada or LOOT.armada()) then run(h.id)
     elseif not Q.wait then Q.hintN = (Q.hintN or 0) + 1 end
 end
 
@@ -2009,11 +2036,13 @@ local function assignSlots(doc)
         end
         cs.act = { back = slot("iact", "lootback"), no = slot("iact", "lootno"), de = doc.craft.de and slot("iact", "lootde") or nil }
     end
+    local space = cs or qs or (lt and lt.space)
+    if space then LOOT.armTouch(space, doc.nav and doc.nav.cur, slot) end
     local qf = doc.qfull
     if qf then
         -- i176: a row's abandon (ipick: the app taps it only at the end of a finger's 1 s hold) and the screen's Back (iact)
         any = true
-        for _, e in ipairs(qf.list) do e.slot = slot("ipick", "qfdel " .. e.id) end
+        for _, e in ipairs(qf.list) do e.slot = slot("ipick", "qfdel " .. e.id .. " " .. qf.k) end
         qf.act = { back = slot("iact", "qfback") }
     end
     local bk = doc.bank
@@ -3041,7 +3070,9 @@ local function buildDoc()
     end
     doc.sec = { secret = tally.secret, threw = tally.threw }
     doc.combat = TB(function() return InCombatLockdown() end) or nil
-    assignSlots(doc)
+    local space = (doc.craft or {}).space or (doc.quest or {}).space or (doc.loot or {}).space
+    if not space then LOOT.offer = nil; assignSlots(doc) end
+    N.armadaModal = (doc.qfull or space) and LOOT.armada() or false
     -- The controller takes the buttons only while a window is open and the companion is in charge.
     -- sync() binds or lets go BEFORE the document is built, so `nav.on` is what is true now.
     local open = (doc.gossip or doc.quest or doc.merchant or doc.trainer or doc.stable or doc.mail or doc.auction or doc.taxi or doc.bank or doc.loot or doc.petition or doc.book or doc.qtsetup or doc.trade or doc.qfull or doc.craft) and true or false
@@ -3132,16 +3163,17 @@ local function buildDoc()
         -- the app needs the pad to tap `trust`, and no window is open to bring it
         if N.mode and not open and not (N.frameSeen or N.trusted or N.distrust) then doc.pad = padNow end
     end
-    if N.mode then
+    if N.mode or N.armadaModal then
         if open then doc.nav = N.build(doc) else N.sig = nil end
         doc.mode = true
     elseif not open then
         N.sig = nil
     end
+    if space then assignSlots(doc) end
     -- THE TOOLTIP (after the nav: the highlight of THIS window). The controller's highlight wins; else
     -- the finger's selection (N.look), for as long as its window is open.
-    if doc.merchant or doc.quest or doc.trainer or doc.auction or doc.loot or doc.trade then
-        local key = (N.holding and N.mode and N.cur and N.canLook(N.cur)) and N.cur or N.look
+    if space or doc.merchant or doc.quest or doc.trainer or doc.auction or doc.loot or doc.trade then
+        local key = (N.holding and (N.mode or N.armadaModal) and N.cur and N.canLook(N.cur)) and N.cur or N.look
         -- the auction house: an item opened shows its tooltip without a cursor too (a finger opens it at once)
         if not key and doc.auction and AH.key then key = "ahbuy" end
         -- i167: the Sell tab draws no tooltip, and a finger's look kept from the Buy tab must not make X a hold-to-compare there (X is Post)
@@ -3388,7 +3420,7 @@ local ON = {
         -- i175: the game's "Your quest log is full." (its own Accept, or ours with a count that did not see it): the screen to abandon
         -- one, for the quest last offered (its window is usually gone by now)
         local qmsg = TS(function() return msg end)
-        if qmsg and N.mode and not LOOT.QF.on and qmsg == (TS(function() return ERR_QUEST_LOG_FULL end) or LOOT.QF_FULLMSG) then
+        if qmsg and (N.mode or LOOT.armada()) and not LOOT.QF.on and qmsg == (TS(function() return ERR_QUEST_LOG_FULL end) or LOOT.QF_FULLMSG) then
             local lo = LOOT.qfLast
             local t = TN(function() return GetTime() end) or 0
             if lo and t - lo.at <= 30 then LOOT.qfOpen("game", lo.id, lo.title, lo.npc) else LOOT.qfOpen("game", nil, nil, nil) end
@@ -3604,7 +3636,11 @@ LOOT.retryAccept = function(qid)
 end
 -- /wci qfdel <questID>   QUEST LOG FULL (i176): abandon that quest - the end of a full hold (A held HOLD_SECONDS on its row, or a finger's
 -- 1 s hold in the app); LOOT.qfAbandon's guards (in the log, the game lets it go, not in a fight, the abandon slot holds exactly it)
-function ACT.qfdel(a) return LOOT.qfAbandon(tonumber(a)) end
+function ACT.qfdel(a, visit)
+    if visit and (tonumber(visit) ~= LOOT.QF.n or (WC.armadaPad and not LOOT.armada() and not N.mode)) then return false, "quest offer changed" end
+    if WC.dialogs and WC.dialogs.mirrored() > 0 then return false, "dialog open" end
+    return LOOT.qfAbandon(tonumber(a))
+end
 -- /wci qfback   the screen's Back / Okay: closed, the offer (if any) as it was
 function ACT.qfback() LOOT.qfClose(); return true end
 
@@ -3821,7 +3857,11 @@ end
 -- /wci lootdel <bag> <slot> <itemID> [rare]   MAKE SPACE: ONE delete, after the hold (and for blue / purple the box's Yes);
 -- Bags' own WC.bagsDestroy (its guards: the item still there, not in combat, nothing on the cursor, legendary refused)
 function ACT.lootdel(a, b, c, d)
-    LOOT.rare = nil
+    if d == "rare" and (not LOOT.rare or not LOOT.rareStack or LOOT.rareStack ~= LOOT.stack("bag " .. a .. " " .. b .. " " .. c)) then
+        LOOT.rare = nil
+        return false, "item changed"
+    end
+    LOOT.rare, LOOT.rareStack = nil, nil
     if not LOOT.on() then return false, "no make-space screen" end
     if not DELETE_ON then return false, "deleting waits for the test that proves it works here" end
     if type(WC.bagsDestroy) ~= "function" then return false, "the bags addon is too old" end
@@ -3937,7 +3977,8 @@ function LOOT.msPad(down, cur, run)
     local t = TN(function() return GetTime() end) or 0
     if down then
         if tostring(cur() or ""):match("^bag %d+ %d+ [1-9]%d*$") then
-            local h = { id = cur(), at = t }
+            local h = { id = cur(), at = t, stack = LOOT.stack(cur()) }
+            if not h.stack or not LOOT.on() then return end
             LOOT.hold = h
             if F.on then
                 pcall(C_Timer.After, HOLD_SECONDS, function()
@@ -3953,11 +3994,12 @@ function LOOT.msPad(down, cur, run)
     end
     local h = LOOT.hold
     LOOT.hold = nil
-    if h and h.id == cur() and t - h.at >= HOLD_SECONDS then
+    if h and h.id == cur() and t - h.at >= HOLD_SECONDS and LOOT.on() and h.stack == LOOT.stack(h.id) then
         local b, sl, id = h.id:match("^bag (%d+) (%d+) (%d+)$")
         local ok2, it = CALL(function() return C_Container.GetContainerItemInfo(tonumber(b), tonumber(sl)) end)
         local q = ok2 and type(it) == "table" and TN(function() return it.quality end) or 0
         if q >= 3 then
+            LOOT.rareStack = h.stack
             LOOT.rare = { bag = tonumber(b), slot = tonumber(sl), id = tonumber(id), q = q, name = itemName(tonumber(id)) }
         elseif F.on then
             LOOT.msFire(h, run)
@@ -6895,6 +6937,7 @@ end
 
 -- a finger: "Hold to delete" held 1 s on the screen (the app times it), the slot as the count cell's number
 local function lootTouch(a, rare)
+    if LOOT.armada() then return false, "choose the stack again" end
     local bag = tonumber(a)
     local sl = 1
     if wanted and GetTime() - wanted.at <= QTY_SECONDS then sl = wanted.k end
@@ -6904,12 +6947,48 @@ local function lootTouch(a, rare)
     if not (bag and id) then return false, "empty" end
     local q = TN(function() return it.quality end) or 0
     if q >= 3 and not rare then
+        LOOT.rareStack = LOOT.stack("bag " .. bag .. " " .. sl .. " " .. id)
         LOOT.rare = { bag = bag, slot = sl, id = id, q = q, name = itemName(id) }
         emitSoon()
         return true
     end
     return ACT.lootdel(bag, sl, id, rare and "rare" or nil)
 end
+-- Armada never uses the quantity row for a destructive action. Give the selected
+-- stack its own quarantined column and retire it on a change or a single use.
+function LOOT.armTouch(space, key, slot)
+    local stack = LOOT.stack(key)
+    local rare = LOOT.rare ~= nil
+    if not (stack and LOOT.armada() and space.delete) or (rare and stack ~= LOOT.rareStack) then
+        LOOT.offer = nil
+        return
+    end
+    local offer = LOOT.offer
+    if not offer or offer.stack ~= stack or offer.rare ~= rare then
+        LOOT.token = (LOOT.token or 0) + 1
+        offer = { stack = stack, key = key, rare = rare, token = LOOT.token }
+        LOOT.offer = offer
+    end
+    space.confirm = { key = key, token = offer.token, cell = slot("isell", "msdel " .. offer.token) }
+end
+
+function ACT.msdel(token)
+    local offer = LOOT.offer
+    if not offer or offer.token ~= tonumber(token) then return false, "item changed" end
+    LOOT.offer = nil
+    local stack, b, sl, id, q = LOOT.stack(offer.key)
+    if not LOOT.armada() or not LOOT.on() or LOOT.hold or LOOT.QF.on or N.cur ~= offer.key
+        or stack ~= offer.stack or offer.rare ~= (LOOT.rare ~= nil) or (WC.dialogs and WC.dialogs.mirrored() > 0) then
+        return false, "item changed"
+    end
+    if q >= 3 and not offer.rare then
+        LOOT.rareStack = stack
+        LOOT.rare = { bag = b, slot = sl, id = id, q = q, name = itemName(id) }
+        return true
+    end
+    return ACT.lootdel(b, sl, id, offer.rare and "rare" or nil)
+end
+
 function ACT.lootdelc(a) return lootTouch(a, false) end
 -- /wci lookbag <bag>   a finger chose a bag slot on Make Space (the slot as the count): its tooltip, nothing in the game
 function ACT.lookbag(a)
@@ -6921,6 +7000,10 @@ function ACT.lookbag(a)
     local id = ok2 and type(it) == "table" and TN(function() return it.itemID end)
     if not (bag and id) then return false, "empty" end
     N.look = "bag " .. bag .. " " .. sl .. " " .. id
+    if LOOT.armada() and LOOT.on() and not LOOT.rare and navFind(N.look) and N.cur ~= N.look then
+        LOOT.interrupt()
+        N.cur, N.ts = N.look, 0
+    end
     emitSoon()
     return true
 end
@@ -8135,7 +8218,7 @@ function LOOT.deKnown() return type(WC.bagsDeKnown) == "function" and WC.bagsDeK
 function N.spaceUnder(id)
     if not (id and G.holder == id and G.spec) then return false, "not the holder" end
     if G.under or G.spec.overlay or N.fight or inCombat() or not N.holding then return false, "busy" end
-    if not (N.mode and (N.frameSeen or N.trusted)) then return false, "the companion does not show the game's windows" end
+    if not (LOOT.armada() or (N.mode and (N.frameSeen or N.trusted))) then return false, "the companion does not show the game's windows" end
     if LOOT.full or LOOT.QF.on then return false, "busy" end
     for slot in pairs(FRAME) do if isOpen(slot) then return false, "a window is open" end end
     local spec = G.spec
@@ -8187,6 +8270,10 @@ end
 -- is the room's as ever), its up within RESUME_EAT_S is handed on the way its press went (to the game), never to the room.
 N.RESUME_EAT_S = 3
 function N.resumeEaten(key, down)
+    if key == "PAD1" and LOOT.swallowA then
+        if not down then return true end
+        LOOT.swallowA = nil
+    end
     local re = N.resumeEat
     if not (re and re.k == key) then return false end
     N.resumeEat = nil
@@ -8200,6 +8287,7 @@ end
 -- longer in charge; "npc" = an NPC window took it from a guest; or a guest's own word.
 local B_WINDOW = 3          -- seconds in which a window that closes counts as closed by that B
 function N.release(why, who)
+    if N.holding then LOOT.interrupt() end
     -- v9: a room holding through a fight is let go ONLY by the secure leave button (N.fightLeft)
     if N.fight then return end
     -- i147 (Step 5a): a window the fight's leave left behind stays hidden until PLAYER_REGEN_ENABLED
@@ -8537,10 +8625,10 @@ function N.sync(open, doc)
         MAIL.status, MAIL.err = "failed", "Not confirmed on the top screen"
     end
     local letGo = MAIL.status == "confirm" and isOpen("mail")
-    if N.mode and open and not inCombat() and not letGo then
+    if (N.mode or N.armadaModal) and open and not inCombat() and not letGo then
         if N.holding then N.check() else N.hold() end
         -- the game's copy goes only once a press has come through the frame (see the header)
-        if N.holding and doc and (N.frameSeen or N.trusted) then
+        if N.mode and N.holding and doc and (N.frameSeen or N.trusted) then
             if doc.loot and N.lootDiag then N.lootDiag.by = N.lootDiag.by or "doc" end
             N.hide(doc)
         end
@@ -8550,7 +8638,7 @@ function N.sync(open, doc)
         -- unlocked and walking away should close the window as normal"): the grab's stick input took the left stick too while loot
         -- held, so the character could not walk off and let the game close the window. With loot (and its Make Space) the sticks
         -- stay the game's; the right stick's tooltip scroll is the other windows' only.
-        N.stickSync(not (doc and doc.loot))
+        N.stickSync(N.mode and not (doc and doc.loot))
         if N.holding and not G.holder then
             -- the trainer's Settings menu is on SELECT (the user, 2026-10-09: Start opens the pause wheel from every room and pop-up)
             local want = (doc and doc.trainer) and { PADBACK = true }
@@ -9373,6 +9461,10 @@ local function padPress(key, down, via)
     elseif N.frameSeen or N.trusted then
         N.distrustNow("bind")   -- the frame did not hear this press: it may not hear the next A
     end
+    if N.armadaModal and not G.holder and (not LOOT.armada() or (WC.dialogs and WC.dialogs.mirrored() > 0)) then
+        LOOT.interrupt()
+        return
+    end
     if N.stale then return end      -- taken inside the opening event; the highlight is not built yet
     -- i148 (review of combat_nav; the user's decision 1, 2026-11-11: pop-ups in a fight "should be built on the bottom screen"): while
     -- the app shows a pop-up as its box in a fight, A and B are ITS (DialogView taps the button's own cell) - never also the room's B
@@ -9422,6 +9514,7 @@ local function padPress(key, down, via)
         local was = N.cur
         N.move(dir)
         if N.cur ~= was then
+            LOOT.interrupt()
             N.ts = 0                            -- another item: its tooltip starts at the top
             N.tabLand(N.cur)                    -- a tab the cursor lands on opens (no A)
         end
@@ -9457,7 +9550,12 @@ local function padPress(key, down, via)
             if N.cur == "lootde" and not LOOT.rare then
                 if not down then navRun("lootde") end       -- i182: A on the Disenchant button (on the release)
             elseif LOOT.rare then
-                if not down then local r = LOOT.rare; navRun("lootdel " .. r.bag .. " " .. r.slot .. " " .. r.id .. " rare") end
+                if down then LOOT.rareDown = LOOT.rare
+                elseif LOOT.rareDown == LOOT.rare then
+                    LOOT.rareDown = nil
+                    local r = LOOT.rare
+                    navRun("lootdel " .. r.bag .. " " .. r.slot .. " " .. r.id .. " rare")
+                end
             else
                 -- A held HOLD_SECONDS on an item: the delete on the release, A's key-up (i193: never at the fill; LOOT.msPad)
                 LOOT.msPad(down, function() return N.cur end, navRun)
@@ -9764,6 +9862,7 @@ do
     local cf = CreateFrame("Frame")
     cf:SetScript("OnEvent", function(_, event)
         if event == "PLAYER_REGEN_DISABLED" then
+            LOOT.interrupt()
             if N.bar.bound and pcall(function() ClearOverrideBindings(selOwner) end) then N.bar.bound = false end
             -- i161 (capture v21): a room suspended under its own loot window goes as before (lost "npc"); the loot window holds on
             if LOOT.ms == "craft" then LOOT.craftEnd("fight") end    -- i182: the craft's Make Space goes with the fight's start

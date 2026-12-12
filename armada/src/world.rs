@@ -1010,6 +1010,7 @@ pub struct Docs {
     pub damage: Option<DamageMeter>,
     pub dialogs: Option<Dialogs>,
     pub interact: Option<Interact>,
+    pub(crate) space_revision: u64,
     pub polestar: Polestar,
     pub questie: Questie,
     pub journal: Journal,
@@ -1036,7 +1037,15 @@ impl Docs {
         match doc.get("type").and_then(Value::as_str).unwrap_or_default() {
             "dmeter" => keep(&mut self.damage, DamageMeter::parse(&doc)),
             "dialogs" => keep(&mut self.dialogs, Dialogs::parse(&doc)),
-            "interact" => keep(&mut self.interact, Interact::parse(&doc)),
+            "interact" => {
+                let next = Interact::parse(&doc);
+                if self.interact.as_ref().and_then(|i| i.space.as_ref())
+                    != next.as_ref().and_then(|i| i.space.as_ref())
+                {
+                    self.space_revision = self.space_revision.wrapping_add(1);
+                }
+                keep(&mut self.interact, next)
+            }
             "pguide" => self.polestar.guide(&doc),
             "pgsteps" => self.polestar.step_titles(&doc),
             "pglist" => keep(&mut self.polestar.list, GuideList::parse(&doc)),
@@ -1570,6 +1579,7 @@ pub struct CraftSpace {
 #[derive(Debug, PartialEq)]
 pub struct Interact {
     pub craft: Option<CraftSpace>,
+    pub(crate) space: Option<interact::Space>,
     pub version: Option<String>,
     pub open: bool,
     pub count: i64,
@@ -1599,6 +1609,7 @@ impl Interact {
             .filter(|key| doc.get(**key).is_some_and(nonempty_object))
             .map(|key| (*key).to_owned())
             .collect();
+        let nav = doc_object(doc, "nav").unwrap_or(doc);
         Some(Self {
             craft: doc
                 .get("craft")
@@ -1612,16 +1623,17 @@ impl Interact {
                         && !doc_flag(doc, "combat"),
                 }),
             version: doc_text(doc, "iv", 8),
-            open: doc_flag(doc, "on"),
-            count: doc_whole(doc, "n").unwrap_or(0),
-            last: doc_text(doc, "last", 40),
-            via: doc_text(doc, "via", 16),
-            hidden: doc_bounded(doc, "hid", 0, 1000).unwrap_or(0),
-            current: doc_text(doc, "cur", 80),
-            tab: doc_text(doc, "tab", 24),
-            selection: doc_text(doc, "sel", 80),
-            quantity: doc_bounded(doc, "qty", 0, 100_000),
-            most: doc_bounded(doc, "most", 0, 100_000),
+            space: interact::Space::parse(doc),
+            open: doc_flag(nav, "on"),
+            count: doc_whole(nav, "n").unwrap_or(0),
+            last: doc_text(nav, "last", 40),
+            via: doc_text(nav, "via", 16),
+            hidden: doc_bounded(nav, "hid", 0, 1000).unwrap_or(0),
+            current: doc_text(nav, "cur", 80),
+            tab: doc_text(nav, "tab", 24),
+            selection: doc_text(nav, "sel", 80),
+            quantity: doc_bounded(nav, "qty", 0, 100_000),
+            most: doc_bounded(nav, "most", 0, 100_000),
             fighting: doc_field(doc, "fight").is_some_and(nonempty_object),
             offered: doc_flag(doc, "offer"),
             windows,

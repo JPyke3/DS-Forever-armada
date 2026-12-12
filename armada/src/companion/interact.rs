@@ -1,12 +1,41 @@
 use super::*;
 use crate::input_controls::interact::Action;
-use crate::world::Dialog;
-use iced::widget::{button, column, scrollable};
+use crate::world::{
+    Dialog,
+    interact::{Space as SpaceWindow, Target},
+};
+use iced::widget::{button, column, progress_bar, scrollable};
+
+const HOLD: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edge {
+    Press(Target),
+    Release(Target),
+    Cancel,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Game,
+    Keyboard,
+    Pointer,
+}
+
+#[derive(Clone, Copy)]
+struct Charge {
+    target: Target,
+    source: Source,
+    start: Instant,
+}
 
 #[derive(Default)]
 pub(super) struct State {
     revision: u64,
+    space_revision: u64,
     pub(super) down: Option<Named>,
+    charge: Option<Charge>,
+    sent: Option<(Target, Instant)>,
 }
 
 impl State {
@@ -22,14 +51,93 @@ impl State {
 
     pub(super) fn interrupt(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.charge = None;
+        self.sent = None;
+    }
+
+    pub(super) fn charging(&self) -> bool {
+        self.charge.is_some()
+            || self
+                .sent
+                .is_some_and(|(_, at)| at.elapsed().as_millis() < 500)
+    }
+
+    fn advance(
+        &mut self,
+        space: &SpaceWindow,
+        source: Source,
+        edge: Option<Edge>,
+        now: Instant,
+    ) -> Option<Action> {
+        if self
+            .sent
+            .is_some_and(|(_, at)| now.duration_since(at) >= Duration::from_secs(3))
+        {
+            self.sent = None;
+        }
+        if space.blocked || space.rare || self.sent.is_some() {
+            self.charge = None;
+            return None;
+        }
+        if let Some(target) = space.holding {
+            if self
+                .charge
+                .is_none_or(|c| c.source != Source::Game || c.target != target)
+            {
+                self.charge = Some(Charge {
+                    target,
+                    source: Source::Game,
+                    start: now,
+                });
+            }
+            return None;
+        }
+        if let Some(Edge::Press(target)) = edge {
+            if self.charge.is_none()
+                && space
+                    .entry(target)
+                    .is_some_and(|entry| entry.cell.is_some())
+                && (space.quest_log || space.current == Some(target))
+            {
+                self.charge = Some(Charge {
+                    target,
+                    source,
+                    start: now,
+                });
+            }
+            return None;
+        }
+        let c = self.charge?;
+        if edge.is_some() && c.source != source {
+            return None;
+        }
+        if edge == Some(Edge::Cancel) || c.source == Source::Game {
+            self.charge = None;
+            return None;
+        }
+        if edge.is_some() {
+            self.charge = None;
+        }
+        if now.duration_since(c.start) < HOLD
+            || (edge.is_some() && edge != Some(Edge::Release(c.target)))
+        {
+            return None;
+        }
+        if matches!(c.target, Target::Item { .. }) && edge.is_none() {
+            return None;
+        }
+        self.charge = None;
+        self.sent = Some((c.target, now));
+        Some(Action::Finish(c.target))
     }
 }
 
 impl Companion {
     pub(super) fn covered(&self) -> bool {
+        let docs = &self.log.world.docs;
         self.power == Power::Idle
             && self.log.world.in_world
-            && self.log.world.docs.dialog().is_some()
+            && (docs.dialog().is_some() || docs.space().is_some())
     }
 
     pub(super) fn modal_key(&mut self, key: Named, pressed: bool) {
@@ -41,6 +149,9 @@ impl Companion {
         if !pressed {
             if self.interact.down == Some(key) {
                 self.interact.down = None;
+                if let Some(c) = self.interact.charge {
+                    self.advance_hold(Source::Keyboard, Some(Edge::Release(c.target)));
+                }
             }
             return;
         }
@@ -48,14 +159,28 @@ impl Companion {
             return;
         }
         self.interact.down = Some(key);
-        if let Some(slot) = self
-            .log
-            .world
-            .docs
-            .dialog()
-            .and_then(|d| d.answer(key_name))
-        {
+        let docs = &self.log.world.docs;
+        if let Some(slot) = docs.dialog().and_then(|d| d.answer(key_name)) {
             self.modal_action(self.interact.revision, Action::Answer(slot));
+        } else if let Some(space) = docs.space() {
+            if key_name == "PAD2" {
+                self.modal_action(self.interact.revision, Action::Back);
+            } else if let Some(target) = space.current {
+                if space.rare {
+                    self.modal_action(self.interact.revision, Action::Finish(target));
+                } else {
+                    self.advance_hold(Source::Keyboard, Some(Edge::Press(target)));
+                }
+            } else if self
+                .log
+                .world
+                .docs
+                .interact
+                .as_ref()
+                .is_some_and(|i| i.current.as_deref() == Some("lootde"))
+            {
+                self.modal_action(self.interact.revision, Action::Disenchant);
+            }
         }
     }
 
@@ -64,22 +189,219 @@ impl Companion {
             && self.interact.revision == revision
             && let Some(controls) = &mut self.controls
         {
+            self.interact.charge = None;
             controls.interact(&self.log.world.docs, action);
         }
+    }
+
+    pub(super) fn hold_edge(&mut self, revision: u64, edge: Edge) {
+        if self.covered() && self.interact.revision == revision {
+            self.advance_hold(Source::Pointer, Some(edge));
+        }
+    }
+
+    fn advance_hold(&mut self, source: Source, edge: Option<Edge>) {
+        if let Some(space) = self.log.world.docs.space()
+            && let Some(action) = self.interact.advance(space, source, edge, Instant::now())
+        {
+            self.modal_action(self.interact.revision, action);
+        }
+    }
+
+    pub(super) fn refresh_modal(&mut self) -> Task<Message> {
+        let revision = self.log.world.docs.space_revision;
+        let changed = revision != self.interact.space_revision;
+        if changed {
+            self.interact.space_revision = revision;
+            self.interact.interrupt();
+        }
+        if !self.covered() {
+            return Task::none();
+        }
+        self.advance_hold(Source::Game, None);
+        if changed
+            && let Some(space) = self.log.world.docs.space()
+            && let Some(i) = space
+                .entries
+                .iter()
+                .position(|e| Some(e.target) == space.current)
+        {
+            return scrollable::scroll_to(
+                scrollable::Id::new("space-list"),
+                scrollable::AbsoluteOffset {
+                    x: 0.,
+                    y: (i.saturating_sub(2) * 62) as f32,
+                },
+            );
+        }
+        Task::none()
     }
 
     pub(super) fn modal_view(&self) -> Option<Element<'_, Message>> {
         if !self.covered() {
             return None;
         }
-        let dialog = self.log.world.docs.dialog()?;
-        let card = self.dialog_card(dialog);
+        let docs = &self.log.world.docs;
+        let card = if let Some(dialog) = docs.dialog() {
+            self.dialog_card(dialog)
+        } else {
+            self.space_card(docs.space()?)
+        };
         Some(
             opaque(container(card).center(Fill).padding(16).style(|_| {
                 container::Style::default().background(Color::from_rgba8(0, 0, 0, 0.68))
             }))
             .into(),
         )
+    }
+
+    fn space_card<'a>(&'a self, space: &'a SpaceWindow) -> Element<'a, Message> {
+        let rev = self.interact.revision;
+        let command = |label: &'static str, action, available| -> Element<'a, Message> {
+            let face = button(text(label)).padding([9, 16]);
+            if available && self.controls.is_some() {
+                focus::confirm_button(face, Message::Interact(rev, action))
+            } else {
+                face.into()
+            }
+        };
+        let mut head = row![
+            skin::heading(
+                if space.quest_log {
+                    "Quest Log Full"
+                } else {
+                    "Make Space"
+                },
+                25
+            )
+            .width(Fill)
+        ]
+        .spacing(10);
+        if space.disenchant.is_some() {
+            head = head.push(command("Disenchant", Action::Disenchant, true));
+        }
+        head = head.push(command(
+            if space.rare { "No" } else { "B   Back" },
+            Action::Back,
+            space.back.is_some(),
+        ));
+        let mut content = column![head, text(&space.context).size(16)].spacing(12);
+        if space.rare {
+            if let Some(target) = space.current
+                && let Some(e) = space.entry(target).filter(|e| e.cell.is_some())
+            {
+                content = content
+                    .push(skin::heading(format!("Permanently delete {}?", e.name), 20))
+                    .push(text(&e.detail))
+                    .push(command(
+                        "A   Yes, delete",
+                        Action::Finish(target),
+                        e.cell.is_some() && !space.blocked,
+                    ));
+            } else {
+                content = content.push(text("That item changed. Choose No to go back."));
+            }
+        } else {
+            let mut list = column![].spacing(4);
+            for entry in &space.entries {
+                let target = entry.target;
+                let selected = space.current == Some(target);
+                let face = button(
+                    column![
+                        text(&entry.name).size(17),
+                        text(&entry.detail).size(14).style(skin::muted_text)
+                    ]
+                    .spacing(3),
+                )
+                .padding([7, 12])
+                .width(Fill)
+                .height(58)
+                .style(move |theme, status| {
+                    skin::button_style(
+                        theme,
+                        if selected {
+                            skin::Button::Selected
+                        } else {
+                            skin::Button::Bronze
+                        },
+                        status,
+                    )
+                });
+                let row: Element<_> =
+                    if !space.blocked && entry.cell.is_some() && (space.quest_log || selected) {
+                        focus::guarded_press(
+                            face,
+                            Message::Hold(rev, Edge::Press(target)),
+                            Message::Hold(rev, Edge::Release(target)),
+                            Message::Hold(rev, Edge::Cancel),
+                        )
+                    } else if !space.quest_log && entry.look.is_some() && self.controls.is_some() {
+                        focus::confirm_button(face, Message::Interact(rev, Action::Look(target)))
+                    } else {
+                        face.into()
+                    };
+                list = list.push(row);
+            }
+            if space.entries.is_empty() {
+                list = list.push(text(if space.quest_log {
+                    "No quests can be abandoned."
+                } else {
+                    "No items to delete."
+                }));
+            }
+            content = content.push(
+                scrollable(list)
+                    .id(scrollable::Id::new("space-list"))
+                    .height(Fill),
+            );
+            let fraction = self
+                .interact
+                .sent
+                .map(|(_, at)| (1. - at.elapsed().as_secs_f32() * 2.).max(0.))
+                .unwrap_or_else(|| {
+                    self.interact
+                        .charge
+                        .map_or(0., |c| c.start.elapsed().as_secs_f32().min(1.))
+                });
+            let hint = if self.interact.sent.is_some() && self.controls.is_none() {
+                "Hold complete · Preview only"
+            } else if self.interact.sent.is_some() {
+                if space.quest_log {
+                    "Abandoning quest…"
+                } else {
+                    "Deleting item…"
+                }
+            } else if space.quest_log {
+                "Hold A to abandon"
+            } else if fraction >= 1. {
+                "Let go to delete"
+            } else {
+                "Hold A to delete"
+            };
+            let status = self
+                .controls
+                .as_ref()
+                .and_then(InputControls::interact_error)
+                .or(space.status.as_deref())
+                .unwrap_or(hint);
+            content = content
+                .push(skin::heading(status, 19))
+                .push(progress_bar(0.0..=1., fraction).height(10));
+        }
+        if self.controls.is_none() {
+            content = content.push(
+                text("Preview only. Game actions are unavailable.")
+                    .size(14)
+                    .style(skin::muted_text),
+            );
+        }
+        container(content)
+            .width(Fill)
+            .max_width(620)
+            .max_height(580)
+            .padding(22)
+            .style(skin::panel)
+            .into()
     }
 
     fn dialog_card<'a>(&'a self, d: &'a Dialog) -> Element<'a, Message> {
@@ -157,5 +479,86 @@ impl Companion {
             .padding(24)
             .style(skin::panel)
             .into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn example(quest: bool) -> SpaceWindow {
+        let doc = if quest {
+            json!({"qfull":{"k":1,"list":[{"id":12,"title":"A quest","slot":2}]},"nav":{"cur":"qfdel 12"}})
+        } else {
+            json!({"craft":{"k":1,"space":{"delete":true,"bags":[{"bag":0,"items":[{"bag":0,"slot":1,"id":101,"count":4,"quality":1}]}],
+                "confirm":{"token":4,"cell":8,"key":"bag 0 1 101"}}},"nav":{"cur":"bag 0 1 101"}})
+        };
+        SpaceWindow::parse(doc.as_object().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn quest_fires_once_at_fill_but_an_item_waits_for_the_matching_release() {
+        for quest in [true, false] {
+            let space = example(quest);
+            let t = space.current.unwrap();
+            let mut state = State::default();
+            let start = Instant::now();
+            let mut step = |source, edge, ms| {
+                state.advance(&space, source, edge, start + Duration::from_millis(ms))
+            };
+            assert_eq!(step(Source::Keyboard, Some(Edge::Press(t)), 0), None);
+            assert_eq!(step(Source::Keyboard, Some(Edge::Release(t)), 900), None);
+            assert_eq!(step(Source::Keyboard, Some(Edge::Press(t)), 1000), None);
+            assert_eq!(step(Source::Game, None, 1999), None);
+            assert_eq!(
+                step(Source::Game, None, 2000),
+                quest.then_some(Action::Finish(t))
+            );
+            assert_eq!(step(Source::Game, None, 2200), None);
+            assert_eq!(step(Source::Pointer, Some(Edge::Release(t)), 2300), None);
+            assert_eq!(
+                step(Source::Keyboard, Some(Edge::Release(t)), 2400),
+                (!quest).then_some(Action::Finish(t))
+            );
+            assert_eq!(step(Source::Keyboard, Some(Edge::Release(t)), 2500), None);
+        }
+    }
+
+    #[test]
+    fn canceled_and_mirrored_holds_never_send_a_command() {
+        let mut space = example(false);
+        let t = space.current.unwrap();
+        let start = Instant::now();
+        let mut state = State::default();
+        for edge in [Edge::Cancel, Edge::Release(Target::Quest(12))] {
+            state.advance(&space, Source::Pointer, Some(Edge::Press(t)), start);
+            assert_eq!(
+                state.advance(&space, Source::Pointer, Some(edge), start + HOLD),
+                None
+            );
+        }
+        state.advance(&space, Source::Pointer, Some(Edge::Press(t)), start);
+        state.interrupt();
+        assert_eq!(
+            state.advance(
+                &space,
+                Source::Pointer,
+                Some(Edge::Release(t)),
+                start + HOLD
+            ),
+            None
+        );
+        space.holding = Some(t);
+        assert_eq!(state.advance(&space, Source::Game, None, start), None);
+        assert_eq!(
+            state.advance(&space, Source::Game, None, start + HOLD),
+            None
+        );
+        space.holding = None;
+        assert_eq!(
+            state.advance(&space, Source::Game, None, start + HOLD),
+            None
+        );
     }
 }

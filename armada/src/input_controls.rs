@@ -888,6 +888,14 @@ impl ControlState {
         {
             self.bags.observe(doc, at);
         }
+        if self.phase == WorldPhase::Ready
+            && matches!(
+                doc.get("type").and_then(Value::as_str),
+                Some("interact" | "dialogs" | "interactack")
+            )
+        {
+            self.interact.observe(doc, stamp());
+        }
         match doc.get("type").and_then(Value::as_str) {
             Some("quests" | "questack") if self.phase == WorldPhase::Ready && stamp().is_some() => {
                 self.quests.observe(doc);
@@ -990,9 +998,6 @@ impl ControlState {
             }
             Some("gamemenu" | "gmack") if let Some(stamp) = stamp() => {
                 self.observe_game_menu(doc, stamp, now);
-            }
-            Some("dialogs") if self.phase == WorldPhase::Ready => {
-                self.interact.observe(doc, stamp())
             }
             Some("auras") if self.phase == WorldPhase::Ready => {
                 self.auras.observe(doc, stamp());

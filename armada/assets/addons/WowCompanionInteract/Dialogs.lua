@@ -1043,6 +1043,7 @@ local function build()
     D.mirN = 0
     -- d34: a loot roll's bind confirm is drawn on its roll, not as the box (never counted: the rolls never claim A / B from a room)
     if D.mode then for _, d in ipairs(list) do if d.top == nil and d.roll == nil then D.mirN = D.mirN + 1 end end end
+    if D.mirN > 0 and WC.interruptSpace then WC.interruptSpace() end
     if D.mode and busy and WC.pad and type(WC.pad.slotFor) == "function" then
         local ok, col = pcall(WC.pad.slotFor, "iact", "alive")
         if ok and type(col) == "number" then
