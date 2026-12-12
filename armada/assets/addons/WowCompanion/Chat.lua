@@ -1721,6 +1721,9 @@ WC.chatField = {
         tack("unfield", "chq", nil, true, nil, true)
     end,
     name = function() return field and field.name or nil end,
+    read = function(name)
+        if fieldHolds() and field.name == name then return typed.body end
+    end,
 }
 
 -- returns ok, why

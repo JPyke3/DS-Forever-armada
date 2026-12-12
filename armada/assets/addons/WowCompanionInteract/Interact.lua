@@ -991,6 +991,7 @@ local function bankItem(bag, slot)
     local id = TN(function() return it.itemID end)
     if not id then return nil end
     return { bag = bag, slot = slot, id = id, icon = TN(function() return it.iconFileID end),
+             name = TS(function() return C_Item.GetItemNameByID(id) end),
              count = TN(function() return it.stackCount end), quality = TN(function() return it.quality end),
              locked = TB(function() return it.isLocked end) or nil }
 end
@@ -1618,7 +1619,7 @@ local function collectAuction()
         if AH.buyMsg and t - AH.buyMsg.t <= AH.BUY_MSG_S then ah.buyMsg = { ok = AH.buyMsg.ok, words = AH.buyMsg.words } else AH.buyMsg = nil end
         if AH.placed then ah.placing = AH.placed.row end
     end
-    if AH.buy then ah.buy = { kind = AH.buy.kind, total = AH.buy.total, unit = AH.buy.unit, qty = AH.buy.qty, row = AH.buy.row,
+    if AH.buy then ah.buy = { kind = AH.buy.kind, auction = AH.buy.auction, total = AH.buy.total, unit = AH.buy.unit, qty = AH.buy.qty, row = AH.buy.row,
                               waiting = AH.buy.waiting or nil, armed = AH.buy.armedAt and true or nil } end
     -- your auctions, read only
     if AH.tab == "owned" then
@@ -2000,6 +2001,8 @@ local function assignSlots(doc)
             end
             a.sortCtx = ctx
         end
+        -- Armada uses separate review and confirmation cells. Two taps on Review cannot buy.
+        a.review, a.inspect = slot("iact", "ahreview"), slot("iact", "ahinspect")
         -- i174: the listings take no ibuy cells (the "ahlist" cell above); the results keep theirs while an item is open (Back)
         if au.results then
             for _, r in ipairs(au.results) do r.slot = slot("ibuy", "ahres " .. r.i) end
@@ -3352,6 +3355,7 @@ local ON = {
         mark("auction", true)
     end,
     AUCTION_HOUSE_CLOSED = function()
+        if N.kbd and N.kbd:match("^ah") then N.kbdClose() end
         AH.buy, AH.sell, AH.cancel, AH.favWait = nil, nil, nil, nil
         AH.placed, AH.buyMsg, AH.requeryWait, AH.gone = nil, nil, nil, {}       -- i184
         mark("auction", false)
@@ -5507,6 +5511,11 @@ end
 -- /wci ahsearch   the game's Search button: the word, the range and the filters, in the category browsed (or all of them)
 function ACT.ahsearch()
     if not ahIsOpen() then return false, "no auction house open" end
+    if N.kbd then
+        local word = WC.chatField.read and WC.chatField.read("ahtext")
+        if not word then return false, "open the auction search first" end
+        AH.search.text = word
+    end
     N.kbdClose()
     AH.tab, AH.filtersOpen, AH.fav = "browse", false, nil
     return AH.browse()
@@ -5615,18 +5624,27 @@ function ACT.ahrow(a)
     local ok, r = CALL(function() return C_AuctionHouse.GetItemSearchResultInfo(AH.key, i) end)
     if not (ok and type(r) == "table") then return false, "the listings changed" end
     local auction, buyout = TN(function() return r.auctionID end), TN(function() return r.buyoutAmount end)
+    if AH.placed and AH.placed.auction == auction then return false, "waiting for the game" end
+    if auction and AH.gone[auction] then return false, "Already sold" end
     if not (auction and buyout and buyout > 0) then return false, "no buyout on this one" end
     if TB(function() return r.containsOwnerItem end) then return false, "that one is yours" end
     local t = TN(function() return GetTime() end) or 0
     local b = AH.buy
+    local qty = TN(function() return r.quantity end)
     if b and b.kind == "item" and b.row == i and b.armedAt and t - b.armedAt <= AH_ARM then
+        if AH.placed then return false, "waiting for the game" end
+        if b.auction ~= auction or b.total ~= buyout or b.qty ~= qty then
+            AH.buy = nil
+            emitSoon()
+            return false, "the listing changed"
+        end
         if (TN(function() return GetMoney() end) or 0) < buyout then AH.buy = nil; return false, "not enough money" end
         AH.buy = nil
         local done, err = run(function() C_AuctionHouse.PlaceBid(auction, buyout) end)
         if done then AH.holdHere(); AH.waitBuy(auction, i, t) end        -- i184: the game's answer (or none) ends it; never a second PlaceBid (i186: the cursor held)
         return done, err
     end
-    AH.buy = { kind = "item", row = i, total = buyout, qty = TN(function() return r.quantity end), armedAt = t }
+    AH.buy = { kind = "item", row = i, auction = auction, total = buyout, qty = qty, armedAt = t }
     emitSoon()
     return true
 end
@@ -5638,6 +5656,17 @@ function ACT.ahlist()
     if not (ahIsOpen() and AH.key) then return false, "no auction house open" end
     if not (pick and (TN(function() return GetTime() end) or 0) - pick.at <= AH.PICK_S) then return false, "choose a listing first" end
     return ACT.ahrow(tostring(pick.k))
+end
+function ACT.ahreview()
+    if AH.buy or AH.placed then AH.pick = nil; return false, "already reviewing a purchase" end
+    if AH.pick then return ACT.ahlist() end
+    return ACT.ahbuy()
+end
+function ACT.ahinspect()
+    local pick = AH.pick
+    AH.pick = nil
+    if not (ahIsOpen() and pick and GetTime() - pick.at <= AH.PICK_S) then return false, "choose a row first" end
+    return ACT.look(AH.key and "ahrow" or "ahres", tostring(pick.k))
 end
 -- ---------------------------------------------------------------- the auction house: SELL and CANCEL (1.0.9)
 -- The user (1.0.9, "Yes, build it"): post from the bags and cancel your own auctions on the bottom screen, the game's way. Read from
@@ -6109,7 +6138,13 @@ function N.kbdOpen(name, text, max, done, voice)
     local f = WC.chatField
     if type(f) ~= "table" or type(f.open) ~= "function" then return false, "the Chat add-on is too old" end
     local ok = f.open({ name = name, text = text or "", max = max,
-        holds = function() return N.kbd == name and N.holding == true end,
+        holds = function()
+            if N.kbd ~= name then return false end
+            if name ~= "ahtext" then return N.holding == true end
+            -- Armada can leave the game's own window visible. Only the open auction may borrow this field.
+            local holder = WC.capture and WC.capture.state().holder
+            return isOpen("auction") and (holder == "npc" or (not holder and not N.mode))
+        end,
         done = function(t)
             local d, why = done(t)
             if d then N.kbdClose() end
@@ -6875,6 +6910,7 @@ function ACT.bkdep(a, b)
 end
 -- /wci bkdo <bag>   a finger's Deposit / Withdraw: the slot is the count cell's number
 function ACT.bkdo(a)
+    if not wanted or GetTime() - wanted.at > QTY_SECONDS then return false, "choose a bank slot first" end
     local bag = tonumber(a)
     if not bag then return false, "no slot" end
     if isBankBag(bag) then return ACT.bkwd(a) end

@@ -30,6 +30,10 @@ impl Search {
         self.editor.text()
     }
 
+    pub fn set_query(&mut self, query: &str) {
+        self.editor.set(query);
+    }
+
     pub fn open(&mut self, names: Vec<String>) {
         if self.board.is_some() {
             return;

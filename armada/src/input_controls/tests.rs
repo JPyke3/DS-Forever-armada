@@ -4008,10 +4008,8 @@ mod social {
                 .advance_social_at(doc, sel.tab, Some(sel), self.now);
         }
 
-        fn expect_cell(&mut self, row: u32, col: u32) {
-            let x = 360. + 6. * f64::from(col);
-            let y = 12. + 2. * f64::from(row);
-            assert_eq!(coordinates(&self.receive()), (x, y, x + 6., y + 2.));
+        fn expect_cell_and_advance(&mut self, row: u32, col: u32) {
+            self.expect_cell(row, col);
             self.advance(COOLDOWN);
         }
 
@@ -4040,19 +4038,19 @@ mod social {
                 json!({"op":"pick","k":"requests","col":0,"rk":8}),
             ] {
                 f.select(&doc, &sel);
-                f.expect_cell(44, 1);
+                f.expect_cell_and_advance(44, 1);
                 f.ack(ack);
                 assert!(f.controls.social_pick().is_none());
             }
             f.select(&doc, &sel);
-            f.expect_cell(44, 1);
+            f.expect_cell_and_advance(44, 1);
             f.ack(json!({"op":"pick","k":"requests","col":1,"rk":8}));
             let pick = f.controls.social_pick().unwrap().clone();
             assert!(f.taps.try_recv().is_err());
             f.controls
                 .social_action_at(&doc, &pick, Action::Invite, f.now);
             f.controls.social_action_at(&doc, &pick, action, f.now);
-            f.expect_cell(45, col);
+            f.expect_cell_and_advance(45, col);
             f.controls.social_action_at(&doc, &pick, action, f.now);
             assert!(f.controls.pending.is_none());
         }
@@ -4079,7 +4077,7 @@ mod social {
         };
         f.select(&doc, &sel);
         for base in [20, 40] {
-            f.expect_cell(45, 34);
+            f.expect_cell_and_advance(45, 34);
             doc["guild"] = members(base);
             f.observe_at(
                 json!({"type":"social","v":"so17","k":"guild","s":doc["guild"]}),
@@ -4092,7 +4090,7 @@ mod social {
             f.controls
                 .advance_social_at(&doc, sel.tab, Some(&sel), f.now);
         }
-        f.expect_cell(44, 30);
+        f.expect_cell_and_advance(44, 30);
         f.ack(json!({"op":"pick","k":"guild","n":"Scout70","col":30}));
         let pick = f.controls.social_pick().unwrap().clone();
         f.ack(json!({"op":"slots","k":"guild","sb":20,"was":40}));
@@ -4106,7 +4104,7 @@ mod social {
                 id: Id::Player("Scout0".into()),
             },
         );
-        f.expect_cell(45, 35);
+        f.expect_cell_and_advance(45, 35);
     }
 
     #[test]
@@ -4125,7 +4123,7 @@ mod social {
                 id: Id::Player("Scout-Field".into()),
             };
             f.select(&doc, &sel);
-            f.expect_cell(44, 5);
+            f.expect_cell_and_advance(44, 5);
             f.ack(json!({"op":"pick","k":"allies","col":5,"n":"Scout-Field"}));
             let pick = f.controls.social_pick().unwrap().clone();
             for path in [
@@ -4143,9 +4141,9 @@ mod social {
                 *doc.pointer_mut(path).unwrap() = value;
             }
             f.controls.social_action_at(&doc, &pick, action, f.now);
-            f.expect_cell(45, col);
+            f.expect_cell_and_advance(45, col);
             f.select(&doc, &sel);
-            f.expect_cell(44, 5);
+            f.expect_cell_and_advance(44, 5);
             f.ack(json!({"op":"pick","k":"allies","col":5,"n":"Scout-Field"}));
             f.controls.social_action_at(&doc, &pick, action, f.now);
             assert!(
@@ -4173,7 +4171,7 @@ mod social {
         let _ = state.update(Event::Select(sel.clone()), &doc, Some(&mut f.controls));
         f.controls
             .advance_social_at(&doc, sel.tab, Some(&sel), f.now);
-        f.expect_cell(44, 0);
+        f.expect_cell_and_advance(44, 0);
         f.ack(json!({"op":"pick","k":"requests","col":0,"rk":7}));
         let pick = f.controls.social_pick().unwrap().clone();
         let decline = Event::Act(pick.clone(), Action::Decline);
@@ -4190,7 +4188,7 @@ mod social {
         state.sync(&doc, Some(&mut f.controls));
         f.controls.state.next = None;
         let _ = state.update(yes.clone(), &doc, Some(&mut f.controls));
-        f.expect_cell(45, 31);
+        f.expect_cell_and_advance(45, 31);
         let _ = state.update(yes, &doc, Some(&mut f.controls));
         assert!(f.controls.pending.is_none());
     }
@@ -4203,7 +4201,7 @@ mod social {
             id: Id::Request(33),
         };
         f.select(&doc, &sel);
-        f.expect_cell(45, 24);
+        f.expect_cell_and_advance(45, 24);
         f.ack(json!({"op":"view","k":"requests"}));
         doc["me"]["view"] = json!("requests");
         doc["requests"] = json!({"list":[{"slot":0,"rk":33}]});
@@ -4215,12 +4213,12 @@ mod social {
         }
         f.controls
             .advance_social_at(&doc, sel.tab, Some(&sel), f.now);
-        f.expect_cell(44, 0);
+        f.expect_cell_and_advance(44, 0);
         let ack = json!({"type":"socialack","op":"pick","v":"so17","ok":true,"k":"requests","rk":33,"col":0});
         f.observe(ack.clone());
         assert!(f.controls.social_pick().is_none());
         f.select(&doc, &sel);
-        f.expect_cell(44, 0);
+        f.expect_cell_and_advance(44, 0);
         f.observe_at(ack, f.now.wall);
         let pick = f.controls.social_pick().unwrap().clone();
         f.observe_at(
@@ -4251,7 +4249,7 @@ mod social {
             ("Beacon", "Mage-Field"),
         ] {
             f.select(&doc, &sel);
-            f.expect_cell(44, 0);
+            f.expect_cell_and_advance(44, 0);
             f.ack(json!({"op":"pick","k":"friends","col":0,"n":n,"tag":tag}));
             assert_eq!(
                 f.controls.social_pick().is_some(),
@@ -4273,7 +4271,7 @@ mod social {
             id: Id::Request(7),
         };
         f.select(&doc, &sel);
-        f.expect_cell(44, 0);
+        f.expect_cell_and_advance(44, 0);
         f.ack(json!({"op":"pick","k":"requests","col":0,"rk":7}));
         let pick = f.controls.social_pick().unwrap().clone();
         doc["me"]["n"] = json!("Other");
@@ -4436,5 +4434,518 @@ fn clipped_tip_renews_then_releases_and_ignores_stale_axes() {
     f.controls.tip_stick_at(false, f.now);
     f.controls.invalidate_log();
     f.controls.tip_stick_at(true, f.now);
+    assert!(f.taps.try_recv().is_err());
+}
+
+fn window_hub() -> Value {
+    let mut h = hub();
+    for (name, row, size) in [
+        ("iact", 8, 40),
+        ("iqty", 29, 40),
+        ("ibuy", 27, 40),
+        ("ipick", 7, 40),
+        ("chq", 23, 40),
+        ("chr", 24, 40),
+        ("chs", 25, 40),
+        ("chcmd", 26, 8),
+        ("idlg", 9, 40),
+        ("itrain", 30, 3),
+    ] {
+        h["hub"]["pad"]["rows"][name] = json!(row);
+        h["hub"]["pad"]["sizes"][name] = json!(size);
+    }
+    h
+}
+
+fn auction_doc() -> Value {
+    json!({"type":"interact","iv":"i193","holder":"npc","nav":{"on":true,"cur":"ahrow 3"},"pad":window_hub()["hub"]["pad"],
+        "auction":{"tab":"browse","ready":true,"money":80000,"qty":1,"act":{"list":7,"review":19,"back":4,"search":24,"buy":9},
+        "item":{"name":"Pauldrons","id":20,"commodity":false,"rows":[{"i":3,"auction":80001,"price":14500,"count":1,"mine":false}]}}})
+}
+
+fn npc_window(doc: &Value) -> std::sync::Arc<crate::world::npc::Window> {
+    crate::world::npc::Window::parse(doc.as_object().unwrap()).unwrap()
+}
+
+impl Fixture {
+    fn expect_cell(&mut self, row: u32, col: u32) {
+        let x = 360. + f64::from(col) * 6.;
+        let y = 12. + f64::from(row) * 2.;
+        assert_eq!(coordinates(&self.receive()), (x, y, x + 6., y + 2.));
+    }
+}
+
+#[test]
+fn auction_review_and_confirmation_are_separate_current_user_presses() {
+    use npc::Action::*;
+    let mut f = Fixture::new();
+    let mut doc = auction_doc();
+    f.observe(window_hub());
+    f.observe(doc.clone());
+    let before = npc_window(&doc);
+    assert!(f.controls.npc_at(&before, Confirm, f.now).is_err());
+    f.controls.npc_at(&before, Review(Some(3)), f.now).unwrap();
+    f.expect_cell(29, 2);
+    f.expect_cell(8, 19);
+    f.advance(seconds(1));
+    assert!(f.controls.npc_at(&before, Review(Some(3)), f.now).is_err());
+    doc["auction"]["buy"] =
+        json!({"kind":"item","auction":80001,"row":3,"qty":1,"armed":true,"total":14500});
+    let armed = npc_window(&doc);
+    f.observe(doc.clone());
+    assert!(f.controls.npc_at(&before, Review(Some(3)), f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+    f.controls.npc_at(&armed, Confirm, f.now).unwrap();
+    f.expect_cell(29, 2);
+    f.expect_cell(8, 7);
+    f.advance(seconds(1));
+    f.observe(doc.clone());
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    doc["auction"]["placing"] = json!(3);
+    f.observe(doc.clone());
+    assert!(
+        f.controls
+            .npc_at(&npc_window(&doc), Confirm, f.now)
+            .is_err()
+    );
+    doc["auction"]["buy"] = Value::Null;
+    doc["auction"]["placing"] = Value::Null;
+    doc["auction"]["buyMsg"] = json!({"ok":false,"words":"Already sold"});
+    doc["auction"]["item"]["rows"] = json!([]);
+    f.observe(doc);
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn auction_rejects_changed_identity_price_combat_pad_and_session() {
+    use npc::Action::*;
+    let mut doc = auction_doc();
+    doc["auction"]["buy"] =
+        json!({"kind":"item","auction":80001,"row":3,"qty":1,"armed":true,"total":14500});
+    let armed = npc_window(&doc);
+    let mut f = Fixture::new();
+    f.observe(window_hub());
+    for (field, v) in [
+        ("price", json!(5000)),
+        ("auction", json!(80002)),
+        ("mine", json!(true)),
+        ("count", json!(2)),
+    ] {
+        let mut changed = doc.clone();
+        changed["auction"]["item"]["rows"][0][field] = v;
+        f.observe(changed.clone());
+        assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+        assert!(
+            f.controls
+                .npc_at(&npc_window(&changed), Confirm, f.now)
+                .is_err()
+        );
+    }
+    let mut bad = doc.clone();
+    bad["pad"]["x"] = json!(16);
+    f.observe(bad);
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    f.observe(doc.clone());
+    let mut h = window_hub();
+    h["hub"]["combat"] = json!(true);
+    f.observe(h);
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    f.advance(FRESH_TIME);
+    f.observe(window_hub());
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    f.observe(doc);
+    f.observe(json!({"type":"bye"}));
+    f.observe(window_hub());
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn auction_search_checks_the_borrowed_field_and_never_taps_chat_send() {
+    let mut f = Fixture::new();
+    let mut doc = auction_doc();
+    doc["auction"]["item"] = Value::Null;
+    doc["kbd"] = json!({"name":"ahtext","text":"","max":64,"off":6});
+    f.observe(window_hub());
+    f.observe(doc.clone());
+    f.controls
+        .npc_at(&npc_window(&doc), npc::Action::Search("aa".into()), f.now)
+        .unwrap();
+    f.expect_cell(23, 13);
+    f.expect_cell(25, 9);
+    f.advance(COOLDOWN);
+    f.controls.advance_search(f.now);
+    f.expect_cell(25, 9);
+    f.advance(COOLDOWN);
+    f.observe_at(
+        json!({"type":"chatt","ok":true,"field":"ahtext","len":2,"h":0}),
+        f.now.wall,
+    );
+    f.controls.advance_search(f.now);
+    assert!(f.taps.try_recv().is_err());
+    f.observe_at(
+        json!({"type":"chatt","ok":true,"field":"ahtext","len":2,"h":3104}),
+        f.now.wall,
+    );
+    f.controls.advance_search(f.now);
+    f.expect_cell(8, 24);
+    f.advance(seconds(1));
+    f.controls.advance_search(f.now);
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn auction_search_uses_the_eight_column_chat_row_and_stops_for_a_dialog() {
+    let mut f = Fixture::new();
+    let mut doc = auction_doc();
+    doc["auction"]["item"] = Value::Null;
+    doc["kbd"] = json!({"name":"ahtext","text":"","max":64,"off":6});
+    f.observe(window_hub());
+    f.observe(doc.clone());
+    f.controls
+        .npc_at(&npc_window(&doc), npc::Action::Search("é".into()), f.now)
+        .unwrap();
+    for (row, column) in [(23, 13), (26, 3), (23, 27), (26, 2), (24, 25)] {
+        f.expect_cell(row, column);
+    }
+    f.advance(COOLDOWN);
+    f.observe_at(
+        json!({"type":"chatt","ok":true,"field":"ahtext","len":2,"h":6214}),
+        f.now.wall,
+    );
+    f.observe(bank_dialog());
+    f.controls.advance_search(f.now);
+    assert!(f.taps.try_recv().is_err());
+}
+
+fn bank_doc() -> Value {
+    json!({"type":"interact","iv":"i193","pad":window_hub()["hub"]["pad"],
+    "bank":{"money":90000,"cost":50000,"buy":true,"tabs":[{"id":6,"name":"Tab 1"}],"maxTabs":6,"page":1,"bag":6,
+    "act":{"buy":8,"box":4},"slots":[{"id":107,"bag":6,"slot":3,"count":1}],"cells":{"6":{"go":36}}}})
+}
+
+fn bank_dialog() -> Value {
+    json!({"type":"dialogs","dv":"d37","touch":true,"pad":window_hub()["hub"]["pad"],
+        "list":[{"i":2,"which":"CONFIRM_BUY_BANK_TAB","text":"Buy a bank tab for 5 gold?",
+        "buttons":[{"k":1,"on":true,"label":"Yes"},{"k":2,"on":true,"label":"No"}],"cells":{"b1":6,"b2":7}}]})
+}
+
+fn bank_answer(doc: &Value, k: i64) -> npc::Action {
+    let d = crate::world::Dialogs::parse(doc.as_object().unwrap()).unwrap();
+    npc::Action::Answer(Box::new(d.list.into_iter().next().unwrap()), k)
+}
+
+#[test]
+fn bank_purchase_and_native_yes_require_separate_current_presses() {
+    use npc::Action::*;
+    let mut f = Fixture::new();
+    f.observe(window_hub());
+    f.observe(bank_doc());
+    let w = npc_window(&bank_doc());
+    let d = bank_dialog();
+    f.controls.npc_at(&w, PurchaseTab, f.now).unwrap();
+    f.expect_cell(30, 2);
+    f.advance(seconds(1));
+    f.observe(bank_doc());
+    assert!(f.controls.npc_at(&w, PurchaseTab, f.now).is_err());
+    assert!(f.controls.npc_at(&w, bank_answer(&d, 1), f.now).is_err());
+    f.observe_at(d.clone(), f.now.wall);
+    f.controls.tick_at(true, f.now);
+    assert!(f.taps.try_recv().is_err());
+    f.controls.npc_at(&w, bank_answer(&d, 1), f.now).unwrap();
+    f.expect_cell(9, 6);
+    f.advance(seconds(1));
+    f.observe(d.clone());
+    assert!(f.controls.npc_at(&w, bank_answer(&d, 1), f.now).is_err());
+    assert!(f.controls.npc_at(&w, PurchaseTab, f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn focused_bank_dialog_requires_the_same_armed_purchase_as_the_bank_room() {
+    let mut f = Fixture::new();
+    let bank = bank_doc();
+    let mut dialog = bank_dialog();
+    dialog["mode"] = json!(true);
+    dialog["list"][0]["focus"] = json!(true);
+    let docs = room_docs(&[bank.clone(), dialog.clone()]);
+    let answer = interact::Action::Answer(1);
+    f.observe(window_hub());
+    f.observe(bank.clone());
+    f.observe(dialog.clone());
+    assert!(f.controls.interact_at(&docs, answer, f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+
+    f.advance(seconds(1));
+    f.observe(json!({"type":"dialogs","list":[]}));
+    f.observe(bank.clone());
+    f.controls
+        .npc_at(&npc_window(&bank), npc::Action::PurchaseTab, f.now)
+        .unwrap();
+    f.expect_cell(30, 2);
+    f.advance(seconds(1));
+    f.observe(dialog);
+    f.controls.interact_at(&docs, answer, f.now).unwrap();
+    f.expect_cell(9, 6);
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn bank_blocks_unarmed_unaffordable_stale_or_replaced_dialogs_and_allows_cancel() {
+    use npc::Action::*;
+    let mut f = Fixture::new();
+    f.observe(window_hub());
+    for (key, bad) in [
+        ("buy", json!(false)),
+        ("money", json!(49999)),
+        ("acct", json!(true)),
+        ("bag", json!(9)),
+    ] {
+        let mut doc = bank_doc();
+        doc["bank"][key] = bad;
+        f.observe(doc.clone());
+        assert!(
+            f.controls
+                .npc_at(&npc_window(&doc), PurchaseTab, f.now)
+                .is_err()
+        );
+    }
+    let w = npc_window(&bank_doc());
+    f.observe(bank_doc());
+    f.controls.npc_at(&w, Withdraw(0), f.now).unwrap();
+    f.expect_cell(29, 2);
+    f.expect_cell(27, 36);
+    f.advance(seconds(1));
+    f.controls.npc_at(&w, PurchaseTab, f.now).unwrap();
+    f.expect_cell(30, 2);
+    let original = bank_dialog();
+    f.advance(seconds(1));
+    f.observe_at(original.clone(), f.now.wall - seconds(2));
+    assert!(
+        f.controls
+            .npc_at(&w, bank_answer(&original, 1), f.now)
+            .is_err()
+    );
+    for (key, bad) in [
+        ("which", json!("QUIT")),
+        ("guard", json!(true)),
+        ("cells", json!({"b1":2})),
+        ("delay", json!(1)),
+    ] {
+        let mut d = original.clone();
+        d["list"][0][key] = bad;
+        f.observe_at(d.clone(), f.now.wall);
+        assert!(
+            f.controls
+                .npc_at(&w, bank_answer(&original, 1), f.now)
+                .is_err()
+        );
+        assert!(f.controls.npc_at(&w, bank_answer(&d, 1), f.now).is_err());
+    }
+    f.observe_at(original.clone(), f.now.wall);
+    f.controls
+        .npc_at(&w, bank_answer(&original, 2), f.now)
+        .unwrap();
+    f.expect_cell(9, 7);
+    assert!(f.taps.try_recv().is_err());
+}
+
+fn shop_hub() -> Value {
+    let mut h = armada_pad_hub();
+    h["hub"]["pad"]["rows"]["radial"] = json!(32);
+    h["hub"]["pad"]["sizes"]["radial"] = json!(30);
+    h
+}
+
+fn shop_doc(shown: bool) -> Value {
+    json!({"type":"gwin","v":"w2","row":"radial","has":{"store":true},
+        "cols":{"store":28},"shown":{"store":shown},"x":{"store":29}})
+}
+
+#[test]
+fn shop_requests_current_controls_and_closes_only_its_own_visit() {
+    let mut f = Fixture::new();
+    f.observe(shop_hub());
+    f.controls.refresh_shop_at(true, f.now);
+    f.expect_cell(10, 11);
+    f.advance(seconds(1));
+    f.observe(shop_doc(true));
+    assert!(f.controls.shop_at(true, f.now));
+    assert!(!f.controls.shop_at(false, f.now));
+    assert!(f.taps.try_recv().is_err());
+    f.observe(shop_doc(false));
+    assert!(f.controls.shop_at(true, f.now));
+    f.expect_cell(32, 28);
+    f.advance(seconds(1));
+    f.observe(shop_doc(false));
+    assert!(!f.controls.shop_at(true, f.now));
+    f.observe_at(shop_doc(true), f.now.wall);
+    assert!(f.controls.shop_owned());
+    assert!(f.controls.shop_at(false, f.now));
+    f.expect_cell(32, 29);
+    f.advance(seconds(1));
+    f.observe(shop_doc(true));
+    assert!(!f.controls.shop_at(false, f.now));
+    f.observe_at(shop_doc(false), f.now.wall);
+    assert!(!f.controls.shop_owned());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn shop_honors_refusal_combat_old_versions_wrong_cells_and_stale_reports() {
+    let mut f = Fixture::new();
+    f.observe(shop_hub());
+    let mut off = shop_doc(false);
+    off["off"] = json!({"store":"hidden"});
+    off["offt"] = json!({"store":"Shop closed for maintenance"});
+    assert_eq!(
+        crate::world::Shop::parse(off.as_object().unwrap()),
+        crate::world::Shop::Off("Shop closed for maintenance".into())
+    );
+    f.observe(off);
+    assert!(!f.controls.shop_at(true, f.now));
+    for (k, v) in [
+        ("fight", json!(true)),
+        ("v", json!("w1")),
+        ("row", json!("pause")),
+        ("cols", json!({"store":29})),
+    ] {
+        let mut doc = shop_doc(false);
+        doc[k] = v;
+        f.observe(doc);
+        assert!(!f.controls.shop_at(true, f.now));
+    }
+    f.observe(shop_doc(false));
+    let mut h = shop_hub();
+    h["hub"]["combat"] = json!(true);
+    f.observe(h);
+    assert!(!f.controls.shop_at(true, f.now));
+    f.advance(FRESH_TIME);
+    f.observe(shop_hub());
+    assert!(!f.controls.shop_at(true, f.now));
+    f.observe(shop_doc(false));
+    let mut h = shop_hub();
+    h["hub"]["boot"] = json!(13);
+    f.observe(h);
+    assert!(!f.controls.shop_at(true, f.now));
+    assert!(f.taps.try_recv().is_err());
+}
+
+fn finder_hub() -> Value {
+    let mut h = window_hub();
+    h["hub"]["pad"]["popupTop"] = json!(145);
+    h["hub"]["pad"]["rows"]["gfl"] = json!(51);
+    h["hub"]["pad"]["sizes"]["gfl"] = json!(40);
+    h
+}
+
+fn finder_cat() -> Value {
+    json!({"type":"gfcat","c":{"v":"g11","cats":[{"id":2,"n":"Dungeons","grp":[{"id":285,"n":"Classic"}],
+        "acts":[{"id":796,"n":"Stockade","g":285},{"id":799,"n":"Deadmines","g":285}]}]}})
+}
+
+fn finder_doc() -> Value {
+    json!({"type":"gf","g":{"v":"g11","pad":finder_hub()["hub"]["pad"],"on":true,"prem":true,"can":true,
+        "draft":{"cat":2,"acts":[],"ticks":[{"id":796,"slot":25,"ix":0},{"id":799,"ix":23}],
+        "gticks":[{"g":285,"ix":32}],"keys":{"c2":0,"lp":9,"q2":12,"q3":13,"x2":17,"x3":18}}}})
+}
+
+impl Fixture {
+    fn finder(&self, g: &Value, target: finder::Target) -> Option<finder::Intent> {
+        self.controls.finder_intent_at(
+            &finder_cat()["c"]["cats"][0],
+            &g["g"]["draft"],
+            target,
+            self.now,
+        )
+    }
+}
+
+#[test]
+fn finder_starts_a_draft_and_ticks_direct_paged_and_group_rows() {
+    use finder::Target::*;
+    let mut f = Fixture::new();
+    f.observe(finder_hub());
+    f.observe(finder_cat());
+    let mut doc = finder_doc();
+    doc["g"]["draft"]["cat"] = Value::Null;
+    f.observe(doc.clone());
+    assert!(f.finder(&doc, Activity(799)).is_none());
+    f.controls
+        .finder_at(f.finder(&doc, Dungeons).unwrap(), f.now);
+    f.expect_cell(51, 0);
+    f.advance(seconds(1));
+    doc["g"]["draft"]["cat"] = json!(2);
+    f.observe_at(doc.clone(), f.now.wall);
+    assert!(f.finder(&doc, Dungeons).is_none());
+    for (target, cols, acts) in [
+        (Activity(796), vec![25], json!([796])),
+        (Activity(799), vec![12, 18], json!([796, 799])),
+        (Group(285), vec![13, 17], json!([])),
+    ] {
+        let intent = f.finder(&doc, target).unwrap();
+        f.controls.finder_at(intent.clone(), f.now);
+        for col in cols {
+            f.expect_cell(51, col);
+        }
+        f.advance(seconds(1));
+        f.controls.finder_at(intent.clone(), f.now);
+        assert!(f.finder(&doc, target).is_none());
+        doc["g"]["draft"]["acts"] = acts;
+        f.observe_at(doc.clone(), f.now.wall);
+        f.controls.finder_at(intent, f.now);
+        assert!(f.taps.try_recv().is_err());
+    }
+}
+
+#[test]
+fn finder_refuses_stale_changed_unavailable_or_malformed_ticks_and_reports_refusals() {
+    use finder::Target::*;
+    let mut f = Fixture::new();
+    f.observe(finder_hub());
+    f.observe(finder_cat());
+    let doc = finder_doc();
+    f.observe(doc.clone());
+    let old = f.finder(&doc, Activity(799)).unwrap();
+    for (path, bad) in [
+        ("/g/draft/keys/q2", Value::Null),
+        ("/g/draft/keys/x3", json!(9)),
+        ("/g/draft/ticks/1/ix", json!(50)),
+        ("/g/draft/ticks/1/ix", json!(-1)),
+        ("/g/can", json!(false)),
+        ("/g/pad/rows/gfl", json!(50)),
+        ("/g/v", json!("g10")),
+    ] {
+        let mut changed = doc.clone();
+        *changed.pointer_mut(path).unwrap() = bad;
+        f.observe(changed.clone());
+        assert!(f.finder(&changed, Activity(799)).is_none(), "{path}");
+        f.controls.finder_at(old.clone(), f.now);
+    }
+    let mut changed = doc.clone();
+    changed["g"]["draft"]["ticks"][0]["slot"] = json!(9);
+    f.observe(changed.clone());
+    assert!(f.finder(&changed, Activity(796)).is_none());
+    changed["g"]["grp"] = json!(true);
+    f.observe(changed.clone());
+    assert!(f.finder(&changed, Group(285)).is_none());
+    f.observe(doc.clone());
+    let mut h = finder_hub();
+    h["hub"]["combat"] = json!(true);
+    f.observe(h);
+    assert!(f.finder(&doc, Activity(799)).is_none());
+    f.observe(finder_hub());
+    let intent = f.finder(&doc, Activity(799)).unwrap();
+    f.controls.finder_at(intent.clone(), f.now);
+    f.expect_cell(51, 12);
+    f.expect_cell(51, 18);
+    f.advance(seconds(1));
+    f.observe_at(json!({"type":"gfack","v":"g11","op":"lpick","key":"x3","ok":false,"why":"tap the tick again"}),f.now.wall);
+    assert_eq!(f.controls.finder_status(), "tap the tick again");
+    f.advance(FRESH_TIME);
+    f.observe(finder_hub());
+    f.controls.finder_at(intent, f.now);
+    assert!(f.finder(&doc, Activity(799)).is_none());
     assert!(f.taps.try_recv().is_err());
 }

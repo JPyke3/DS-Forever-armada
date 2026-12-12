@@ -9,6 +9,7 @@ use regex::bytes::Regex;
 pub(crate) mod holds;
 pub(crate) mod interact;
 mod log_padding;
+pub(crate) mod npc;
 pub(crate) mod social;
 use serde_json::{Map, Value};
 
@@ -489,6 +490,9 @@ impl World {
             changed |= self.clear_live_controls();
             changed |= self.docs.pad_tabs.take().is_some();
             changed |= self.docs.alerts.take().is_some();
+            changed |= self.docs.interact.take().is_some();
+            changed |= self.docs.dialogs.take().is_some();
+            changed |= self.docs.shop.take().is_some();
         }
         if matches!(
             doc.get("type").and_then(Value::as_str),
@@ -1004,6 +1008,7 @@ pub struct Docs {
     pub dialogs: Option<Dialogs>,
     pub interact: Option<Interact>,
     pub(crate) space_revision: u64,
+    pub(crate) shop: Option<Shop>,
     pub polestar: Polestar,
     pub questie: Questie,
     pub journal: Journal,
@@ -1030,6 +1035,7 @@ impl Docs {
         match doc.get("type").and_then(Value::as_str).unwrap_or_default() {
             "dmeter" => keep(&mut self.damage, DamageMeter::parse(&doc)),
             "dialogs" => keep(&mut self.dialogs, Dialogs::parse(&doc)),
+            "gwin" => keep(&mut self.shop, Some(Shop::parse(&doc))),
             "interact" => {
                 let next = Interact::parse(&doc);
                 if self.interact.as_ref().and_then(|i| i.space.as_ref())
@@ -1422,7 +1428,9 @@ impl DamageMeter {
 
 // ------------------------------------------------------------- Interact: dialogs
 
-#[derive(Debug, PartialEq)]
+const CONFIRM_BUY_BANK_TAB: &str = "CONFIRM_BUY_BANK_TAB";
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct DialogButton {
     pub slot: i64,
     pub label: Option<String>,
@@ -1431,7 +1439,7 @@ pub struct DialogButton {
     pub cell: Option<u32>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dialog {
     pub focused: bool,
     pub pad_ab: bool,
@@ -1454,10 +1462,16 @@ pub struct Dialog {
 }
 
 impl Dialog {
+    pub(crate) fn is_bank_purchase(&self) -> bool {
+        self.which.as_deref() == Some(CONFIRM_BUY_BANK_TAB)
+    }
+
     fn parse(row: &Map<String, Value>) -> Option<Self> {
+        let which = doc_text(row, "which", 60);
+        let bank_purchase = which.as_deref() == Some(CONFIRM_BUY_BANK_TAB);
         Some(Self {
             id: doc_whole(row, "i").filter(|&id| id > 0)?,
-            which: doc_text(row, "which", 60),
+            which,
             focused: doc_flag(row, "focus"),
             pad_ab: doc_flag(row, "padAB"),
             focus_key: doc_text(row, "fkey", 32),
@@ -1472,7 +1486,8 @@ impl Dialog {
                         cell: doc_object(row, "cells")
                             .and_then(|cells| cells.get(&format!("b{slot}")))
                             .and_then(Value::as_u64)
-                            .and_then(|c| u32::try_from(c).ok()),
+                            .filter(|&c| c < 40 && (!bank_purchase || doc_flag(button, "on")))
+                            .map(|c| c as u32),
                         label: doc_text(button, "label", 120),
                         enabled: button.get("on").and_then(Value::as_bool) != Some(false),
                         key: doc_text(button, "key", 24),
@@ -1521,7 +1536,7 @@ pub struct Dialogs {
 }
 
 impl Dialogs {
-    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+    pub(crate) fn parse(doc: &Map<String, Value>) -> Option<Self> {
         Some(Self {
             version: doc_text(doc, "dv", 8),
             mode: if doc_flag(doc, "mode") {
@@ -1559,6 +1574,52 @@ impl Dialogs {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Shop {
+    Available,
+    Shown,
+    Off(String),
+}
+
+impl Shop {
+    pub(crate) fn parse(doc: &Map<String, Value>) -> Self {
+        let store = |key: &str| doc.get(key).and_then(|v| v.get("store"));
+        if doc.get("v").is_none_or(|v| v != "w2") {
+            return Self::Off("Update the game add-on for Shop.".into());
+        }
+        if doc.get("fight").is_some_and(|v| v != false) {
+            return Self::Off("After the fight".into());
+        }
+        let radial = doc.get("row").is_some_and(|v| v == "radial");
+        if radial
+            && store("shown").is_some_and(|v| v == true)
+            && store("x").is_some_and(|v| v == 29)
+        {
+            return Self::Shown;
+        }
+        if radial
+            && store("has").is_some_and(|v| v == true)
+            && store("off").is_none()
+            && store("shown").is_none_or(|v| v == false)
+            && store("cols").is_some_and(|v| v == 28)
+        {
+            return Self::Available;
+        }
+        let reason = store("offt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| {
+                !t.is_empty() && t.chars().count() <= 48 && !t.chars().any(char::is_control)
+            })
+            .unwrap_or(match store("off").and_then(Value::as_str) {
+                Some("kiosk") => "No Shop in kiosk mode",
+                Some("hidden") => "Shop is hidden by WoW.",
+                _ => "The Shop is unavailable",
+            });
+        Self::Off(reason.into())
+    }
+}
+
 // ------------------------------------------------------------ Interact: windows
 
 #[derive(Debug, PartialEq)]
@@ -1574,6 +1635,7 @@ pub struct Interact {
     pub craft: Option<CraftSpace>,
     pub(crate) space: Option<interact::Space>,
     pub(crate) tip: Option<interact::Tip>,
+    pub(crate) window: Option<std::sync::Arc<npc::Window>>,
     pub version: Option<String>,
     pub open: bool,
     pub count: i64,
@@ -1616,10 +1678,14 @@ impl Interact {
                         && doc.get("holder").is_some_and(|v| v == "npc")
                         && !doc_flag(doc, "combat"),
                 }),
+            window: npc::Window::parse(doc),
             version: doc_text(doc, "iv", 8),
             space: interact::Space::parse(doc),
             tip: interact::Tip::parse(doc, nav),
-            open: doc_flag(nav, "on") || doc_flag(doc, "on"),
+            open: doc_flag(nav, "on")
+                || doc_flag(doc, "on")
+                || doc.contains_key("auction")
+                || doc.contains_key("bank"),
             count: doc_whole(nav, "n").unwrap_or(0),
             last: doc_text(nav, "last", 40),
             via: doc_text(nav, "via", 16),

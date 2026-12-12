@@ -18,7 +18,9 @@ mod bars;
 pub(crate) use bars::CombatBars;
 pub(crate) mod book;
 pub(crate) mod context;
+pub(crate) mod finder;
 pub(crate) mod interact;
+pub(crate) mod npc;
 mod pad;
 mod placement;
 pub(crate) mod polestar;
@@ -27,6 +29,7 @@ mod quests;
 mod quit;
 use quit::Quit;
 mod settings;
+mod shop;
 pub(crate) mod social;
 pub(crate) mod spellbook;
 pub(crate) use pad::{PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut};
@@ -132,6 +135,9 @@ enum PostOrigin {
     Quest,
     TipStick,
     Interact,
+    Npc,
+    Shop,
+    Finder,
 }
 
 pub(crate) struct InputControls {
@@ -537,6 +543,7 @@ impl InputControls {
             self.service_armada_pad(false, now);
             return;
         }
+        self.advance_search(now);
         self.advance_spell(now);
         self.advance_book(now);
         self.advance_chat(now);
@@ -745,6 +752,12 @@ impl InputControls {
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
                 PostOrigin::TipStick => eprintln!("DS Forever tooltip stick: {error}"),
                 PostOrigin::Interact => self.state.interact.error = Some(error.to_string()),
+                PostOrigin::Finder => self.state.finder.failed(error.to_string()),
+                PostOrigin::Shop => self.state.shop.failed(error),
+                PostOrigin::Npc => {
+                    self.leave_npc();
+                    self.state.npc.status = error.to_string();
+                }
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Quest => self.state.quests.failed(error),
                 PostOrigin::Context => eprintln!("DS Forever context menu: {error}"),
@@ -816,6 +829,9 @@ struct ControlState {
     book: book::Book,
     quests: quests::QuestFeed,
     interact: interact::Feed,
+    npc: npc::Feed,
+    shop: shop::Feed,
+    finder: finder::Feed,
     bags: bags::BagFeed,
     professions: professions::Feed,
     social: social::Feed,
@@ -849,6 +865,9 @@ impl ControlState {
             book: Default::default(),
             quests: Default::default(),
             interact: Default::default(),
+            npc: Default::default(),
+            shop: Default::default(),
+            finder: Default::default(),
             bags: Default::default(),
             professions: Default::default(),
             social: Default::default(),
@@ -893,6 +912,9 @@ impl ControlState {
         self.quests = Default::default();
         self.professions = Default::default();
         self.social = Default::default();
+        self.npc = Default::default();
+        self.shop = Default::default();
+        self.finder = Default::default();
         self.auras = Default::default();
         self.book.invalidate();
         self.interact = Default::default();
@@ -920,7 +942,20 @@ impl ControlState {
         {
             self.interact.observe(doc, stamp());
         }
+        if self.phase == WorldPhase::Ready
+            && matches!(
+                doc.get("type").and_then(Value::as_str),
+                Some("interact" | "interactack" | "chatt" | "dialogs")
+            )
+        {
+            self.npc.observe(doc, stamp());
+        } else if self.phase == WorldPhase::Ready && doc.get("type").is_some_and(|t| t == "gwin") {
+            self.shop.observe(doc, stamp());
+        }
         match doc.get("type").and_then(Value::as_str) {
+            Some("gf" | "gfcat" | "gfack") if self.phase == WorldPhase::Ready => {
+                self.finder.observe(doc, stamp());
+            }
             Some("quests" | "questack") if self.phase == WorldPhase::Ready && stamp().is_some() => {
                 self.quests.observe(doc);
             }
