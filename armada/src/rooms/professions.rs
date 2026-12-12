@@ -1,3 +1,5 @@
+mod tracking;
+pub(crate) use tracking::Target;
 mod rail;
 use rail::{Category, Filter};
 mod space;
@@ -57,10 +59,12 @@ pub(crate) enum Event {
     Send(Intent),
     Favorite(u32, u32, Intent),
     Recipe(u32, u32),
+    Track(String, Target, bool),
 }
 
 #[derive(Default)]
 pub(crate) struct State {
+    pub(crate) tracker: tracking::Tracker,
     category: Option<Category>,
     filter: Filter,
     trip: Option<space::Trip>,
@@ -171,6 +175,7 @@ impl State {
                     c.profession_action(world, &intent);
                 }
             }
+            Event::Track(owner, key, on) => self.tracker.change(world, &owner, key, on),
             Event::Count(n) => self.count = n.clamp(1, 26),
             Event::Send(intent) if intent.matches(self.page, self.recipe, self.count) => {
                 if let Some(controls) = controls {
@@ -204,6 +209,10 @@ impl State {
                 let rid = self.recipe?;
                 favorite(world, id, rid)
             }
+            PadPress::FaceTop => Some(
+                self.tracker
+                    .toggle(Target::Recipe(self.page?, self.recipe?)),
+            ),
             PadPress::FaceLeft => {
                 let id = self.page?;
                 let intent = if active(world) == Some(id) {
@@ -283,7 +292,10 @@ impl State {
         } else {
             pane_scroll(cards).into()
         };
-        column![tabs(buttons), body].spacing(8).into()
+        column![tabs(buttons), body]
+            .push_maybe(self.tracker.error.clone().map(note))
+            .spacing(8)
+            .into()
     }
 
     fn page_view(
@@ -336,6 +348,17 @@ impl State {
                 ]
                 .spacing(8),
             );
+        }
+        if let Some(rid) = self.recipe
+            && recipe(book, rid).is_none()
+            && let Some(saved) = self.tracker.snapshot(Target::Recipe(id, rid))
+        {
+            let details =
+                recipe_details(saved, world, 1).push(self.tracker.button(Target::Recipe(id, rid)));
+            return page
+                .push(note("Saved recipe. Open its book in WoW to refresh."))
+                .push(pane_scroll(details))
+                .into();
         }
         if !book["r"].is_array() {
             let reason = if active(world) == Some(id) {
@@ -440,7 +463,8 @@ impl State {
                 .find(|(r, _)| r["id"] == rid)
                 .map(|(r, _)| (rid, *r))
         }) {
-            let mut details = recipe_details(r, world, self.count);
+            let mut details = recipe_details(r, world, self.count)
+                .push(self.tracker.button(Target::Recipe(id, rid)));
             if let Some(event) = favorite(world, id, rid).filter(|_| controls.is_some()) {
                 let label = if is_favorite(book, rid) {
                     "Remove favorite"

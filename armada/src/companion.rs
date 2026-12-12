@@ -612,6 +612,17 @@ impl Companion {
             Message::Tool(tool) if self.pause_tool().is_some() => self.open_pause_tool(tool),
             Message::Tool(_) => Task::none(),
             Message::Settings(event) => self.update_settings(event),
+            Message::Bottom(bottom::Event::TapQuest)
+                if self.page == Page::Home
+                    && self.log.world.in_world
+                    && let Some(key) = self.rooms.professions.tracker.focus() =>
+            {
+                let owner = self.log.world.fields["professions"]["who"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                self.open_tracked(&owner, key)
+            }
             Message::Bottom(event) => self.update_bottom(event),
             Message::TouchCast(cell) => {
                 if self.page == Page::Home
@@ -632,14 +643,25 @@ impl Companion {
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
                     match message {
+                        rooms::Message::OpenTracked(owner, key) if room.key == "quests" => {
+                            return self.open_tracked(&owner, key);
+                        }
                         rooms::Message::Profession(event)
-                            if room == PROFESSIONS && self.log.world.in_world =>
+                            if (room == PROFESSIONS
+                                || (room.key == "quests"
+                                    && matches!(
+                                        event,
+                                        rooms::professions::Event::Track(_, _, false)
+                                    )))
+                                && self.log.world.in_world =>
                         {
                             self.rooms.professions.update(
                                 event,
                                 &self.log.world,
                                 self.controls.as_mut(),
                             );
+                            self.dashboard
+                                .set_task(self.rooms.professions.tracker.home(&self.log.world));
                         }
                         rooms::Message::Collections(event)
                             if room == COLLECTIONS && self.log.world.in_world =>
@@ -725,6 +747,10 @@ impl Companion {
                         }
                         rooms::Message::Chat(_) if room != CHAT || !self.log.world.in_world => {}
                         rooms::Message::Quest(action) if self.rooms.quest_room(room.key) => {
+                            if action.takes_focus() {
+                                self.rooms.professions.tracker.release();
+                                self.dashboard.set_task(None);
+                            }
                             return self
                                 .rooms
                                 .quests
@@ -760,6 +786,19 @@ impl Companion {
                 Task::none()
             }
         }
+    }
+
+    fn open_tracked(&mut self, owner: &str, key: rooms::professions::Target) -> Task<Message> {
+        if !self
+            .rooms
+            .professions
+            .can_open_tracked(&self.log.world, owner, key)
+        {
+            return Task::none();
+        }
+        let show = self.show(Page::Room(PROFESSIONS));
+        self.rooms.professions.open_tracked(&self.log.world, key);
+        show
     }
 
     fn aura_event(&mut self, event: AuraEvent) -> Task<Message> {
@@ -857,6 +896,9 @@ impl Companion {
         }
         if changed || was_in_world != self.log.world.in_world {
             self.rooms.quests.sync(&self.log.world);
+            self.rooms.professions.tracker.sync(&self.log.world);
+            self.dashboard
+                .set_task(self.rooms.professions.tracker.home(&self.log.world));
         }
         self.pause.legacy_lock =
             rooms::legacy::locked(&self.log.world.docs.legacy).map(str::to_owned);

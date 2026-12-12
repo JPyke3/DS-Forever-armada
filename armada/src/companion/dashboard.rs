@@ -192,6 +192,7 @@ pub(super) struct Dashboard {
     party: Option<Vec<PartyMember>>,
     chat: Vec<ChatLine>,
     quest: Option<Quest>,
+    task: Option<Quest>,
 }
 
 impl Dashboard {
@@ -264,7 +265,16 @@ impl Dashboard {
             party: None,
             chat: Vec::new(),
             quest: None,
+            task: None,
         }
+    }
+
+    pub(super) fn set_task(&mut self, task: Option<(String, Vec<String>)>) {
+        self.task = task.map(|(title, details)| Quest {
+            title,
+            details,
+            next: 0,
+        });
     }
 
     pub fn update(&mut self, fields: &Value, docs: &Docs) {
@@ -605,7 +615,7 @@ impl Dashboard {
         if docks.quest == QuestPlacement::Off {
             return None;
         }
-        let quest = self.quest.as_ref();
+        let quest = self.task.as_ref().or(self.quest.as_ref());
         if quest.is_none() && matches!(mode, Mode::Play { .. }) {
             return None;
         }

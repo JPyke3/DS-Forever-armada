@@ -39,6 +39,7 @@ type Pane<'a> = Element<'a, Message>;
 pub enum Message {
     Aura(auras::Event),
     Profession(professions::Event),
+    OpenTracked(String, professions::Target),
     OpenLegacy,
     Legacy(legacy::Event),
     Collections(collections::Event),
@@ -140,6 +141,7 @@ impl RoomState {
             Message::Calendar(message) => self.calendar.update(message),
             Message::Record(message) => self.records.update(message),
             Message::Profession(_)
+            | Message::OpenTracked(..)
             | Message::OpenLegacy
             | Message::Legacy(_)
             | Message::Collections(_)
@@ -265,9 +267,15 @@ pub fn view<'a>(
             &state.bags,
             controls.filter(|_| world.live_bags),
         ),
-        "quests" => state
-            .quests
-            .view(world, &art, controller.glyphs.badge(controller::Face::A)),
+        "quests" => column![]
+            .push_maybe(state.professions.tracker.list())
+            .push(
+                state
+                    .quests
+                    .view(world, &art, controller.glyphs.badge(controller::Face::A)),
+            )
+            .spacing(5)
+            .into(),
         "professions" => state.professions.view(world, &art, controls),
         "collections" => {
             collections::view(&world.docs.collections, &state.collections, &art, controls)
