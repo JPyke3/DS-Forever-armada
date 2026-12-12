@@ -2709,6 +2709,12 @@ local function buildState()
     WC.slotSid = sids
     local edgeIn = WC.regenEdge == "in" and ((SN(GetTime) or 0) - (WC.regenEdgeAt or 0)) < 1
     local st = { c = combat or edgeIn, aa = autoAttack == true, ar = autoRepeat == true, L = L }
+    -- Home follows PLAYER_TARGET_CHANGED on the existing HUD update budget.
+    -- Each state replaces the previous one, so omitting a target also clears it.
+    local name = hasTarget and realStr(S(UnitName, "target"))
+    if name then
+        st.target = { name = name, level = SN(UnitLevel, "target"), hpMax = SN(UnitHealthMax, "target") }
+    end
     do                                                          -- b-bar-gcd: the running GCD (game time) for the flagged slots
         local g, now = WC.gcdRun, SN(GetTime) or 0
         if g and now < g.s + g.d then st.gd = { s = math.floor(g.s * 1000 + 0.5) / 1000, d = math.floor(g.d * 1000 + 0.5) / 1000 } end

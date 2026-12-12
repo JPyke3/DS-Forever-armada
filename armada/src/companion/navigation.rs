@@ -292,7 +292,7 @@ impl Companion {
     pub(super) fn home_strip(&self, scale: f32) -> Element<'_, Message> {
         let fields = &self.log.world.fields;
         let player = &fields["player"];
-        let target = &fields["actionbar"]["target"];
+        let target = &fields["actionbar"]["hudS"]["target"];
         let bar = |unit: &serde_json::Value, enemy: bool| {
             let name = unit["name"].as_str().unwrap_or(tr("Character")).to_owned();
             let level = unit["level"]
