@@ -129,6 +129,9 @@ fn main() {
 }
 
 fn run(options: Options, assets: PathBuf) -> Result<(), String> {
+    if matches!(options.display, Some(DisplayMode::Single)) {
+        platform::ensure_single_overlay_scale().map_err(|error| error.to_string())?;
+    }
     localization::init();
     if options.companion_only {
         let flavor = match (options.game_flavor, options.game_root) {
