@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd -- "$scripts/../../../.." && pwd)
+fixture="$scripts/../fixtures/interiors-casc.py"
+binary=$(realpath -e -- "${ARMADA_BINARY:-$repo/armada/target/release/ds-forever-armada}")
+app=$(mktemp -d)
+trap 'rm -rf -- "$app"' EXIT
+cp -- "$binary" "$app/ds-forever-armada"
+ln -s -- "$repo"/armada/{art,assets,thirdparty} "$app/"
+mkdir "$app/harvest"
+ln -s -- "$repo/armada/harvest/kit.json" "$app/harvest/"
+ln -s -- "$fixture" "$app/harvest/dsf-casc-read"
+cat > "$app/launch" <<'LAUNCH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'synthetic interiors\n' > "$ARMADA_GAME_FLAVOR/../.build.info"
+exec "$(dirname "$0")/ds-forever-armada" "$@"
+LAUNCH
+chmod 700 "$app/launch"
+export ICED_BACKEND=tiny-skia
+ARMADA_BINARY="$app/launch" "$scripts/session" companion bash -euo pipefail -s -- "$fixture" "$binary" <<'REPLAY'
+fixture=$1
+sha256sum "$2" >> "$ARMADA_EVIDENCE/run.txt"
+armada-ui doctor
+window=$(armada-ui window)
+log="$ARMADA_GAME_FLAVOR/Logs/General.log"
+trap 'test ! -f "$log" || cp -- "$log" "$ARMADA_EVIDENCE/General.log"' EXIT
+magick=$(command -v magick || command -v convert)
+sequence=0
+pose() {
+    ((sequence+=1))
+    python3 "$fixture" --pose "$sequence" "$@" >> "$log"
+}
+stairs() {
+    for x in "$@"; do
+        pose "$x" 15 inside
+        sleep 0.25
+    done
+}
+take() {
+    local name=$1 crop=$2 required=$3 forbidden=${4:-} colors
+    for ((i=0; i<45; i++)); do
+        import -window "$window" "$ARMADA_EVIDENCE/$name.png"
+        colors=$("$magick" "$ARMADA_EVIDENCE/$name.png" -crop "$crop" -format %c histogram:info:-)
+        if [[ $colors == *"#$required "* && ( -z $forbidden || $colors != *"#$forbidden "*) ]]; then
+            printf 'Verified %s.png\n' "$name" | tee -a "$ARMADA_EVIDENCE/actions.log"
+            return
+        fi
+        sleep 0.2
+    done
+    printf 'Timed out checking %s.png for #%s\n' "$name" "$required" >&2
+    return 1
+}
+home=250x260+400+210
+map=550x395+45+90
+terrain=204834
+art=286E96
+geometry=CCBD9C
+
+pose 24 7 outside
+take 01-home-terrain "$home" "$terrain"
+pose 21 7 inside
+take 02-home-interior "$home" "$art" "$terrain"
+xdotool windowfocus "$window" key alt+Right
+take 03-map-ground "$map" "$art" "$terrain"
+
+pose 22 10 inside
+sleep 0.25
+pose 23 13 inside
+sleep 0.25
+stairs {22..7}
+take 04-map-landing "$map" "$geometry" "$art"
+xdotool windowfocus "$window" key alt+Down
+take 05-home-landing "$home" "$geometry" "$art"
+xdotool windowfocus "$window" key alt+Right
+take 06-map-still-upper "$map" "$geometry" "$art"
+
+stairs {8..23}
+take 07-map-descended "$map" "$art"
+stairs {22..7}
+take 08-map-upper-again "$map" "$geometry" "$art"
+pose 7 15 outside
+take 09-map-exit "$map" "$terrain" "$art"
+pose 7 15 inside
+take 10-map-reentry "$map" "$art" "$terrain"
+pose 90 50 inside
+take 11-map-missing-interior "$map" "$terrain" "$art"
+pose 7 7 inside 123
+take 12-map-wdt-placement "$map" "$art" "$terrain"
+REPLAY
