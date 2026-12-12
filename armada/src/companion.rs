@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -452,6 +452,7 @@ struct Companion {
     controller: controller::State,
     wheel: Option<wheel::Active>,
     wheel_keys: HashSet<WheelKind>,
+    spellbook_keys: HashMap<Named, Option<u64>>,
 }
 
 impl Companion {
@@ -585,6 +586,7 @@ impl Companion {
                 controller,
                 wheel: None,
                 wheel_keys: HashSet::new(),
+                spellbook_keys: HashMap::new(),
             },
             Task::batch([opened.map(Message::Opened), fonts]),
         )
@@ -771,6 +773,7 @@ impl Companion {
                 self.interact.down = None;
                 self.interrupt_chat();
                 self.wheel_keys.clear();
+                self.spellbook_keys.clear();
                 if let Some(wheel) = &mut self.wheel {
                     wheel.input.cancel_press();
                 }
@@ -825,7 +828,10 @@ impl Companion {
             Message::CapturedKeyRelease(key, modifiers) if self.display == Display::Single => {
                 Message::Key(key, modifiers, false)
             }
-            Message::CapturedKeyRelease(..) => return Task::none(),
+            Message::CapturedKeyRelease(key, _) => {
+                self.spellbook_keys.remove(&key);
+                return Task::none();
+            }
             message => message,
         };
         if self.closing_at.is_some() && !matches!(message, Message::Tick) {
@@ -958,6 +964,7 @@ impl Companion {
                 if !focused && !self.combat_overlay.blocks_page() {
                     self.dashboard.editor.dismiss();
                     self.wheel_keys.clear();
+                    self.spellbook_keys.clear();
                     if self.power == Power::Idle {
                         return self.close_wheel();
                     }
@@ -2791,6 +2798,7 @@ impl Companion {
         } else if self.page != Page::HomeMenu && page == Page::Home {
             self.release_relayed_pad();
         }
+        self.spellbook_keys.clear();
         self.page = page;
         self.sync_local_pad();
         if page == Page::HomeMenu {

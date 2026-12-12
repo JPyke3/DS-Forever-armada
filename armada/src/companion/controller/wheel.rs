@@ -515,13 +515,21 @@ impl Companion {
             return self.wheel_motion(motion);
         }
         let spellbook = self.page == Page::Room(crate::companion::SPELLBOOK);
-        // Key repeat cannot carry the initiating press into a replacement prompt.
-        let on_release = spellbook
+        if spellbook
             && matches!(
                 key,
                 Named::Enter | Named::Space | Named::Escape | Named::Backspace
-            );
-        if pressed == on_release {
+            )
+        {
+            let revision = self.log.world.fields["spellsctl"]["wings"]["rev"].as_u64();
+            if pressed {
+                self.spellbook_keys.entry(key).or_insert(revision);
+                return Task::none();
+            }
+            if self.spellbook_keys.remove(&key) != Some(revision) {
+                return Task::none();
+            }
+        } else if !pressed {
             return Task::none();
         }
         if modifiers.is_empty() && (self.rooms.chat.menu_open() || self.page == Page::Room(CHAT)) {
