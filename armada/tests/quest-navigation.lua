@@ -113,6 +113,20 @@ E.GetStepView = function(i)
                {text="Talk to Keeper Dawn", index=3, quest=101, tickable=true, ticked=ticked,
                 status=ticked and "done" or "active", npcName="Keeper Dawn", t="talk"}}}
 end
+local layers = {
+    ["nav.target"]={{map=47,x=41,y=53,f="e"}},
+    ["nav.areas"]={{c=0,wx=497,wy=635,areaOnly=true,hull={471,620,499,648,514,640,513,607}}},
+    ["nav.spots"]={{map=47,x=36,y=49},{map=47,x=38,y=53}},
+    ["nav.goals"]={{map=47,x=34,y=52}}, ["nav.route"]={{c=0,wx=415,wy=630,step=1}},
+    ["quests.turnin"]={{map=47,x=31,y=62}}, ["quests.available"]={{map=47,x=30,y=49}},
+    ["maps.services"]={{c=0,wx=401,wy=618}}, ["nav.upcoming"]={{map=47,x=44,y=43,text="3"}},
+}
+P.Compat.MapToWorld = function(m,x,y,f)
+    if x==41 and y==53 then assert(f=="e") end
+    if m==47 then return 0,1000-y*10,1000-x*10 end
+end
+P.Pins = {GetLayer=function(name) return layers[name] end, IsLayerVisible=value(true)}
+E.GetWaypoint = value({map=47,x=41,y=53,stepIndex=2,goalIndex=2,label="Keeper Dawn",kind="talk"})
 local emit = stage == "guide"
 C_Log = { LogMessage=function(line) if fixture and emit then print("[N][Lua] " .. line) end end }
 dofile(addon .. "WowCompanion/Safety.lua")
@@ -251,6 +265,25 @@ local function checkMenu()
     assert(frame(30, 468, 1) and frame(13, 468))
 end
 if not fixture then checkMenu() end
+Polestar.Nav.API.Active = function() return true, nil end
+assert(frame(30, 468, 1))
+tick()
+assert(last.pgpins.m==47 and last.pgpins.gs==last.pguide.gs and last.pgpins.i==shown)
+assert(last.pgpins.pins[1].x==470 and last.pgpins.pins[1].y==590 and #last.pgpins.pins[2].h==8)
+assert(last.pgpins.legs[1].p[5]==415 and #last.pgpins.pins==10)
+if not fixture then
+    P.Pins.IsLayerVisible = function(name) return name ~= "nav.spots" end
+    tick()
+    assert(#last.pgpins.pins == 8)
+    P.Pins.IsLayerVisible = value(true)
+    for i=1,1000 do layers["nav.spots"][i]={map=47,x=33,y=53} end
+    tick()
+    assert(#last.pgpins.pins==38 and #WC.encode(last.pgpins)<32768)
+    assert(frame(30,468,0) and last.pgpins.none)
+    assert(frame(30,468,1) and frame(13,468))
+end
+Polestar.Nav.API.Active = function() return true, "DSForever" end
+emit = false
 local selected
 Polestar.Engine.SelectTab = function(index) selected = index end
 tap({38,12,18,24,29,2,1})

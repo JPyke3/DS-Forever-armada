@@ -3,7 +3,7 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::bytes::Regex;
 pub(crate) mod chat;
@@ -654,6 +654,10 @@ impl World {
                 matches!(macros["tab"].as_str(), Some("g" | "c"))
                     || has_bool(macros, &["ready", "off"])
             }),
+            "pgpins" => self
+                .docs
+                .polestar
+                .pins(&doc, self.fields["map"]["mapID"].as_i64()),
             _ => self.docs.accept(doc),
         };
         changed || self.in_world != was_in_world
@@ -712,7 +716,8 @@ impl World {
 
     fn update_map(&mut self, mut updates: Map<String, Value>) -> bool {
         if updates.get("ok").and_then(Value::as_bool) == Some(false) {
-            return self.set("map", Some(Value::Object(updates)));
+            let cleared = self.docs.polestar.pins.take().is_some();
+            return self.set("map", Some(Value::Object(updates))) || cleared;
         }
         let old_map = &self.fields["map"];
         let new_id = number(updates.get("mapID"));
@@ -720,6 +725,7 @@ impl World {
             || (new_id.is_some() && new_id != number(old_map.get("mapID")));
         let mut changed = false;
         if reset {
+            changed |= self.docs.polestar.pins.take().is_some();
             changed |= self.set("map", None);
         }
         let current = &self.fields["map"];
@@ -1723,6 +1729,7 @@ impl Interact {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Polestar {
+    pub pins: Option<Arc<GuidePins>>,
     pub guide: Option<Guide>,
     pub list: Option<GuideList>,
     pub route: Option<Route>,
@@ -1745,12 +1752,15 @@ impl Polestar {
         let Some(next) = Guide::parse(doc) else {
             return false;
         };
+        if self.pins.as_ref().is_some_and(|p| !p.matches(&next)) {
+            self.pins = None;
+        }
         if !next.have
             || next.none
             || self
                 .guide
                 .as_ref()
-                .is_some_and(|old| old.stamp != next.stamp)
+                .is_some_and(|old| old.stamp != next.stamp || old.id != next.id)
         {
             // A new pass can publish its titles before its summary.
             self.titles.retain(|stamp, _| *stamp == next.stamp);
@@ -1777,6 +1787,19 @@ impl Polestar {
             self.route = None;
         }
         keep(&mut self.guide, Some(next))
+    }
+
+    fn pins(&mut self, doc: &Map<String, Value>, map: Option<i64>) -> bool {
+        if doc_flag(doc, "none") {
+            return self.pins.take().is_some();
+        }
+        let Some(next) = GuidePins::parse(doc) else {
+            return false;
+        };
+        if Some(next.map) != map || !self.guide.as_ref().is_some_and(|g| next.matches(g)) {
+            return false;
+        }
+        keep(&mut self.pins, Some(Arc::new(next)))
     }
 
     fn step_titles(&mut self, doc: &Map<String, Value>) -> bool {
@@ -1970,7 +1993,7 @@ impl Guide {
             attached: doc_flag(doc, "attached"),
             have: doc_flag(doc, "have"),
             none: doc_flag(doc, "none"),
-            id: doc_text(doc, "gid", 40),
+            id: doc_text(doc, "gid", 120),
             stamp: doc_whole(doc, "gs").unwrap_or(-1),
             title: doc_text(doc, "t", 120),
             zone: doc_text(doc, "z", 80),
@@ -2284,6 +2307,124 @@ impl PolestarStep {
             && step.quest_title.is_none()
             && step.x.is_none();
         (!empty).then(|| (Some(step), why))
+    }
+}
+
+/// All dynamic guide geometry belongs to one map and one displayed guide step.
+#[derive(Debug, PartialEq)]
+pub struct GuidePins {
+    pub map: i64,
+    stamp: i64,
+    id: Option<String>,
+    step: i64,
+    pub markers: Vec<GuidePin>,
+    pub path: Option<NavPath>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinKind {
+    Target,
+    Area,
+    Spawn,
+    Goal,
+    HandIn,
+    Available,
+    Travel,
+    Service,
+    Upcoming,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct GuidePin {
+    pub kind: PinKind,
+    pub continent: i64,
+    pub north: f64,
+    pub west: f64,
+    pub radius: Option<f64>,
+    pub hull: Vec<(f64, f64)>,
+    pub number: Option<i64>,
+}
+
+impl GuidePins {
+    fn matches(&self, g: &Guide) -> bool {
+        g.have
+            && !g.none
+            && !g.complete
+            && g.companion != Some(false)
+            && g.stamp == self.stamp
+            && g.id == self.id
+            && g.shown == Some(self.step)
+    }
+
+    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+        let pins = doc
+            .get("pins")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        if pins.len() > 128 {
+            return None;
+        }
+        let path = if doc.get("legs").is_some_and(Value::is_array) {
+            let path = NavPath::read(doc, false)?;
+            if let Some(p) = &path
+                && (p.death
+                    || p.legs.len() > 32
+                    || p.legs.iter().map(|l| l.points.len()).sum::<usize>() > 320)
+            {
+                return None;
+            }
+            path
+        } else {
+            None
+        };
+        let markers = pins
+            .iter()
+            .filter_map(|p| GuidePin::parse(p.as_object()?))
+            .collect();
+        Some(Self {
+            map: doc_bounded(doc, "m", 1, 100000)?,
+            stamp: doc_bounded(doc, "gs", 432, 1295)?,
+            id: doc_text(doc, "gid", 120),
+            step: doc_bounded(doc, "i", 1, MAX_STEPS as i64)?,
+            markers,
+            path,
+        })
+    }
+}
+
+impl GuidePin {
+    fn parse(p: &Map<String, Value>) -> Option<Self> {
+        let kind = match p.get("k")?.as_str()? {
+            "target" => PinKind::Target,
+            "area" => PinKind::Area,
+            "spawn" => PinKind::Spawn,
+            "goal" => PinKind::Goal,
+            "handin" => PinKind::HandIn,
+            "available" => PinKind::Available,
+            "travel" => PinKind::Travel,
+            "service" => PinKind::Service,
+            "next" => PinKind::Upcoming,
+            _ => return None,
+        };
+        let yard = |value: f64| (value.abs() <= 100000.).then_some(value);
+        let mut hull = Vec::new();
+        if let Some(coords) = p.get("h").and_then(Value::as_array) {
+            if !(6..=40).contains(&coords.len()) || coords.len() % 2 != 0 {
+                return None;
+            }
+            for pt in coords.chunks_exact(2) {
+                hull.push((yard(pt[0].as_f64()?)?, yard(pt[1].as_f64()?)?));
+            }
+        }
+        Some(Self {
+            kind,
+            continent: doc_bounded(p, "c", 0, 100000)?,
+            north: yard(doc_number(p, "x")?)?,
+            west: yard(doc_number(p, "y")?)?,
+            radius: doc_number(p, "r").filter(|r| (0.1..=5000.).contains(r)),
+            hull,
+            number: doc_bounded(p, "n", 1, MAX_STEPS as i64),
+        })
     }
 }
 
@@ -5757,6 +5898,42 @@ mod tests {
         assert_eq!(step.current, Some(7));
         assert_eq!(step.goals[0].npc.as_deref(), Some("Keeper Dawn"));
         assert_eq!(ps.reply_serial, 2);
+    }
+
+    #[test]
+    fn guide_pins_are_bounded_and_follow_zone_step_and_withdrawal() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        let mut guide = json!({"type":"pguide","have":true,"gid":"woods","gs":600,"s":2,"n":4});
+        let mut pins = json!({"type":"pgpins","m":47,"gid":"woods","gs":600,"i":2,
+            "pins":[{"k":"target","c":0,"x":30.5,"y":28},{"k":"area","c":0,"x":10,"y":22,"h":[0,1,2,3,4,5]},
+                    {"k":"unknown"},{"k":"spawn","c":0,"x":1234567,"y":9}],
+            "legs":[{"c":0,"p":[10,20,21,30]}]});
+        log.send(1, json!({"type":"full","map":{"mapID":47,"x":0.2,"y":0.5}}));
+        log.send(2, guide.clone());
+        log.send(3, pins.clone());
+        assert!(reader.poll());
+        let snapshot = reader.world.docs.polestar.pins.as_ref().unwrap();
+        assert_eq!(snapshot.markers.len(), 2);
+        assert_eq!(snapshot.markers[1].hull.len(), 3);
+        assert_eq!(snapshot.path.as_ref().unwrap().legs[0].points.len(), 2);
+        guide["s"] = json!(3);
+        log.send(4, guide.clone());
+        log.send(5, pins.clone());
+        assert!(reader.poll() && reader.world.docs.polestar.pins.is_none());
+        pins["i"] = json!(3);
+        log.send(6, pins.clone());
+        assert!(reader.poll() && reader.world.docs.polestar.pins.is_some());
+        log.send(7, json!({"type":"pos","map":{"mapID":46}}));
+        log.send(8, pins.clone());
+        assert!(reader.poll() && reader.world.docs.polestar.pins.is_none());
+        pins["m"] = json!(46);
+        log.send(9, pins.clone());
+        assert!(reader.poll() && reader.world.docs.polestar.pins.is_some());
+        log.send(10, json!({"type":"pgpins","none":true}));
+        pins["pins"] = json!(vec![json!({}); 129]);
+        log.send(11, pins);
+        assert!(reader.poll() && reader.world.docs.polestar.pins.is_none());
     }
 
     #[test]

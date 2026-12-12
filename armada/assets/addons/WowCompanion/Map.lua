@@ -2824,7 +2824,7 @@ end
 -- for the app, a long journey lost the current walk's corners and the 30 yd look-ahead cut across them - through a building, over
 -- a cliff edge). Only past PTS_FULL points in all (a safety cap) is it thinned. raw = Polestar's legs already read (the ticker's
 -- one read for both copies); else read here.
-function WC.pnav.geom()
+function WC.pnav.geom(guide)
     local P = _G.Polestar
     local api = WC.pnav.api()
     WC.pnav.geomWhy = "noapi"                                           -- pn5: why geom() gave nothing (the pnavt diag's gw)
@@ -2834,7 +2834,8 @@ function WC.pnav.geom()
         -- pn4: while the app's Polestar row holds, Polestar's own target (its step, after it dropped our GO) is the one we want too
         if okA and not act then WC.pnav.geomWhy = "inactive"; return nil end
         -- cd1: as a ghost, Polestar's held corpse run (or Spirit Healer) is read whoever set it
-        if okA and owner ~= WC.pnav.OWNER and not WC.pnav.psOn() and not WC.pnav.ghostHeld() then WC.pnav.geomWhy = "owner"; return nil end
+        if okA and guide and owner ~= nil then return nil end
+        if okA and not guide and owner ~= WC.pnav.OWNER and not WC.pnav.psOn() and not WC.pnav.ghostHeld() then WC.pnav.geomWhy = "owner"; return nil end
     end
     local okG, legs = pcall(P.Nav.GetRouteGeometry)
     if not okG or type(legs) ~= "table" then WC.pnav.geomWhy = okG and "none" or "err"; return nil end
@@ -3082,7 +3083,7 @@ do
         local okH, gh = pcall(P.ghostHeld)
         gh = okH and gh == true
         pcall(P.deathTick)
-        pcall(P.follow, P.active or P.psOn() or gh)
+        pcall(P.follow, P.active or P.psOn() or gh or WC.pg.attached())
         local okG, raw = false, nil
         if P.active or P.psOn() or gh then okG, raw = pcall(P.geom) end
         pcall(P.diag, okG, raw)
@@ -3663,6 +3664,7 @@ function WC.pg.disconnect()
     pg.at, pg.openAt, pg.passN = nil, nil, (pg.passN or 0) + 1
     WC.pnav.psAt, WC.pnav.psSaid = nil, true
     WC.pnav.follow(false)
+    pg.clearPins()
     pg.releasing = WC.pnav.active
     pg.dirty(false)
     pg.release()
@@ -4155,6 +4157,107 @@ end
 function WC.pg.send(d)
     pcall(function() WC.send(WC.encode(d)); WC.push() end)
 end
+-- One snapshot for all three map views. Polestar owns layer visibility,
+-- the target, map frame conversion and routing. Never call pin callbacks.
+WC.pg.layers = {
+    { "nav.target", "target", 1 }, { "nav.areas", "area", 10 },
+    { "nav.spots", "spawn", 30 }, { "nav.goals", "goal", 10 },
+    { "nav.goalAreas", "goal", 6 }, { "nav.here", "spawn", 8 },
+    { "nav.hereAreas", "area", 4 }, { "nav.route", "travel", 10 },
+    { "nav.upcoming", "next", 8 }, { "quests.turnin", "handin", 12 },
+    { "quests.available", "available", 12 }, { "maps.services", "service", 16 },
+    { "quests.objectives", "spawn", 16 },
+}
+function WC.pg.clearPins()
+    if WC.pg.pinSig then
+        WC.pg.pinSig = nil
+        WC.pg.send({ type = "pgpins", v = 1, none = true })
+    end
+end
+function WC.pg.pinDoc()
+    local pg, pn = WC.pg, WC.pnav
+    if not pg.attached() or pn.active or pn.ghostHeld() or pn.psOn() then return end
+    local E, G, P = pg.api()
+    if not E then return end
+    local id, map, index = pg.active(E, G), C_Map.GetBestMapForUnit("player"), E.GetStepIndex()
+    if not (id and pg.num(map) and pg.num(index)) then return end
+    local pins, compat, out = P.Pins, P.Compat or {}, {}
+    local doc = { type = "pgpins", v = 1, gs = pg.hash(id), gid = pg.plain(tostring(id), 120),
+                  i = index, m = map, pins = out }
+    local function yard(v)
+        if pg.num(v) and math.abs(v) <= 100000 then return math.floor(v * 10 + 0.5) / 10 end
+    end
+    local continent, north, west, south, east
+    if type(compat.MapToWorld) == "function" then
+        continent, north, west = compat.MapToWorld(map, 0, 0)
+        local c, x, y = compat.MapToWorld(map, 100, 100)
+        if c == continent then south, east = x, y end
+    end
+    local areas = 0
+    local function add(p, kind)
+        if type(p) ~= "table" then return end
+        local c, x, y = p.c, p.wx, p.wy
+        if not (c and x and y) and p.map and p.x and p.y and compat.MapToWorld then
+            c, x, y = compat.MapToWorld(p.map, p.x, p.y, p.f)
+        end
+        x, y = yard(x), yard(y)
+        if not (pg.num(c) and x and y) or (continent and c ~= continent) then return end
+        if kind ~= "target" and north and west and south and east
+            and (x < math.min(north, south) or x > math.max(north, south)
+              or y < math.min(west, east) or y > math.max(west, east)) then return end
+        local pin = { k = kind, c = c, x = x, y = y, r = yard(p.area or p.radius) }
+        if kind == "next" or kind == "travel" then pin.n = pg.num(p.step or tonumber(p.text) or (p.steps and p.steps[1])) end
+        if type(p.hull) == "table" and areas < 16 then
+            local n, hull = math.floor(#p.hull / 2), {}
+            -- Sample around the polygon, keeping up to 20 vertices.
+            for i = 0, math.min(20, n) - 1 do
+                local j = 1 + 2 * math.floor(i * n / math.min(20, n))
+                local a, b = yard(p.hull[j]), yard(p.hull[j + 1])
+                if a and b then hull[#hull + 1], hull[#hull + 2] = a, b end
+            end
+            if #hull >= 6 then pin.h, areas = hull, areas + 1 end
+        end
+        if p.areaOnly and not pin.h and not pin.r then return end
+        out[#out + 1] = pin
+    end
+    if pins and type(pins.GetLayer) == "function" then
+        for _, spec in ipairs(pg.layers) do
+            local name, kind, limit = spec[1], spec[2], spec[3]
+            if not pins.IsLayerVisible or pins.IsLayerVisible(name) then
+                local layer, start = pins.GetLayer(name), #out
+                if type(layer) == "table" then
+                    for i = 1, math.min(#layer, 96) do
+                        if #out >= 128 or #out - start >= limit then break end
+                        add(layer[i], kind)
+                    end
+                end
+            end
+        end
+    end
+    local raw = pn.geom(true)
+    if raw then
+        local legs, n = pn.route(false, raw), 0
+        doc.legs = {}
+        for _, leg in ipairs(legs) do
+            n = n + #leg.p / 2
+            if n > 320 or #doc.legs >= 32 then break end
+            doc.legs[#doc.legs + 1] = leg
+        end
+    end
+    if #out > 0 or (doc.legs and #doc.legs > 0) then return doc end
+end
+function WC.pg.publishPins()
+    local ok, doc = pcall(WC.pg.pinDoc)
+    if not (ok and doc) then return WC.pg.clearPins() end
+    local wire = WC.encode(doc)
+    if #wire > 32768 then return WC.pg.clearPins() end
+    if WC.pg.pinSig ~= wire or GetTime() - WC.pg.pinAt >= 10 then
+        WC.pg.pinSig, WC.pg.pinAt = wire, GetTime()
+        WC.send(wire)
+        WC.push()
+    end
+end
+
 function WC.pg.say(op, ok, why, i)
     WC.pg.send({ type = "pgop", v = WC.pg.V, op = op, ok = ok and true or false, why = why, i = i })
 end
@@ -4820,6 +4923,7 @@ do
         local PG = WC.pg
         -- no Polestar we know: said ONCE ({have = false}: the app's tab and Home's header go, never a stale guide), then no doc
         if not PG.api() then
+            PG.clearPins()
             if PG.gone ~= true then PG.gone, PG.sig = true, nil; PG.send({ type = "pguide", v = PG.V, have = false }) end
             return
         end
@@ -4843,6 +4947,7 @@ do
             pcall(PG.flush)
             pcall(PG.keep.note)                                          -- pgk1: the mirror of Polestar's progress (after the look only)
         end
+        pcall(PG.publishPins)
     end)
 end
 
