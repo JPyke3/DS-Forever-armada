@@ -1,4 +1,6 @@
 use super::*;
+use crate::world::chat::Available;
+pub(crate) use crate::world::chat::Channel;
 
 pub(crate) const MAX_BYTES: usize = 255;
 
@@ -22,53 +24,60 @@ pub(crate) fn validate(text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Channel {
-    #[default]
-    Say,
-    Party,
-    Raid,
-}
-
 impl Channel {
-    pub(crate) fn group(chat: &Value) -> Option<Self> {
-        let can = &chat["can"];
-        let party = can["party"].as_bool()?;
-        Some(if can["raid"].as_bool()? {
-            Self::Raid
-        } else if party {
-            Self::Party
-        } else {
-            Self::Say
-        })
-    }
-
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn label(&self) -> &str {
         match self {
             Self::Say => "Say",
+            Self::Yell => "Yell",
             Self::Party => "Party",
             Self::Raid => "Raid",
+            Self::Guild => "Guild",
+            Self::Named(name) | Self::Whisper(name) => name,
         }
     }
 
-    fn send_column(self) -> u32 {
+    fn wire(&self) -> (&'static str, u32, u32) {
         match self {
-            Self::Say => 5,
-            Self::Party => 6,
-            Self::Raid => 7,
+            Self::Say => ("SAY", 16, 5),
+            Self::Party => ("PARTY", 17, 6),
+            Self::Raid => ("RAID", 18, 7),
+            Self::Guild => ("GUILD", 19, 8),
+            Self::Yell => ("YELL", 20, 9),
+            Self::Whisper(_) => ("WHISPER", 22, 10),
+            Self::Named(_) => ("CHANNEL", 11, 11),
         }
     }
 
-    fn type_column(self) -> u32 {
+    fn recipient(&self, can: &Available) -> Option<Recipient> {
         match self {
-            Self::Say => 16,
-            Self::Party => 17,
-            Self::Raid => 18,
+            Self::Named(name) => can.joined(name).map(|joined| Recipient {
+                text: joined.number.to_string(),
+                joined_name: Some(joined.full_name.clone()),
+            }),
+            Self::Whisper(name) => Some(Recipient {
+                text: name.clone(),
+                joined_name: None,
+            }),
+            _ => None,
         }
     }
 }
 
-fn letters(body: &str) -> VecDeque<PadCell> {
+#[derive(PartialEq, Eq)]
+struct Recipient {
+    text: String,
+    joined_name: Option<String>,
+}
+
+fn matches_buffer(doc: &Map<String, Value>, len: &str, hash: &str, text: &str) -> bool {
+    let expected = text
+        .bytes()
+        .fold(0u64, |h, b| (h * 31 + u64::from(b)) % 16777213);
+    doc.get(len).and_then(Value::as_u64) == Some(text.len() as u64)
+        && doc.get(hash).and_then(Value::as_u64) == Some(expected)
+}
+
+fn letters(body: &str, check: PadCell) -> VecDeque<PadCell> {
     let mut cells = VecDeque::new();
     for byte in body.bytes() {
         let code = if byte >= 128 {
@@ -83,21 +92,30 @@ fn letters(body: &str) -> VecDeque<PadCell> {
             _ => ("chs", code - 88),
         });
     }
-    cells.push_back(("chcmd", 4));
+    cells.push_back(check);
     cells
+}
+
+#[derive(Clone, Copy)]
+enum Buffer {
+    Recipient,
+    Body,
 }
 
 enum Phase {
     Clear,
-    Typing(VecDeque<PadCell>),
-    Check,
-    Ready,
+    Typing(Buffer, VecDeque<PadCell>),
+    Check(Buffer),
+    Ready { expires: SystemTime },
     Sent,
 }
 
 struct Submission {
     channel: Channel,
+    group: &'static str,
     body: String,
+    recipient: Option<Recipient>,
+    capture: SystemTime,
     phase: Phase,
     since: SystemTime,
     cancelled: Arc<AtomicBool>,
@@ -105,7 +123,7 @@ struct Submission {
 
 #[derive(Default)]
 pub(super) struct Feed {
-    session: Option<(u64, Channel)>,
+    session: Option<(u64, Available)>,
     last: u64,
     pending: Option<Submission>,
     result: Option<Result<(Channel, String), &'static str>>,
@@ -137,27 +155,30 @@ impl Feed {
                 let session = doc
                     .get("chat")
                     .filter(|c| c["v"] == "chat43")
-                    .and_then(|c| Some((c["s"].as_u64()?, Channel::group(c)?)));
-                if session != self.session {
+                    .and_then(|c| Some((c["s"].as_u64()?, Available::read(c)?)));
+                if self.session.as_ref().map(|s| s.0) != session.as_ref().map(|s| s.0) {
                     self.cancel();
-                    if self.session.map(|s| s.0) != session.map(|s| s.0) {
-                        self.last = 0;
-                    }
-                    self.session = session;
+                    self.last = 0;
+                } else if let Some(s) = &self.pending
+                    && let Some((_, can)) = &session
+                    && (can.group.wire().0 != s.group
+                        || !can.allows(&s.channel)
+                        || s.channel.recipient(can) != s.recipient)
+                {
+                    self.cancel();
                 }
+                self.session = session;
                 return;
             }
             Some("chatq") => {
                 // A type change can arrive after the body check, before the send tap.
                 if let Some(s) = &self.pending
                     && stamp >= s.since
-                    && !(doc.get("v").is_some_and(|v| v == "chat43")
+                    && !(matches!(s.phase, Phase::Clear)
+                        && doc.get("v").is_some_and(|v| v == "chat43")
                         && doc.get("op").is_some_and(|v| v == "type")
                         && doc.get("ok").is_some_and(|v| v == true)
-                        && doc
-                            .get("ty")
-                            .and_then(Value::as_str)
-                            .is_some_and(|ty| ty.eq_ignore_ascii_case(s.channel.label())))
+                        && doc.get("ty").and_then(Value::as_str) == Some(s.channel.wire().0))
                 {
                     self.cancel();
                 }
@@ -183,50 +204,87 @@ impl Feed {
         let matches =
             |key: &str, expected: u64| doc.get(key).and_then(Value::as_u64) == Some(expected);
         if !doc.get("ok").is_some_and(|v| v == true)
-            || !doc
-                .get("ty")
-                .and_then(Value::as_str)
-                .is_some_and(|ty| ty.eq_ignore_ascii_case(s.channel.label()))
-            || !doc.get("into").is_some_and(|v| v == "body")
+            || doc.get("ty").and_then(Value::as_str) != Some(s.channel.wire().0)
             || doc.contains_key("field")
         {
             self.cancel();
             return;
         }
+        let body = doc.get("into").is_some_and(|v| v == "body");
+        let target_ok = s
+            .recipient
+            .as_ref()
+            .is_none_or(|target| matches_buffer(doc, "tlen", "th", &target.text));
         match (&s.phase, op) {
             (Phase::Clear, Some("clear"))
-                if row == Some("chq")
+                if body
+                    && row == Some("chq")
                     && matches("len", 0)
                     && matches("h", 0)
                     && matches("col", 13) =>
             {
-                s.phase = Phase::Typing(letters(&s.body));
+                s.phase = if let Some(recipient) = &s.recipient {
+                    let mut keys = letters(&recipient.text, ("chq", 15));
+                    keys.push_front(("chq", 13));
+                    keys.push_front(("chq", 14));
+                    Phase::Typing(Buffer::Recipient, keys)
+                } else {
+                    Phase::Typing(Buffer::Body, letters(&s.body, ("chcmd", 4)))
+                };
             }
-            (Phase::Check, Some("body")) => {
-                let hash = s
-                    .body
-                    .bytes()
-                    .fold(0u64, |h, b| (h * 31 + u64::from(b)) % 16777213);
-                if row == Some("chcmd")
-                    && matches("len", s.body.len() as u64)
-                    && matches("h", hash)
-                    && matches("col", 4)
+            (Phase::Check(Buffer::Recipient), Some("body")) => {
+                if body
+                    && target_ok
+                    && row == Some("chq")
+                    && matches("col", 15)
+                    && matches_buffer(doc, "len", "h", "")
                 {
-                    s.phase = Phase::Ready;
+                    s.phase = Phase::Typing(Buffer::Body, letters(&s.body, ("chcmd", 4)));
+                } else {
+                    self.cancel();
+                }
+            }
+            (Phase::Check(Buffer::Body), Some("body")) => {
+                let checked = doc.get("checked").unwrap_or(&Value::Null);
+                let target = s
+                    .recipient
+                    .as_ref()
+                    .map_or("", |target| target.text.as_str());
+                let joined_name = s
+                    .recipient
+                    .as_ref()
+                    .and_then(|target| target.joined_name.as_deref());
+                if body
+                    && target_ok
+                    && row == Some("chcmd")
+                    && matches("col", 4)
+                    && matches_buffer(doc, "len", "h", &s.body)
+                    && checked["body"].as_str() == Some(s.body.as_str())
+                    && checked["target"].as_str() == Some(target)
+                    && checked["channelName"].as_str() == joined_name
+                    && checked["group"].as_str() == Some(s.group)
+                {
+                    s.phase = Phase::Ready {
+                        expires: stamp + POST_TIME,
+                    };
                 } else {
                     self.cancel();
                 }
             }
             (Phase::Sent, Some("send"))
-                if row == Some("chcmd")
+                if body
+                    && target_ok
+                    && row == Some("chcmd")
                     && matches("len", 0)
                     && matches("h", 0)
-                    && matches("col", u64::from(s.channel.send_column())) =>
+                    && matches("col", u64::from(s.channel.wire().2)) =>
             {
-                self.result = Some(Ok((s.channel, std::mem::take(&mut s.body))));
+                self.result = Some(Ok((s.channel.clone(), std::mem::take(&mut s.body))));
                 self.pending = None;
             }
-            (Phase::Ready, _) => self.cancel(),
+            (Phase::Ready { .. }, _) => self.cancel(),
+            (Phase::Typing(Buffer::Recipient, _) | Phase::Check(Buffer::Recipient), _) => {}
+            _ if !body || (!matches!(s.phase, Phase::Clear) && !target_ok) => self.cancel(),
             _ => {}
         }
     }
@@ -267,9 +325,8 @@ impl InputControls {
     ) -> Result<(), &'static str> {
         validate(&body)?;
         let chat = &self.state.book.chat;
-        if !chat
-            .session
-            .is_some_and(|(_, g)| channel == g || channel == Channel::Say)
+        let (_, can) = chat.session.as_ref().ok_or("Waiting for WoW chat…")?;
+        if !can.allows(&channel)
             || !self
                 .capture_at(Page::Chat, now)
                 .is_some_and(|v| v.opened == capture)
@@ -283,16 +340,23 @@ impl InputControls {
         if hub.data["typing"] != false {
             return Err("Finish typing in WoW first.");
         }
-        taps(hub, now, "chcmd", &[4, channel.send_column()])?;
+        let (_, type_column, send_column) = channel.wire();
+        taps(hub, now, "chcmd", &[4, send_column])?;
+        let group = can.group.wire().0;
+        let recipient = channel.recipient(can);
         let cancelled = Arc::new(AtomicBool::new(false));
         self.post_chat(
-            &[("chq", channel.type_column()), ("chq", 15), ("chq", 13)],
+            &[("chq", type_column), ("chq", 15), ("chq", 13)],
             Arc::clone(&cancelled),
             now,
+            None,
         )?;
         self.state.book.chat.pending = Some(Submission {
             channel,
+            group,
             body,
+            recipient,
+            capture,
             phase: Phase::Clear,
             since: now.wall,
             cancelled,
@@ -304,12 +368,15 @@ impl InputControls {
         let Some(s) = &self.state.book.chat.pending else {
             return;
         };
-        if self.capture_at(Page::Chat, now).is_none()
+        if !self
+            .capture_at(Page::Chat, now)
+            .is_some_and(|visit| visit.opened == s.capture)
             || !self
                 .state
                 .fresh_hub(now)
                 .is_ok_and(|hub| hub.data["typing"] == false)
             || now.wall >= s.since + FRESH_TIME
+            || matches!(s.phase, Phase::Ready { expires } if now.wall >= expires)
         {
             self.state.book.chat.cancel();
             return;
@@ -320,24 +387,25 @@ impl InputControls {
         let Some(s) = &mut self.state.book.chat.pending else {
             return;
         };
-        let cells = match &mut s.phase {
-            Phase::Typing(keys) => {
+        let (cells, expires) = match &mut s.phase {
+            Phase::Typing(buffer, keys) => {
                 // Bound each batch to fit the transport's three-second tap deadline.
                 let chunk = keys.drain(..keys.len().min(6)).collect();
                 if keys.is_empty() {
-                    s.phase = Phase::Check;
+                    s.phase = Phase::Check(*buffer);
                 }
-                chunk
+                (chunk, None)
             }
-            Phase::Ready => {
+            Phase::Ready { expires } => {
+                let expires = *expires;
                 s.phase = Phase::Sent;
-                vec![("chcmd", s.channel.send_column())]
+                (vec![("chcmd", s.channel.wire().2)], Some(expires))
             }
             _ => return,
         };
         s.since = now.wall;
         let cancelled = Arc::clone(&s.cancelled);
-        if let Err(why) = self.post_chat(&cells, cancelled, now) {
+        if let Err(why) = self.post_chat(&cells, cancelled, now, expires) {
             self.state.book.failed(why.into());
         }
     }
@@ -347,11 +415,15 @@ impl InputControls {
         cells: &[PadCell],
         cancelled: Arc<AtomicBool>,
         now: Clock,
+        expires: Option<SystemTime>,
     ) -> Result<(), &'static str> {
         let hub = self.state.fresh_hub(now)?;
         let mut batch = Vec::new();
         for &(row, col) in cells {
-            let tap = taps(hub, now, row, &[col])?.pop().unwrap();
+            let mut tap = taps(hub, now, row, &[col])?.pop().unwrap();
+            if let Some(expires) = expires {
+                tap.expires = tap.expires.min(expires);
+            }
             batch.push(((row, col), tap));
         }
         self.send(

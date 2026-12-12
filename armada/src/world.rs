@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use regex::bytes::Regex;
+pub(crate) mod chat;
 pub(crate) mod holds;
 mod log_padding;
 pub(crate) mod social;
@@ -842,7 +843,11 @@ impl World {
             "lines".into(),
             Value::Array(by_index.into_values().skip(skip).collect()),
         );
-        self.merge("chat", chat)
+        if reset {
+            self.set("chat", Some(Value::Object(chat)))
+        } else {
+            self.merge("chat", chat)
+        }
     }
 
     fn update_talents(&mut self, tree: Map<String, Value>) -> bool {

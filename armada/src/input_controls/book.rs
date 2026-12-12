@@ -434,7 +434,7 @@ pub(super) fn taps(
         "chq" => (23, 40),
         "chr" => (24, 40),
         "chs" => (25, 40),
-        "chcmd" => (26, 8),
+        "chcmd" => (26, 12),
         "idlg" => (9, 40),
         "pause" => (10, 60),
         "radial" => (32, 30),
@@ -444,7 +444,9 @@ pub(super) fn taps(
     };
     let pad = &hub.data["pad"];
     let row = TapRow::parse(pad, name)?;
-    if pad["rows"][name] != index || row.columns != size {
+    let legacy_chat_prefix =
+        name == "chcmd" && row.columns == 8 && columns.iter().all(|col| matches!(col, 2 | 3));
+    if pad["rows"][name] != index || (row.columns != size && !legacy_chat_prefix) {
         return Err(BAD_CELL);
     }
     columns

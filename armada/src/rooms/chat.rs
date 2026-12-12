@@ -217,11 +217,13 @@ impl State {
             }
             self.session = doc["s"].clone();
         }
-        let changed = Channel::group(doc).filter(|group| self.group != *group);
-        if let Some(group) = changed {
-            self.group = group;
-            self.channel = group;
-            self.talk_channel = group;
+        let changed = crate::world::chat::Available::read(doc)
+            .map(|can| can.group)
+            .filter(|group| self.group != *group);
+        if let Some(group) = &changed {
+            self.group = group.clone();
+            self.channel = group.clone();
+            self.talk_channel = group.clone();
             self.status = "";
         }
         if let Some(result) = result {
@@ -253,7 +255,7 @@ impl State {
     fn heard(&mut self, words: String) {
         let mut draft = self.draft.text();
         if draft.is_empty() {
-            self.channel = self.talk_channel;
+            self.channel = self.talk_channel.clone();
         } else if !draft.ends_with(' ') {
             draft.push(' ');
         }
@@ -429,7 +431,7 @@ impl State {
             if let Some(capture) = capture.filter(|_| can_copy) {
                 confirm_button(
                     button,
-                    RoomMessage::Chat(Message::Send(capture, self.channel)),
+                    RoomMessage::Chat(Message::Send(capture, self.channel.clone())),
                 )
             } else {
                 button.into()
@@ -532,7 +534,7 @@ impl State {
                     .push_maybe((self.group != Channel::Say).then(|| control(
                         self.group.label(),
                         self.channel == self.group,
-                        Message::Channel(self.group)
+                        Message::Channel(self.group.clone())
                     )))
                     .push(talk)
                     .push(text(error.unwrap_or(status)).size(15).color(MUTED))

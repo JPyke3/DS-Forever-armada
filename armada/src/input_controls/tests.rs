@@ -3802,7 +3802,7 @@ fn chat_fixture(party: bool) -> (Fixture, SystemTime) {
         ("chcmd", 26),
     ] {
         pad["rows"][row] = json!(index);
-        pad["sizes"][row] = json!(if row == "chcmd" { 8 } else { 40 });
+        pad["sizes"][row] = json!(if row == "chcmd" { 12 } else { 40 });
     }
     f.observe(report);
     f.observe(
@@ -3819,20 +3819,30 @@ fn chat_fixture(party: bool) -> (Fixture, SystemTime) {
 }
 
 impl Fixture {
-    fn chat_ack(&mut self, ty: &str, op: &str, n: u32, len: u32, h: u32) {
+    fn chat_ack(&mut self, ty: &str, op: &str, n: u32, len: u32, h: u32, body: &str) {
         let (row, col) = match op {
             "clear" => ("chq", 13),
             "body" => ("chcmd", 4),
-            "send" if ty == "SAY" => ("chcmd", 5),
-            "send" if ty == "PARTY" => ("chcmd", 6),
-            "send" if ty == "RAID" => ("chcmd", 7),
+            "send" => (
+                "chcmd",
+                match ty {
+                    "SAY" => 5,
+                    "PARTY" => 6,
+                    "RAID" => 7,
+                    "GUILD" => 8,
+                    "YELL" => 9,
+                    _ => unreachable!(),
+                },
+            ),
             _ => unreachable!(),
         };
+        let mut doc = json!({"type":"chatt","v":"chat43","ty":ty,"into":"body","row":row,
+            "op":op,"col":col,"n":n,"ok":true,"len":len,"h":h});
+        if op == "body" {
+            doc["checked"] = json!({"body":body,"target":"","group":ty});
+        }
         self.advance(seconds(1));
-        self.observe(
-            json!({"type":"chatt","v":"chat43","ty":ty,"into":"body","row":row,
-            "op":op,"col":col,"n":n,"ok":true,"len":len,"h":h}),
-        );
+        self.observe(doc);
         self.controls.tick_at(true, self.now);
     }
 }
@@ -3844,24 +3854,24 @@ fn chat_sends_only_after_checking_the_addon_buffer_and_waits_for_confirmation() 
         let (mut f, capture) = chat_fixture(channel == Party);
         assert!(f.taps.try_recv().is_err());
         f.controls
-            .submit_chat_at(capture, channel, "Hi!".into(), f.now)
+            .submit_chat_at(capture, channel.clone(), "Hi!".into(), f.now)
             .unwrap();
         f.expect_cells(23, &[column, 15, 13]);
-        f.chat_ack(ty, "clear", 2, 0, 0);
+        f.chat_ack(ty, "clear", 2, 0, 0, "");
         f.expect_cells(24, &[24]);
         f.expect_cells(25, &[17]);
         f.expect_cells(23, &[25]);
         f.expect_cells(26, &[4]);
         assert!(f.taps.try_recv().is_err());
-        f.chat_ack(ty, "body", 6, 3, 72480);
+        f.chat_ack(ty, "body", 6, 3, 72480, "Hi!");
         f.expect_cells(26, &[if channel == Say { 5 } else { 6 }]);
         assert!(f.controls.take_chat_result().is_none());
         assert!(
             f.controls
-                .submit_chat_at(capture, channel, "Hi!".into(), f.now)
+                .submit_chat_at(capture, channel.clone(), "Hi!".into(), f.now)
                 .is_err()
         );
-        f.chat_ack(ty, "send", 7, 0, 0);
+        f.chat_ack(ty, "send", 7, 0, 0, "");
         assert_eq!(
             f.controls.take_chat_result(),
             Some(Ok((channel, "Hi!".into())))
@@ -3899,7 +3909,7 @@ fn chat_rejects_stale_capture_and_unsafe_text_and_never_retargets_a_send() {
         .submit_chat_at(capture, Party, "é".into(), f.now)
         .unwrap();
     f.expect_cells(23, &[17, 15, 13]);
-    f.chat_ack("PARTY", "clear", 2, 0, 0);
+    f.chat_ack("PARTY", "clear", 2, 0, 0, "");
     f.expect_cells(26, &[3]);
     f.expect_cells(23, &[27]);
     f.expect_cells(26, &[2]);
@@ -3908,7 +3918,7 @@ fn chat_rejects_stale_capture_and_unsafe_text_and_never_retargets_a_send() {
     f.observe(
         json!({"type":"chat","chat":{"s":1,"v":"chat43","can":{"party":false,"raid":false}}}),
     );
-    f.chat_ack("PARTY", "body", 7, 2, 6214);
+    f.chat_ack("PARTY", "body", 7, 2, 6214, "é");
     assert!(f.taps.try_recv().is_err());
     assert!(f.controls.take_chat_result().unwrap().is_err());
 }
@@ -3916,18 +3926,19 @@ fn chat_rejects_stale_capture_and_unsafe_text_and_never_retargets_a_send() {
 #[test]
 fn chat_never_commits_a_dropped_letter_wrong_destination_or_lost_visit() {
     use book::chat::Channel::Party;
-    for (ty, hash, lost) in [
-        ("PARTY", 1, false),
-        ("SAY", 3296, false),
-        ("FIELD", 3296, false),
-        ("PARTY", 3296, true),
+    for (ty, hash, lost, body) in [
+        ("PARTY", 1, false, "g"),
+        ("SAY", 3296, false, "gg"),
+        ("FIELD", 3296, false, "gg"),
+        ("PARTY", 3296, true, "gg"),
+        ("PARTY", 3296, false, "hH"),
     ] {
         let (mut f, capture) = chat_fixture(true);
         f.controls
             .submit_chat_at(capture, Party, "gg".into(), f.now)
             .unwrap();
         f.expect_cells(23, &[17, 15, 13]);
-        f.chat_ack("PARTY", "clear", 2, 0, 0);
+        f.chat_ack("PARTY", "clear", 2, 0, 0, "");
         f.expect_cells(25, &[15]);
         f.advance(COOLDOWN);
         f.controls.tick_at(true, f.now);
@@ -3936,7 +3947,7 @@ fn chat_never_commits_a_dropped_letter_wrong_destination_or_lost_visit() {
         if lost {
             f.observe(json!({"type":"interact","holder":"npc"}));
         }
-        f.chat_ack(ty, "body", 5, 2, hash);
+        f.chat_ack(ty, "body", 5, 2, hash, body);
         assert!(f.controls.take_chat_result().unwrap().is_err());
         assert!(f.taps.try_recv().is_err());
     }
@@ -3945,7 +3956,13 @@ fn chat_never_commits_a_dropped_letter_wrong_destination_or_lost_visit() {
 #[test]
 fn chat_reports_interrupted_sends_and_rejects_a_channel_change_after_verification() {
     use book::chat::Channel::Party;
-    for interruption in ["log reset", "channel change", "focus loss"] {
+    for interruption in [
+        "log reset",
+        "channel change",
+        "focus loss",
+        "expired",
+        "borrowed field",
+    ] {
         let (mut f, capture) = chat_fixture(true);
         f.controls
             .submit_chat_at(capture, Party, "Hi!".into(), f.now)
@@ -3953,7 +3970,7 @@ fn chat_reports_interrupted_sends_and_rejects_a_channel_change_after_verificatio
         f.expect_cells(23, &[17, 15, 13]);
         let channel = |ty| json!({"type":"chatq","v":"chat43","ty":ty,"op":"type","ok":true});
         f.observe_at(channel("PARTY"), f.now.wall);
-        f.chat_ack("PARTY", "clear", 2, 0, 0);
+        f.chat_ack("PARTY", "clear", 2, 0, 0, "");
         f.expect_cells(24, &[24]);
         f.expect_cells(25, &[17]);
         f.expect_cells(23, &[25]);
@@ -3961,7 +3978,8 @@ fn chat_reports_interrupted_sends_and_rejects_a_channel_change_after_verificatio
         f.advance(seconds(1));
         f.observe(
             json!({"type":"chatt","v":"chat43","ty":"PARTY","into":"body","row":"chcmd",
-            "op":"body","col":4,"n":6,"ok":true,"len":3,"h":72480}),
+            "op":"body","col":4,"n":6,"ok":true,"len":3,"h":72480,
+            "checked":{"body":"Hi!","target":"","group":"PARTY"}}),
         );
         match interruption {
             "log reset" => {
@@ -3970,12 +3988,125 @@ fn chat_reports_interrupted_sends_and_rejects_a_channel_change_after_verificatio
             }
             "channel change" => f.observe(channel("SAY")),
             "focus loss" => f.controls.cancel_chat(),
+            "expired" => f.advance(POST_TIME),
+            "borrowed field" => f.observe_at(
+                json!({"type":"chatt","v":"chat43","ty":"FIELD","field":"macline","ok":true,
+                "op":"field","n":7}),
+                f.now.wall,
+            ),
             _ => unreachable!(),
         }
         f.controls.tick_at(true, f.now);
         assert!(f.controls.take_chat_result().unwrap().is_err());
         assert!(f.controls.take_chat_result().is_none());
         assert!(f.taps.try_recv().is_err());
+    }
+}
+
+#[test]
+fn chat_checks_the_exact_whisper_name_and_joined_channel_before_send() {
+    use book::chat::Channel::{Named, Whisper};
+    let channels = |id, name| {
+        json!({"type":"chat","chat":{"s":1,"v":"chat43",
+            "can":{"party":false,"raid":false,"chans":[{"i":id,"n":name}]}}})
+    };
+    for (channel, ty, type_col, send_col, keys, target, hash, name) in [
+        (
+            Whisper("Bo".into()),
+            "WHISPER",
+            22,
+            10,
+            vec![(24, 18), (25, 23)],
+            "Bo",
+            2157,
+            None,
+        ),
+        (
+            Named("Trade".into()),
+            "CHANNEL",
+            11,
+            11,
+            vec![(24, 5)],
+            "5",
+            53,
+            Some("Trade - City"),
+        ),
+    ] {
+        for failure in ["target buffer", "exact recipient", "late", "legacy", "none"] {
+            let (mut f, capture) = chat_fixture(false);
+            f.observe(channels(2, "Trade - City"));
+            f.observe(channels(5, "Trade - City"));
+            f.controls
+                .submit_chat_at(capture, channel.clone(), "Hi!".into(), f.now)
+                .unwrap();
+            f.expect_cells(23, &[type_col, 15, 13]);
+            f.chat_ack(ty, "clear", 2, 0, 0, "");
+            f.expect_cells(23, &[14, 13]);
+            for &(row, col) in &keys {
+                f.expect_cells(row, &[col]);
+            }
+            f.expect_cells(23, &[15]);
+            let ack = |row, col, n, op, len, h, th| {
+                json!({"type":"chatt","v":"chat43","ty":ty,"into":"body","row":row,
+                    "op":op,"col":col,"n":n,"ok":true,"len":len,"h":h,"tlen":keys.len(),"th":th})
+            };
+            f.advance(seconds(1));
+            f.observe(ack(
+                "chq",
+                15,
+                7,
+                "body",
+                0,
+                0,
+                if failure == "target buffer" { 0 } else { hash },
+            ));
+            f.controls.tick_at(true, f.now);
+            if failure != "target buffer" {
+                f.expect_cells(24, &[24]);
+                f.expect_cells(25, &[17]);
+                f.expect_cells(23, &[25]);
+                f.expect_cells(26, &[4]);
+                let mut proof = ack("chcmd", 4, 11, "body", 3, 72480, hash);
+                if failure != "legacy" {
+                    proof["checked"] = json!({"body":"Hi!","group":"SAY","target":target});
+                    if let Some(name) = name {
+                        proof["checked"]["channelName"] = json!(name);
+                    }
+                }
+                if failure == "exact recipient" {
+                    if name.is_some() {
+                        proof["checked"]["channelName"] = json!("Trade - Other City");
+                    } else {
+                        proof["checked"]["target"] = json!("CP");
+                    }
+                }
+                f.advance(seconds(1));
+                f.observe(proof);
+                if failure == "late" {
+                    if name.is_some() {
+                        f.observe(channels(3, "Trade - City"));
+                    } else {
+                        f.observe(ack("chq", 14, 12, "tgt", 3, 72480, 0));
+                    }
+                }
+                f.controls.tick_at(true, f.now);
+            }
+            if failure == "none" {
+                f.expect_cells(26, &[send_col]);
+                f.advance(seconds(1));
+                f.observe(ack("chcmd", send_col, 12, "send", 0, 0, hash));
+                assert_eq!(
+                    f.controls.take_chat_result(),
+                    Some(Ok((channel.clone(), "Hi!".into())))
+                );
+            } else {
+                assert!(
+                    f.controls.take_chat_result().unwrap().is_err(),
+                    "{channel:?} {failure}"
+                );
+            }
+            assert!(f.taps.try_recv().is_err());
+        }
     }
 }
 
