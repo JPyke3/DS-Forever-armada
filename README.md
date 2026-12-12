@@ -30,8 +30,10 @@ Current builds automatically select this tool. If the script reports an incompat
 
 1. Download the AArch64 AppImage from [Releases](https://github.com/JPyke3/DS-Forever-armada/releases).
 2. Make the AppImage executable in your file manager or run `chmod +x DS-Forever-Armada-*.AppImage`. Open it. For Preview 4 or earlier, start it from a terminal with `DSF_PROTON="/path/to/installed/tool" ./DS-Forever-Armada-aarch64.AppImage`, using the directory printed by the installer.
-3. On first launch, select your region. Choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
+3. On first launch, select **US**, **EU**, **Korea**, or **Taiwan**. Choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
 4. When the checks finish, select **Play** and sign in in WoW. To sign in through Armada, select **Battle.net login**, enter your email and password, and choose **Save login** or **Use once**. Unlock the system wallet if prompted. Armada reuses a saved login for the same client.
+
+**Mainland China (CN)** requires [NetEase sign-in in a browser](https://github.com/Jreese702/DS-Forever/blob/6439cef143ae0cc16a878c770fd930689c998a46/companion/app/src/main/java/com/jrees/wowcompanion/GameRegion.kt#L94-L99). WoW’s in-game password screen cannot complete that step. Armada can read CN patch tables, but it cannot launch a mainland China session. A saved CN region, a CN build, or an inherited CN portal stops setup. If you also play in a supported region, select it and confirm its game folder.
 
 The launcher installs the bundled add-ons, enables their game log, and starts WoW. A saved or one-use login uses a private, temporary `login.txt` beside the selected client. Save credentials only for a client you trust. On Thor, the companion takes over the lower display. The startup animation reveals art from your game files as it becomes available. Open **Menu** to change folders, replace or forget your login, or update an installation created by DS Forever. The launcher downloads QuestieDB from its publisher. Polestar is optional.
 

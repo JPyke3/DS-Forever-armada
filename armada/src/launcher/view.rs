@@ -162,6 +162,7 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
 
     let regions = Region::ALL.map(Action::Region);
     match launcher.page {
+        Page::Folder(_) if launcher.region.is_none() => regions.to_vec(),
         Page::Folder(_) => regions
             .into_iter()
             .chain([
@@ -219,6 +220,10 @@ fn can_forget_login(launcher: &Launcher) -> bool {
 
 fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
     let (title, content) = match &launcher.page {
+        Page::Folder(detail) if launcher.region.is_none() => (
+            "Choose a game region",
+            column![body_text(detail, layout), region_options(launcher, layout)],
+        ),
         Page::Folder(detail) => {
             let detail = if detail.is_empty() {
                 "Install it directly, or choose the folder with .build.info, Data, and the Windows ARM64 client."
@@ -677,7 +682,7 @@ fn control_with_label<'a>(
 ) -> Button<'a, Message> {
     let focused = launcher.focused_action() == Some(action);
     let kind = match action {
-        Action::Region(region) if launcher.region == region => skin::Button::Selected,
+        Action::Region(region) if launcher.region == Some(region) => skin::Button::Selected,
         Action::LaunchChoice(choice)
             if launcher
                 .launch_preferences
