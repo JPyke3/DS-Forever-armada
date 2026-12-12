@@ -919,7 +919,7 @@ impl ControlState {
             Some("gamemenu" | "gmack") if let Some(stamp) = stamp() => {
                 self.observe_game_menu(doc, stamp, now);
             }
-            Some(kind @ ("prof" | "profrec" | "profpad" | "profack" | "interact"))
+            Some(kind @ ("prof" | "profrec" | "profpad" | "profack" | "interact" | "dsfreset"))
                 if self.phase == WorldPhase::Ready =>
             {
                 self.professions.observe(kind, doc, stamp(), now);

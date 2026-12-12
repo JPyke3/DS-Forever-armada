@@ -987,6 +987,26 @@ impl Companion {
         if let Some(controls) = &mut self.controls {
             controls.tick(in_world);
             controls.advance_professions(&self.log.world);
+            if let Some(reply) = controls.skill_reset_reply() {
+                self.settings.feedback = match reply {
+                    Ok(owner) if self.log.world.fields["professions"]["who"] == owner => {
+                        for book in self
+                            .log
+                            .world
+                            .last_books
+                            .values_mut()
+                            .chain(std::iter::once(&mut self.log.world.fields["recipes"]))
+                        {
+                            if let Some(book) = book.as_object_mut() {
+                                book.remove("fav");
+                            }
+                        }
+                        "Skills and recipe favorites reset. Reload the WoW interface to refresh bindings.".into()
+                    }
+                    Ok(_) => "WoW confirmed the previous character’s reset.".into(),
+                    Err(why) => format!("Skill reset unconfirmed. {why}"),
+                };
+            }
             if self.page == Page::Room(BUFFS) {
                 controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
             }

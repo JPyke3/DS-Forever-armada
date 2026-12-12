@@ -2560,7 +2560,7 @@ fn disenchant_rare_prompt_and_secure_cell_require_the_same_live_item() {
 
 fn profession_fixture() -> (Fixture, crate::world::World) {
     let mut f = Fixture::new();
-    let mut report = hub();
+    let mut report = armada_pad_hub();
     let pad = &mut report["hub"]["pad"];
     pad["popupTop"] = json!(126);
     pad["rows"] = json!({"prof":47,"profsel":48,"profopen":49,"iact":8,"pause":10});
@@ -2668,4 +2668,31 @@ fn professions_favorite_never_toggles_a_changed_recipe_or_an_already_marked_one(
     let unmark = Intent::new(&w, 165, 10, Action::Favorite(false)).unwrap();
     f.controls.profession_action_at(&w, &unmark, f.now).unwrap();
     assert_eq!(coordinates(&f.receive()), (594., 106., 600., 108.));
+}
+
+#[test]
+fn professions_skills_reset_is_bound_to_the_confirmed_character_and_receipt() {
+    use professions::{Action, Intent};
+    let (mut f, mut w) = profession_fixture();
+    let request = Intent::new(&w, 0, 0, Action::ResetSkills).unwrap();
+    w.fields["professions"]["who"] = json!("Other-Realm");
+    assert!(
+        f.controls
+            .profession_action_at(&w, &request, f.now)
+            .is_err()
+    );
+    w.fields["professions"]["who"] = json!("Test-Realm");
+    f.controls
+        .profession_action_at(&w, &request, f.now)
+        .unwrap();
+    assert_eq!(coordinates(&f.receive()), (492., 32., 498., 34.));
+    f.advance(seconds(1));
+    f.observe(json!({"type":"dsfreset","col":26,"ok":true}));
+    assert_eq!(f.controls.skill_reset_reply(), None);
+    f.observe(json!({"type":"dsfreset","col":22,"ok":true}));
+    assert_eq!(
+        f.controls.skill_reset_reply(),
+        Some(Ok("Test-Realm".into()))
+    );
+    assert_eq!(f.controls.skill_reset_reply(), None);
 }

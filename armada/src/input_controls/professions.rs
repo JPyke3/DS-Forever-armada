@@ -10,6 +10,7 @@ const BUSY: &str = "Waiting for WoW to confirm the previous action.";
 pub(crate) enum Action {
     Page,
     Book,
+    ResetSkills,
     Free,
     Close,
     Open,
@@ -93,6 +94,7 @@ impl Intent {
                 }
                 col
             }
+            Action::ResetSkills => 22, // Radial.lua, the current character only
             Action::Page => ctl("page")?,
             Action::Book => ctl("book")?,
             Action::Free => ctl("free")?,
@@ -181,12 +183,20 @@ pub(super) struct Feed {
     visit: Option<(Action, Instant)>,
     pending: Option<(Intent, Clock)>,
     status: String,
+    reset_reply: Option<Result<String, String>>,
     last: u64,
     presses: VecDeque<PadPress>,
 }
 
 impl Feed {
     pub(super) fn fail(&mut self, reason: &str) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(i, _)| i.action == Action::ResetSkills)
+        {
+            self.reset_reply = Some(Err(reason.into()));
+        }
         self.pending = None;
         self.status = reason.into();
     }
@@ -246,6 +256,23 @@ impl Feed {
                     && let Some(press) = press
                 {
                     self.presses.push_back(press);
+                }
+            }
+            "dsfreset" if doc.get("col").is_some_and(|v| v == 22) => {
+                if let Some((intent, sent)) = &self.pending
+                    && intent.action == Action::ResetSkills
+                    && stamp.is_some_and(|t| t >= sent.wall)
+                {
+                    self.reset_reply = Some(if doc.get("ok").is_some_and(|v| v == true) {
+                        Ok(intent.who.clone())
+                    } else {
+                        Err(doc
+                            .get("why")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Reset refused.")
+                            .into())
+                    });
+                    self.pending = None;
                 }
             }
             "profack" if doc.get("v").is_some_and(|v| v == "p30") => {
@@ -324,6 +351,21 @@ impl Feed {
 impl InputControls {
     pub(crate) fn take_profession_disenchant(&mut self) -> Option<Intent> {
         self.state.professions.disenchant.take()
+    }
+
+    pub(crate) fn skill_reset_reply(&mut self) -> Option<Result<String, String>> {
+        self.state.professions.reset_reply.take()
+    }
+
+    pub(crate) fn reset_skills(
+        &mut self,
+        world: &World,
+        request: &Intent,
+    ) -> Result<(), &'static str> {
+        if request.action != Action::ResetSkills {
+            return Err(CHANGED);
+        }
+        self.profession_action_at(world, request, Clock::now())
     }
 
     pub(crate) fn profession_presses(&mut self) -> VecDeque<PadPress> {
@@ -418,6 +460,7 @@ impl InputControls {
         if matches!(
             intent.action,
             Action::Open
+                | Action::ResetSkills
                 | Action::Select
                 | Action::SelectFavorite(_)
                 | Action::Favorite(_)
@@ -481,6 +524,8 @@ impl InputControls {
         let (key, index) = match intent.action {
             Action::Open | Action::Close => ("profopen", 49),
             Action::Select | Action::SelectFavorite(_) => ("profsel", 48),
+            Action::ResetSkills if hub.pad_layout.is_some() => ("pause", 10),
+            Action::ResetSkills => return Err(WAIT),
             Action::Back(_) | Action::Disenchant(_) => ("iact", 8),
             _ => ("prof", 47),
         };
@@ -489,7 +534,7 @@ impl InputControls {
         if pad["rows"][key] != index
             || hub.data["pad"]["rows"][key] != index
             || row != TapRow::parse(pad, key)?
-            || (key != "profopen" && row.columns != 40)
+            || (key != "profopen" && row.columns != if key == "pause" { 60 } else { 40 })
         {
             return Err(WAIT);
         }
