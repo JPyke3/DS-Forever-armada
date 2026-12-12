@@ -62,7 +62,6 @@ pub enum Scope {
     Spellbook,
     Talents,
     GroupFinder,
-    Social,
     Controller(usize),
 }
 
@@ -127,12 +126,6 @@ pub(super) fn view<'a>(
             Scope::GroupFinder,
             group_finder(&fields["groupfinder"], &fields["groupcatalogue"]),
             tr("Select an entry"),
-        ),
-        "social" => (
-            tr("Social"),
-            Scope::Social,
-            social(&fields["social"]),
-            tr("Select a player"),
         ),
         _ => return panel(note(tr(WAITING))).height(Fill).into(),
     };
@@ -374,10 +367,6 @@ fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) 
             (Scope::GroupFinder, 0) => "tab_listing",
             (Scope::GroupFinder, 1) => "tab_browse",
             (Scope::GroupFinder, _) => "tab_wholist",
-            (Scope::Social, 0) => "tab_friends",
-            (Scope::Social, 1) => "tab_guild",
-            (Scope::Social, 2) => "tab_raid",
-            (Scope::Social, _) => "icon_social",
             (Scope::Controller(_), _) => "",
         };
         if let Some(icon) = art
@@ -646,7 +635,7 @@ fn section_view<'a>(
         list.into()
     };
     let left = surface_art(list, list_surface, art.kit(art_left));
-    if section.entries.is_empty() && !matches!(scope, Scope::Social | Scope::Controller(_)) {
+    if section.entries.is_empty() && !matches!(scope, Scope::Controller(_)) {
         return left.into();
     }
     row![
@@ -1093,7 +1082,7 @@ fn prefixed(prefix: &'static str, text: String) -> String {
     }
 }
 
-fn member_bits(item: &Value) -> String {
+pub(super) fn member_bits(item: &Value) -> String {
     let role = match item["role"].as_str().unwrap_or("") {
         "TANK" => tr("Tank"),
         "HEALER" => tr("Healer"),
@@ -1111,7 +1100,7 @@ fn member_bits(item: &Value) -> String {
     joined([stat("Level", &item["lvl"]), class, role.into()])
 }
 
-fn person(item: &Value) -> Option<Entry> {
+pub(super) fn person(item: &Value) -> Option<Entry> {
     let title = or(word(&item["tag"]), || word(&item["n"]));
     if title.is_empty() {
         return None;
@@ -1294,70 +1283,6 @@ fn group_finder(doc: &Value, catalogue: &Value) -> Room {
             Section::new(tr("Who"), people, who),
         ],
         message,
-        ..Room::default()
-    }
-}
-
-fn social(doc: &Value) -> Room {
-    if !doc.is_object() {
-        return Room::default();
-    }
-    let sections = [
-        ("friends", tr("Friends"), 100),
-        ("guild", tr("Guild"), 600),
-        ("group", tr("Party / Raid"), 40),
-        ("ignore", tr("Ignore"), 100),
-    ]
-    .into_iter()
-    .map(|(key, title, limit)| {
-        let part = &doc[key];
-        let status = if !part.is_object() {
-            tr("Waiting for this list from WoW.")
-        } else if flag(&part["failed"]) {
-            tr("WoW could not read this list.")
-        } else if key == "guild" && part["inGuild"].as_bool() == Some(false) {
-            tr("You are not in a guild.")
-        } else if key == "guild" && flag(&part["hidden"]) {
-            tr("WoW is hiding the guild roster.")
-        } else if key == "group" && part["kind"] == "none" {
-            tr("You are not in a party or raid.")
-        } else {
-            ""
-        };
-        if !status.is_empty() {
-            return Section::new(title, Vec::new(), status);
-        }
-        let mut entries: Vec<_> = rows(&part["bn"], if key == "friends" { 200 } else { 0 })
-            .filter_map(person)
-            .collect();
-        entries.extend(rows(&part["list"], limit).filter_map(person));
-        let message = if key == "guild" {
-            let line = joined([
-                word(&part["name"]),
-                word(&part["rank"]),
-                stat("Other members not sent:", &part["cut"]),
-            ]);
-            [line, clean(&part["motd"], 1000, false)]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
-        } else if key == "group" && part["kind"] == "raid" {
-            tr("Raid").into()
-        } else if key == "group" && part["kind"] == "party" {
-            tr("Party").into()
-        } else {
-            String::new()
-        };
-        Section::new(title, entries, message)
-    })
-    .collect();
-    Room {
-        sections,
-        message: visible(
-            flag(&doc["me"]["lock"]),
-            "WoW reports a chat messaging lockdown.",
-        ),
         ..Room::default()
     }
 }
