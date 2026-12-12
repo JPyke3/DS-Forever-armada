@@ -322,6 +322,7 @@ local function report(note)
     WC.send(WC.encode({ type = "spellsctl", v = BV, ctl = {
         guard = note == "armada-ready" and ctl.revision or nil, mapRev = WC.spellsWinCols and WC.spellsWinCols.mapRev,
         armadaAck = ctl.armadaAck, armadaCapture = ctl.armadaCapture,
+        armadaRev = ctl.croom and WC.padTabCtl and WC.padTabCtl.state().armadaRev or nil,
         cboff = type(WowCompanionSpellsDB) == "table" and WowCompanionSpellsDB.castBarTab == false or nil,
         on = ctl.on or (ctl.host ~= nil), via = ctl.host and ctl.host.name or ctl.via,   -- b59: a hosted box (an item from Bags)
         bitem = bi and (ctl.mode == "bind" or ctl.mode == "confirm" or ctl.mode == "result") and { id = bi.id, n = bi.n, i = bi.i, mac = bi.mac } or nil, line = cur and cur.k or nil, page = ctl.page, idx = ctl.idx, tabs = ctl.onTabs or nil,
@@ -1203,7 +1204,7 @@ local function specFor(via, withBack)
 end
 
 local setPage                   -- below: it needs backFor
-local function take(via, pg)
+local function take(via, pg, noFight)
     if ctl.on then setPage(pg or "book") return true end
     local cap = capture()
     if not cap then report("take-skip-nocapture") return false end
@@ -1211,6 +1212,7 @@ local function take(via, pg)
     -- until the app taps its ENTER cell (then the router carries the keys into the room); an older capture refuses "combat"
     local fighting = TB(function() return InCombatLockdown() end) == true
     local spec = specFor(via, true)
+    spec.noFight = noFight
     local ok, got, why = pcall(cap.take, GUEST, spec)
     if ok and got then
         ctl.on, ctl.via, ctl.mode, ctl.bind, ctl.back, ctl.pg = true, via, "book", nil, spec.back ~= nil, "book"
@@ -1674,16 +1676,30 @@ end
 -- takes the controller by touch (NO game window: the game has none for this page) and goes straight onto the page; the tab row is the
 -- three toggles (Up from the page's top; Left / Right; A flips; Down back to the page); B leaves to Home. The app's ControllerView draws it.
 local function enterCroom()
-    local held = ctl.on or take("touch")
-    if held and ctl.pg ~= "book" then setPage("book") end
+    local cap = capture()
+    if ctl.on or ctl.host or not cap or InCombatLockdown() or (GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus())
+        or not WC.padTabCtl or not WC.padTabCtl.armadaEdit then report("croom-nopad") return end
+    -- Transfer directly from Pause. A separate release would leave the toolbar active between taps.
+    if cap.state().holder == "pad:armada" and WC.armadaPad then WC.armadaPad.close() end
+    if cap.state().holder or not take("touch", nil, true) then report("croom-nopad") return end
+    ctl.armadaCapture = ctl.revision
     ctl.croom, ctl.tog, ctl.tn = true, ctl.tog or 1, 0      -- b20: tn counts A on the Radial plate from 0 in this room
     ctl.pn = 0                                              -- b33: pn counts X there (the wheels' PICK half, the app's setting)
     ctl.ctrlTab, ctl.onTabs = true, false
     local pt = WC.padTabCtl
     -- b30: the cursor starts on the room's tab row, its first tab (PadTabCtl p17; the user 2026-10-07: "start on the top left tab")
-    if type(pt) == "table" and type(pt.enter) == "function" then pcall(pt.enter, "tabs") end
+    if not pcall(pt.enter, "tabs") then release("croom-nopad") return end
     extraApply()                                            -- b22: LB / RB for the tabs
-    report(held and "croom" or "croom-nopad")
+    report("croom")
+    if WC.armadaPad and WC.armadaPad.leased then
+        local id = ctl.armadaCapture
+        local function checkLease()
+            if not ctl.croom or ctl.armadaCapture ~= id then return end
+            if not WC.armadaPad.leased() then release("lost-lease") return end
+            C_Timer.After(2, checkLease)
+        end
+        C_Timer.After(7, checkLease)
+    end
     if refreshCells then refreshCells() end
 end
 -- A on a switch: PadMap does it (each refuses in a fight with one red pulse; idempotent). b22: by its key, from the room's tabs (PadTabCtl p9)
@@ -1859,7 +1875,9 @@ function VIDX.ready(g)
     local cap = WC.capture
     local holder = type(cap) == "table" and type(cap.state) == "function" and cap.state().holder
     return GetTime() - g.at < 2 and g.rev == ctl.revision and g.map == WC.spellsWinCols.mapRev
-        and not InCombatLockdown() and not (GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()) and not ctl.host and not ctl.ctrlTab and not ctl.croom
+        and not InCombatLockdown() and not (GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()) and not ctl.host
+        and ((not ctl.ctrlTab and not ctl.croom and not g.room)
+            or (g.room and ctl.croom and ctl.on and ctl.via == "touch" and ctl.armadaCapture == g.room))
         and ctl.pg == "book" and (not holder or holder == GUEST) and (not ctl.on or holder == GUEST)
 end
 local secureRowOk = type(pad) == "table" and type(pad.secureRow) == "function"
@@ -1895,7 +1913,7 @@ if type(pad) == "table" and type(pad.slotFor) == "function" and (secureRowOk or 
     WC.spellsAttackCols = { on = fixedCols["sa-on"], off = fixedCols["sa-off"] }
     -- the room's way in and out, for the app (SpellbookView.enterRoom / leaveRoom): the spells doc carries them as `win`
     WC.spellsWinCols = { open = fixedCols.open, close = fixedCols.close, topen = fixedCols.topen, croom = fixedCols.croom,
-                         bfon = fixedCols["bf-on"], bfoff = fixedCols["bf-off"], guard = fixedCols.suggest, mapRev = 0 }
+                         bfon = fixedCols["bf-on"], bfoff = fixedCols["bf-off"], guard = fixedCols.suggest, armada = "c1", mapRev = 0 }
     for g = 0, V_GROUPS - 1 do WC.spellsWinCols["vb" .. g] = fixedCols["vb" .. g] end      -- b38: the two taps' columns
     for k = 0, V_PER - 1 do WC.spellsWinCols["vo" .. k] = fixedCols["vo" .. k] end
     local function handle(key, armada)
@@ -2009,7 +2027,9 @@ if type(pad) == "table" and type(pad.slotFor) == "function" and (secureRowOk or 
             end
             if WC.castBar and WC.castBar.send then pcall(WC.castBar.send, true) end
             report("armada-ready")
-            local request = { at = GetTime(), rev = ctl.revision, map = WC.spellsWinCols.mapRev }
+            VIDX.pick = nil
+            local request = { at = GetTime(), rev = ctl.revision, map = WC.spellsWinCols.mapRev,
+                room = ctl.croom and ctl.armadaCapture, cursor = ctl.croom and WC.padTabCtl.state().armadaRev }
             VIDX.guard = request
             C_Timer.After(2.5, function()
                 if VIDX.guard == request then VIDX.guard = nil end
@@ -2024,14 +2044,21 @@ if type(pad) == "table" and type(pad.slotFor) == "function" and (secureRowOk or 
             handle(key)
             return
         end
-        if group then
+        if group and not (request.room and request.group) then
             request.group = group
             return
         end
         VIDX.guard = nil
         local refused = true
         if VIDX.ready(request) then
-            if request.group and offset and ctl.mode == "book" then
+            if request.room and group and request.group then
+                -- Two different group picks. Neither pick alone can act on a spell or a changed room.
+                local arg = (group - request.group) % V_GROUPS
+                refused = not WC.padTabCtl.armadaEdit(request.cursor, request.group, arg)
+                tellB()
+            elseif request.room and offset ~= 0 then
+                refused = true
+            elseif request.group and offset and ctl.mode == "book" and not request.room then
                 local id = VIDX.byIdx[request.group * V_PER + offset]
                 if id then handle(id, request); refused = false end
             elseif offset == 0 and ctl.armadaCapture and ctl.on and ctl.via == "touch" then

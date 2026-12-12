@@ -14,7 +14,7 @@ use super::bottom::{
     self, Belt, CardLook, CardSize, Docks, Edge, Layout, Pane, Part, Preferences,
     Quest as QuestPlacement, Rest, Scene, Widget,
 };
-use super::controller::{self, Face, Glyphs};
+use super::controller::{self, Face, Glyphs, skills};
 use super::icons::LiveIcons;
 use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
 use super::{CALENDAR, CHAT, MAP, Message, Navigation, Page, focus};
@@ -22,6 +22,7 @@ use crate::input_controls::TouchCast;
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
+use crate::world::{Docs, SkillAlerts, SkillLook, holds::Charge};
 
 mod clock;
 mod hold;
@@ -47,6 +48,57 @@ struct Slot {
     art: Option<String>,
     dimmed: bool,
     touch_cast: Option<TouchCast>,
+    spell: Option<i64>,
+    alert: Option<SkillLook>,
+    alternate: Option<Alternate>,
+    charge: Option<Charge>,
+}
+
+struct Alternate {
+    icon: Option<u32>,
+    label: String,
+    alert: Option<SkillLook>,
+}
+
+/// Controller places are side-specific. Only the cast belt uses the by-spell fallback.
+fn skill_alert(
+    alerts: &SkillAlerts,
+    look: Option<SkillLook>,
+    assigned: i64,
+    shown: Option<i64>,
+    state: Option<&Value>,
+    cooldown: Option<Instant>,
+) -> Option<SkillLook> {
+    let look = look?;
+    if !alerts.fight || assigned <= 0 {
+        return None;
+    }
+    if look.buff {
+        return alerts.missing.contains(&assigned).then_some(look);
+    }
+    (shown == Some(assigned)
+        && state.is_none_or(|s| s["u"] == 1 && s["cd"] != 1)
+        && cooldown.is_none_or(|end| end <= Instant::now()))
+    .then_some(look)
+}
+
+fn spell_id(entry: &Value) -> Option<i64> {
+    let kind = entry["k"].as_str().or_else(|| entry["t"].as_str());
+    entry["rk"]
+        .as_i64()
+        .filter(|&n| n > 0)
+        .or_else(|| entry["ms"].as_i64())
+        .or_else(|| {
+            matches!(kind, None | Some("spell"))
+                .then(|| entry["id"].as_i64())
+                .flatten()
+        })
+        .filter(|&n| n > 0)
+}
+
+fn spell_state(state: &Value, id: Option<i64>) -> Option<&Value> {
+    let id = id?;
+    rows(&state["fs"]).take(512).find(|s| s["i"] == id)
 }
 
 struct PartyMember {
@@ -215,7 +267,7 @@ impl Dashboard {
         }
     }
 
-    pub fn update(&mut self, fields: &Value) {
+    pub fn update(&mut self, fields: &Value, docs: &Docs) {
         let action_state = &fields["actionbar"]["hudS"];
         for (index, current) in [
             &fields["map"],
@@ -246,7 +298,7 @@ impl Dashboard {
             }
             self.previous[index].clone_from(current);
         }
-        self.update_hud(fields);
+        self.update_hud(fields, docs);
         self.tracking.update(&fields["character"]);
     }
 
@@ -280,11 +332,12 @@ impl Dashboard {
         self.location = joined([zone, subzone, coordinates]);
     }
 
-    fn update_hud(&mut self, fields: &Value) {
+    fn update_hud(&mut self, fields: &Value, docs: &Docs) {
         let bar = &fields["actionbar"];
+        let bars_usable = bar["hudS"]["bu"] != 0;
         let active = bar["activeLayer"]
             .as_str()
-            .filter(|key| matches!(*key, "n" | "lt" | "rt" | "lr"))
+            .filter(|key| bars_usable && matches!(*key, "n" | "lt" | "rt" | "lr"))
             .unwrap_or("n");
         let hud = &bar["hud"];
         let mut actions: [Option<&Value>; 8] = [None; 8];
@@ -311,9 +364,43 @@ impl Dashboard {
             });
 
         let toolbar = &fields["padmap"]["dpad"];
-        self.actions = std::array::from_fn(|slot| {
-            if slot < 4 && active == "n" && live && !combat && toolbar["on"].as_bool() == Some(true)
+        let show_toolbar = hud["ok"] == true
+            && active == "n"
+            && !combat
+            && !party_mode
+            && (toolbar["on"] == true
+                || (toolbar["want"] == true && (!bars_usable || toolbar["aside"] == "room")));
+        let set: u8 = match active {
+            "lt" => 2,
+            "rt" => 3,
+            "lr" => 4,
+            _ => 1,
+        };
+        let layer = usize::from(set - 1);
+        let alerts = docs.alerts.as_ref().filter(|a| live && combat && a.fight);
+        if let Some(belt) = &mut self.belt {
+            for slot in belt
+                .base
+                .iter_mut()
+                .chain(&mut belt.combat)
+                .chain(&mut belt.party)
+                .flatten()
             {
+                slot.alert = alerts.and_then(|a| {
+                    let id = slot.spell?;
+                    skill_alert(
+                        a,
+                        a.looks.get(&id).copied(),
+                        id,
+                        Some(id),
+                        spell_state(state, Some(id)),
+                        None,
+                    )
+                });
+            }
+        }
+        self.actions = std::array::from_fn(|slot| {
+            if slot < 4 && show_toolbar {
                 let binding = &toolbar["d"][(slot + 1).to_string()];
                 if let Some(binding) = binding.as_str().filter(|value| !value.is_empty()) {
                     let art = match binding {
@@ -327,19 +414,72 @@ impl Dashboard {
                         ..Slot::default()
                     };
                 }
-            }
-            let Some(item) = actions[slot] else {
+                // An empty toolbar place must not expose the action underneath it.
                 return Slot::default();
+            }
+            let pos = slot as u8 + 1;
+            let mapping = skills::assignment(&fields["padmap"], set, pos);
+            let overlay = if combat && !party_mode {
+                match mapping["kind"].as_str() {
+                    Some("fixed") => &mapping["cf"],
+                    Some("combat") => &mapping["c"],
+                    _ => &Value::Null,
+                }
+            } else {
+                &Value::Null
+            };
+            let item = if overlay.is_object() {
+                overlay
+            } else {
+                actions[slot].unwrap_or(&Value::Null)
             };
             let look = &state["F"][format!("{active}{}", slot + 1)];
-            if look["e"].as_u64() == Some(0) {
+            if !overlay.is_object() && look["e"].as_u64() == Some(0) {
                 return Slot::default();
             }
-            let icon = file_id(&look["i"])
+            let icon = file_id(&overlay["i"])
+                .or_else(|| file_id(&look["i"]))
                 .or_else(|| file_id(&item["look"]["i"]))
                 .or_else(|| file_id(&item["i"]));
-            let checked = rows(&state["L"][active]).take(8).any(|entry| {
-                slot_number(&entry["p"]) == Some(slot) && entry["chk"].as_u64() == Some(1)
+            let spell = spell_id(item);
+            let status = if overlay.is_object() {
+                spell_state(state, spell)
+            } else {
+                rows(&state["L"][active])
+                    .take(8)
+                    .find(|entry| slot_number(&entry["p"]) == Some(slot))
+            };
+            let checked = status.is_some_and(|s| s["chk"] == 1);
+            let place = alerts
+                .filter(|_| !party_mode)
+                .and_then(|a| Some((a, a.place(set, pos)?)));
+            let alert = place.and_then(|(a, p)| {
+                skill_alert(
+                    a,
+                    p.press,
+                    p.id,
+                    spell,
+                    status,
+                    (set == 1).then(|| docs.holds.face_cd(slot)).flatten(),
+                )
+            });
+            let alt = &mapping[if combat { "hc" } else { "h" }];
+            let alternate = (live && !party_mode && alt.is_object()).then(|| {
+                let id = spell_id(alt);
+                Alternate {
+                    icon: file_id(&alt["i"]),
+                    label: action_name(alt),
+                    alert: place.and_then(|(a, p)| {
+                        skill_alert(
+                            a,
+                            p.hold,
+                            p.hold_id,
+                            id,
+                            spell_state(state, id),
+                            docs.holds.hold_cd(layer, slot),
+                        )
+                    }),
+                }
             });
             let art = match item["fx"].as_str() {
                 Some("interact") => Some("fixed_interact".into()),
@@ -352,12 +492,29 @@ impl Dashboard {
                 icon,
                 checked,
                 art,
+                // A combat override can replace the spell shown by the underlying
+                // secure cell. Only the displayed action may advertise a tap.
                 touch_cast: TouchCast::from_report(&item["c"]),
+                spell,
+                alert,
+                charge: if live && !party_mode {
+                    docs.holds.charge(layer, slot)
+                } else {
+                    None
+                },
+                alternate,
                 ..Slot::default()
             }
         });
 
         self.clock.update_bags(&fields["bags"], &fields["equipped"]);
+    }
+
+    pub fn charging(&self) -> bool {
+        let now = Instant::now();
+        self.actions
+            .iter()
+            .any(|s| s.charge.and_then(|c| c.progress(now)).is_some())
     }
 
     pub fn tick(&mut self) {
@@ -1163,6 +1320,7 @@ fn cast_belt(report: &Value) -> Option<BeltSlots> {
                 let count = entry["ct"].as_u64();
                 slots[index] = Some(Slot {
                     label: action_name(entry),
+                    spell: spell_id(entry),
                     icon: file_id(&entry["i"]),
                     count: count.filter(|&count| count != 1 || entry["cons"].as_u64() == Some(1)),
                     dimmed: entry["q"].as_u64() == Some(1)

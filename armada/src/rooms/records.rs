@@ -19,6 +19,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::{BTreeSet, HashMap};
 
+mod buttons;
+
 const WAITING: &str = "Waiting for this room's data from WoW.";
 
 #[derive(Default)]
@@ -1760,11 +1762,20 @@ fn pad_badge<'a>(
 }
 
 pub(super) fn controller<'a>(
-    fields: &Value,
+    world: &crate::world::World,
     art: &Art,
-    state: &State,
+    room: &super::RoomState,
     controller: controller::Display,
+    controls: Option<&crate::input_controls::InputControls>,
 ) -> Pane<'a> {
+    let fields = &world.fields;
+    let state = &room.records;
+    let editor = buttons::Editor::new(world, art, controller, controls);
+    if let Some(editor) = &editor
+        && !editor.radial()
+    {
+        return editor.view(&room.spell_status);
+    }
     const LAYERS: [(&str, &str); 4] =
         [("n", "Base"), ("lt", "ZL"), ("rt", "ZR"), ("lr", "ZL + ZR")];
     let actionbar = &fields["actionbar"];
@@ -1778,7 +1789,11 @@ pub(super) fn controller<'a>(
         tr("Party mode"),
         tr("Spell radial"),
     ];
-    let mode = state.controller.min(modes.len() - 1);
+    let mode = if editor.is_some() {
+        4
+    } else {
+        state.controller.min(modes.len() - 1)
+    };
     let mode_tabs = tabs(modes.into_iter().enumerate().map(|(i, name)| {
         press(
             action(text(name).font(SERIF).size(16).center(), mode == i).height(36),
@@ -1792,7 +1807,15 @@ pub(super) fn controller<'a>(
             super::Message::OpenSpellWheel,
         ));
     }
-    let mut page = column![title, mode_tabs].spacing(4).height(Fill);
+    let mut page = column![
+        title,
+        editor.as_ref().map_or(mode_tabs, buttons::Editor::tabs)
+    ]
+    .spacing(4)
+    .height(Fill);
+    if !room.spell_status.is_empty() {
+        page = page.push(note(tr(&room.spell_status)));
+    }
     let scope = Scope::Controller(mode);
     let mut sections = Vec::new();
     let initial;
@@ -1855,11 +1878,12 @@ pub(super) fn controller<'a>(
                     "rt" => "zr",
                     _ => continue,
                 };
-                for (slot, position) in [(4, "X"), (5, "Y"), (7, "A")] {
-                    let assignment = if key == "n" && position == "Y" {
-                        &party["yc"]
-                    } else {
-                        &party["slots"][format!("{prefix}{}", position.to_ascii_lowercase())]
+                for (slot, position) in [(4, "x"), (5, "y"), (6, "b"), (7, "a")] {
+                    let assignment = match (prefix, position) {
+                        ("", "y") => &party["yc"],
+                        ("", "b") => &party["b"],
+                        (_, "b") => continue,
+                        _ => &party["slots"][format!("{prefix}{position}")],
                     };
                     if let Some(entry) = pad_assignment(slot, assignment, &Value::Null, controller)
                     {

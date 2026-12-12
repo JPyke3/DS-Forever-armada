@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use regex::bytes::Regex;
+pub(crate) mod holds;
 use serde_json::{Map, Value};
 
 const READ_BYTES: usize = 256 * 1024;
@@ -393,8 +394,9 @@ impl World {
         }
     }
 
-    fn clear_bag_controls(&mut self) -> bool {
-        let changed = std::mem::take(&mut self.live_bags);
+    fn clear_live_controls(&mut self) -> bool {
+        let holds = std::mem::take(&mut self.docs.holds);
+        let changed = std::mem::take(&mut self.live_bags) || holds != holds::Holds::default();
         self.set("bagsctl", None) || changed
     }
 
@@ -412,7 +414,7 @@ impl World {
         self.set("bagsctl", Some(ctl))
     }
 
-    fn accept(&mut self, mut doc: Map<String, Value>, live: bool) -> bool {
+    fn accept(&mut self, mut doc: Map<String, Value>, live: Option<std::time::Instant>) -> bool {
         match doc.get("type").and_then(Value::as_str) {
             Some("hello") => return self.reset(Session::Connected),
             Some("bye") => return self.reset(Session::LoggedOut),
@@ -424,7 +426,9 @@ impl World {
         let was_in_world = self.in_world;
         let mut changed = false;
         if doc.get("type").is_some_and(|kind| kind == "load") {
-            changed |= self.clear_bag_controls();
+            changed |= self.clear_live_controls();
+            changed |= self.docs.pad_tabs.take().is_some();
+            changed |= self.docs.alerts.take().is_some();
         }
         if matches!(
             doc.get("type").and_then(Value::as_str),
@@ -432,7 +436,7 @@ impl World {
         ) && let Some(bags) = doc.get_mut("bags").and_then(Value::as_object_mut)
         {
             let ctl = bags.remove("ctl");
-            if live {
+            if live.is_some() {
                 if bags.get("items").is_some_and(Value::is_array) {
                     changed |= !std::mem::replace(&mut self.live_bags, true);
                 }
@@ -462,7 +466,10 @@ impl World {
                 keep(&mut self.docs.auras, Some(next))
             }
             "pos" => self.update_full(doc, false),
-            "bagsctl" if live => doc
+            "facecast" | "holdcd" | "facecd" => {
+                live.is_some_and(|at| self.docs.holds.observe(&doc, at))
+            }
+            "bagsctl" if live.is_some() => doc
                 .remove("ctl")
                 .filter(Value::is_object)
                 .is_some_and(|ctl| self.set_bag_controls(ctl)),
@@ -907,6 +914,7 @@ pub struct Docs {
     pub legacy: Legacy,
     pub pad_tabs: Option<PadTabs>,
     pub alerts: Option<SkillAlerts>,
+    pub(crate) holds: holds::Holds,
     pub placement: Option<Placement>,
     pub party_geo: Option<PartyGeo>,
     pub wings: Option<Wings>,
@@ -3590,8 +3598,19 @@ pub struct PadChooser {
     pub list: Option<String>,
     pub row: i64,
     pub id: Option<String>,
-    pub tabs: Option<i64>,
-    pub hold: Option<String>,
+    pub tabs: bool,
+    pub hold: bool,
+    pub first: i64,
+    pub total: i64,
+    pub entries: Vec<PadChoice>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PadChoice {
+    pub kind: String,
+    pub name: Option<String>,
+    pub key: Option<String>,
+    pub id: Option<i64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -3603,6 +3622,7 @@ pub struct PadBox {
 
 #[derive(Debug, PartialEq)]
 pub struct PadTabs {
+    pub revision: Option<u64>,
     pub version: Option<String>,
     pub on: bool,
     pub focus: Option<String>,
@@ -3612,6 +3632,12 @@ pub struct PadTabs {
     pub page: Option<i64>,
     pub view: Option<String>,
     pub note: Option<String>,
+    pub side: Option<i64>,
+    pub row: Option<i64>,
+    pub form: Option<i64>,
+    pub carry: Option<(i64, i64)>,
+    pub can_hold: bool,
+    pub party_enabled: bool,
     pub chooser: Option<PadChooser>,
     pub boxed: Option<PadBox>,
 }
@@ -3619,22 +3645,58 @@ pub struct PadTabs {
 impl PadTabs {
     fn parse(doc: &Map<String, Value>) -> Option<Self> {
         let ctl = doc_object(doc, "c")?;
+        let party = ctl.get("view").is_some_and(|v| v == "party");
+        let focus = doc_text(ctl, "focus", 24);
+        let (side, row) = match focus.as_deref() {
+            Some("skills") => (doc_whole(ctl, "krow"), None),
+            Some("modes") => (doc_whole(ctl, "mrow"), None),
+            Some("sheet") => (doc_whole(ctl, "sheet"), doc_whole(ctl, "srow")),
+            Some("switches") => (None, doc_whole(ctl, "sw")),
+            Some("sets" | "psets") => (None, doc_whole(ctl, "scur")),
+            _ => (None, None),
+        };
         Some(Self {
             version: doc_text(doc, "v", 8),
             on: doc_flag(ctl, "on"),
-            focus: doc_text(ctl, "focus", 24),
+            focus,
+            side,
+            row,
+            form: doc_whole(ctl, "form"),
+            carry: doc_object(ctl, "carry")
+                .and_then(|c| Some((doc_whole(c, "set")?, doc_whole(c, "pos")?))),
+            can_hold: doc_flag(ctl, "canHold"),
+            party_enabled: doc_flag(ctl, "partyOk"),
+            revision: ctl
+                .get("armadaRev")
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0),
             set: doc_whole(ctl, "set"),
-            shown: doc_whole(ctl, "shown"),
-            position: doc_whole(ctl, "pos"),
+            shown: doc_whole(ctl, if party { "pset" } else { "shown" }),
+            position: doc_whole(ctl, if party { "ppos" } else { "pos" }),
             page: doc_whole(ctl, "page"),
             view: doc_text(ctl, "view", 16),
-            note: doc_text(ctl, "note", 200),
+            note: if doc_flag(ctl, "placementRefused") {
+                Some("put-refused".into())
+            } else {
+                doc_text(ctl, "note", 200)
+            },
             chooser: doc_object(ctl, "chooser").map(|chooser| PadChooser {
                 list: doc_text(chooser, "list", 40),
                 row: doc_whole(chooser, "row").unwrap_or(0),
                 id: doc_id(chooser, "id"),
-                tabs: doc_whole(chooser, "tabs"),
-                hold: doc_text(chooser, "hold", 40),
+                tabs: doc_flag(chooser, "tabs") || doc_whole(chooser, "tabs") == Some(1),
+                hold: doc_flag(chooser, "hold"),
+                first: doc_whole(chooser, "first").unwrap_or(1),
+                total: doc_whole(chooser, "total").unwrap_or(0),
+                entries: doc_rows(chooser, "entries", 12)
+                    .into_iter()
+                    .map(|entry| PadChoice {
+                        kind: doc_text(entry, "kind", 32).unwrap_or_default(),
+                        key: doc_text(entry, "key", 120),
+                        id: doc_whole(entry, "id"),
+                        name: doc_text(entry, "n", 120),
+                    })
+                    .collect(),
             }),
             boxed: doc_object(ctl, "box").map(|boxed| PadBox {
                 kind: doc_text(boxed, "kind", 24),
@@ -3647,7 +3709,7 @@ impl PadTabs {
 
 // -------------------------------------------------------- Spells: the skill alerts
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkillLook {
     pub style: i64,
     pub colour: i64,
@@ -3675,7 +3737,7 @@ pub struct SkillAlerts {
 }
 
 impl SkillLook {
-    fn parse(doc: &Map<String, Value>) -> Self {
+    pub(crate) fn parse(doc: &Map<String, Value>) -> Self {
         Self {
             style: doc_bounded(doc, "st", 1, 4).unwrap_or(2),
             colour: doc_bounded(doc, "c", 1, 6).unwrap_or(1),
@@ -3687,6 +3749,12 @@ impl SkillLook {
 }
 
 impl SkillAlerts {
+    pub(crate) fn place(&self, set: u8, pos: u8) -> Option<&SkillPlace> {
+        self.places
+            .iter()
+            .find(|p| p.set == i64::from(set) && p.position == i64::from(pos))
+    }
+
     fn parse(doc: &Map<String, Value>) -> Option<Self> {
         Some(Self {
             looks: doc_rows(doc, "a", MAX_ALERTS)
@@ -3700,7 +3768,7 @@ impl SkillAlerts {
                 .into_iter()
                 .filter(|&spell| spell > 0)
                 .collect(),
-            fight: doc_flag(doc, "f"),
+            fight: doc_flag(doc, "f") || doc_whole(doc, "f") == Some(1),
             places: doc_rows(doc, "pl", MAX_ALERTS)
                 .into_iter()
                 .filter_map(|place| {
@@ -4041,7 +4109,7 @@ impl WorldLog {
         }
         if read.status.is_some() {
             observer.borrow_mut()(LogObservation::Invalidated);
-            changed |= self.world.clear_bag_controls();
+            changed |= self.world.clear_live_controls();
         }
         let gap = std::cell::Cell::new(false);
         let now = std::time::SystemTime::now();
@@ -4052,15 +4120,21 @@ impl WorldLog {
                     observer.borrow_mut()(LogObservation::Document(&doc, line));
                 }
                 if gap.replace(false) {
-                    changed |= self.world.clear_bag_controls();
+                    changed |= self.world.clear_live_controls();
                 }
-                let live = read.status.is_none()
+                let live = if read.status.is_none()
                     && matches!(
                         doc.get("type").and_then(Value::as_str),
-                        Some("full" | "pos" | "bagsctl")
+                        Some("full" | "pos" | "bagsctl" | "facecast" | "facecd" | "holdcd")
+                    ) {
+                    crate::input_controls::bags::live_publication(line, self.started, now).and_then(
+                        |stamp| {
+                            std::time::Instant::now().checked_sub(now.duration_since(stamp).ok()?)
+                        },
                     )
-                    && crate::input_controls::bags::live_publication(line, self.started, now)
-                        .is_some();
+                } else {
+                    None
+                };
                 if doc.get("type").is_some_and(|kind| kind == "auras") {
                     self.world.aura_at =
                         Some(crate::input_controls::publication_time(line, now).unwrap_or(now));
@@ -4073,7 +4147,7 @@ impl WorldLog {
             },
         );
         if gap.get() {
-            changed |= self.world.clear_bag_controls();
+            changed |= self.world.clear_live_controls();
         }
         let status = read.status.unwrap_or_else(|| {
             let status = self.world.session.status();
@@ -4197,6 +4271,40 @@ mod tests {
             "Patrol briefing"
         );
         assert!(!reader.poll());
+    }
+
+    #[test]
+    fn only_fresh_router_reports_charge_the_current_session() {
+        use std::time::{Duration, SystemTime};
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        let now = SystemTime::now() - Duration::from_secs(1);
+        reader.started = now - Duration::from_secs(1);
+        let send = |seq, at, doc: Value| {
+            let local = crate::input_controls::test_timestamp(at);
+            log.append(format!("{local}WCB1|{seq}|1/1|{doc}\r\n").as_bytes());
+        };
+        let keep = json!({"type":"facecast","hk":"keep","pos":6,"lay":"bare","need":4});
+        send(1, now - Duration::from_secs(2), keep.clone());
+        reader.poll();
+        assert!(reader.world.docs.holds.charge(0, 5).is_none());
+        send(2, now, keep);
+        send(3, now, json!({"type":"holdcd","k":{"bare:6":{"l":5}}}));
+        send(
+            4,
+            now,
+            json!({"type":"facecd","k":{"6":{"l":1,"g":true},"5":{"l":8}}}),
+        );
+        reader.poll();
+        let holds = &reader.world.docs.holds;
+        assert!(holds.charge(0, 5).is_some());
+        assert!(holds.hold_cd(0, 5).is_some());
+        assert!(holds.hold_cd(1, 5).is_none());
+        assert!(holds.face_cd(5).is_none());
+        assert!(holds.face_cd(4).is_some());
+        send(5, now, json!({"type":"load"}));
+        reader.poll();
+        assert_eq!(reader.world.docs.holds, holds::Holds::default());
     }
 
     #[test]
@@ -5137,7 +5245,10 @@ mod tests {
             9,
             json!({"type": "padtabctl", "v": "p74", "c": {"on": true, "focus": "skills",
             "set": 2, "shown": 1, "pos": 3, "page": 1, "view": "combat", "note": "Note",
-            "chooser": {"list": "spells", "row": 2, "id": 133, "tabs": 1, "hold": "h"},
+            "armadaRev": 24, "krow": 2, "canHold": true, "partyOk": true,
+            "chooser": {"list": "spells", "row": 14, "id": 133, "tabs": 1, "hold": true,
+                        "first": 13, "total": 14, "entries": [{"kind": "spell", "id": 145},
+                        {"kind": "spell", "id": 133, "n": "Fireball"}]},
             "box": {"kind": "rname", "what": "m:42", "thing": "mount"}}}),
         );
         log.send(
@@ -5190,7 +5301,13 @@ mod tests {
         let tabs = reader.world.docs.pad_tabs.as_ref().unwrap();
         assert!(tabs.on);
         assert_eq!(tabs.view.as_deref(), Some("combat"));
-        assert_eq!(tabs.chooser.as_ref().unwrap().id.as_deref(), Some("133"));
+        assert_eq!((tabs.revision, tabs.side), (Some(24), Some(2)));
+        assert!(tabs.can_hold && tabs.party_enabled);
+        let chooser = tabs.chooser.as_ref().unwrap();
+        assert_eq!(chooser.id.as_deref(), Some("133"));
+        assert!(chooser.hold && chooser.tabs);
+        assert_eq!((chooser.first, chooser.total), (13, 14));
+        assert_eq!(chooser.entries[1].name.as_deref(), Some("Fireball"));
         assert_eq!(tabs.boxed.as_ref().unwrap().thing.as_deref(), Some("mount"));
 
         let levelsmith = reader.world.docs.levelsmith.as_ref().unwrap();

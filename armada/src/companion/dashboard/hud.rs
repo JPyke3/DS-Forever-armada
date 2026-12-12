@@ -8,7 +8,7 @@ use super::{Cast, Dashboard, FRAME_EDGE, Slot, clean_text};
 use crate::companion::bottom::Preferences;
 use crate::companion::{
     Message,
-    controller::{self, Face},
+    controller::{self, Face, skills},
     paint::{self, at, bevel, label, outline, polygon},
 };
 use crate::input_controls::TouchCast;
@@ -301,6 +301,32 @@ impl canvas::Program<Message> for ControllerBand<'_> {
             } else {
                 slot_label(&mut frame, &slot.label, center, size * 0.17, colors.text);
             }
+            if let Some(look) = slot.alert {
+                skills::alert(&mut frame, center, size * 0.44, look, false);
+            }
+            if let Some(alt) = &slot.alternate {
+                let badge = center + Vector::new(-size * 0.29, size * 0.29);
+                let radius = size * 0.19;
+                let ring = canvas::Path::circle(badge, radius);
+                frame.fill(&ring, colors.ink);
+                outline(&mut frame, &ring, edge, 2.);
+                if let Some(icon) = alt.icon.and_then(|id| dashboard.icons.get(id)) {
+                    frame.draw_image(at(badge, radius * 1.35), &icon);
+                } else {
+                    let initial = alt.label.chars().next().unwrap_or('·');
+                    label(
+                        &mut frame,
+                        &initial.to_string(),
+                        badge,
+                        radius,
+                        colors.text,
+                        Font::DEFAULT,
+                    );
+                }
+                if let Some(look) = alt.alert {
+                    skills::alert(&mut frame, badge, radius, look, true);
+                }
+            }
             let badge = center + Vector::new(size * 0.31, size * -0.28);
             if left {
                 let angle = part as f32 * std::f32::consts::FRAC_PI_2;
@@ -334,6 +360,23 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                         Font::DEFAULT,
                     );
                 }
+            }
+            if let Some(fill) = slot.charge.and_then(|c| c.progress(Instant::now())) {
+                let radius = size * 0.48;
+                let ring = if fill >= 1. {
+                    canvas::Path::circle(center, radius)
+                } else {
+                    canvas::Path::new(|path| {
+                        let start = -std::f32::consts::FRAC_PI_2;
+                        path.arc(canvas::path::Arc {
+                            center,
+                            radius,
+                            start_angle: start.into(),
+                            end_angle: (start + fill * std::f32::consts::TAU).into(),
+                        });
+                    })
+                };
+                outline(&mut frame, &ring, skin::GOLD, size * 0.055);
             }
         }
 
@@ -493,6 +536,9 @@ impl canvas::Program<Message> for CastBelt<'_> {
                 frame.draw_image(at(center, size * 0.82), &art);
             } else {
                 slot_label(&mut frame, &slot.label, center, size * 0.18, colors.text);
+            }
+            if let Some(look) = slot.alert {
+                skills::alert(&mut frame, center, size * 0.43, look, false);
             }
             if slot.dimmed {
                 frame.fill(&recess, Color::from_rgba(0.0, 0.0, 0.0, 0.55));
@@ -681,15 +727,96 @@ mod tests {
     use crate::companion::icons::LiveIcons;
 
     #[test]
+    fn a_room_or_loot_window_keeps_the_wanted_toolbar_but_never_replaces_combat_or_party() {
+        let mut dashboard = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.);
+        let mut fields = json!({
+            "actionbar": {"hud":{"ok":true,"L":{"n":[{"p":1,"n":"Heal","c":0},{"p":2,"n":"Shield"}]}},"hudS":{"bu":1}},
+            "padmap":{"dpad":{"on":false,"want":true,"aside":"room","d":{"1":"map"}}}
+        });
+        for (aside, usable, combat, party, toolbar) in [
+            ("room", 1, false, false, true),
+            ("LootFrame", 0, false, false, true),
+            ("LootFrame", 1, false, false, false),
+            ("room", 1, true, false, false),
+            ("room", 1, false, true, false),
+        ] {
+            fields["padmap"]["dpad"]["aside"] = json!(aside);
+            fields["actionbar"]["hudS"] = json!({"c":combat,"bu":usable});
+            fields["party"] = json!({"on":party});
+            dashboard.update(&fields, &Default::default());
+            assert_eq!(dashboard.actions[0].art.as_deref() == Some("map"), toolbar);
+            assert_eq!(dashboard.actions[0].touch_cast.is_none(), toolbar);
+            assert_eq!(dashboard.actions[1].label.is_empty(), toolbar);
+        }
+    }
+
+    #[test]
+    fn alerts_follow_the_matching_place_and_side_even_when_the_belt_shares_the_spell() {
+        use crate::world::{Docs, SkillAlerts, SkillLook, SkillPlace};
+        let mut dashboard = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.);
+        let mut fields = json!({
+            "actionbar": {"hud":{"ok":true,"L":{"n":[{"p":5,"k":"spell","id":332},{"p":6,"k":"spell","n":"Inspect","id":500,"c":5}]}},
+                "hudS":{"bu":1,"c":true,"fs":[{"i":332,"u":1},{"i":331,"u":0,"cd":1}]}},
+            "padmap":{"sets":[{"set":1,"slots":[{"pos":6,"kind":"fixed","cf":{"n":"Flash Heal","id":332},"hc":{"id":331,"n":"Heal"}}]}]},
+            "castbar":{"e":[{"s":1,"id":332}]}
+        });
+        let main = SkillLook::parse(json!({"c":1}).as_object().unwrap());
+        let alt = SkillLook::parse(json!({"c":5,"b":1}).as_object().unwrap());
+        let docs = Docs {
+            alerts: Some(SkillAlerts {
+                fight: true,
+                missing: vec![331],
+                looks: [(332, main)].into(),
+                places: vec![SkillPlace {
+                    set: 1,
+                    position: 6,
+                    id: 332,
+                    hold_id: 331,
+                    press: Some(main),
+                    hold: Some(alt),
+                }],
+            }),
+            ..Default::default()
+        };
+        dashboard.update(&fields, &docs);
+        assert_eq!(dashboard.actions[5].label, "Flash Heal");
+        assert!(dashboard.actions[5].touch_cast.is_none());
+        assert_eq!(dashboard.actions[5].alert, Some(main));
+        assert_eq!(
+            dashboard.actions[5].alternate.as_ref().unwrap().alert,
+            Some(alt)
+        );
+        assert_eq!(dashboard.actions[4].alert, None);
+        assert_eq!(
+            dashboard.belt.as_ref().unwrap().base[0]
+                .as_ref()
+                .unwrap()
+                .alert,
+            Some(main)
+        );
+        fields["actionbar"]["hudS"]["fs"][0]["cd"] = json!(1);
+        dashboard.update(&fields, &docs);
+        assert_eq!(dashboard.actions[5].alert, None);
+        fields["actionbar"]["hudS"]["c"] = json!(false);
+        dashboard.update(&fields, &docs);
+        assert!(dashboard.actions[5].alternate.is_none());
+        assert!(dashboard.actions[5].touch_cast.is_some());
+        assert_eq!(dashboard.actions[5].alert, None);
+    }
+
+    #[test]
     fn finger_lift_on_the_pressed_spell_casts_once() {
         let mut dashboard =
             Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.0);
-        dashboard.update(&json!({
-            "actionbar": {
-                "hud": {"ok": true, "L": {"n": [{"p": 1, "n": "Heal", "c": 0}]}},
-                "hudS": {"bu": 1},
-            }
-        }));
+        dashboard.update(
+            &json!({
+                "actionbar": {
+                    "hud": {"ok": true, "L": {"n": [{"p": 1, "n": "Heal", "c": 0}]}},
+                    "hudS": {"bu": 1},
+                }
+            }),
+            &Default::default(),
+        );
         let band = ControllerBand {
             dashboard: &dashboard,
             scale: 0.5,

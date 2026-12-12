@@ -257,6 +257,12 @@ impl PadRelay {
         }
     }
 
+    pub(super) fn handoff(&mut self) {
+        self.held = false;
+        self.events.clear();
+        self.intent = None;
+    }
+
     pub(super) fn take(&mut self) -> Option<PadEvent> {
         self.events.pop_front()
     }
