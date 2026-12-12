@@ -2317,8 +2317,18 @@ pub struct GuidePins {
     stamp: i64,
     id: Option<String>,
     step: i64,
+    pub target: Option<GuideTarget>,
     pub markers: Vec<GuidePin>,
     pub path: Option<NavPath>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct GuideTarget {
+    pub map: i64,
+    pub x: f64,
+    pub y: f64,
+    pub title: Option<String>,
+    pub trip: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2386,6 +2396,16 @@ impl GuidePins {
             stamp: doc_bounded(doc, "gs", 432, 1295)?,
             id: doc_text(doc, "gid", 120),
             step: doc_bounded(doc, "i", 1, MAX_STEPS as i64)?,
+            target: doc.get("target").and_then(Value::as_object).and_then(|t| {
+                let (x, y) = position(t.get("x"), t.get("y"))?;
+                Some(GuideTarget {
+                    map: doc_bounded(t, "m", 1, 100000)?,
+                    x,
+                    y,
+                    title: doc_text(t, "t", 90),
+                    trip: doc_flag(t, "trip"),
+                })
+            }),
             markers,
             path,
         })
@@ -5906,6 +5926,7 @@ mod tests {
         let mut reader = log.reader();
         let mut guide = json!({"type":"pguide","have":true,"gid":"woods","gs":600,"s":2,"n":4});
         let mut pins = json!({"type":"pgpins","m":47,"gid":"woods","gs":600,"i":2,
+            "target":{"m":47,"x":0.25,"y":0.60,"t":"Innkeeper","trip":true},
             "pins":[{"k":"target","c":0,"x":30.5,"y":28},{"k":"area","c":0,"x":10,"y":22,"h":[0,1,2,3,4,5]},
                     {"k":"unknown"},{"k":"spawn","c":0,"x":1234567,"y":9}],
             "legs":[{"c":0,"p":[10,20,21,30]}]});
@@ -5915,6 +5936,9 @@ mod tests {
         assert!(reader.poll());
         let snapshot = reader.world.docs.polestar.pins.as_ref().unwrap();
         assert_eq!(snapshot.markers.len(), 2);
+        let target = snapshot.target.as_ref().unwrap();
+        assert!(target.trip && target.title.as_deref() == Some("Innkeeper"));
+        assert_eq!((target.map, target.x, target.y), (47, 0.25, 0.60));
         assert_eq!(snapshot.markers[1].hull.len(), 3);
         assert_eq!(snapshot.path.as_ref().unwrap().legs[0].points.len(), 2);
         guide["s"] = json!(3);

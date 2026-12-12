@@ -92,7 +92,11 @@ P.UI = {
 }
 P.Handins, P.RoutePlan = {Ready=value({101})}, {Unneeded=value({102})}
 P.Free = {IsOn=value(false),Toggle=function() end}
-P.Nav.nearby = {MenuItems=value({{key="innkeeper",label="Innkeeper"}}), Go=function(key) service = key end}
+local trip
+P.Nav.nearby = {MenuItems=value({{key="innkeeper",label="Innkeeper"}}), Go=function(key) service,trip = key,{}; return true end}
+P.Nav.Trip = function() return trip end
+P.Nav.EndTrip = function() trip=nil end
+P.Nav.API.Target = value({map=47,x=0.41,y=0.53,title="Keeper Dawn"})
 P.Compat = {IsOnQuest=value(true), IsQuestReadyForTurnIn=value(false), GetQuestTitle=C_QuestLog.GetTitleForQuestID}
 P.CharState = value({skipped={woods=skipped}})
 E.GetStepIndex = function() return shown end
@@ -251,17 +255,21 @@ local function checkMenu()
     assert(not WC.pg.isOpen() and not last.pguide.comp)
     InCombatLockdown = value(false)
     tick()
-    assert(not WC.pnav.active and options["ui.shown"] and options["behavior.autoAccept"])
+    assert(not WC.pnav.active and not trip and options["ui.shown"] and options["behavior.autoAccept"])
     assert(not paused and shown == 3)
     options["ui.shown"] = false -- independently hidden
     assert(frame(30, 468, 1) and frame(30, 468, 0))
     assert(not options["ui.shown"])
     options["ui.shown"] = true
     assert(frame(30, 468, 1) and frame(13, 468))
+    assert(tool("service")())
+    local independent = {}
+    trip = independent -- the player replaced this trip
     assert(tool("shown")() and not options["ui.shown"])
     now = now + 61
     tick()
-    assert(not WC.pg.attached() and options["ui.shown"])
+    assert(not WC.pg.attached() and options["ui.shown"] and trip == independent)
+    trip = nil
     assert(frame(30, 468, 1) and frame(13, 468))
 end
 if not fixture then checkMenu() end
@@ -271,6 +279,7 @@ tick()
 assert(last.pgpins.m==47 and last.pgpins.gs==last.pguide.gs and last.pgpins.i==shown)
 assert(last.pgpins.pins[1].x==470 and last.pgpins.pins[1].y==590 and #last.pgpins.pins[2].h==8)
 assert(last.pgpins.legs[1].p[5]==415 and #last.pgpins.pins==10)
+assert(last.pgpins.target.m==47 and last.pgpins.target.x==0.41 and last.pgpins.target.t=="Keeper Dawn")
 if not fixture then
     P.Pins.IsLayerVisible = function(name) return name ~= "nav.spots" end
     tick()

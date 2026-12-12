@@ -90,6 +90,15 @@ impl TerrainView {
             .cloned();
         self.guide.objective = step.and_then(|s| s.action.clone());
         self.guide.coords = step.and_then(|s| Some((s.map, s.x?, s.y?)));
+        if let Some(target) = ps.pins.as_ref().and_then(|pins| pins.target.as_ref()) {
+            self.guide.coords = Some((target.map, target.x, target.y));
+            if let Some(label) = &target.title {
+                self.guide.label = Some(label.clone());
+            }
+            if target.trip {
+                self.guide.objective = None;
+            }
+        }
     }
 
     fn guide_pins(&self) -> Option<&GuidePins> {

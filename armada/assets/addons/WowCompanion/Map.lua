@@ -3083,9 +3083,10 @@ do
         local okH, gh = pcall(P.ghostHeld)
         gh = okH and gh == true
         pcall(P.deathTick)
-        pcall(P.follow, P.active or P.psOn() or gh or WC.pg.attached())
+        local manual = P.active and not WC.pg.releasing
+        pcall(P.follow, manual or P.psOn() or gh or WC.pg.attached())
         local okG, raw = false, nil
-        if P.active or P.psOn() or gh then okG, raw = pcall(P.geom) end
+        if manual or P.psOn() or gh then okG, raw = pcall(P.geom) end
         pcall(P.diag, okG, raw)
         local okR, legs, sig = false, nil, nil
         if okG and raw then okR, legs, sig = pcall(P.route, false, raw) end
@@ -3641,7 +3642,8 @@ function WC.pg.restoreWindow()
     if P.Get("ui.shown") == false then
         if WC.pg.attached() and not WC.pg.restorePending then return end
         WC.pg.restorePending = true
-        if InCombatLockdown() then return end
+        -- Showing the window explicitly can resume a player-paused guide.
+        if InCombatLockdown() or (P.PauseHides and P.PauseHides("window")) then return end
         P.Set("ui.shown", true)
         if not P.Get("ui.shown") then return end
     end
@@ -3665,14 +3667,18 @@ function WC.pg.disconnect()
     WC.pnav.psAt, WC.pnav.psSaid = nil, true
     WC.pnav.follow(false)
     pg.clearPins()
-    pg.releasing = WC.pnav.active
+    pg.releasing = WC.pnav.active or pg.trip ~= nil
     pg.dirty(false)
     pg.release()
 end
 function WC.pg.release()
     if WC.pg.releasing and not InCombatLockdown() then
         WC.pnav.cancel("companion disconnected")
-        WC.pg.releasing = nil
+        local nav = _G.Polestar and _G.Polestar.Nav
+        if WC.pg.trip and nav and nav.Trip and nav.EndTrip and nav.Trip() == WC.pg.trip then
+            nav.EndTrip()
+        end
+        WC.pg.releasing, WC.pg.trip = nil, nil
     end
     WC.pg.restoreWindow()
 end
@@ -3970,7 +3976,13 @@ function WC.pg.controls(E, P, id, step, wanted)
         local function service(item)
             local key, line = item.key, item.line
             if key and item.label and not item.known then
-                add("service", function() return nearby.Go(key, line) end, nil, item.label, key .. "/" .. tostring(line))
+                add("service", function()
+                    local before = read(nav.Trip)
+                    local ok = nearby.Go(key, line)
+                    local after = read(nav.Trip)
+                    if after and after ~= before then WC.pg.trip = after end
+                    return ok
+                end, nil, item.label, key .. "/" .. tostring(line))
             end
         end
         for _, item in ipairs(read(nearby.MenuItems) or {}) do
@@ -4234,6 +4246,20 @@ function WC.pg.pinDoc()
             end
         end
     end
+    -- A service trip can replace the guide waypoint without changing steps.
+    -- API.Target reports live unit coordinates, unlike the percent-based pin.
+    local api = pn.api()
+    if api and type(api.Target) == "function" then
+        local ok, target = pcall(api.Target)
+        if ok and type(target) == "table" and pg.num(target.map) and pg.num(target.x) and pg.num(target.y)
+            and target.x >= 0 and target.x <= 1 and target.y >= 0 and target.y <= 1 then
+            doc.target = { m = target.map, x = target.x, y = target.y, t = pg.plain(target.title, 90),
+                trip = P.Nav.Trip and P.Nav.Trip() ~= nil or nil }
+            if not (out[1] and out[1].k == "target") and not (pins and pins.IsLayerVisible) then
+                add({ map = target.map, x = target.x * 100, y = target.y * 100, area = target.area }, "target")
+            end
+        end
+    end
     local raw = pn.geom(true)
     if raw then
         local legs, n = pn.route(false, raw), 0
@@ -4244,7 +4270,7 @@ function WC.pg.pinDoc()
             doc.legs[#doc.legs + 1] = leg
         end
     end
-    if #out > 0 or (doc.legs and #doc.legs > 0) then return doc end
+    if doc.target or #out > 0 or (doc.legs and #doc.legs > 0) then return doc end
 end
 function WC.pg.publishPins()
     local ok, doc = pcall(WC.pg.pinDoc)
@@ -4388,6 +4414,10 @@ function WC.pg.run(op, stamp, a)
         local changed = enable ~= WC.pg.attached() or enable == WC.pg.disabled()
         WowCompanionDB.pgOff = not enable
         if enable then
+            if not WC.pg.attached() then
+                pcall(WC.pg.restoreWindow)
+                WC.pnav.psSaid = nil
+            end
             WC.pg.at = GetTime()
         else
             WC.pg.disconnect()
