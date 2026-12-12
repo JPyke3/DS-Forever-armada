@@ -569,7 +569,10 @@ impl InputControls {
                 return;
             }
             let layout = hub.pad_layout.as_ref().expect("validated pause layout");
-            let tap = hub.tap(layout.aim(command), now);
+            let Some(aim) = layout.aim(command) else {
+                return;
+            };
+            let tap = hub.tap(aim, now);
             if let Err(error) = self.post(tap, PostOrigin::Pad(command, boot), now.steady) {
                 self.pad_post_error(command, error);
             }

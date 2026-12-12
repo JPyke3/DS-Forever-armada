@@ -1893,7 +1893,7 @@ do
     local KEYS = { PAD1 = true, PAD2 = true, PADLSHOULDER = true, PADRSHOULDER = true }
     local TRIGGERS = { PADLTRIGGER = true, PADRTRIGGER = true }
     local expires, loading, seq = 0, false, 0
-    local phase, dpadDown, startDown, repeatAt
+    local phase, dpadDown, startDown, repeatAt, nextScroll
     local left, right, handoffUntil = 0, 0, nil
     local aiming, pointed, stable, since
     local function available()
@@ -1917,7 +1917,7 @@ do
     end
     local function lost()
         if not phase then return end
-        phase, dpadDown, startDown = nil, nil, nil
+        phase, dpadDown, startDown, nextScroll = nil, nil, nil, nil
         aiming, pointed, stable = nil, nil, nil
         syncSticks()
         emit("released")
@@ -1972,6 +1972,7 @@ do
                 if phase == "wheel" then emit("dpad", key) end
             end
         elseif KEYS[key] or (phase == "tool" and (TRIGGERS[key] or key == "PAD4"))
+            or ((phase == "homebags" or phase == "hometip") and key == "PAD4")
             or (phase == "wheel" and (key == "PADBACK" or key == "PAD3" or key == "PAD4" or key == "PADRSTICK")) then
             emit("press", key)
         end
@@ -1983,6 +1984,8 @@ do
         if target == "tool" then
             extra[#extra + 1] = "PADLTRIGGER"
             extra[#extra + 1] = "PADRTRIGGER"
+            pass = { "PAD3" }
+        elseif target == "homebags" or target == "hometip" then
             pass = { "PAD3" }
         elseif target == "wheel" then
             extra[#extra + 1] = "PADBACK"
@@ -1996,18 +1999,27 @@ do
         })
         return ok and not why and cap.state().holder == ID
     end
-    local function start(fromPad)
+    local function start(fromPad, target)
+        target = target or "wheel"
         local cap, pm, catcher = WC.capture, WC.padMap, WC.armadaStick
         if phase or not leased() or not pm.armadaWorld() or cap.state().holder or not catcher or not catcher.ready() then return end
-        if not take("wheel") then
+        if not take(target) then
             cap.release(ID)
             return
         end
-        phase, handoffUntil = "wheel", nil
+        phase, handoffUntil = target, nil
         startDown = fromPad and "open" or nil
         left, right = catcher.sample()
         syncSticks()
-        emit(fromPad and "acquired" or "touch")
+        emit(target ~= "wheel" and "homebags" or fromPad and "acquired" or "touch")
+    end
+    local function homeBags(tooltip)
+        local target = tooltip and "hometip" or "homebags"
+        if not phase then start(false, target)
+        elseif phase == "homebags" or phase == "hometip" then
+            phase, nextScroll = target, nil
+            syncSticks()
+        end
     end
     local function enter(target)
         if not phase or phase == target then return end
@@ -2025,15 +2037,26 @@ do
         local row, cap, pm = WC.pauseRow, WC.capture, WC.padMap
         if row and row.armada and cap and cap.version >= 25 and pm and pm.armadaWorld and WC.armadaStick then
             return { v = VERSION, row = row.armada.row, renew = row.armada.renew, release = row.armada.release,
-                     room = row.armada.room, tool = row.armada.tool, wheel = row.armada.wheel, close = row.armada.close }
+                     room = row.armada.room, tool = row.armada.tool, wheel = row.armada.wheel, close = row.armada.close,
+                     home = WC.bagsHomePad }
         end
     end
     local function sticks()
         if loading or inCombat() then return false end
-        return phase == "wheel" and leased() or handoffUntil ~= nil and GetTime() < handoffUntil
+        return (phase == "wheel" or phase == "hometip") and leased() or handoffUntil ~= nil and GetTime() < handoffUntil
     end
     local function stick(side, x, y)
         if not sticks() then return true end
+        if phase == "hometip" then
+            if side ~= "right" then return true end
+            local now = GetTime()
+            if math.abs(y) < DEAD_OUT then nextScroll = nil
+            elseif math.abs(y) >= DEAD_IN and (not nextScroll or now >= nextScroll) then
+                emit(y > 0 and "tipup" or "tipdown")
+                nextScroll = now + 0.12
+            end
+            return false
+        end
         if not side then return false end
         local wasNeutral = neutral()
         local m, now = math.sqrt(x * x + y * y), GetTime()
@@ -2067,6 +2090,7 @@ do
         return false
     end
     WC.armadaPad = {
+        homeBags = homeBags,
         leased = leased, clear = clear, close = close, abort = abort, room = function() enter("room") end,
         tool = function() enter("tool") end, wheel = function() start(false) end, sticks = sticks, stick = stick,
         startEdge = function(down)

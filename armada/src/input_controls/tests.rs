@@ -331,6 +331,71 @@ fn armada_pad_only_requests_lease_cells_from_a_live_safe_layout() {
 }
 
 #[test]
+fn armada_pad_home_bags_requires_its_own_row_and_releases_scroll() {
+    let mut f = Fixture::new();
+    let mut report = armada_pad_hub();
+    report["hub"]["pad"]["rows"]["bmvq"] = json!(37);
+    report["hub"]["pad"]["sizes"]["bmvq"] = json!(60);
+    report["hub"]["pad"]["rows"]["bagsort"] = json!(36);
+    report["hub"]["pad"]["sizes"]["bagsort"] = json!(42);
+    f.observe(report.clone());
+    for x in [606., 600.] {
+        f.controls.tick_at(true, f.now);
+        assert_eq!(coordinates(&f.receive()), (x, 32., x + 6., 34.));
+        f.advance(COOLDOWN);
+    }
+    let phase = |f: &mut Fixture, phase| {
+        f.controls
+            .state
+            .armada_pad
+            .request(PadTap::Phase(phase), f.now.steady);
+        f.controls.tick_at(true, f.now);
+    };
+    phase(&mut f, PadPhase::HomeBags);
+    assert!(
+        f.taps.try_recv().is_err(),
+        "an old add-on must not get a tap"
+    );
+    let mut wrong = report.clone();
+    wrong["hub"]["armadapad"]["home"] = json!({"row":"bmvq","bags":40,"tip":41});
+    f.observe(wrong);
+    phase(&mut f, PadPhase::HomeTip);
+    assert!(f.taps.try_recv().is_err());
+
+    report["hub"]["armadapad"]["home"] = json!({"row":"bagsort","bags":40,"tip":41});
+    f.observe(report);
+    phase(&mut f, PadPhase::HomeBags);
+    assert_eq!(coordinates(&f.receive()), (600., 84., 606., 86.));
+    f.observe(armada_pad_event(12, 1, "homebags", None));
+    assert_eq!(f.controls.take_armada_pad(), Some(PadEvent::HomeBags));
+    f.observe(armada_pad_event(12, 2, "press", Some("PAD4")));
+    assert_eq!(
+        f.controls.take_armada_pad(),
+        Some(PadEvent::Press(PadPress::FaceTop))
+    );
+    f.advance(COOLDOWN);
+    phase(&mut f, PadPhase::HomeTip);
+    assert_eq!(coordinates(&f.receive()), (606., 84., 612., 86.));
+    for (n, event, down) in [(3, "tipdown", true), (4, "tipup", false)] {
+        f.observe(armada_pad_event(12, n, event, None));
+        assert_eq!(
+            f.controls.take_armada_pad(),
+            Some(PadEvent::TipScroll { down })
+        );
+    }
+    f.advance(COOLDOWN);
+    phase(&mut f, PadPhase::HomeBags);
+    assert_eq!(coordinates(&f.receive()), (600., 84., 606., 86.));
+    f.advance(COOLDOWN);
+    f.controls.state.armada_pad.request_close(f.now.steady);
+    f.controls.tick_at(true, f.now);
+    assert_eq!(coordinates(&f.receive()), (630., 32., 636., 34.));
+    assert_eq!(f.controls.take_armada_pad(), Some(PadEvent::Released));
+    f.observe(armada_pad_event(12, 5, "tipdown", None));
+    assert_eq!(f.controls.take_armada_pad(), None);
+}
+
+#[test]
 fn armada_pad_replays_only_current_boot_navigation_between_take_and_release() {
     use crate::platform::PadButton;
 
@@ -1489,6 +1554,57 @@ fn bag_ctl(seq: u32, mode: &str) -> Value {
         "on": true, "sid": 5, "seq": seq, "mode": mode, "armada": true, "utilityCol": 16,
         "cur": {"bag": 2, "slot": 4}, "cursorItem": 101
     })
+}
+
+#[test]
+fn home_bag_tooltip_only_asks_for_the_current_item_on_plain_rows() {
+    use bags::{Action, Intent, Item};
+
+    let mut f = Fixture::new();
+    let mut report = bag_test_hub();
+    let mut doc = bag_test_items();
+    doc["mv"] = json!({"r":"bmv","n":"bagsort","b":10});
+    let ctl = json!({"on":false,"sid":5,"seq":1});
+    let item = Item::parse(&doc["items"][0]).unwrap();
+    let intent = Intent::new(&ctl, Action::HomeTip(item));
+    f.observe(report.clone());
+    f.observe(json!({"type":"bagsctl","ctl":ctl}));
+    for patch in [
+        json!({"items":[{"bag":2,"slot":4,"id":102}]}),
+        json!({"items":[doc["items"][0], doc["items"][0]]}),
+        json!({"mv":{"r":"bmv","n":"bagsort","b":1}}),
+        json!({"htip":{"bag":2,"slot":4,"id":101,"tip":{"loading":true}}}),
+    ] {
+        let mut changed = doc.clone();
+        changed
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(f.controls.bag_taps(intent, &changed, f.now).is_err());
+    }
+    let mut missing = report.clone();
+    missing["hub"]["pad"]["rows"]["bmv"] = Value::Null;
+    f.observe(missing);
+    f.controls.bag_action_at(intent, &doc, f.now);
+    assert!(f.taps.try_recv().is_err());
+    report["hub"]["combat"] = json!(true);
+    f.observe(report);
+    doc["htip"] = json!({"bag":2,"slot":3,"id":101,"tip":{"lines":[]}});
+    f.controls.bag_action_at(intent, &doc, f.now);
+    for aim in [
+        (522., 18., 528., 20.),
+        (444., 18., 450., 20.),
+        (432., 20., 438., 22.),
+        (378., 22., 384., 24.),
+    ] {
+        assert_eq!(coordinates(&f.receive()), aim);
+    }
+    assert!(f.taps.try_recv().is_err());
+    f.advance(seconds(2));
+    let active = bag_ctl(2, "grid");
+    f.observe(json!({"type":"bagsctl","ctl":active}));
+    let intent = Intent::new(&active, Action::HomeTip(item));
+    assert!(f.controls.bag_taps(intent, &doc, f.now).is_err());
 }
 
 #[test]

@@ -3,6 +3,7 @@ use crate::platform::PadButton;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::companion) enum Widget {
+    Bags,
     Quest,
     Map,
     Chat,
@@ -13,6 +14,7 @@ pub(in crate::companion) enum Widget {
 impl Widget {
     pub(super) fn label(self) -> &'static str {
         match self {
+            Self::Bags => "Bags widget",
             Self::Quest => "Focused quest",
             Self::Map => "Map",
             Self::Chat => "Chat",
@@ -211,6 +213,7 @@ impl Layout {
         });
         let up = direction == Direction::Up;
         match widget {
+            Widget::Bags => docks.bag_dock = pane.or(docks.bag_dock),
             Widget::Quest => docks.quest = docks.move_card(direction, pane, party),
             Widget::Chat | Widget::Map => {
                 if let Some(side) = side {

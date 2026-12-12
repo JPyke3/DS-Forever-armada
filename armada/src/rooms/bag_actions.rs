@@ -525,19 +525,21 @@ fn stack_name(item: &Value) -> String {
 
 fn tooltip<'a>(mut card: Column<'a, Message>, lines: &Value) -> Column<'a, Message> {
     for line in rows(lines, 40) {
-        let left = clean(&line["t"], 350, false);
-        let right = clean(&line["r"], 120, false);
-        if !left.is_empty() || !right.is_empty() {
-            card = card.push(
-                row![
-                    text(left).size(14).width(Fill).color(tint(&line["c"])),
-                    text(right).size(14).color(tint(&line["rc"])),
-                ]
-                .spacing(6),
-            );
-        }
+        card = card.push_maybe(tooltip_line(line, 14.));
     }
     card
+}
+
+pub(crate) fn tooltip_line<'a, M: 'a>(line: &Value, size: f32) -> Option<Row<'a, M>> {
+    let left = clean(&line["t"], 350, false);
+    let right = clean(&line["r"], 120, false);
+    (!left.is_empty() || !right.is_empty()).then(|| {
+        row![
+            text(left).size(size).width(Fill).color(tint(&line["c"])),
+            text(right).size(size).color(tint(&line["rc"])),
+        ]
+        .spacing(6)
+    })
 }
 
 fn tint(value: &Value) -> Color {

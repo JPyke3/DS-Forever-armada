@@ -274,6 +274,15 @@ fn shown_layer(bar: &Value, slot: BarSlot, combat: bool, party: bool) -> BarLaye
 }
 
 impl Companion {
+    pub(in crate::companion) fn sync_belt_edit(&mut self) {
+        if self.dashboard.editor.editing() {
+            self.leave_home_bags();
+            if let Some(controls) = &mut self.controls {
+                controls.clear_touch_placement();
+            }
+        }
+    }
+
     pub(in crate::companion) fn belt_event(&mut self, event: Event) -> Task<Message> {
         if self.page != Page::Home || !self.log.world.in_world || self.wheel.is_some() {
             return Task::none();
@@ -287,14 +296,11 @@ impl Companion {
             self.viewport.width,
             Instant::now(),
         );
-        if dashboard.editor.editing()
-            && let Some(controls) = &mut self.controls
-        {
-            controls.clear_touch_placement();
-        }
+        self.sync_belt_edit();
+        let editor = &mut self.dashboard.editor;
         match action {
             Some(Action::Arm) if self.settings.bottom.first_cast_hint() => {
-                dashboard.editor.hint("Hold a skill to edit")
+                editor.hint("Hold a skill to edit")
             }
             Some(Action::Add(target)) => {
                 let task = self.show(Page::Room(CONTROLLER));
@@ -307,14 +313,12 @@ impl Companion {
                 return task;
             }
             Some(Action::Drop(..) | Action::Cast(..)) if self.controls.is_none() => {
-                dashboard
-                    .editor
-                    .hint("Start WoW with the launcher to bind spells.");
+                editor.hint("Start WoW with the launcher to bind spells.");
             }
             Some(Action::Drop(from, to)) => {
                 if let Some(controls) = &mut self.controls {
                     if let Err(error) = controls.spell_action(SpellAction::Arrange { from, to }) {
-                        dashboard.editor.hint(&error.to_string());
+                        editor.hint(&error.to_string());
                     }
                 }
             }
@@ -322,7 +326,7 @@ impl Companion {
                 if let Some(controls) = &mut self.controls
                     && let Err(error) = controls.cast_bar(target, layer)
                 {
-                    dashboard.editor.hint(&error.to_string());
+                    editor.hint(&error.to_string());
                 }
             }
             _ => {}

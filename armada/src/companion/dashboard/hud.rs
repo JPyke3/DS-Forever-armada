@@ -33,6 +33,8 @@ pub(in crate::companion) enum Contact {
     Finger(touch::Finger),
 }
 
+pub(super) const REST_FACE_SIZE: f32 = 89.;
+
 impl ControllerBand<'_> {
     fn slot_bounds(&self, index: usize, width: f32) -> Rectangle {
         let left = index < 4;
@@ -55,7 +57,7 @@ impl ControllerBand<'_> {
             (
                 center + across * 96.0,
                 106.0 + down * 51.0,
-                if left { 93.0 } else { 89.0 },
+                if left { 93.0 } else { REST_FACE_SIZE },
             )
         };
         at(Point::new(x, y), size)

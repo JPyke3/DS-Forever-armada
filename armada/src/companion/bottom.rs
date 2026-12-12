@@ -84,7 +84,7 @@ pub(super) enum Side {
     Right,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Pane {
     Chat,
     Map,
@@ -135,6 +135,7 @@ record!(Layout {
 }, flatten rest_docks: Docks);
 
 record!(Docks {
+    bag_dock: Option<Pane> = None,
     quest: Quest = Quest::Map,
     card_size: CardSize = CardSize::Medium,
     card_look: CardLook = CardLook::Full,
@@ -277,15 +278,17 @@ impl HomeAction {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) enum CardEdit {
+pub(super) enum DockEdit {
+    Bags(Option<Pane>),
     Place(Quest),
     Size(CardSize),
 }
 
-impl CardEdit {
+impl DockEdit {
     fn apply(self, layout: &mut Layout, scene: Scene) {
         let mut docks = layout.docks(scene);
         match self {
+            Self::Bags(pane) => docks.bag_dock = pane,
             Self::Place(dock) => docks.quest = dock,
             Self::Size(size) => docks.card_size = size,
         }
@@ -304,7 +307,7 @@ pub(super) enum Event {
     Move(Direction),
     TapQuest,
     CycleSize,
-    Card(Scene, CardEdit),
+    Dock(Scene, DockEdit),
     Preview(Scene),
     Save,
     Cancel,
@@ -386,7 +389,8 @@ impl State {
         }
         self.character = current;
         self.confirmation = None;
-        self.editor.take().is_some()
+        self.close_editor();
+        true
     }
 
     pub(super) fn dismiss_confirmation(&mut self) -> bool {
@@ -452,7 +456,7 @@ impl Companion {
                     CardSize::Medium => CardSize::Large,
                     CardSize::Large => CardSize::Small,
                 };
-                CardEdit::Size(size).apply(&mut editor.draft, editor.scene);
+                DockEdit::Size(size).apply(&mut editor.draft, editor.scene);
             }
             Event::TapQuest if self.page == Page::Home && self.log.world.in_world => {
                 let scene = self.dashboard.scene();
@@ -461,19 +465,21 @@ impl Companion {
                     bottom.apply(Edit::Tap(character.as_deref(), scene));
                 }
             }
-            Event::Card(_, CardEdit::Place(dock))
+            Event::Dock(_, DockEdit::Place(dock))
                 if dock.needs_party() && !self.dashboard.has_party() => {}
-            Event::Card(scene, change) if let Some(editor) = &mut bottom.editor => {
+            Event::Dock(scene, change) if let Some(editor) = &mut bottom.editor => {
                 change.apply(&mut editor.draft, scene);
-                if matches!(change, CardEdit::Place(Quest::Off))
-                    && editor.widget() == Some(Widget::Quest)
-                {
+                if matches!(
+                    (change, editor.widget()),
+                    (DockEdit::Place(Quest::Off), Some(Widget::Quest))
+                        | (DockEdit::Bags(None), Some(Widget::Bags))
+                ) {
                     editor.lifted = None;
                 }
             }
-            Event::Card(scene, change) if self.page == Page::Settings => {
+            Event::Dock(scene, change) if self.page == Page::Settings => {
                 let character = bottom.character.clone();
-                bottom.apply(Edit::Card(character.as_deref(), scene, change));
+                bottom.apply(Edit::Dock(character.as_deref(), scene, change));
             }
             Event::EditHome | Event::Hold(_) if self.log.world.in_world => {
                 let (origin, scene, lifted) = match (self.page, event) {
@@ -715,6 +721,16 @@ impl Companion {
                     )
                     .wide(),
                     Card::new(
+                        Picture::Bags,
+                        "Bags widget",
+                        match docks.bag_dock {
+                            None => "Off",
+                            Some(Pane::Chat) => "Chat foot",
+                            Some(Pane::Map) => "Map foot",
+                        },
+                        bag_controls(docks, Scene::Rest),
+                    ),
+                    Card::new(
                         Picture::ResetHome,
                         "Reset Home",
                         "",
@@ -759,7 +775,7 @@ impl Companion {
             action("Right", Direction::Right)
         ]
         .spacing(6);
-        let arrows = if matches!(widget, Widget::Chat | Widget::Map) {
+        let arrows = if matches!(widget, Widget::Chat | Widget::Map | Widget::Bags) {
             arrows
         } else {
             arrows
@@ -786,6 +802,7 @@ impl Companion {
         let local = |value| Event::Layout(value).into();
         let docks = draft.docks(editor.scene);
         let mut layouts = column![
+            bag_controls(docks, editor.scene),
             quest_controls(
                 docks,
                 editor.scene,
@@ -853,6 +870,7 @@ impl Companion {
             self.controller.display(),
             draft,
             prefs,
+            &self.log.world.fields,
             None,
             DashboardMode::Preview {
                 scene: editor.scene,
@@ -932,6 +950,19 @@ impl Companion {
     }
 }
 
+fn bag_controls(docks: Docks, scene: Scene) -> Column<'static, Message> {
+    choice(
+        "Bags widget",
+        docks.bag_dock,
+        [
+            ("Off", None),
+            ("Chat foot", Some(Pane::Chat)),
+            ("Map foot", Some(Pane::Map)),
+        ],
+        |pane| Event::Dock(scene, DockEdit::Bags(pane)).into(),
+    )
+}
+
 fn quest_controls(
     docks: Docks,
     scene: Scene,
@@ -948,7 +979,7 @@ fn quest_controls(
         settings::control(
             art,
             label,
-            Event::Card(scene, CardEdit::Place(choices[index % choices.len()])).into(),
+            Event::Dock(scene, DockEdit::Place(choices[index % choices.len()])).into(),
         )
     };
     column![
@@ -961,7 +992,7 @@ fn quest_controls(
         .align_y(iced::Alignment::Center)
         .spacing(6),
         choice("Card size", docks.card_size, CardSize::OPTIONS, |size| {
-            Event::Card(scene, CardEdit::Size(size)).into()
+            Event::Dock(scene, DockEdit::Size(size)).into()
         }),
     ]
     .spacing(4)

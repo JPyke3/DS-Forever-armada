@@ -604,8 +604,13 @@ end
 if WC.pad and WC.pad.op then
     -- Reserve 17–39 for Hub's absolute game-window controls when every player bag fits below them.
     local firstWindowCol = 17
+    local home = { row = "bagsort", bags = 40, tip = 41 }
     local ok, row = pcall(WC.pad.op, "bagsort", "bagsort", function(_, col)
         col = col or 0
+        if col == home.bags or col == home.tip then
+            if WC.armadaPad and WC.armadaPad.homeBags then WC.armadaPad.homeBags(col == home.tip) end
+            return
+        end
         if col >= firstWindowCol and WC.bagsWindowLane and WC.hub and WC.hub.windowTap then
             WC.hub.windowTap(col)
             return
@@ -621,8 +626,9 @@ if WC.pad and WC.pad.op then
         local ok = CALL(function() return C_Container.SortBags() end)
         if not ok then ok = CALL(function() return SortBags() end) end
         WC.emit({ type = "cap", bagsSort = { ok = ok and true or false } })
-    end)
+    end, { cols = 42 })
     WC.bagsWindowLane = ok and row == 36 and (REAGENT_BAG == nil or 10 + REAGENT_BAG < firstWindowCol)
+    if ok and row == 36 then WC.bagsHomePad = home end
 end
 
 -- ---------------------------------------------------------------- drag & drop on the tap pad

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
-use super::{CardEdit, Defaults, Docks, Layout, LayoutChange, Preferences, Scene, Setting};
+use super::{Defaults, DockEdit, Docks, Layout, LayoutChange, Preferences, Scene, Setting};
 use crate::localization::tr_format;
 
 type Document = Map<String, Value>;
@@ -28,7 +28,7 @@ pub(super) enum Edit<'a> {
     CastHint,
     Setting(Setting),
     Layout(Option<&'a str>, LayoutChange),
-    Card(Option<&'a str>, Scene, CardEdit),
+    Dock(Option<&'a str>, Scene, DockEdit),
     Tap(Option<&'a str>, Scene),
     Draft(Option<&'a str>, Layout, Layout),
     Classic(&'a str),
@@ -112,7 +112,7 @@ impl Store {
                 change.apply(&mut current);
                 save_layout(&mut document, character, current);
             }
-            Edit::Card(character, scene, change) => {
+            Edit::Dock(character, scene, change) => {
                 let mut current = layout(&document, character);
                 change.apply(&mut current, scene);
                 save_layout(&mut document, character, current);
@@ -264,6 +264,35 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn bags_are_opt_in_per_scene_and_character_independent_of_free_slots() {
+        use super::super::{Pane, Widget, docks::Direction};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("companion-settings.json");
+        let (mut store, _) = Store::new(&path);
+        let character = Some("one");
+        let initial = store.layout(character);
+        let mut draft = initial;
+        assert!(store.preferences().bags);
+        for scene in [Scene::Rest, Scene::Combat, Scene::Party] {
+            assert_eq!(initial.docks(scene).bag_dock, None);
+        }
+        DockEdit::Bags(Some(Pane::Chat)).apply(&mut draft, Scene::Rest);
+        draft.move_widget(Scene::Rest, Widget::Bags, Direction::Right, false);
+        store
+            .update(Edit::Draft(character, initial, draft))
+            .unwrap();
+        let (mut store, _) = Store::new(&path);
+        let saved = store.layout(character);
+        assert_eq!(saved.docks(Scene::Rest).bag_dock, Some(Pane::Map));
+        assert_eq!(saved.docks(Scene::Combat).bag_dock, None);
+        assert_eq!(saved.docks(Scene::Party).bag_dock, None);
+        assert_eq!(store.layout(Some("two")), initial);
+        store.update(Edit::Classic("one")).unwrap();
+        assert_eq!(store.layout(character), initial);
+        assert!(store.preferences().bags);
+    }
+
+    #[test]
     fn old_layouts_keep_their_places_and_taps_survive_reload_per_character_and_scene() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("companion-settings.json");
@@ -339,8 +368,8 @@ mod tests {
         let character = Some("eira-realm");
         let initial = store.layout(character);
         let mut draft = initial;
-        CardEdit::Place(Quest::FootChat).apply(&mut draft, Scene::Rest);
-        CardEdit::Place(Quest::AboveMap).apply(&mut draft, Scene::Combat);
+        DockEdit::Place(Quest::FootChat).apply(&mut draft, Scene::Rest);
+        DockEdit::Place(Quest::AboveMap).apply(&mut draft, Scene::Combat);
         for scene in [Scene::Combat, Scene::Party] {
             concurrent.update(Edit::Tap(character, scene)).unwrap();
         }
