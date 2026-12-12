@@ -61,7 +61,7 @@ fn caption<'a>(label: impl Into<String>) -> Text<'a> {
 
 fn title_text<'a>(label: impl Into<String>, size: u16) -> Text<'a> {
     text(label.into())
-        .font(SERIF)
+        .font(crate::skin::BOOK)
         .size(size)
         .color(color("#fff0ce"))
         .shaping(text::Shaping::Advanced)
@@ -216,7 +216,7 @@ impl Cursor {
         &self,
         ps: &Polestar,
         g: &Guide,
-        glyphs: Glyphs,
+        glyphs: Option<Glyphs>,
         inline: Option<&'a TerrainView>,
     ) -> Pane<'a> {
         static SKY: LazyLock<Handle> = LazyLock::new(|| {
@@ -245,13 +245,13 @@ impl Cursor {
                 .height(Fill)
                 .opacity(0.55_f32),
             container(
-                column![
-                    list_scroll(page),
-                    container(self.shortcuts(g, glyphs))
-                        .padding([10, 14])
-                        .center_x(Fill)
-                ]
-                .height(Fill)
+                column![list_scroll(page)]
+                    .push_maybe(glyphs.map(|pad| {
+                        container(self.shortcuts(g, pad))
+                            .padding([10, 14])
+                            .center_x(Fill)
+                    }))
+                    .height(Fill)
             )
             .height(Fill)
             .width(Fill)
@@ -276,14 +276,20 @@ impl Cursor {
         ps: &Polestar,
         g: &Guide,
         art: &Art,
-        glyphs: Glyphs,
+        glyphs: Option<Glyphs>,
         inline: bool,
     ) -> Pane<'a> {
-        let mut tabs = row![caption("LB")].align_y(Center).spacing(4);
-        for choice in Group::ALL {
-            let selected = choice == group;
-            tabs = tabs.push(section_tab(choice.label(), selected, self.group(choice)));
-        }
+        let tabs = glyphs.map(|_| {
+            let mut tabs = row![caption("LB")].align_y(Center).spacing(4);
+            for choice in Group::ALL {
+                tabs = tabs.push(section_tab(
+                    choice.label(),
+                    choice == group,
+                    self.group(choice),
+                ));
+            }
+            tabs.push(caption("RB"))
+        });
         let items = self.items(ps, g);
         let selected = self.selected.min(items.len().saturating_sub(1));
         let mut list = column![].spacing(2);
@@ -318,7 +324,9 @@ impl Cursor {
                             .color(CREAM)
                             .shaping(text::Shaping::Advanced),
                     )
-                    .push(shortcut(glyphs.badge(Face::A), "Open", item.action.clone()));
+                    .push_maybe(
+                        glyphs.map(|pad| shortcut(pad.badge(Face::A), "Open", item.action.clone())),
+                    );
                 item.action
             } else {
                 Action::Guide(Self {
@@ -339,12 +347,10 @@ impl Cursor {
         if g.hidden {
             detail = detail.push(note(tr("Polestar windows are hidden on the top screen.")));
         }
-        let right = column![
-            details(container(detail).center_x(Fill).padding([15, 0])),
-            container(self.shortcuts(g, glyphs)).center_x(Fill)
-        ]
-        .width(Fill)
-        .height(Fill);
+        let right = column![details(container(detail).center_x(Fill).padding([36, 0]))]
+            .push_maybe(glyphs.map(|pad| container(self.shortcuts(g, pad)).center_x(Fill)))
+            .width(Fill)
+            .height(Fill);
         let accent = match group {
             Group::Guides => color("#2b3440"),
             Group::Step => color("#332930"),
@@ -352,13 +358,12 @@ impl Cursor {
             Group::Tools => color("#352f2b"),
         };
         container(
-            column![
-                tabs.push(caption("RB")),
-                row![list_scroll(list), right].height(Fill).spacing(10)
-            ]
-            .padding(10)
-            .spacing(10)
-            .height(Fill),
+            column![]
+                .push_maybe(tabs)
+                .push(row![list_scroll(list), right].height(Fill).spacing(10))
+                .padding(10)
+                .spacing(10)
+                .height(Fill),
         )
         .style(move |_| {
             container::Style::default().background(
@@ -692,7 +697,7 @@ impl Cursor {
         &self,
         ps: &Polestar,
         art: &Art,
-        glyphs: Glyphs,
+        glyphs: Option<Glyphs>,
         map: &'a TerrainView,
         inline: bool,
     ) -> Pane<'a> {
@@ -723,12 +728,14 @@ impl Cursor {
                     _ => "Polestar",
                 };
                 let mut header = row![].spacing(12).align_y(Center);
-                if let Some(back) = self.back() {
+                if let (Some(glyphs), Some(back)) = (glyphs, self.back()) {
                     header =
                         header.push(shortcut(glyphs.badge(Face::B), "Back", Action::Guide(back)));
                 }
                 header = header.push(title_text(tr(label), 23).color(GOLDEN).width(Fill));
-                if matches!(mode, Mode::Steps { .. }) {
+                if let Some(glyphs) = glyphs
+                    && matches!(mode, Mode::Steps { .. })
+                {
                     header = header.push(self.shortcuts(g, glyphs));
                 }
                 let content: Pane<'a> = match mode {

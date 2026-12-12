@@ -9780,7 +9780,17 @@ local function partyMode()
         PM.bind0(aside, fightStart, carry)
         if PM.changed then pcall(PM.changed, "bind") end                -- `sel` / `aside` in the party document
     end
+    -- Browse borrows only an unmodified, idle UI-focus key. Party, invites,
+    -- custom bindings and the single-screen controller retain priority.
+    function PM.canBrowse()
+        return R.sbound == "pause" and not PM.allowed() and PM.unfocused() == 0
+            and not inCombat() and WC.armadaPad and WC.armadaPad.browse
+            and not (WC.padMap.single and WC.padMap.single())
+            and PM.selKey() == "PADBACK"
+            and TS(function() return GetBindingAction("PADBACK") end) == "TOGGLEUIFOCUS"
+    end
     function PM.bind0(aside, fightStart, carry)
+        PM.browsing = nil
         PM.sel = PM.selWant(aside, fightStart)
         PM.fightBound = fightStart and true or nil
         -- m100: the experimental switch off: a Party mode that is on ends (out of combat; PM.set refuses in a fight, the fight's end re-binds)
@@ -9811,6 +9821,17 @@ local function partyMode()
             if not PM.selBound then PM.sel = "off" end
         else
             PM.selBound = nil
+            if not fightStart and PM.canBrowse() then
+                if not PM.browse then
+                    local button = CreateFrame("Button", "WowCompanionBrowse", UIParent)
+                    button:RegisterForClicks("AnyUp")
+                    button:SetScript("OnClick", function()
+                        if PM.canBrowse() then WC.armadaPad.browse() end
+                    end)
+                    PM.browse = button
+                end
+                PM.browsing = carry(PM.browse, "PADBACK")
+            end
         end
     end
     -- routerCheck (every 0.1 s out of combat, nobody holding): a key of ours lost, or Select's state to change -> bind again (once a second)
@@ -9824,6 +9845,7 @@ local function partyMode()
         end
         local want = PM.selWant(nil, false)
         if want ~= PM.sel then return true end
+        if want == "off" and (not not PM.browsing) ~= (not not PM.canBrowse()) then return true end
         if want == "bound" and PM.selBound and TS(function() return GetBindingAction(PM.selBound, true) end) ~= routerAct(PM.TOGGLE) then
             return true
         end

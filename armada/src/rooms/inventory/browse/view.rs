@@ -1,5 +1,5 @@
 use super::*;
-use crate::rooms::{coin_text, search};
+use crate::rooms::search;
 use iced::widget::{button, column};
 
 const CLOSE: Message = Message::BagBrowse(Event::Show(Sheet::Items));
@@ -17,17 +17,11 @@ pub(in crate::rooms) fn page<'a>(
     }
     let browser = &state.browse;
     if browser.sheet == Sheet::Options {
-        return column![
-            press(action(text(tr("Back to items")).size(15), false), CLOSE),
-            bags(fields, art, state, controls).page(),
-        ]
-        .spacing(5)
-        .height(Fill)
-        .into();
+        return bags(fields, art, state, controls).page();
     }
     let spread = Spread::new(state, &actions);
     match browser.sheet {
-        Sheet::Filter(group) => return filters(&spread, group, browser.details, glyphs),
+        Sheet::Filter(group) => return filters(&spread, group, state),
         Sheet::Inspect(key) => {
             let Some(entry) = spread.entries.iter().find(|e| e.key == key) else {
                 return panel(
@@ -41,8 +35,7 @@ pub(in crate::rooms) fn page<'a>(
             };
             let card = item_card(&actions, entry.item, CLOSE)
                 .push(note(entry.place()))
-                .push_maybe(actions.status().map(note))
-                .push(options(glyphs));
+                .push_maybe(actions.status().map(note));
             return surface(
                 row![
                     container(entry.icon(art)).width(86).height(86),
@@ -56,31 +49,15 @@ pub(in crate::rooms) fn page<'a>(
         _ => {}
     }
     let doc = actions.doc;
-    let mut bar = row![].spacing(8).align_y(Alignment::Center);
-    if let (Some(free), Some(total)) = (count(&doc["free"]), count(&doc["total"]))
-        && free <= total
-    {
-        bar = bar.push(note(tr_format(
-            "{free} free of {total}",
-            &[("free", &free), ("total", &total)],
-        )));
-    }
-    if let Some(copper) = count(&doc["money"]).filter(|&c| c > 0) {
-        bar = bar.push(note(coin_text(copper)).color(GOLD));
-    }
-    bar = bar
-        .push(state.search.field(tr("Search"), false))
-        .push_maybe((!state.search.query().is_empty()).then(|| {
-            press(
-                action(text(tr("Clear")).size(14), false),
-                Message::Search(search::Event::Clear),
-            )
-        }))
-        .push(press(
-            action(text(layout_label(browser.details)).size(15), false),
-            Event::Layout.into(),
-        ))
-        .push(options(glyphs));
+    let bar = row![
+        state.search.field(tr("Search"), false),
+        press(
+            action(text(tr("Clear")).size(14), false),
+            Message::Search(search::Event::Clear),
+        )
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
     if state.search.is_open() {
         let mut results = column![].spacing(5);
         if spread.entries.is_empty() {
@@ -100,13 +77,17 @@ pub(in crate::rooms) fn page<'a>(
         if browser.details {
             column![grid, pager].spacing(6).height(Fill).into()
         } else {
-            let side = column![entry.preview(art, glyphs), pager]
-                .spacing(7)
-                .height(Fill);
-            row![container(grid).center(Fill), surface(side, Surface::Detail),]
-                .height(Fill)
-                .spacing(10)
-                .into()
+            let side = column![entry.preview(art), pager].spacing(7).height(Fill);
+            row![
+                container(grid)
+                    .center(Fill)
+                    .style(|theme| container::Style::default()
+                        .background(skin::colors(theme).ink.scale_alpha(0.52))),
+                container(side).width(Length::FillPortion(1)).height(Fill)
+            ]
+            .height(Fill)
+            .spacing(10)
+            .into()
         }
     } else {
         let label = if !doc["items"].is_array() {
@@ -126,7 +107,9 @@ pub(in crate::rooms) fn page<'a>(
             .height(Fill)
             .into()
     };
-    column![bar, content]
+    column![]
+        .push_maybe((!state.search.query().trim().is_empty()).then_some(bar))
+        .push(content)
         .push_maybe(
             actions
                 .status()
@@ -137,29 +120,7 @@ pub(in crate::rooms) fn page<'a>(
         .into()
 }
 
-fn command<'a>(glyphs: Glyphs, face: Face, caption: &'static str) -> Pane<'a> {
-    let badge = glyphs.badge(face);
-    row![
-        text(badge.symbol).color(badge.ink).size(16),
-        text(tr(caption)).size(15),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
-    .into()
-}
-
-fn options<'a>(glyphs: Glyphs) -> Pane<'a> {
-    press(
-        action(command(glyphs, Face::X, "Options"), false),
-        Event::Show(Sheet::Options).into(),
-    )
-}
-
-fn layout_label(details: bool) -> &'static str {
-    tr(if details { "Overview" } else { "Details" })
-}
-
-fn filters<'a>(spread: &Spread<'_>, group: Group, details: bool, glyphs: Glyphs) -> Pane<'a> {
+fn filters<'a>(spread: &Spread<'_>, group: Group, state: &'a BagState) -> Pane<'a> {
     let focus = spread
         .groups
         .iter()
@@ -171,7 +132,7 @@ fn filters<'a>(spread: &Spread<'_>, group: Group, details: bool, glyphs: Glyphs)
         for &(g, n) in pair {
             let selected = g == focus;
             let label = row![
-                text(g.label()).font(SERIF).size(20).width(Fill),
+                text(g.label()).font(skin::BOOK).size(20).width(Fill),
                 note(n.to_string()),
             ]
             .align_y(Alignment::Center);
@@ -185,24 +146,7 @@ fn filters<'a>(spread: &Spread<'_>, group: Group, details: bool, glyphs: Glyphs)
         }
         choices = choices.push(line);
     }
-    choices = choices.push(
-        row![
-            press(
-                action(command(glyphs, Face::A, "Show"), true),
-                Event::Apply(focus).into()
-            ),
-            press(action(command(glyphs, Face::B, "Back"), false), CLOSE),
-            press(
-                action(command(glyphs, Face::X, "Show all"), false),
-                Event::Apply(Group::All).into()
-            ),
-            press(
-                action(command(glyphs, Face::Y, layout_label(details)), false),
-                Event::Layout.into()
-            ),
-        ]
-        .spacing(8),
-    );
+    choices = choices.push(state.search.field(tr("Search"), false));
     surface(container(choices).center(Fill).padding(12), Surface::Detail).into()
 }
 
@@ -223,27 +167,27 @@ impl Spread<'_> {
             )
         };
         let turn = |next: bool, label: String| -> Pane<'a> {
-            let button = action(text(label).size(16), false).padding([10, 8]);
+            let button = button(text(label).size(16))
+                .style(button::text)
+                .padding([12, 8]);
             match self.turn(next) {
                 Some(key) => press(button, Event::Select(key).into()),
                 None => button.into(),
             }
         };
         let filter = column![
-            row![
-                command(glyphs, Face::Y, "Filter"),
-                text("·"),
-                text(group.label()).size(15)
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center),
+            text(format!("{}  ▾", group.label()))
+                .size(17)
+                .shaping(text::Shaping::Advanced)
+                .color(Color::from_rgb8(255, 223, 166)),
             note(range).size(14),
         ]
         .align_x(Alignment::Center);
         row![
             turn(false, format!("{left}  ‹")),
             press(
-                action(container(filter).center_x(Fill), group != Group::All)
+                button(container(filter).center_x(Fill))
+                    .style(button::text)
                     .width(Fill)
                     .padding([3, 5]),
                 Event::Show(Sheet::Filter(group)).into(),
@@ -276,8 +220,8 @@ impl Spread<'_> {
             container(grid)
                 .height(Fill)
                 .width(Fill)
-                .max_width(360)
-                .max_height(360)
+                .max_width(390)
+                .max_height(390)
                 .into()
         }
     }
@@ -405,7 +349,7 @@ impl Entry<'_> {
         press(tile, event.into())
     }
 
-    fn preview<'a>(&self, art: &Art, glyphs: Glyphs) -> Pane<'a> {
+    fn preview<'a>(&self, art: &Art) -> Pane<'a> {
         let quality = self.quality().map_or("", |q| {
             tr([
                 "Poor",
@@ -436,13 +380,19 @@ impl Entry<'_> {
             });
         let body = column![
             icon,
-            heading(self.name()).size(24).color(tint),
+            text(self.name())
+                .font(skin::BOOK)
+                .size(28)
+                .color(tint)
+                .width(Fill)
+                .center(),
             note(caption).color(GOLD),
         ]
-        .push_maybe((!description.is_empty()).then(|| text(description).size(16)))
+        .push_maybe(
+            (!description.is_empty()).then(|| text(description).size(16).width(Fill).center()),
+        )
         .push_maybe((!info.is_empty()).then(|| text(info).size(16)))
         .push(note(self.place()))
-        .push(command(glyphs, Face::A, "Inspect"))
         .align_x(Alignment::Center)
         .spacing(7);
         press(

@@ -33,7 +33,7 @@ wc.encode, wc.send, wc.push = function(doc) return doc end, function(doc) docs[d
 wc.capture = {
     version = 25, state = function() return { holder = holder } end,
     take = function(id, spec)
-        assert(not holder and spec.noFight)
+        assert((not holder or holder == id) and spec.noFight)
         holder, capture = id, spec
         return true
     end,
@@ -135,6 +135,34 @@ assert(docs.armadapad.event == "acquired" and not stick(nil, "Left", 0, -1))
 assert(docs.armadapad.sector == 4)
 capture.press("PADDRIGHT", true); capture.press("PADDRIGHT", false)
 assert(docs.armadapad.event == "dpad")
+pad.startEdge(false)
+pad.room()
+assert(holder == "pad:armada" and #capture.pass == 0)
+local extra = {}
+for _, key in ipairs(capture.extra) do extra[key] = true end
+for _, key in ipairs({ "PADBACK", "PADLTRIGGER", "PADRTRIGGER", "PADLSHOULDER", "PADRSHOULDER" }) do
+    assert(extra[key])
+end
+for _, key in ipairs({ "PAD3", "PAD4", "PADBACK", "PADLTRIGGER", "PADRTRIGGER" }) do
+    capture.press(key)
+    assert(docs.armadapad.event == "press" and docs.armadapad.key == key)
+end
+pad.startEdge(true); pad.startEdge(false)
+assert(docs.armadapad.key == "PADFORWARD" and holder == "pad:armada")
+pad.wheel()
+capture.press("PADDLEFT", true); capture.press("PADDLEFT", false)
+assert(docs.armadapad.event == "dpad")
+wc.padMap.single = value(true)
+pad.room()
+assert(#capture.pass == 1 and capture.pass[1] == "PAD3")
+pad.close()
+pad.browse()
+assert(not holder)
+wc.padMap.single = nil
+pad.browse()
+assert(holder == "pad:armada" and docs.armadapad.event == "browse")
+capture.press("PADRSHOULDER")
+assert(docs.armadapad.key == "PADRSHOULDER")
 pad.close()
 pad.homeBags(false)
 assert(holder == "pad:armada" and docs.armadapad.event == "homebags")

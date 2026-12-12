@@ -1,5 +1,5 @@
 use super::*;
-use crate::companion::controller::{Face, Glyphs};
+use crate::companion::controller::Glyphs;
 use crate::input_controls::PadPress;
 use crate::platform::PadButton;
 use crate::world::World;
@@ -254,6 +254,47 @@ fn game_owns_view(actions: &BagActions<'_>) -> bool {
 }
 
 impl RoomState {
+    pub(crate) fn bag_options_open(&self) -> bool {
+        self.bags.browse.sheet == Sheet::Options
+    }
+
+    pub(crate) fn bag_commands(
+        &self,
+        world: &World,
+        controls: Option<&InputControls>,
+    ) -> crate::companion::Commands {
+        use crate::companion::Commands;
+        let actions = BagActions::new(&world.fields, controls.filter(|_| world.live_bags));
+        let browser = &self.bags.browse;
+        if self.bags.search.is_open() || game_owns_view(&actions) {
+            return Commands::new("Select", "Back", "", "");
+        }
+        match browser.sheet {
+            Sheet::Items => Commands::new(
+                "Inspect",
+                if browser.filter == Group::All {
+                    "Home"
+                } else {
+                    "Back"
+                },
+                "Options",
+                "Filter",
+            ),
+            Sheet::Inspect(_) => Commands::new("", "Back", "Options", ""),
+            Sheet::Filter(_) => Commands::new(
+                "Show",
+                "Back",
+                "Show all",
+                if browser.details {
+                    "Overview"
+                } else {
+                    "Details"
+                },
+            ),
+            Sheet::Options => Commands::new("Select", "Back", "", ""),
+        }
+    }
+
     pub(crate) fn bag_press(
         &mut self,
         press: PadPress,

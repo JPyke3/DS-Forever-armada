@@ -1,0 +1,243 @@
+//! A translated page keeps its normal layout and hit boxes throughout a slide.
+use super::{Message, PadPress};
+use iced::advanced::{
+    Clipboard, Layout, Shell, Widget, layout, overlay, renderer,
+    widget::{Operation, Tree, tree},
+};
+use iced::{
+    Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector, event, mouse, touch,
+    window,
+};
+
+pub(super) fn surface(
+    content: Element<'_, Message>,
+    offset: Vector,
+    swipe: bool,
+) -> Element<'_, Message> {
+    Element::new(Surface {
+        content,
+        offset,
+        swipe,
+    })
+}
+
+struct Surface<'a> {
+    content: Element<'a, Message>,
+    offset: Vector,
+    swipe: bool,
+}
+
+#[derive(Default)]
+struct Swipe(Option<(touch::Finger, Point)>);
+
+impl Swipe {
+    fn page(&mut self, event: &Event, bounds: Rectangle) -> Option<PadPress> {
+        use touch::Event::*;
+        match *event {
+            Event::Touch(FingerPressed { id, position }) => {
+                self.0 = (self.0.is_none() && bounds.contains(position)).then_some((id, position));
+            }
+            Event::Touch(FingerMoved { id, position }) => {
+                let (finger, start) = self.0?;
+                let distance = position - start;
+                if finger != id || distance.y.abs() > bounds.height * 0.12 {
+                    self.0 = None;
+                }
+            }
+            Event::Touch(FingerLifted { id, position }) => {
+                let (finger, start) = self.0.take()?;
+                let distance = position - start;
+                if finger == id
+                    && distance.x.abs() >= bounds.width * 0.16
+                    && distance.x.abs() > 2. * distance.y.abs()
+                {
+                    return Some(if distance.x < 0. {
+                        PadPress::TriggerRight
+                    } else {
+                        PadPress::TriggerLeft
+                    });
+                }
+            }
+            Event::Touch(FingerLost { .. }) | Event::Window(window::Event::Unfocused) => {
+                self.0 = None
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+impl Widget<Message, Theme, Renderer> for Surface<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Swipe>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(Swipe::default())
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        if !self.swipe {
+            tree.state.downcast_mut::<Swipe>().0 = None;
+        }
+        tree.children[0].diff(&self.content);
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn layout(
+        &self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let child = self
+            .content
+            .as_widget()
+            .layout(&mut tree.children[0], renderer, limits);
+        layout::Node::with_children(child.size(), vec![child.translate(self.offset)])
+    }
+    fn operate(
+        &self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content.as_widget().operate(
+            &mut tree.children[0],
+            layout.children().next().unwrap(),
+            renderer,
+            operation,
+        );
+    }
+    fn on_event(
+        &mut self,
+        tree: &mut Tree,
+        event: Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) -> event::Status {
+        let child = self.content.as_widget_mut();
+        let state = &mut tree.children[0];
+        let body = layout.children().next().unwrap();
+        if self.swipe
+            && let Some(press) = tree
+                .state
+                .downcast_mut::<Swipe>()
+                .page(&event, layout.bounds())
+            && let Event::Touch(touch::Event::FingerLifted { id, position }) = event
+        {
+            // Clear any pending button press without allowing a release on the new page.
+            child.on_event(
+                state,
+                Event::Touch(touch::Event::FingerLost { id, position }),
+                body,
+                mouse::Cursor::Unavailable,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+            shell.publish(Message::Command(press));
+            return event::Status::Captured;
+        }
+        child.on_event(
+            state, event, body, cursor, renderer, clipboard, shell, viewport,
+        )
+    }
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout.children().next().unwrap(),
+            cursor,
+            viewport,
+        );
+    }
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout.children().next().unwrap(),
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout.children().next().unwrap(),
+            renderer,
+            translation,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn swipe_has_one_direction_and_does_not_steal_taps_or_scrolls() {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(760., 460.));
+        let mut swipe = Swipe::default();
+        let id = touch::Finger(1);
+        let press = Event::Touch(touch::Event::FingerPressed {
+            id,
+            position: Point::new(400., 200.),
+        });
+        let lift = |x| {
+            Event::Touch(touch::Event::FingerLifted {
+                id,
+                position: Point::new(x, 200.),
+            })
+        };
+        for (x, expected) in [
+            (412., None),
+            (220., Some(PadPress::TriggerRight)),
+            (630., Some(PadPress::TriggerLeft)),
+        ] {
+            assert_eq!(swipe.page(&press, bounds), None);
+            assert_eq!(swipe.page(&lift(x), bounds), expected);
+            assert_eq!(swipe.page(&lift(x), bounds), None);
+        }
+        swipe.page(&press, bounds);
+        swipe.page(
+            &Event::Touch(touch::Event::FingerMoved {
+                id,
+                position: Point::new(360., 340.),
+            }),
+            bounds,
+        );
+        assert_eq!(swipe.page(&lift(150.), bounds), None);
+    }
+}

@@ -469,6 +469,7 @@ impl Companion {
                     self.controller.display(),
                     self.ui_scale.max(1.),
                     frame.size(),
+                    true,
                     self.controls.as_ref(),
                     self.settings.prefs.typing,
                 )

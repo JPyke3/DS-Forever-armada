@@ -116,6 +116,36 @@ fn selection(r: &Member<'_>) -> Selection {
 }
 
 impl State {
+    pub(crate) fn commands(&self) -> crate::companion::Commands {
+        use crate::companion::Commands;
+        if self.tab != Tab::Friends || self.selected.is_some() || self.confirm.is_some() {
+            return Commands::new("Select", "Back", "", "");
+        }
+        match self.menu.as_ref().map(|(menu, _)| *menu) {
+            Some(Menu::Filters) => Commands::new(
+                "Show",
+                "Back",
+                "Show all",
+                if self.layout == Layout::Details {
+                    "Overview"
+                } else {
+                    "Details"
+                },
+            ),
+            Some(Menu::Social) => Commands::new("Open", "Back", "", ""),
+            None => Commands::new(
+                "Profile",
+                if self.friends.scope == Scope::All {
+                    "Home"
+                } else {
+                    "Back"
+                },
+                "Social",
+                "Filter",
+            ),
+        }
+    }
+
     fn cursor(&self, rows: &[Member<'_>]) -> usize {
         rows.iter()
             .position(|r| matches!(&self.focus, Some(Event::Select(sel)) if sel.id == r.id))
@@ -383,13 +413,8 @@ impl State {
         let nav = row![
             turn(PadPress::TriggerLeft),
             press(
-                action(filter, false),
+                button(filter).style(button::text).padding(10),
                 Message::Social(Event::Menu(Menu::Filters))
-            ),
-            tab(
-                tr("Social"),
-                false,
-                Message::Social(Event::Menu(Menu::Social))
             ),
             turn(PadPress::TriggerRight),
         ]
@@ -415,7 +440,7 @@ impl State {
             let mut line = row![].width(Fill).height(Fill);
             for (event, label, meta) in pair {
                 let content = row![
-                    text(label.clone()).size(20).font(SERIF).width(Fill),
+                    text(label.clone()).size(20).font(skin::BOOK).width(Fill),
                     text(meta.clone()).size(16).color(MUTED),
                 ]
                 .align_y(Center);
@@ -445,8 +470,8 @@ fn tile(content: Row<'static, Message>, selected: bool, event: Event) -> Pane<'s
                 (colors.selected, colors.panel, colors.focus)
             } else {
                 (
-                    colors.ink.scale_alpha(0.55),
-                    colors.panel.scale_alpha(0.5),
+                    colors.ink.scale_alpha(0.21),
+                    colors.panel.scale_alpha(0.22),
                     colors.edge.scale_alpha(0.34),
                 )
             };
@@ -491,7 +516,7 @@ fn token(friend: &Member<'_>, art: &Art) -> Pane<'static> {
     let data = friend.data;
     let edge = tint(data);
     let face: Pane<'_> = if let Some(icon) = class_icon(art, data) {
-        image_at(icon, 36)
+        image_at(icon, 44)
             .opacity(if data["on"] == false {
                 0.5_f32
             } else {
@@ -501,11 +526,11 @@ fn token(friend: &Member<'_>, art: &Art) -> Pane<'static> {
     } else {
         text(title(&friend.id).chars().take(1).collect::<String>())
             .size(22)
-            .font(SERIF)
+            .font(skin::BOOK)
             .color(edge)
             .into()
     };
-    let portrait = container(face).center(41).style(move |_| {
+    let portrait = container(face).center(47).style(move |_| {
         container::Style::default()
             .background(skin::INK)
             .border(Border {
@@ -560,10 +585,7 @@ fn subtitle(data: &Value, layout: Layout) -> String {
 fn cell(friend: &Member<'_>, art: &Art, layout: Layout) -> Row<'static, Message> {
     let data = friend.data;
     let name = text(title(&friend.id).to_owned())
-        .font(iced::Font {
-            weight: iced::font::Weight::Bold,
-            ..SERIF
-        })
+        .font(skin::BOOK)
         .size(20)
         .color(tint(data))
         .shaping(text::Shaping::Advanced)

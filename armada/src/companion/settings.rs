@@ -90,6 +90,7 @@ pub(super) enum Preference {
     Display(Display),
     ReducedMotion(bool),
     FullWings(bool),
+    HideTarget(bool),
     Lighter(bool),
     Polestar(bool),
     InlineMap(bool),
@@ -216,6 +217,7 @@ pub(super) struct Preferences {
     pub(super) display: Option<Display>,
     reduced_motion: bool,
     full_wings: bool,
+    pub(super) hide_target: bool,
     pub(super) lighter: bool,
     pub(super) polestar: crate::terrain_view::GuideOptions,
     pub(super) typing: crate::rooms::typing::Options,
@@ -255,6 +257,7 @@ impl Preferences {
             Preference::Display(display) => prefs.display = Some(display),
             Preference::ReducedMotion(value) => prefs.reduced_motion = value,
             Preference::FullWings(value) => prefs.full_wings = value,
+            Preference::HideTarget(value) => prefs.hide_target = value,
             Preference::Lighter(lighter) => prefs.lighter = lighter,
             Preference::Polestar(value) => prefs.polestar.enabled = value,
             Preference::InlineMap(value) => prefs.polestar.inline = value,
@@ -707,6 +710,21 @@ impl Companion {
                         column![choices([
                             ("Compact", !self.full_wings(), Preference::FullWings(false)),
                             ("Full", self.full_wings(), Preference::FullWings(true)),
+                        ])]
+                    ),
+                    cards::line(
+                        "Home target",
+                        column![choices([
+                            (
+                                "Visible",
+                                !self.settings.prefs.hide_target,
+                                Preference::HideTarget(false)
+                            ),
+                            (
+                                "Hidden",
+                                self.settings.prefs.hide_target,
+                                Preference::HideTarget(true)
+                            ),
                         ])]
                     ),
                     self.bottom_settings().spacing(8),
@@ -1270,15 +1288,17 @@ mod tests {
         let path = dir.path().join("prefs.json");
         fs::write(&path, br#"{"lighter":true,"thin_controller":true}"#).unwrap();
         let read = || Preferences::read(&path).unwrap();
-        assert!(!read().reduced_motion && !read().full_wings);
+        assert!(!read().reduced_motion && !read().full_wings && !read().hide_target);
         Preferences::update(&path, Preference::ReducedMotion(true)).unwrap();
         assert!(read().reduced_motion && !read().full_wings);
         Preferences::update(&path, Preference::FullWings(true)).unwrap();
         Preferences::update(&path, Preference::Suggestions(false)).unwrap();
         assert!(read().reduced_motion && read().full_wings && read().lighter);
+        Preferences::update(&path, Preference::HideTarget(true)).unwrap();
+        assert!(read().hide_target);
         assert_eq!(read().legacy_thin_controller, Some(true));
         Preferences::update(&path, Preference::Reset(Reset::Settings)).unwrap();
-        assert!(!read().reduced_motion && !read().full_wings);
+        assert!(!read().reduced_motion && !read().full_wings && !read().hide_target);
     }
 
     #[test]

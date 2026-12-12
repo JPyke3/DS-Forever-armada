@@ -1950,6 +1950,9 @@ do
         release(false)
         syncSticks()
     end
+    local function singleRoom()
+        return WC.padMap and WC.padMap.single and WC.padMap.single()
+    end
     local function startPress(down)
         if down then
             startDown = startDown or "dismiss"
@@ -1959,13 +1962,10 @@ do
             if edge == "open" then
                 emit("openerup")
             elseif edge == "dismiss" then
-                if phase == "tool" then emit("press", "PADFORWARD")
+                if phase == "tool" or (phase == "room" and not singleRoom()) then emit("press", "PADFORWARD")
                 else release(true) end
             end
         end
-    end
-    local function singleRoom()
-        return WC.padMap and WC.padMap.single and WC.padMap.single()
     end
     local function press(key, down)
         if not phase then return end
@@ -1987,7 +1987,8 @@ do
                 dpadDown = nil
                 if phase == "wheel" then emit("dpad", key) end
             end
-        elseif KEYS[key] or ((phase == "tool" or (phase == "room" and singleRoom())) and (TRIGGERS[key] or key == "PAD4"))
+        elseif KEYS[key] or ((phase == "tool" or phase == "room") and (TRIGGERS[key] or key == "PAD4"))
+            or (phase == "room" and not singleRoom() and (key == "PADBACK" or key == "PAD3"))
             or ((phase == "homebags" or phase == "hometip") and key == "PAD4")
             or (currentMenu and key == "PAD4" and down)
             or (phase == "wheel" and (key == "PADBACK" or key == "PAD3" or key == "PAD4" or key == "PADRSTICK")) then
@@ -1999,10 +2000,15 @@ do
         local extra = { "PADFORWARD", "PADLSHOULDER", "PADRSHOULDER" }
         local pass = { "PAD3", "PAD4" }
         local both = { "PADFORWARD", "PADDUP", "PADDDOWN", "PADDLEFT", "PADDRIGHT", "PAD1", "PAD2" }
-        if target == "tool" or (target == "room" and singleRoom()) then
+        if target == "tool" or target == "room" then
             extra[#extra + 1] = "PADLTRIGGER"
             extra[#extra + 1] = "PADRTRIGGER"
-            pass = { "PAD3" }
+            if target == "room" and not singleRoom() then
+                extra[#extra + 1] = "PADBACK"
+                pass = {}
+            else
+                pass = { "PAD3" }
+            end
         elseif target == "homebags" or target == "hometip" then
             pass = { "PAD3" }
         elseif target == "context" or target == "target" then
@@ -2030,10 +2036,11 @@ do
             return
         end
         phase, handoffUntil, currentMenu = target, nil, menu
-        startDown = fromPad and "open" or nil
+        startDown = fromPad and target == "wheel" and "open" or nil
         left, right = catcher.sample()
         syncSticks()
         if menu then return BOOT end  -- the pmenu document carries the opening edge
+        if fromPad and target == "room" then emit("browse"); return end
         emit((target == "homebags" or target == "hometip") and "homebags" or fromPad and "acquired" or "touch")
     end
     local function homeBags(tooltip)
@@ -2124,7 +2131,13 @@ do
             return currentMenu and leased() and WC.capture.state().holder == ID and WC.padMap.armadaWorld() and currentMenu()
         end,
         leased = leased, clear = clear, close = close, abort = abort, interrupt = interrupt, room = function() enter("room") end,
-        tool = function() enter("tool") end, wheel = function() start(false) end, sticks = sticks, stick = stick,
+        tool = function() enter("tool") end, wheel = function()
+            if phase == "room" and not singleRoom() then enter("wheel") else start(false) end
+        end,
+        sticks = sticks, stick = stick,
+        browse = function()
+            if not singleRoom() then start(true, "room") end
+        end,
         startEdge = function(down)
             if phase then
                 press("PADFORWARD", down)

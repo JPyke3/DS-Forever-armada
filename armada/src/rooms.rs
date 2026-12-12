@@ -418,6 +418,7 @@ pub fn view<'a>(
     controller: controller::Display,
     ui_scale: f32,
     viewport: iced::Size,
+    standalone: bool,
     controls: Option<&'a crate::input_controls::InputControls>,
     typing: typing::Options,
 ) -> Pane<'a> {
@@ -452,7 +453,11 @@ pub fn view<'a>(
         ),
         "quests" => column![]
             .push_maybe(state.professions.tracker.list())
-            .push(state.quests.view(world, &art, controller.glyphs, map))
+            .push(
+                state
+                    .quests
+                    .view(world, &art, controller.glyphs, map, standalone),
+            )
             .spacing(5)
             .into(),
         "professions" => state.professions.view(world, &art, controls, typing),

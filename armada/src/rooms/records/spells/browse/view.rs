@@ -21,7 +21,7 @@ fn tile<'a>(content: impl Into<Pane<'a>>, selected: bool) -> iced::widget::Butto
             } else if hover {
                 color("#34261d").into()
             } else {
-                color("#171214").scale_alpha(0.8).into()
+                color("#171214").scale_alpha(0.28).into()
             };
             button::Style {
                 background: Some(background),
@@ -31,7 +31,7 @@ fn tile<'a>(content: impl Into<Pane<'a>>, selected: bool) -> iced::widget::Butto
                     color: if selected || hover {
                         GOLDEN
                     } else {
-                        color("#48372c")
+                        color("#745638").scale_alpha(0.40)
                     },
                     ..Default::default()
                 },
@@ -49,7 +49,7 @@ fn label<'a>(value: impl Into<String>, size: u16) -> iced::widget::Text<'a> {
 
 fn strip<'a>(content: impl Into<Pane<'a>>) -> iced::widget::Button<'a, Msg> {
     button(container(content).center_x(Fill).center_y(Fill))
-        .height(44)
+        .height(54)
         .width(Fill)
         .padding([0, 4])
         .clip(true)
@@ -57,7 +57,7 @@ fn strip<'a>(content: impl Into<Pane<'a>>) -> iced::widget::Button<'a, Msg> {
             background: Some(
                 match state {
                     button::Status::Hovered | button::Status::Pressed => color("#38251a"),
-                    _ => color("#130f0d"),
+                    _ => Color::TRANSPARENT,
                 }
                 .into(),
             ),
@@ -98,7 +98,7 @@ impl Browser<'_> {
                         let choice = &self.choices[i];
                         let face = row![
                             picture(art, choice.icon, choice.name, 46),
-                            label(choice.name, 20).font(SERIF).width(Fill),
+                            label(choice.name, 20).font(skin::BOOK).width(Fill),
                             text(choice.count).size(16).color(GOLDEN),
                         ]
                         .align_y(Center)
@@ -139,58 +139,7 @@ impl Browser<'_> {
                     .center(),
             );
         }
-        let command = |face, caption: &'static str, key| {
-            let badge = display.glyphs.badge(face);
-            let cap = container(label(badge.symbol, 16).color(badge.ink))
-                .center_x(26)
-                .center_y(26)
-                .style(move |_| {
-                    container::Style::default().border(Border {
-                        color: badge.ink,
-                        radius: 13.into(),
-                        width: 1.,
-                    })
-                });
-            let btn = strip(row![cap, label(tr(caption), 16)].align_y(Center).spacing(8));
-            match self.press(key) {
-                Some(msg) => focus::confirm_button(btn, msg),
-                None => btn.into(),
-            }
-        };
-        let mut actions = row![].spacing(4);
-        if matches!(c.screen, Screen::Filters(_)) {
-            actions = actions
-                .push(command(Face::A, "Show", Navigate(Accept)))
-                .push(command(Face::B, "Back", Navigate(Back)))
-                .push(command(Face::X, "Show all", FaceLeft))
-                .push(command(
-                    Face::Y,
-                    if c.layout == Layout::Details {
-                        "Overview"
-                    } else {
-                        "Details"
-                    },
-                    FaceTop,
-                ));
-        } else {
-            if matches!(c.screen, Screen::Grid) {
-                actions = actions.push(command(Face::A, "Inspect", Navigate(Accept)));
-                if c.filter != Filter::All {
-                    actions = actions.push(command(Face::B, "Clear filter", Navigate(Back)));
-                }
-            } else {
-                actions = actions.push(command(Face::B, "Back", Navigate(Back)));
-            }
-            if self.cards[c.index].entry.spell.is_some() {
-                actions = actions.push(command(Face::X, "Bind", FaceLeft));
-            }
-            if matches!(c.screen, Screen::Grid) {
-                actions = actions.push(command(Face::Y, "Filter", FaceTop));
-            }
-        }
-        page.push(iced::widget::horizontal_rule(1))
-            .push(actions)
-            .into()
+        page.into()
     }
 
     fn card<'a>(&self, card: &Card<'_>, art: &Art, display: Display) -> Pane<'a> {
@@ -226,13 +175,13 @@ impl Browser<'_> {
             );
         }
         let title = text(entry.title.clone())
-            .font(SERIF)
-            .size(if details { 19 } else { 18 })
+            .font(skin::BOOK)
+            .size(if details { 22 } else { 20 })
             .shaping(text::Shaping::Advanced);
         let mut words = column![
             container(title)
                 .clip(true)
-                .max_height(if details { 24 } else { 43 }),
+                .max_height(if details { 28 } else { 48 }),
             metadata
         ]
         .spacing(2)
@@ -240,7 +189,7 @@ impl Browser<'_> {
         if details && let Some(line) = entry.details.iter().find(|line| !line.is_empty()) {
             words = words.push(label(line, 13).color(INK));
         }
-        row![picture(art, entry.icon, &entry.title, 46), words]
+        row![picture(art, entry.icon, &entry.title, 48), words]
             .align_y(Center)
             .spacing(10)
             .into()
@@ -283,7 +232,7 @@ impl Browser<'_> {
             format!("{current}  ⌄")
         };
         let center = row![
-            label(current, 17).color(GOLDEN),
+            label(current, 18).color(GOLDEN),
             label(range, 15).color(INK)
         ]
         .align_y(Center)
@@ -293,7 +242,7 @@ impl Browser<'_> {
             .on_press_maybe(if filters { None } else { self.press(FaceTop) });
         row![turn(TriggerLeft, lt), center, turn(TriggerRight, rt)]
             .spacing(4)
-            .height(44)
+            .height(54)
             .into()
     }
 
@@ -302,7 +251,10 @@ impl Browser<'_> {
         let entry = card.entry;
         let school = self.room.sections[card.school].title.clone();
         let title = column![
-            text(entry.title.clone()).font(SERIF).size(26).color(CREAM),
+            text(entry.title.clone())
+                .font(skin::BOOK)
+                .size(26)
+                .color(CREAM),
             text(joined([school, entry.subtitle.clone()]))
                 .color(GOLDEN)
                 .size(17),

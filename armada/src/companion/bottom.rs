@@ -904,6 +904,7 @@ impl Companion {
             prefs,
             &self.log.world.fields,
             None,
+            None,
             DashboardMode::Preview {
                 scene: editor.scene,
                 lifted: editor.widget()

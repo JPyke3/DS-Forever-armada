@@ -25,6 +25,12 @@ pub const GOLD: Color = rgb(255, 209, 0);
 pub const EDGE: Color = rgb(140, 112, 64);
 pub const TEXT: Color = rgb(232, 220, 192);
 pub const MUTED: Color = rgb(179, 164, 138);
+pub(crate) const BOOK: Font = Font {
+    family: Family::Name("EB Garamond"),
+    weight: iced::font::Weight::Bold,
+    ..Font::DEFAULT
+};
+
 pub const SERIF: Font = Font {
     family: Family::Serif,
     ..Font::DEFAULT

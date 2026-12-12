@@ -247,6 +247,51 @@ impl Cursor {
         !matches!(self.mode, Mode::Current)
     }
 
+    pub(super) fn groups(&self) -> Option<[&'static str; 3]> {
+        let Mode::Actions(group) = self.mode else {
+            return None;
+        };
+        Some([
+            group.turn(false).label(),
+            group.label(),
+            group.turn(true).label(),
+        ])
+    }
+
+    pub(super) fn commands(&self, ps: &Polestar) -> crate::companion::Commands {
+        use crate::companion::Commands;
+        let back = if self.back().is_some() {
+            "Back"
+        } else {
+            "Home"
+        };
+        let Some(guide) = &ps.guide else {
+            return Commands::new("", back, "", "");
+        };
+        let steps = if guide.steps > 0 { "All steps" } else { "" };
+        match self.mode {
+            Mode::Actions(_) => Commands::new("Open", back, steps, "Guide"),
+            Mode::Current => Commands::new("Open", back, steps, "Actions"),
+            Mode::Steps {
+                step,
+                detail: false,
+            } => Commands::new(
+                if self.shown == Some(step) {
+                    "Guide"
+                } else {
+                    "Go to step"
+                },
+                back,
+                "",
+                "Actions",
+            ),
+            Mode::Steps { .. } => Commands::new("Open", back, steps, "Actions"),
+            Mode::Confirm(_) => Commands::new("Select", back, "", ""),
+            Mode::Note(_) => Commands::new("", back, steps, ""),
+            _ => Commands::new("Open", back, steps, ""),
+        }
+    }
+
     fn group(&self, group: Group) -> Action {
         let Mode::Actions(old) = self.mode else {
             return self.open(Mode::Actions(group));

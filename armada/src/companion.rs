@@ -48,10 +48,21 @@ mod wings;
 use combat_overlay::CombatOverlay;
 use controller::{Kind as WheelKind, wheel};
 use dashboard::{Dashboard, Mode as DashboardMode};
+pub(crate) use navigation::Commands;
 use navigation::{Navigation, PauseWheel, Screens, WheelControl, context};
 use power::{Power, PowerAction};
 
 const REFERENCE_LAYOUT_SIZE: Size = Size::new(760.0, 662.0);
+fn layout_scale(size: Size, overlay: bool) -> f32 {
+    let reference = if overlay {
+        single::SIZE
+    } else {
+        REFERENCE_LAYOUT_SIZE
+    };
+    let fit = (size.width / reference.width).min(size.height / reference.height);
+    if overlay { fit } else { fit.max(1.) }
+}
+
 const TITLE: &str = "DS Forever Companion";
 const WAITING_MESSAGE: &str = "Waiting for the world.";
 
@@ -171,16 +182,11 @@ const MACROS: Room = Room {
     key: "macros",
     title: "Macros",
 };
-const RIGHT_ROOMS: &[Room] = &[
-    Room {
-        key: "character",
-        title: "Character",
-    },
-    BAGS,
-    CONTROLLER,
-    SOCIAL,
-    MACROS,
-];
+const CHARACTER: Room = Room {
+    key: "character",
+    title: "Character",
+};
+const RIGHT_ROOMS: &[Room] = &[CHARACTER, BAGS, CONTROLLER, SOCIAL, MACROS];
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -238,6 +244,8 @@ enum Message {
     Context(context::Touch),
     FaceLeft,
     FaceTop,
+    ChangeRoom(bool),
+    Command(PadPress),
     OpenPolestar,
     Power(PowerAction),
     GameExited,
@@ -467,13 +475,7 @@ impl Companion {
         mut settings: settings::State,
     ) -> (Self, Task<Message>) {
         let overlay = display == Display::Single;
-        let ui_scale = if overlay {
-            (size.width / single::SIZE.width).min(size.height / single::SIZE.height)
-        } else {
-            (size.width / REFERENCE_LAYOUT_SIZE.width)
-                .min(size.height / REFERENCE_LAYOUT_SIZE.height)
-                .max(1.0)
-        };
+        let ui_scale = layout_scale(size, overlay);
         let mut window_settings = window::Settings {
             size,
             exit_on_close_request: false,
@@ -509,7 +511,13 @@ impl Companion {
         loading.set_art(pack.as_deref());
         settings.load_ground(pack.as_deref());
         let button_art = skin::ButtonArt::load(pack.as_deref(), ui_scale);
-        let fonts = crate::skin::load_fonts(pack.as_deref());
+        let fonts = Task::batch([
+            crate::skin::load_fonts(pack.as_deref()),
+            iced::font::load(
+                include_bytes!("../thirdparty/eb-garamond/EBGaramond-Bold.ttf").as_slice(),
+            )
+            .discard(),
+        ]);
         let mut controls_status = String::new();
         let controls = if game_controls {
             match InputControls::open(
@@ -639,6 +647,8 @@ impl Companion {
                 }) if status == event::Status::Ignored && modifiers.is_empty() => {
                     match key.as_str() {
                         "-" => Some(Message::Pause(WheelControl::Power)),
+                        "[" => Some(Message::Command(PadPress::PageLeft)),
+                        "]" => Some(Message::Command(PadPress::PageRight)),
                         "x" => Some(Message::FaceLeft),
                         "y" => Some(Message::FaceTop),
                         _ => None,
@@ -719,6 +729,8 @@ impl Companion {
             cast || combat_overlay,
             self.settings.bottom.preferences(),
         ) || self.combat_overlay.moving()
+            || self.navigation.compact.moving()
+            || self.navigation.reveal.moving()
             || (visible && (home || !separate) && self.dashboard_map.minimap_animating())
             || self.interact.charging()
             || self.single.animating()
@@ -732,6 +744,8 @@ impl Companion {
         let now = Instant::now();
         let moving_wings = self.dashboard.top.moving();
         self.dashboard.frame(now);
+        self.navigation.compact.tick(now);
+        self.navigation.reveal.tick(now);
         self.rooms.book.frame(now);
         let paused = self.combat_overlay.blocks_page();
         self.combat_overlay.tick(now);
@@ -915,15 +929,11 @@ impl Companion {
                 self.begin_close()
             }
             Message::Opened(_) if self.display == Display::Single => Task::none(),
-            Message::Opened(id) if id == self.window => {
-                let ui_scale = self.ui_scale;
-                Task::batch([
-                    platform::place(self.window, self.display.name()).discard(),
-                    self.focus_page(),
-                    // get_size returns the OS logical size. Resize events already use Iced units.
-                    window::get_size(id).map(move |size| Message::Resized(size * ui_scale.recip())),
-                ])
-            }
+            Message::Opened(id) if id == self.window => Task::batch([
+                platform::place(self.window, self.display.name()).discard(),
+                self.focus_page(),
+                window::get_size(id).map(Message::Resized),
+            ]),
             Message::Opened(_) => Task::none(),
             Message::WingsHandle(id, handle) => self.wings.opened(id, handle),
             Message::Window(id, event) if id != self.window => {
@@ -934,7 +944,9 @@ impl Companion {
             }
             Message::Window(_, event) => match event {
                 window::Event::Closed | window::Event::CloseRequested => self.begin_close(),
-                window::Event::Resized(size) => self.update(Message::Resized(size)),
+                // Several resize events may be queued at the same old application scale.
+                // Query the OS size so applying a resize twice is idempotent.
+                window::Event::Resized(_) => window::get_size(self.window).map(Message::Resized),
                 window::Event::Focused | window::Event::Unfocused => {
                     self.update(Message::Focused(event == window::Event::Focused))
                 }
@@ -999,14 +1011,13 @@ impl Companion {
             }
             Message::Resized(size) => {
                 self.dashboard.editor.dismiss();
-                if self.display == Display::Single && size.width > 0. && size.height > 0. {
-                    self.single.resized();
-                    let logical = size * self.ui_scale;
-                    self.ui_scale = (logical.width / single::SIZE.width)
-                        .min(logical.height / single::SIZE.height);
-                    self.viewport = logical * self.ui_scale.recip();
-                } else {
-                    self.viewport = size;
+                if size.width > 0. && size.height > 0. {
+                    let single = self.display == Display::Single;
+                    if single {
+                        self.single.resized();
+                    }
+                    self.ui_scale = layout_scale(size, single);
+                    self.viewport = size * self.ui_scale.recip();
                 }
                 window::get_scale_factor(self.window).map(Message::ScaleFactor)
             }
@@ -1024,10 +1035,16 @@ impl Companion {
                 Task::none()
             }
             Message::Context(pick) => self.context_touch(pick),
-            Message::FaceTop if self.page == Page::Room(SPELLBOOK) => {
+            Message::ChangeRoom(forward) => self.change_room(forward),
+            Message::Command(press) => self.navigate_pad(press),
+            Message::FaceTop
+                if matches!(self.page, Page::Room(SPELLBOOK | BAGS) | Page::Settings) =>
+            {
                 self.navigate_pad(PadPress::FaceTop)
             }
-            Message::FaceLeft if self.page == Page::Room(SPELLBOOK) => {
+            Message::FaceLeft
+                if matches!(self.page, Page::Room(SPELLBOOK | BAGS) | Page::Settings) =>
+            {
                 self.navigate_pad(PadPress::FaceLeft)
             }
             Message::FaceTop if self.context.is_some() => self.navigate_pad(PadPress::FaceTop),
@@ -1150,7 +1167,11 @@ impl Companion {
             Message::Belt(event) => self.belt_event(event),
             Message::HomeBags(event) => self.home_bags(event),
             Message::TouchCast(cell) => {
-                if self.page == Page::Home
+                if (self.page == Page::Home || self.can_browse())
+                    && self
+                        .controls
+                        .as_ref()
+                        .is_some_and(InputControls::can_touch_cast)
                     && self.wheel.is_none()
                     && self.context.is_none()
                     && self.log.world.in_world
@@ -1318,6 +1339,20 @@ impl Companion {
                                     self.controls_status.clone()
                                 };
                             }
+                        }
+                        message @ rooms::Message::BagBrowse(_) if room == BAGS => {
+                            let task =
+                                self.rooms
+                                    .update(message, &self.log.world, self.controls.as_mut());
+                            // Browse locally until Options actually opens. Only then give
+                            // the game the controller to drive its validated slot actions.
+                            if self.relayed_pad && self.rooms.bag_options_open() {
+                                self.release_relayed_pad();
+                                if let Some(controls) = &mut self.controls {
+                                    controls.enter_bags();
+                                }
+                            }
+                            return task.map(Message::Room);
                         }
                         rooms::Message::BagCommand(intent)
                             if room.key == "bags"
@@ -1659,6 +1694,23 @@ impl Companion {
             self.dashboard
                 .set_task(self.rooms.professions.tracker.home(&self.log.world));
         }
+        self.pause.polestar = self.settings.prefs.polestar.enabled
+            && self
+                .log
+                .world
+                .docs
+                .polestar
+                .guide
+                .as_ref()
+                .is_some_and(|g| g.have);
+        self.pause.questie = self
+            .log
+            .world
+            .docs
+            .questie
+            .header
+            .as_ref()
+            .is_some_and(|h| h.ok);
         self.pause.legacy_lock =
             rooms::legacy::locked(&self.log.world.docs.legacy).map(str::to_owned);
         let current_bags = &self.log.world.fields["bagsctl"];
@@ -2210,7 +2262,11 @@ impl Companion {
         if self.combat_overlay.blocks_page() {
             match event {
                 PadEvent::Released => self.relayed_pad = false,
-                PadEvent::Acquired | PadEvent::Touch | PadEvent::HomeBags | PadEvent::Context => {
+                PadEvent::Acquired
+                | PadEvent::Browse
+                | PadEvent::Touch
+                | PadEvent::HomeBags
+                | PadEvent::Context => {
                     if let Some(controls) = &mut self.controls {
                         controls.close_armada_pad();
                     }
@@ -2227,6 +2283,27 @@ impl Companion {
             return Task::none();
         }
         match event {
+            PadEvent::Browse => {
+                if !self.can_browse()
+                    || self.keyboard.is_open()
+                    || self.trackpad.is_open()
+                    || self.power != Power::Idle
+                    || self.wheel.is_some()
+                    || self.dashboard.bags.active()
+                {
+                    if let Some(controls) = &mut self.controls {
+                        controls.close_armada_pad();
+                    }
+                    return Task::none();
+                }
+                self.relayed_pad = true;
+                self.sync_local_pad();
+                if self.page == Page::Home {
+                    self.show(self.navigation.last)
+                } else {
+                    Task::none()
+                }
+            }
             PadEvent::HomeBags => {
                 if self.dashboard.bags.active() {
                     self.relayed_pad = true;
@@ -2404,6 +2481,44 @@ impl Companion {
         {
             return task.map(Message::Room);
         }
+        if self.page == Page::Settings
+            && let Some(task) = self.settings_press(press)
+        {
+            return task;
+        }
+        if self.can_browse() {
+            match press {
+                PadPress::Start => return self.open_wheel(WheelKind::Pause, false),
+                PadPress::Select => {
+                    return self.show(if self.page == Page::Home {
+                        self.navigation.last
+                    } else {
+                        Page::Home
+                    });
+                }
+                PadPress::PageLeft | PadPress::PageRight
+                    if matches!(
+                        self.page,
+                        Page::Home
+                            | Page::Settings
+                            | Page::Room(CHARACTER | QUESTS | SPELLBOOK | BAGS | SOCIAL)
+                    ) && !(self.page == Page::Room(QUESTS)
+                        && (!self.rooms.quest_room("quests")
+                            || self.rooms.quests.owns_bumpers())) =>
+                {
+                    return self.change_room(press == PadPress::PageRight);
+                }
+                _ => {}
+            }
+        }
+        if self.page == Page::Room(BAGS)
+            && self.display != Display::Single
+            && let Some(message) =
+                self.rooms
+                    .bag_press(press, &self.log.world, self.controls.as_ref())
+        {
+            return self.update(Message::Room(message));
+        }
         if self.page == Page::Room(CHAT) || self.rooms.chat.menu_open() {
             if let Some(event) = self.rooms.chat.navigate(press) {
                 return self.update(Message::Room(rooms::Message::Chat(event)));
@@ -2519,6 +2634,7 @@ impl Companion {
             }
         }
         match press {
+            Navigate(PadButton::Back) if self.page == Page::Room(BAGS) => self.back(),
             Navigate(PadButton::Back) if self.relayed_pad => {
                 self.release_relayed_pad();
                 self.return_from_relayed_pad()
@@ -2640,9 +2756,7 @@ impl Companion {
         if self.context.take().is_some() {
             self.release_relayed_pad();
         }
-        if self.page == Page::Home
-            && let Some(controls) = &mut self.controls
-        {
+        if let Some(controls) = &mut self.controls {
             controls.clear_touch_placement();
         }
         if page == Page::Room(SOCIAL) {
@@ -2734,6 +2848,7 @@ impl Companion {
             {
                 controls.leave_spellbook();
             } else if room.key == "bags"
+                && !self.relayed_pad
                 && let Some(controls) = &mut self.controls
             {
                 if self.log.world.fields["bagsctl"]["note"] != "left-B" {
@@ -2775,14 +2890,18 @@ impl Companion {
                 controls.enter_spellbook();
             }
         }
-        if matches!(page, Page::Room(room) if room.key == "bags") {
-            self.release_relayed_pad();
+        if page == Page::Room(BAGS) {
+            if self.display == Display::Single {
+                self.release_relayed_pad();
+            }
             self.rooms.follow_bag_cursor();
             use crate::input_controls::bags::Mode;
             if Mode::parse(&self.log.world.fields["bagsctl"]) == Some(Mode::Search) {
                 self.rooms.bag_search_mode(&self.log.world.fields, true);
             }
-            if let Some(controls) = &mut self.controls {
+            if !self.relayed_pad
+                && let Some(controls) = &mut self.controls
+            {
                 controls.enter_bags();
             }
         }
@@ -2799,17 +2918,17 @@ impl Companion {
             self.release_relayed_pad();
         }
         self.spellbook_keys.clear();
+        self.navigation
+            .enter(self.page, page, !self.reduced_motion());
         self.page = page;
         self.sync_local_pad();
         if page == Page::HomeMenu {
+            if let Some(controls) = &mut self.controls {
+                controls.set_armada_pad_phase(PadPhase::Wheel);
+            }
             self.pause.open();
             self.sync_wheel_screens();
             self.wheel = Some(self.new_wheel(WheelKind::Pause, false));
-            if !self.relayed_pad
-                && let Some(controls) = &mut self.controls
-            {
-                controls.set_armada_pad_phase(PadPhase::Wheel);
-            }
         }
         if page == Page::Room(BUFFS) {
             self.rooms
@@ -2840,7 +2959,7 @@ impl Companion {
             Page::Room(room) if matches!(room.key, "map" | "quests") => {
                 return Task::none();
             }
-            Page::Room(_) => "room-back",
+            Page::Room(_) => return focus::clear(),
         };
         focus::set(id)
     }
@@ -3064,7 +3183,7 @@ impl Companion {
                 } else {
                     self.pause
                         .destination(index)
-                        .map_or_else(Task::none, |page| self.show(page))
+                        .map_or_else(Task::none, |destination| self.visit(destination))
                 }
             }
         }
@@ -3252,7 +3371,14 @@ impl Companion {
                     self.rooms.icon(&self.assets, id)
                 });
             }
-            return canvas(&self.pause).width(Fill).height(Fill).into();
+            let footer = if self.display == Display::Single {
+                container(self.pause.shortcuts(self.page_scale()))
+                    .center_x(Fill)
+                    .into()
+            } else {
+                self.room_bar(self.page_scale(), false, true)
+            };
+            return column![self.pause.ring(), footer].height(Fill).into();
         }
         if let Some(tool) = self.pause_tool() {
             return self.pause_tool_view(tool);
@@ -3274,57 +3400,30 @@ impl Companion {
             Page::Room(room) => self.rooms.back_label(room.key),
             _ => None,
         };
-        let binding =
-            self.page == Page::Room(SPELLBOOK) && self.rooms.book.binding(&self.log.world.fields);
+        let binding = self.binding();
         let main = match self.page {
             Page::Settings => self.settings_view(),
             Page::Room(room) => container(
-                column![]
-                    .push_maybe((room != BUFFS && !binding).then(|| {
-                        self.red_action(
-                            back.unwrap_or("Back to Home"),
-                            if back.is_some() {
-                                Message::Back
-                            } else {
-                                Message::Show(Page::Home)
-                            },
-                            Some("room-back"),
-                            142.0 * scale,
-                            46.0 * scale,
-                            18.0 * scale,
-                        )
-                    }))
-                    .push(
-                        rooms::view(
-                            room.key,
-                            &self.log.world,
-                            &self.assets,
-                            &self.rooms,
-                            if self.inline_guide_map() {
-                                &self.dashboard_map
-                            } else {
-                                &self.room_map
-                            },
-                            self.controller.display(),
-                            self.ui_scale,
-                            self.viewport,
-                            self.controls.as_ref(),
-                            self.settings.prefs.typing,
-                        )
-                        .map(Message::Room),
-                    )
-                    .padding(12.0 * scale),
+                rooms::view(
+                    room.key,
+                    &self.log.world,
+                    &self.assets,
+                    &self.rooms,
+                    if self.inline_guide_map() {
+                        &self.dashboard_map
+                    } else {
+                        &self.room_map
+                    },
+                    self.controller.display(),
+                    self.ui_scale,
+                    self.viewport,
+                    self.display == Display::Single,
+                    self.controls.as_ref(),
+                    self.settings.prefs.typing,
+                )
+                .map(Message::Room),
             )
-            .style(|theme| {
-                let colors = skin::colors(theme);
-                container::Style::default()
-                    .background(colors.ink)
-                    .border(Border {
-                        color: colors.edge,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    })
-            })
+            .padding(8.0 * scale)
             .width(Fill)
             .height(Fill)
             .into(),
@@ -3339,7 +3438,13 @@ impl Companion {
                 self.rooms
                     .aura_widget(&self.log.world, &self.assets)
                     .map(|widget| widget.map(Message::Room)),
+                Some(self.start(scale)),
                 DashboardMode::Play {
+                    compact: if self.reduced_motion() || self.full_wings() {
+                        0.
+                    } else {
+                        self.navigation.compact.eased()
+                    },
                     menus: self.controls.is_some(),
                     height: self.viewport.height / scale - Navigation::height(layout.xp_bar),
                     touch_cast: self.page == Page::Home
@@ -3351,7 +3456,13 @@ impl Companion {
             ),
             _ => self.waiting(scale),
         };
-        let page = column![main]
+        let room = self.log.world.in_world
+            && !binding
+            && matches!(self.page, Page::Room(_) | Page::Settings);
+        let home = self.page == Page::Home && self.log.world.in_world;
+        let page = column![]
+            .push_maybe((home || room).then(|| self.masthead(scale)))
+            .push(self.reveal_room(main, scale))
             .push_maybe(
                 (self.page == Page::Home
                     && self
@@ -3369,16 +3480,19 @@ impl Companion {
                     )
                 }),
             )
-            .push_maybe((self.log.world.in_world && !binding).then(|| {
-                self.navigation.view(
-                    &self.dashboard,
-                    self.page,
-                    scale,
-                    back.is_none().then(|| self.pause.back_badge()),
-                    layout.xp_bar,
-                )
+            .push_maybe(room.then(|| {
+                self.room_bar(scale, back.is_some() || self.page == Page::Settings, false)
             }))
+            .push_maybe(
+                (home && layout.xp_bar)
+                    .then(|| self.dashboard.dock_track(Navigation::TRACK * scale, false)),
+            )
             .height(Fill);
+        let page = if room {
+            self.navigation.backdrop(page.into())
+        } else {
+            page.into()
+        };
         stack![page]
             .push_maybe(
                 (self.page == Page::Home

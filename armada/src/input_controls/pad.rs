@@ -62,6 +62,7 @@ pub(crate) enum WheelShortcut {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PadEvent {
     Acquired,
+    Browse,
     Context,
     Touch,
     HomeBags,
@@ -84,6 +85,7 @@ impl PadEvent {
             doc.get("sector"),
         ) {
             ("acquired", None, None) => Self::Acquired,
+            ("browse", None, None) => Self::Browse,
             ("touch", None, None) => Self::Touch,
             ("homebags", None, None) => Self::HomeBags,
             ("tipup", None, None) => Self::TipScroll { down: false },
@@ -276,7 +278,7 @@ impl PadRelay {
         }
         self.seen = n;
         match event {
-            PadEvent::Acquired | PadEvent::Touch | PadEvent::HomeBags
+            PadEvent::Acquired | PadEvent::Browse | PadEvent::Touch | PadEvent::HomeBags
                 if !self.held && !self.releasing(now.steady) =>
             {
                 self.held = true;
@@ -287,7 +289,7 @@ impl PadRelay {
                 self.tool = false;
                 self.intent = None;
             }
-            PadEvent::Acquired | PadEvent::Touch | PadEvent::HomeBags => {}
+            PadEvent::Acquired | PadEvent::Browse | PadEvent::Touch | PadEvent::HomeBags => {}
             _ if self.held && self.events.len() < MAX_EVENTS => self.events.push_back(event),
             _ if self.held => self.request_release(now.steady),
             _ => {}

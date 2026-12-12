@@ -217,6 +217,38 @@ impl State {
         self.tab
     }
 
+    pub(crate) fn groups(&self) -> Option<[&'static str; 3]> {
+        if self.tab == Tab::Polestar {
+            self.guide.groups()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn commands(&self, world: &World) -> crate::companion::Commands {
+        use crate::companion::Commands;
+        let tabs = Tab::available(&world.docs, self.options.enabled);
+        let guide = if tabs.contains(&Tab::Polestar) {
+            "Polestar"
+        } else {
+            ""
+        };
+        match self.tab {
+            Tab::Polestar => self.guide.commands(&world.docs.polestar),
+            Tab::Log => Commands::new(
+                if self.log_detail { "" } else { "Details" },
+                if self.log_detail { "Back" } else { "Home" },
+                if tabs.contains(&Tab::Questie) {
+                    "Questie"
+                } else {
+                    ""
+                },
+                guide,
+            ),
+            Tab::Questie => Commands::new("Open", "Back", "Quests", guide),
+        }
+    }
+
     pub(crate) fn owns_bumpers(&self) -> bool {
         self.full_map()
             || self.map.detail
@@ -466,6 +498,7 @@ impl State {
         art: &Art,
         glyphs: controller::Glyphs,
         map: &'a TerrainView,
+        standalone: bool,
     ) -> Pane<'a> {
         let doc = &world.fields["quests"];
         use controller::Face;
@@ -476,11 +509,14 @@ impl State {
                 if let Some(max) = count(&doc["maxQ"]).filter(|n| *n > 0) {
                     bar = bar.push(note(format!("{} / {max}", rows(&doc["list"], 100).count())));
                 }
+                bar = bar.push(journal::door("Dungeon Journal"));
+                if !standalone {
+                    return bar;
+                }
                 bar =
-                    bar.push(journal::door("Dungeon Journal"))
-                        .push_maybe(inspect.map(|key| {
-                            shortcut(glyphs.badge(Face::A), "Details", Action::Inspect(key))
-                        }));
+                    bar.push_maybe(inspect.map(|key| {
+                        shortcut(glyphs.badge(Face::A), "Details", Action::Inspect(key))
+                    }));
             }
             bar = bar.push(iced::widget::horizontal_space());
             let other = if self.tab == Tab::Log {
@@ -521,11 +557,12 @@ impl State {
                     .get(entries.index)
                     .filter(|_| self.log_detail)
                 {
-                    let detail = column![
-                        shortcut(glyphs.badge(Face::B), "Quests", Action::CloseDetail),
-                        details(quest_detail(quest, doc, art))
-                    ]
-                    .spacing(6);
+                    let detail = column![]
+                        .push_maybe(standalone.then(|| {
+                            shortcut(glyphs.badge(Face::B), "Quests", Action::CloseDetail)
+                        }))
+                        .push(details(quest_detail(quest, doc, art)))
+                        .spacing(6);
                     surface(detail, Surface::Detail).into()
                 } else {
                     log_view(doc, art, entries)
@@ -535,18 +572,19 @@ impl State {
                     .height(Fill)
                     .into()
             }
-            Tab::Polestar => {
-                self.guide
-                    .view(&world.docs.polestar, art, glyphs, map, self.options.inline)
-            }
-            Tab::Questie => column![
-                self.book.view(
-                    &world.docs.questie,
-                    count(&world.fields["map"]["mapID"]),
-                    glyphs.badge(Face::A),
-                ),
-                shortcuts(None)
-            ]
+            Tab::Polestar => self.guide.view(
+                &world.docs.polestar,
+                art,
+                standalone.then_some(glyphs),
+                map,
+                self.options.inline,
+            ),
+            Tab::Questie => column![self.book.view(
+                &world.docs.questie,
+                count(&world.fields["map"]["mapID"]),
+                glyphs.badge(Face::A),
+            )]
+            .push_maybe(standalone.then(|| shortcuts(None)))
             .spacing(4)
             .height(Fill)
             .into(),

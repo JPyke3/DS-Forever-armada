@@ -70,6 +70,45 @@ pub(crate) struct Cursor {
     screen: Screen,
 }
 
+impl State {
+    pub(crate) fn commands(&self, fields: &Value) -> crate::companion::Commands {
+        use crate::companion::Commands;
+        let room = spellbook(&fields["spellbook"], self.cursor.rank);
+        let Some(browser) = Browser::new(&room, fields, self.cursor) else {
+            return Commands::new("", "Home", "", "");
+        };
+        let c = browser.cursor;
+        let bind = if browser.cards[c.index].entry.spell.is_some() {
+            "Bind"
+        } else {
+            ""
+        };
+        match c.screen {
+            Screen::Filters(_) => Commands::new(
+                "Show",
+                "Back",
+                "Show all",
+                if c.layout == Layout::Details {
+                    "Overview"
+                } else {
+                    "Details"
+                },
+            ),
+            Screen::Inspect => Commands::new("", "Back", bind, ""),
+            Screen::Grid => Commands::new(
+                "Inspect",
+                if c.filter == Filter::All {
+                    "Home"
+                } else {
+                    "Clear filter"
+                },
+                bind,
+                "Filter",
+            ),
+        }
+    }
+}
+
 impl Cursor {
     pub(super) fn follow(&mut self, room: &Room, book: &Value, selection: &Selection) {
         self.rank = selection.rank;

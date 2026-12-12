@@ -46,6 +46,10 @@ use belt::CastBelt;
 use hud::{ControllerBand, DockTrack, active_cast};
 use tracking::TrackingBars;
 
+fn overlay_panel(theme: &Theme) -> container::Style {
+    container::Style::default().background(skin::colors(theme).ink.scale_alpha(0.78))
+}
+
 const FRAME_EDGE: Color = Color::from_rgb(0.46, 0.39, 0.29);
 const QUEST_BLUE: Color = Color::from_rgb(0.52, 0.81, 1.0);
 const DIRECTIONS: [&str; 4] = ["left", "up", "right", "down"];
@@ -186,6 +190,7 @@ struct Quest {
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
     Play {
+        compact: f32,
         menus: bool,
         touch_cast: bool,
         height: f32,
@@ -203,6 +208,7 @@ pub(super) struct Dashboard {
     grow: wings::Slide,
     now: Instant,
     controller_live: bool,
+    active_layer: TriggerLayer,
     local_trigger_layer: Option<TriggerLayer>,
     previous: [Value; 6],
     art: HashMap<String, image::Handle>,
@@ -283,6 +289,7 @@ impl Dashboard {
             grow: Default::default(),
             now: Instant::now(),
             controller_live: false,
+            active_layer: TriggerLayer::Base,
             local_trigger_layer: None,
             previous: Default::default(),
             art,
@@ -486,6 +493,7 @@ impl Dashboard {
         } else {
             0
         };
+        self.active_layer = HUD_LAYERS[layer].0;
         let active = HUD_LAYERS[layer].1;
         let set = layer as u8 + 1;
         let mut actions: [Option<&Value>; 8] = [None; 8];
@@ -803,9 +811,9 @@ impl Dashboard {
         } else {
             format!("!  {title}")
         })
-        .font(SERIF)
-        .color(QUEST_BLUE.scale_alpha(alpha))
-        .size(29.0 * font)
+        .font(skin::BOOK)
+        .color(Color::from_rgb8(255, 224, 160).scale_alpha(alpha))
+        .size(32.0 * font)
         .wrapping(text::Wrapping::None)
         .width(Fill);
         let mut contents =
@@ -884,6 +892,7 @@ impl Dashboard {
         prefs: Preferences,
         fields: &'a Value,
         buffs: Option<Element<'a, Message>>,
+        start: Option<Element<'a, Message>>,
         mode: Mode,
     ) -> Element<'a, Message> {
         let (preview, touch_cast, height) = match mode {
@@ -901,6 +910,10 @@ impl Dashboard {
                 (scene != Scene::Rest, scene != Scene::Rest, scene.party())
             });
         let mut docks = layout.docks(preview.unwrap_or_else(|| self.scene()));
+        let overview = preview.is_none()
+            && !self.has_party()
+            && matches!(layout.belt, Belt::Off | Belt::Across | Belt::Map)
+            && docks == Docks::default();
         let slide = if preview.is_some() {
             0.
         } else {
@@ -918,7 +931,7 @@ impl Dashboard {
             self.grow.eased()
         };
         let thin = layout.rest == Rest::Thin;
-        let rest_height = if thin { 156.0 } else { 226.0 };
+        let rest_height = hud::rest_height(thin);
         let band_height = rest_height + grow * (hud::COMBAT_HEIGHT - rest_height);
         let strip = if self.top.cast { 0. } else { 42. };
         let controller_height =
@@ -977,6 +990,9 @@ impl Dashboard {
         if docks.quest == QuestPlacement::Map {
             card_height = (remaining(Pane::Map) - 172.0).max(56.0);
         }
+        if overview {
+            card_height = card_height.min(116.);
+        }
         let mut quest = self.quest_view(docks, scale, card_height * scale, mode);
         let map_hold =
             || (preview.is_none() && !combat).then(|| hold::watch(Some(Widget::Map), scale));
@@ -993,57 +1009,60 @@ impl Dashboard {
             Message::Show(Page::Room(MAP))
         };
         let menus = !combat && matches!(mode, Mode::Play { menus: true, .. });
-        let map_header = row![
-            stack![focus::button_with_id(
-                map_button(
-                    text(&self.zone)
-                        .font(SERIF)
-                        .size(31.0 * scale)
-                        .style(move |theme| text::Style {
-                            color: Some(if self.zone_color == GOLD {
-                                skin::colors(theme).accent
-                            } else {
-                                self.zone_color
-                            }),
-                        })
-                        .wrapping(iced::widget::text::Wrapping::None)
-                        .center()
-                        .width(Fill)
-                )
-                .width(Fill)
-                .height(53.0 * scale),
-                zone_action,
-                Some("dashboard-zone"),
-            )]
-            .push_maybe(map_hold()),
-        ]
-        .push_maybe(menus.then(|| {
-            tooltip(
-                focus::button(
-                    map_button(iced::widget::center(room_glyph(
-                        "character",
-                        24.0 * scale,
-                        true,
-                    )))
-                    .width(52.0 * scale)
+        let map_header = row![]
+            .push_maybe(start)
+            .push(
+                stack![focus::button_with_id(
+                    map_button(
+                        text(&self.zone)
+                            .font(SERIF)
+                            .size(31.0 * scale)
+                            .style(move |theme| text::Style {
+                                color: Some(if self.zone_color == GOLD {
+                                    skin::colors(theme).accent
+                                } else {
+                                    self.zone_color
+                                }),
+                            })
+                            .wrapping(iced::widget::text::Wrapping::None)
+                            .center()
+                            .width(Fill)
+                    )
+                    .width(Fill)
                     .height(53.0 * scale),
-                    Message::ReadMenu(Unit::Player),
-                ),
-                tr("Player menu"),
-                tooltip::Position::Top,
+                    zone_action,
+                    Some("dashboard-zone"),
+                )]
+                .push_maybe(map_hold()),
             )
-        }))
-        .push(tooltip(
-            focus::button(
-                map_button(iced::widget::center(calendar))
-                    .width(52.0 * scale)
-                    .height(53.0 * scale),
-                Message::Show(Page::Room(CALENDAR)),
-            ),
-            tr("Calendar"),
-            tooltip::Position::Top,
-        ))
-        .spacing(8.0 * scale);
+            .align_y(Alignment::Center)
+            .push_maybe(menus.then(|| {
+                tooltip(
+                    focus::button(
+                        map_button(iced::widget::center(room_glyph(
+                            "character",
+                            24.0 * scale,
+                            true,
+                        )))
+                        .width(52.0 * scale)
+                        .height(53.0 * scale),
+                        Message::ReadMenu(Unit::Player),
+                    ),
+                    tr("Player menu"),
+                    tooltip::Position::Top,
+                )
+            }))
+            .push(tooltip(
+                focus::button(
+                    map_button(iced::widget::center(calendar))
+                        .width(52.0 * scale)
+                        .height(53.0 * scale),
+                    Message::Show(Page::Room(CALENDAR)),
+                ),
+                tr("Calendar"),
+                tooltip::Position::Top,
+            ))
+            .spacing(8.0 * scale);
 
         let mut map = stack![Space::new(Fill, Fill)]
             .push_maybe(map_hold())
@@ -1061,29 +1080,52 @@ impl Dashboard {
         } else {
             None
         };
-        if map_quest.is_some() || buffs.is_some() {
-            map = map.push(
-                column![]
-                    .push_maybe(map_quest.map(opaque))
-                    .push_maybe(buffs.map(opaque))
-                    .spacing(4)
-                    .width(Fill),
-            );
-        }
-        let map_contents = column![map_header, map]
-            .push_maybe(guide_card)
-            .push(
-                text(&self.location)
-                    .size(14.0 * scale)
-                    .color(Color::from_rgb8(183, 195, 232))
-                    .center()
-                    .width(Fill),
-            )
-            .spacing(8.0 * scale);
+        let map_contents: Element<'_, Message> = if overview {
+            let actions = container(map_header)
+                .max_width(590. * scale)
+                .padding([10. * scale, 12. * scale]);
+            let foot = column![]
+                .push_maybe(map_quest.or(guide_card).map(opaque))
+                .push(text(&self.location).size(17. * scale).center().width(Fill));
+            let region = map.push(column![actions].push_maybe(buffs.map(opaque)).width(Fill));
+            column![region, container(foot).style(overlay_panel)]
+                .height(Fill)
+                .into()
+        } else {
+            if map_quest.is_some() || buffs.is_some() {
+                map = map.push(
+                    column![]
+                        .push_maybe(map_quest.map(opaque))
+                        .push_maybe(buffs.map(opaque))
+                        .spacing(4)
+                        .width(Fill),
+                );
+            }
+            column![map_header, map]
+                .push_maybe(guide_card)
+                .push(
+                    text(&self.location)
+                        .size(14.0 * scale)
+                        .color(Color::from_rgb8(183, 195, 232))
+                        .center()
+                        .width(Fill),
+                )
+                .spacing(8.0 * scale)
+                .into()
+        };
         let mut map_panel = Some(
             container(map_contents)
-                .style(|theme| framed(theme, Color::from_rgb8(37, 59, 121)))
-                .padding(9.0 * scale)
+                .style(move |theme| {
+                    framed(
+                        theme,
+                        if overview {
+                            skin::colors(theme).edge
+                        } else {
+                            Color::from_rgb8(37, 59, 121)
+                        },
+                    )
+                })
+                .padding(if overview { 1. } else { 9.0 * scale })
                 .width(Fill)
                 .height(Fill),
         );
@@ -1147,24 +1189,36 @@ impl Dashboard {
             prefs,
             touch_cast,
             slide,
+            compact: match mode {
+                Mode::Play { compact, .. } => compact,
+                _ => 0.,
+            },
             overlay: None,
         };
-        let home = column![
-            stack![canvas(band).width(Fill).height(controller_height * scale)].push_maybe(
-                (preview.is_none() && !combat).then(|| hold::watch_if(
-                    None,
-                    scale,
-                    move |p, bounds| band.slot_at(p, bounds).is_none()
-                ))
-            )
-        ]
-        .push_maybe(belt_at(Belt::Across, Edge::Above))
-        .push(
-            row![pane_view(left), pane_view(right)]
-                .spacing(8.0 * scale)
-                .height(Fill),
-        )
-        .push_maybe(belt_at(Belt::Across, Edge::Below))
+        let wings = stack![band.view(controller_height * scale)].push_maybe(
+            (preview.is_none() && !combat).then(|| {
+                hold::watch_if(None, scale, move |p, bounds| {
+                    band.slot_at(p, bounds).is_none()
+                })
+            }),
+        );
+        let mut panes = row![].spacing(8.0 * scale).height(Fill);
+        if overview {
+            panes = panes.push(pane_view(Pane::Map));
+        } else {
+            panes = panes.push(pane_view(left)).push(pane_view(right));
+        }
+        let mut home = column![]
+            .push_maybe(belt_at(Belt::Across, Edge::Above))
+            .push(panes)
+            .push_maybe(belt_at(Belt::Across, Edge::Below));
+        // An explicitly configured upper combat HUD slides out at the top edge.
+        let home = if layout.combat == bottom::Combat::Top || preview.is_some() {
+            column![wings, home]
+        } else {
+            home = home.push(wings);
+            home
+        }
         .spacing(8.0 * scale)
         .padding(8.0 * scale)
         .height(Fill);
@@ -1181,10 +1235,45 @@ impl Dashboard {
                                 (pane, layout.belt),
                                 (Pane::Chat, Belt::Chat) | (Pane::Map, Belt::Map)
                             )));
-            let bottom = bags::HEIGHT + 16. + if belt_below { 140. } else { 0. };
+            let bottom = bags::HEIGHT
+                + 16.
+                + if belt_below { 140. } else { 0. }
+                + if layout.combat == bottom::Combat::Top {
+                    0.
+                } else {
+                    controller_height + 8.
+                };
             layers = layers.push(bags::tooltip(fields, item, scale, height, bottom));
         }
         layers.into()
+    }
+
+    pub(super) fn room_wings(
+        &self,
+        scale: f32,
+        controller: controller::Display,
+        rest: Rest,
+        prefs: Preferences,
+        compact: f32,
+        touch_cast: bool,
+    ) -> Element<'_, Message> {
+        let thin = rest == Rest::Thin;
+        let full = hud::rest_height(thin);
+        let small = if thin { 146. } else { 190. };
+        ControllerBand {
+            dashboard: self,
+            scale,
+            controller,
+            combat: self.combat,
+            grow: 0.,
+            thin,
+            prefs,
+            touch_cast: touch_cast && self.controller_live,
+            slide: 0.,
+            compact,
+            overlay: None,
+        }
+        .view((full + (small - full) * compact) * scale)
     }
 
     pub(super) fn combat_overlay(
@@ -1205,6 +1294,7 @@ impl Dashboard {
             prefs,
             touch_cast: self.controller_live && started.is_some(),
             slide: 0.,
+            compact: 0.,
             overlay: Some(hud::CombatOverlay { progress, started }),
         })
         .width(Fill)
@@ -1466,7 +1556,7 @@ fn framed(theme: &Theme, classic_fill: Color) -> container::Style {
         .background(if classic { classic_fill } else { colors.panel })
         .border(Border {
             color: if classic { FRAME_EDGE } else { colors.edge },
-            width: 3.0,
+            width: 1.2,
             radius: 9.0.into(),
         })
 }
@@ -1499,7 +1589,7 @@ fn map_button_style(theme: &Theme, status: button::Status) -> button::Style {
         text_color: colors.accent,
         background: Some(
             if classic {
-                Color::from_rgb8(14, 20, 39)
+                Color::from_rgba(0.07, 0.05, 0.04, 0.86)
             } else {
                 colors.field
             }
@@ -1513,7 +1603,7 @@ fn map_button_style(theme: &Theme, status: button::Status) -> button::Style {
             } else {
                 colors.edge
             },
-            width: 3.0,
+            width: 1.2,
             radius: 9.0.into(),
         },
         ..button::Style::default()
