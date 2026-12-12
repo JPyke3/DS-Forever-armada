@@ -25,6 +25,7 @@ struct LegacyLayout {
 }
 
 pub(super) enum Edit<'a> {
+    CastHint,
     Setting(Setting),
     Layout(Option<&'a str>, LayoutChange),
     Card(Option<&'a str>, Scene, CardEdit),
@@ -67,6 +68,12 @@ impl Store {
         )
     }
 
+    pub(super) fn cast_hinted(&self) -> bool {
+        self.document
+            .get("cast_edit_hinted")
+            .is_some_and(|v| v == true)
+    }
+
     pub(super) fn preferences(&self) -> Preferences {
         Preferences::decode(Preferences::default(), self.document.get("settings"))
     }
@@ -88,6 +95,9 @@ impl Store {
         self.legacy.import(&mut document);
         document.insert(ICED_LAYOUT.to_owned(), true.into());
         match edit {
+            Edit::CastHint => {
+                document.insert("cast_edit_hinted".into(), true.into());
+            }
             Edit::Setting(setting) => {
                 let mut prefs =
                     Preferences::decode(Preferences::default(), document.get("settings"));

@@ -24,6 +24,7 @@ use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
 use crate::world::{Docs, SkillAlerts, SkillLook, holds::Charge};
 
+pub(super) mod belt;
 mod clock;
 mod hold;
 mod hud;
@@ -31,7 +32,8 @@ mod tracking;
 
 use clock::ClockBand;
 
-use hud::{CastBelt, ControllerBand, DockTrack, active_cast};
+use belt::CastBelt;
+use hud::{ControllerBand, DockTrack, active_cast};
 use tracking::TrackingBars;
 
 const FRAME_EDGE: Color = Color::from_rgb(0.46, 0.39, 0.29);
@@ -132,6 +134,7 @@ struct BeltSlots {
     combat: [Option<Slot>; 8],
     party: [Option<Slot>; 8],
     show_party: bool,
+    show_combat: bool,
 }
 
 impl BeltSlots {
@@ -140,7 +143,11 @@ impl BeltSlots {
             (party && self.show_party)
                 .then(|| self.party[index].as_ref())
                 .flatten()
-                .or_else(|| combat.then(|| self.combat[index].as_ref()).flatten())
+                .or_else(|| {
+                    (combat && self.show_combat)
+                        .then(|| self.combat[index].as_ref())
+                        .flatten()
+                })
                 .or(self.base[index].as_ref())
         })
     }
@@ -178,6 +185,7 @@ pub(super) struct Dashboard {
     calendar: Option<image::Handle>,
     actions: [Slot; 8],
     belt: Option<BeltSlots>,
+    pub(super) editor: belt::Editor,
     icons: Rc<LiveIcons>,
     combat: bool,
     fight: bool,
@@ -250,6 +258,7 @@ impl Dashboard {
             calendar: icon_art(assets, "calendar"),
             actions: Default::default(),
             belt: None,
+            editor: Default::default(),
             icons,
             combat: false,
             fight: false,
@@ -299,6 +308,8 @@ impl Dashboard {
             self.previous[index].clone_from(current);
         }
         self.update_hud(fields, docs);
+        self.editor
+            .sync(&fields["castbar"], self.combat, self.party_mode);
         self.tracking.update(&fields["character"]);
     }
 
@@ -518,6 +529,7 @@ impl Dashboard {
     }
 
     pub fn tick(&mut self) {
+        self.editor.tick(Instant::now());
         if self.controller_live
             && let Ok(time) = glib::DateTime::now_local().and_then(|time| time.format("%-I:%M %p"))
         {
@@ -918,6 +930,7 @@ impl Dashboard {
             dashboard: self,
             slots,
             range,
+            interactive: matches!(mode, Mode::Play { .. }),
         };
         let strip = canvas(belt.clone()).width(Fill).height(132.0 * scale);
         if matches!(mode, Mode::Preview { .. }) {
@@ -925,15 +938,10 @@ impl Dashboard {
         }
         let hold = (!self.combat).then(|| {
             hold::watch_if(Some(Widget::Belt), scale, move |p, bounds| {
-                !belt.occupied(p, bounds)
+                belt.slot_at(p, bounds).is_none()
             })
         });
-        tooltip(
-            stack![strip].push_maybe(hold),
-            tr("Cast belt (read-only)"),
-            tooltip::Position::Top,
-        )
-        .into()
+        stack![strip].push_maybe(hold).into()
     }
 
     pub(super) fn dock_track(&self, height: f32, in_room: bool) -> Element<'_, Message> {
@@ -1337,6 +1345,7 @@ fn cast_belt(report: &Value) -> Option<BeltSlots> {
         combat: layer("f"),
         party: layer("p"),
         show_party: report["ps"].as_u64() == Some(1),
+        show_combat: report["show"] == 1,
     })
 }
 

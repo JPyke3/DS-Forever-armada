@@ -1,4 +1,4 @@
-use crate::input_controls::spellbook::{self, Destination, Spell, SpellAction};
+use crate::input_controls::spellbook::{self, BarSlot, Destination, Spell, SpellAction};
 use crate::localization::{tr, tr_format};
 
 use super::{
@@ -274,18 +274,19 @@ fn spell_dialog<'a>(entry: &Entry, fields: &Value, status: &str) -> Pane<'a> {
                 page = page.push(text(tr(
                     "Choose a slot. Choosing the same spell again removes it.",
                 )));
-                for start in [1u8, 5] {
+                for group in BarSlot::ALL.chunks(4) {
                     let mut buttons = row![].spacing(4);
-                    for slot in start..start + 4 {
+                    for &slot in group {
+                        let number = slot.number();
                         let item = rows(&bar[if combat { "f" } else { "e" }], 8)
-                            .find(|i| i["s"] == slot as u64);
+                            .find(|i| i["s"] == number);
                         let name = item
                             .map(|item| cast_slot_name(item, &fields["spellbook"]))
                             .unwrap_or_default();
                         let label = if name.is_empty() {
-                            format!("{} {slot}", tr("Slot"))
+                            format!("{} {number}", tr("Slot"))
                         } else {
-                            format!("{slot} · {name}")
+                            format!("{number} · {name}")
                         };
                         buttons = buttons.push(
                             container(control(
@@ -1987,36 +1988,45 @@ pub(super) fn controller<'a>(
             &fields["castbar"][key],
             &fields["spellbook"],
             art,
+            |_, face| container(face).padding([5, 8]).style(skin::panel).into(),
         ));
     }
     page.into()
 }
 
-fn cast_belt<'a>(entries: &Value, book: &Value, art: &Art) -> Column<'a, super::Message> {
+fn cast_belt<'a>(
+    entries: &Value,
+    book: &Value,
+    art: &Art,
+    control: impl Fn(BarSlot, Pane<'static>) -> Pane<'a>,
+) -> Column<'a, super::Message> {
     let pane = column![heading(tr("Tap-to-cast bar")).size(15)].spacing(4);
     if !entries.is_array() {
         return pane.push(note(tr("Bar assignments unavailable")));
     }
-    let mut slots = [None; 8];
-    for entry in rows(entries, 32) {
-        if let Some(index) = number(&entry["s"], 1, 8) {
-            slots[index as usize - 1] = Some(entry);
-        }
-    }
-    pane.push(tabs(slots.into_iter().enumerate().map(|(index, entry)| {
-        let name = entry
-            .map(|entry| cast_slot_name(entry, book))
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| tr("Unassigned").into());
-        let mut face = row![note(format!("{}", index + 1))]
-            .spacing(5)
-            .align_y(iced::Alignment::Center);
-        if let Some(icon) = art.icon(entry.and_then(|entry| icon_id(&entry["i"]))) {
-            face = face.push(image_at(icon, 32));
-        }
-        face = face.push(text(name).size(13).color(INK));
-        container(face).padding([5, 8]).style(skin::panel).into()
-    })))
+    pane.push(
+        row(BarSlot::ALL.map(|slot| {
+            let entry = rows(entries, 8).find(|e| e["s"] == slot.number());
+            let mut face = column![note(slot.number().to_string())]
+                .width(Fill)
+                .align_x(iced::Alignment::Center);
+            if let Some(icon) = art.icon(entry.and_then(|entry| icon_id(&entry["i"]))) {
+                face = face.push(image_at(icon, 30));
+            } else {
+                let name = entry
+                    .map(|e| cast_slot_name(e, book))
+                    .unwrap_or_else(|| "+".into());
+                let short = if name.chars().count() > 7 {
+                    format!("{}…", name.chars().take(6).collect::<String>())
+                } else {
+                    name
+                };
+                face = face.push(text(short).size(13).center());
+            }
+            container(control(slot, face.into())).width(Fill).into()
+        }))
+        .spacing(4),
+    )
 }
 
 fn controller_assignment(doc: &Value) -> Option<Entry> {

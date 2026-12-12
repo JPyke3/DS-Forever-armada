@@ -35,14 +35,83 @@ pub(crate) enum Destination {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BarSlot(u8);
+
+impl BarSlot {
+    pub(crate) const ALL: [Self; 8] = [
+        Self(1),
+        Self(2),
+        Self(3),
+        Self(4),
+        Self(5),
+        Self(6),
+        Self(7),
+        Self(8),
+    ];
+
+    pub(crate) fn new(number: u8) -> Option<Self> {
+        (1..=8).contains(&number).then_some(Self(number))
+    }
+
+    pub(crate) fn index(self) -> usize {
+        usize::from(self.0 - 1)
+    }
+
+    pub(crate) fn number(self) -> u8 {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BarTarget {
+    pub slot: BarSlot,
+    pub revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BarLayer {
+    Base,
+    Combat,
+    Party,
+}
+
+impl BarLayer {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Base => "e",
+            Self::Combat => "f",
+            Self::Party => "p",
+        }
+    }
+
+    pub(crate) fn available(self, bar: &Value) -> bool {
+        bar_available(bar, self == Self::Combat)
+            && (self != Self::Party || (bar["pl"] == 1 && bar["ps"] == 1 && valid_slots(&bar["p"])))
+    }
+
+    pub(crate) fn entry(self, bar: &Value, slot: BarSlot) -> Option<&Value> {
+        bar[self.key()]
+            .as_array()?
+            .iter()
+            .find(|e| e["s"] == slot.0)
+    }
+}
+
+const BAR_CHANGED: &str = "The cast bar changed. Select the slot again.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpellAction {
     Start(Spell),
     Tab(Spell, Destination),
-    Slot(Spell, bool, u8),
+    Slot(Spell, bool, BarSlot),
     EditButton {
         capture: u64,
         revision: u64,
         edit: Edit,
+    },
+    Arrange {
+        from: BarTarget,
+        to: Option<BarSlot>,
     },
     Close(u64),
 }
@@ -51,7 +120,7 @@ impl SpellAction {
     fn spell(self) -> Option<Spell> {
         match self {
             Self::Start(s) | Self::Tab(s, _) | Self::Slot(s, ..) => Some(s),
-            Self::Close(_) | Self::EditButton { .. } => None,
+            Self::Close(_) | Self::EditButton { .. } | Self::Arrange { .. } => None,
         }
     }
 }
@@ -75,6 +144,8 @@ pub(crate) enum Edit {
     Tab(Situation),
     Layer(u8),
     Select(u8),
+    Bar(BarTarget),
+    Add(BarTarget),
     Bind(Side),
     Move,
     Back,
@@ -107,6 +178,8 @@ impl Edit {
             Self::List(n @ 1..=4) => (10, n),
             Self::Previous => (10, 5),
             Self::Next => (10, 6),
+            Self::Bar(target) => (11, target.slot.0),
+            Self::Add(target) => (12, target.slot.0),
             _ => return Err(BAD_CELL),
         };
         // Two distinct group cells survive TapPad's repeat filter. A lone group never commits.
@@ -173,13 +246,33 @@ pub(crate) fn destination(ctl: &Value) -> Option<Destination> {
     })
 }
 
+fn valid_slots(entries: &Value) -> bool {
+    let mut seen = [false; 8];
+    entries.as_array().is_some_and(|entries| {
+        entries.iter().all(|entry| {
+            let Some(slot) = integer(&entry["s"], 1, 8) else {
+                return false;
+            };
+            !std::mem::replace(&mut seen[slot as usize - 1], true)
+        })
+    })
+}
+
 pub(crate) fn bar_available(bar: &Value, combat: bool) -> bool {
     bar["n"] == 8
         && bar["pp"]
             .as_array()
             .is_some_and(|p| p.as_slice() == [39, 19])
-        && bar["e"].is_array()
-        && (!combat || (bar["fl"] == 1 && bar["show"] == 1 && bar["f"].is_array()))
+        && valid_slots(&bar["e"])
+        && (!combat || (bar["fl"] == 1 && bar["show"] == 1 && valid_slots(&bar["f"])))
+}
+
+#[derive(Clone, Copy)]
+enum HomeAdd {
+    Waiting(BarTarget),
+    Opening(BarSlot, SystemTime),
+    Choosing(BarSlot, SystemTime),
+    Placed,
 }
 
 #[derive(Default)]
@@ -188,6 +281,7 @@ pub(super) struct SpellFeed {
     bar: Option<(SystemTime, Value)>,
     ctl: Option<(SystemTime, Value)>,
     visit: Visit,
+    add: Option<HomeAdd>,
     request: Option<Request>,
     release: Option<(Release, SystemTime)>,
     pub(super) status: String,
@@ -204,6 +298,36 @@ struct Request {
 impl SpellFeed {
     pub(super) fn observe(&mut self, doc: &Map<String, Value>, stamp: SystemTime) {
         let (target, value) = match doc.get("type").and_then(Value::as_str) {
+            Some("padtabctl") if self.add.is_some() => {
+                if let Some(HomeAdd::Opening(slot, sent) | HomeAdd::Choosing(slot, sent)) = self.add
+                    && stamp >= sent
+                    && let Some(c) = doc.get("c")
+                {
+                    if c["on"] == true
+                        && c["view"] == "castbar"
+                        && c["pos"] == slot.0
+                        && c["chooser"].is_object()
+                    {
+                        self.add = Some(HomeAdd::Choosing(slot, stamp));
+                    } else if matches!(self.add, Some(HomeAdd::Choosing(..))) {
+                        self.add = None;
+                    }
+                }
+                return;
+            }
+            Some("castbarack") => {
+                if let Some(HomeAdd::Choosing(slot, sent)) = self.add
+                    && stamp >= sent
+                    && matches!(self.visit, Visit::Held(_))
+                    && doc.get("op").is_some_and(|v| v == "put")
+                    && doc.get("ok").is_some_and(|v| v == true)
+                    && doc.get("s").is_some_and(|v| v == slot.0)
+                    && !["q", "f", "p"].iter().any(|key| doc.contains_key(*key))
+                {
+                    self.add = Some(HomeAdd::Placed);
+                }
+                return;
+            }
             Some("spells") => (&mut self.book, doc.get("s").cloned().unwrap_or_default()),
             Some("castbar") => (&mut self.bar, Value::Object(doc.clone())),
             Some("spellsctl") => (&mut self.ctl, doc.get("ctl").cloned().unwrap_or_default()),
@@ -252,11 +376,13 @@ impl SpellFeed {
                             self.status.clear();
                         } else if value["note"] == "croom-nopad" {
                             self.visit = Visit::Idle;
+                            self.add = None;
                             self.status = "WoW could not give the Controller room focus.".into();
                         }
                     }
                     Visit::Held(id) if controller_capture(&value) != Some(id) => {
                         self.visit = Visit::Released;
+                        self.add = None;
                         self.request = None;
                     }
                     _ => {}
@@ -302,6 +428,42 @@ impl SpellFeed {
             return Err(DIALOG_CHANGED);
         }
         let column = |name: &str| win_column(win, name);
+        let groups = |pair: [u8; 2]| {
+            pair.into_iter()
+                .map(|g| column(&format!("vb{g}")))
+                .collect()
+        };
+        let bar_for = |target: BarTarget| {
+            Self::current(&self.bar, now)
+                .filter(|bar| {
+                    bar["armadaRev"] == target.revision
+                        && ctl["armadaBar"] == target.revision
+                        && ctl["cboff"] != true
+                        && bar["fight"] != true
+                        && bar["any"] == 1
+                        && bar_available(bar, false)
+                })
+                .ok_or(BAR_CHANGED)
+        };
+        if let SpellAction::Arrange { from, to } = action {
+            let bar = bar_for(from)?;
+            if !book_room(ctl)
+                || ctl["on"] != false
+                || ctl["mode"] != "book"
+                || win["armada"] != "c1"
+                || to == Some(from.slot)
+                || !BarLayer::Base
+                    .entry(bar, from.slot)
+                    .is_some_and(|e| e["q"] != 1)
+                || to
+                    .and_then(|s| BarLayer::Base.entry(bar, s))
+                    .is_some_and(|e| e["q"] == 1)
+            {
+                return Err(BAR_CHANGED);
+            }
+            let op = from.slot.0 - 1;
+            return groups([op, (op + to.map_or(9, BarSlot::number)) % 13]);
+        }
         if let SpellAction::EditButton {
             capture,
             revision,
@@ -315,11 +477,14 @@ impl SpellFeed {
             {
                 return Err("The controller selection changed. Select the button again.");
             }
-            return edit
-                .groups()?
-                .into_iter()
-                .map(|g| column(&format!("vb{g}")))
-                .collect();
+            if let Edit::Bar(target) | Edit::Add(target) = edit {
+                let bar = bar_for(target)?;
+                if matches!(edit, Edit::Add(_)) && BarLayer::Base.entry(bar, target.slot).is_some()
+                {
+                    return Err(BAR_CHANGED);
+                }
+            }
+            return groups(edit.groups()?);
         }
         if !book_room(ctl)
             && !matches!(action, SpellAction::Close(id) if controller_capture(ctl) == Some(id))
@@ -355,10 +520,10 @@ impl SpellFeed {
             SpellAction::Tab(_, Destination::Bar { combat }) => {
                 (combat, if combat { 10 } else { 9 })
             }
-            SpellAction::Slot(_, combat, slot @ 1..=8)
+            SpellAction::Slot(_, combat, slot)
                 if destination(ctl) == Some(Destination::Bar { combat }) =>
             {
-                (combat, slot)
+                (combat, slot.number())
             }
             _ => return Err(DIALOG_CHANGED),
         };
@@ -412,6 +577,53 @@ impl InputControls {
         self.state.spells.status = "Waiting for WoW…".into();
         self.collect_reply();
         self.advance_spell(now);
+    }
+
+    pub(crate) fn cast_bar(&mut self, target: BarTarget, layer: BarLayer) -> io::Result<()> {
+        self.cast_bar_at(target, layer, Clock::now())
+    }
+
+    pub(super) fn cast_bar_at(
+        &mut self,
+        target: BarTarget,
+        layer: BarLayer,
+        now: Clock,
+    ) -> io::Result<()> {
+        self.collect_reply();
+        if self.pending.is_some() || self.state.setting.is_some() || self.spell_request_pending() {
+            return Err(io::Error::other("Waiting for the previous game request."));
+        }
+        let hub = self.state.fresh_hub(now).map_err(io::Error::other)?;
+        let pad = &hub.data["pad"];
+        let report = SpellFeed::current(&self.state.spells.bar, now)
+            .filter(|bar| bar["armadaRev"] == target.revision && layer.available(bar))
+            .ok_or_else(|| io::Error::other(BAR_CHANGED))?;
+        let cell = match layer {
+            BarLayer::Base => target.slot.0 - 1,
+            BarLayer::Combat => target.slot.0 + 8,
+            BarLayer::Party => target.slot.0 + 16,
+        };
+        if hub.data["typing"] != false
+            || pad["rows"]["castbar"] != 31
+            || pad["sizes"]["castbar"] != 25
+            || !layer
+                .entry(report, target.slot)
+                .is_some_and(|e| e["c"] == cell && e["q"] != 1 && e["miss"] != 1)
+        {
+            return Err(io::Error::other(BAD_CELL));
+        }
+        let aim = TapRow::parse(pad, "castbar")
+            .and_then(|row| row.aim(cell.into()))
+            .map_err(io::Error::other)?;
+        self.post_cast(CastCell::Bar(target, layer), hub.tap(aim, now), now)
+    }
+
+    pub(crate) fn add_to_bar(&mut self, target: BarTarget) {
+        self.state.spells.add = Some(HomeAdd::Waiting(target));
+    }
+
+    pub(crate) fn bar_added(&self) -> bool {
+        matches!(self.state.spells.add, Some(HomeAdd::Placed))
     }
 
     pub(crate) fn controller_released(&self) -> bool {
@@ -486,11 +698,20 @@ impl InputControls {
         &self.state.spells.status
     }
 
+    pub(crate) fn arranging_bar(&self) -> bool {
+        self.state
+            .spells
+            .request
+            .as_ref()
+            .is_some_and(|r| matches!(r.action, SpellAction::Arrange { .. }))
+    }
+
     pub(crate) fn spell_request_pending(&self) -> bool {
         self.state.spells.request.is_some()
     }
 
     pub(crate) fn cancel_spell_request(&mut self) {
+        self.state.spells.add = None;
         self.state.spells.request = None;
         self.state.spells.status.clear();
     }
@@ -501,6 +722,7 @@ impl InputControls {
 
     pub(super) fn leave_spellbook_at(&mut self, now: SystemTime) {
         let feed = &mut self.state.spells;
+        feed.add = None;
         let target = match std::mem::take(&mut feed.visit) {
             Visit::Opening(sent) => Release::Opening(sent),
             Visit::Held(id) => Release::Controller(id),
@@ -571,9 +793,35 @@ impl InputControls {
                         self.state.spells.status = error.into();
                     }
                 }
+                Visit::Held(capture)
+                    if self.pending.is_none()
+                        && self.state.next.is_none_or(|at| at <= now.steady) =>
+                {
+                    if let Some(HomeAdd::Waiting(target)) = self.state.spells.add {
+                        let revision = self
+                            .state
+                            .spells
+                            .ctl
+                            .as_ref()
+                            .filter(|(_, ctl)| ctl["note"] == "croom")
+                            .and_then(|(_, ctl)| ctl["armadaRev"].as_u64());
+                        self.state.spells.add = None;
+                        if let Some(revision) = revision {
+                            let action = SpellAction::EditButton {
+                                capture,
+                                revision,
+                                edit: Edit::Add(target),
+                            };
+                            if let Err(error) = self.spell_action_at(action, now) {
+                                self.state.spells.status = error.to_string();
+                            }
+                        }
+                    }
+                }
                 Visit::Opening(sent) if now.wall < sent + POST_TIME => {}
                 Visit::Queued(_) | Visit::Opening(_) => {
                     self.state.spells.visit = Visit::Idle;
+                    self.state.spells.add = None;
                     self.state.spells.status = "WoW did not confirm Controller focus.".into();
                     self.state.armada_pad.request_release(now.steady);
                 }
@@ -587,7 +835,18 @@ impl InputControls {
         match result {
             Ok(true) => self.state.spells.request = Some(r),
             Ok(false) => self.state.spells.status.clear(),
-            Err(reason) => self.state.spells.status = reason.into(),
+            Err(reason) => {
+                if matches!(
+                    r.action,
+                    SpellAction::EditButton {
+                        edit: Edit::Add(_),
+                        ..
+                    }
+                ) {
+                    self.state.spells.add = None;
+                }
+                self.state.spells.status = reason.into()
+            }
         }
     }
 
@@ -596,6 +855,9 @@ impl InputControls {
             Some(true) => return Ok(false),
             Some(false) if matches!(r.action, SpellAction::EditButton { .. }) => {
                 return Err("WoW declined the controller change.");
+            }
+            Some(false) if matches!(r.action, SpellAction::Arrange { .. }) => {
+                return Err(BAR_CHANGED);
             }
             Some(false) => return Err(DIALOG_CHANGED),
             None => {}
@@ -634,6 +896,13 @@ impl InputControls {
             .collect::<Result<Vec<_>, _>>()?;
         self.post_batch(taps, PostOrigin::Spell, now.steady)
             .map_err(|_| "WoW touch transport is unavailable.")?;
+        if let SpellAction::EditButton {
+            edit: Edit::Add(target),
+            ..
+        } = r.action
+        {
+            self.state.spells.add = Some(HomeAdd::Opening(target.slot, now.wall));
+        }
         r.ticket = Some(ticket);
         Ok(true)
     }

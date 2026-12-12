@@ -1695,6 +1695,7 @@ if type(C_Timer) == "table" and type(C_Timer.NewTicker) == "function" then
         if not hub.row or not inCombat() then return end
         pcall(function()
             emitHub(true)
+            if WC.castBar and WC.castBar.sent then WC.send(WC.castBar.sent) end
             WC.push()
         end)
     end)

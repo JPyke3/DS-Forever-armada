@@ -4,7 +4,7 @@ use iced::widget::canvas;
 use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch};
 use serde_json::Value;
 
-use super::{Cast, Dashboard, FRAME_EDGE, Slot, clean_text};
+use super::{Cast, Dashboard, FRAME_EDGE, clean_text};
 use crate::companion::bottom::Preferences;
 use crate::companion::{
     Message,
@@ -27,8 +27,8 @@ pub(super) struct ControllerBand<'a> {
     pub(super) touch_cast: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Contact {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::companion) enum Contact {
     Mouse,
     Finger(touch::Finger),
 }
@@ -471,94 +471,6 @@ impl canvas::Program<Message> for ControllerBand<'_> {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct CastBelt<'a> {
-    pub(super) dashboard: &'a Dashboard,
-    pub(super) slots: [Option<&'a Slot>; 8],
-    pub(super) range: std::ops::Range<usize>,
-}
-
-impl CastBelt<'_> {
-    fn slot_bounds(&self, bounds: Rectangle, index: usize) -> Rectangle {
-        let pitch = ((bounds.width - 16.0) / self.range.len() as f32).max(1.0);
-        let size = (bounds.height * 0.85).min(pitch * 0.90);
-        at(
-            Point::new(8.0 + pitch * (index as f32 + 0.5), bounds.height / 2.0),
-            size,
-        )
-    }
-
-    pub(super) fn occupied(&self, point: Point, bounds: Rectangle) -> bool {
-        let local = point - (bounds.position() - Point::ORIGIN);
-        self.slots[self.range.clone()]
-            .iter()
-            .enumerate()
-            .any(|(i, slot)| slot.is_some() && self.slot_bounds(bounds, i).contains(local))
-    }
-}
-
-impl canvas::Program<Message> for CastBelt<'_> {
-    type State = ();
-
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &Renderer,
-        theme: &Theme,
-        bounds: Rectangle,
-        _: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let colors = skin::colors(theme);
-        let edge = if skin::is_classic(theme) {
-            FRAME_EDGE
-        } else {
-            colors.edge
-        };
-        let mut frame = paint::frame(renderer, bounds);
-        let rim = bevel(
-            Rectangle::new(Point::new(1.0, 1.0), bounds.size() - Size::new(2.0, 2.0)),
-            9.0,
-        );
-        frame.fill(&rim, colors.panel);
-        outline(&mut frame, &rim, edge, 2.5);
-        for (index, slot) in self.slots[self.range.clone()].iter().enumerate() {
-            let cell = self.slot_bounds(bounds, index);
-            let center = cell.center();
-            let size = cell.width;
-            let recess = bevel(cell, size * 0.1);
-            frame.fill(&recess, colors.ink);
-            outline(&mut frame, &recess, edge, 1.6);
-            if let Some(ring) = self.dashboard.art.get("ring_square") {
-                frame.draw_image(at(center, size), ring);
-            }
-            let Some(slot) = slot else { continue };
-            if let Some(art) = self.dashboard.slot_art(slot) {
-                frame.draw_image(at(center, size * 0.82), &art);
-            } else {
-                slot_label(&mut frame, &slot.label, center, size * 0.18, colors.text);
-            }
-            if let Some(look) = slot.alert {
-                skills::alert(&mut frame, center, size * 0.43, look, false);
-            }
-            if slot.dimmed {
-                frame.fill(&recess, Color::from_rgba(0.0, 0.0, 0.0, 0.55));
-            }
-            if let Some(count) = slot.count {
-                let position = center + Vector::new(size * 0.30, size * 0.31);
-                label(
-                    &mut frame,
-                    &count.to_string(),
-                    position,
-                    size * 0.2,
-                    colors.text,
-                    Font::DEFAULT,
-                );
-            }
-        }
-        vec![frame.into_geometry()]
-    }
-}
-
 pub(super) struct DockTrack<'a> {
     pub(super) dashboard: &'a Dashboard,
     pub(super) in_room: bool,
@@ -671,7 +583,13 @@ fn metal(
     outline(frame, &path, edge, 2.3);
 }
 
-fn slot_label(frame: &mut canvas::Frame, value: &str, center: Point, size: f32, color: Color) {
+pub(super) fn slot_label(
+    frame: &mut canvas::Frame,
+    value: &str,
+    center: Point,
+    size: f32,
+    color: Color,
+) {
     let count = value.chars().count();
     let size = size * (12.0 / count.max(12) as f32).max(0.62);
     let mut value: String = value.chars().take(18).collect();

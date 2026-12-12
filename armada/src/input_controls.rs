@@ -26,6 +26,7 @@ mod settings;
 pub(crate) mod spellbook;
 pub(crate) use pad::{PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut};
 use pad::{PadLayout, PadRelay, PadTap};
+use placement::CastCell;
 use settings::{Attempt, Cell, Feed, Lane, Progress};
 pub(crate) use settings::{Choice, Group, SETTINGS, Setting, SettingView};
 
@@ -429,23 +430,26 @@ impl InputControls {
             .touch_cast_row(now)
             .ok_or_else(|| io::Error::other("Waiting for live WoW touch-cast data."))?;
         let aim = row.aim(cell.0).map_err(io::Error::other)?;
-        let viewport = (aim.width, aim.height);
+        self.post_cast(CastCell::Touch(cell), hub.tap(aim, now), now)
+    }
+
+    fn post_cast(&mut self, cell: CastCell, cast: Tap, now: Clock) -> io::Result<()> {
+        let viewport = (cast.aim.width, cast.aim.height);
         let placement = self
             .state
             .placement
             .target(cell, viewport, now)
             .map_err(io::Error::other)?;
         if let Some((point, deadline)) = placement {
-            let mut tap = hub.tap(point, now);
-            tap.expires = tap.expires.min(deadline);
+            let tap = Tap {
+                aim: point,
+                expires: cast.expires.min(deadline),
+                ..cast
+            };
             self.post(tap, PostOrigin::Cast { starts_aim: false }, now.steady)?;
             self.state.placement.placed();
         } else {
-            self.post(
-                hub.tap(aim, now),
-                PostOrigin::Cast { starts_aim: true },
-                now.steady,
-            )?;
+            self.post(cast, PostOrigin::Cast { starts_aim: true }, now.steady)?;
             self.state.placement.started(cell, viewport, now.wall);
         }
         Ok(())
