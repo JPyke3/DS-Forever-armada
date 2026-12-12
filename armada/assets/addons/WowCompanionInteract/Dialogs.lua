@@ -422,7 +422,7 @@ local function hideRolls(any)
     for _, n in ipairs(ROLL_FRAMES) do
         local f = _G[n]
         if type(f) == "table" then
-            if any and ROLLS_HIDE and D.mode and shown(f) and shownByApp(f, "roll") then dim(f)
+            if any and ROLLS_HIDE and D.windows and shown(f) and shownByApp(f, "roll") then dim(f)
             else
                 if not shown(f) then D.since[f] = nil end
                 undim(f)
@@ -895,7 +895,7 @@ local function collect()
         if f then
             if shown(f) then
                 local d = read(i, f)
-                if D.mode and not d.top and shownByApp(f, d.which) then
+                if D.mode and not d.top and (not d.roll or D.windows) and shownByApp(f, d.which) then
                     d.hid = dim(f) or nil
                 else
                     undim(f)
@@ -971,7 +971,7 @@ function D.padSync(list)
         end
         if not target then
             for _, d in ipairs(list) do
-                if (not d.focus or d.guard) and d.top == nil and #d.buttons >= 1 then target = d; break end
+                if (not d.focus or d.guard) and d.top == nil and (not d.roll or D.windows) and #d.buttons >= 1 then target = d; break end
             end
         end
     end
@@ -1026,6 +1026,8 @@ function D.padSync(list)
 end
 
 local function build()
+    -- Armada mirrors pop-ups while its controller lease is live. Other NPC windows and rolls stay in WoW.
+    D.mode = D.windows or (WC.armadaPad and WC.armadaPad.leased()) or false
     local list = collect()
     local rolls = readRolls()
     pcall(D.qsOffer, list, rolls)       -- d27: a quest starter's prompt, when nothing else is up
@@ -1117,6 +1119,8 @@ local function emit(force)
     local shape, words = keysOf(doc)
     local t = now()
     local up = #doc.list + #(doc.rolls or {})
+    -- A long-lived prompt still needs a fresh TapPad report on Armada.
+    if up > 0 and WC.armadaPad and WC.armadaPad.leased() and t - (D.wordsAt or 0) >= LIFE_EVERY then force = true end
     if not force and shape == D.lastShape then
         if words == D.lastWords then return up end
         if t - (D.wordsAt or -1e9) < WORDS_EVERY then return up end
@@ -1217,7 +1221,7 @@ end
 -- ---------------------------------------------------------------- the companion in charge
 
 local function setMode(on)
-    D.mode = on and true or false
+    D.windows = on and true or false
     look()
     return true
 end
@@ -1226,7 +1230,7 @@ end
 -- which calls setMode() here. The hub has five bits and that element holds the last one.
 if type(WC.interactMode) == "function" then
     local ok, on = pcall(WC.interactMode)
-    D.mode = ok and on == true
+    D.windows = ok and on == true
 end
 
 -- ---------------------------------------------------------------- touch: secure click-through

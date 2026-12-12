@@ -16,6 +16,7 @@ mod bars;
 pub(crate) use bars::CombatBars;
 pub(crate) mod book;
 pub(crate) mod context;
+pub(crate) mod interact;
 mod pad;
 mod placement;
 pub(crate) mod polestar;
@@ -120,6 +121,7 @@ enum PostOrigin {
     Polestar,
     Book,
     Quest,
+    Interact,
 }
 
 pub(crate) struct InputControls {
@@ -721,6 +723,7 @@ impl InputControls {
                 }
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
+                PostOrigin::Interact => self.state.interact.error = Some(error.to_string()),
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Quest => self.state.quests.failed(error),
                 PostOrigin::Context => eprintln!("DS Forever context menu: {error}"),
@@ -791,6 +794,7 @@ struct ControlState {
     spells: spellbook::SpellFeed,
     book: book::Book,
     quests: quests::QuestFeed,
+    interact: interact::Feed,
     bags: bags::BagFeed,
     professions: professions::Feed,
     auras: auras::AuraFeed,
@@ -822,6 +826,7 @@ impl ControlState {
             spells: Default::default(),
             book: Default::default(),
             quests: Default::default(),
+            interact: Default::default(),
             bags: Default::default(),
             professions: Default::default(),
             auras: Default::default(),
@@ -866,6 +871,7 @@ impl ControlState {
         self.professions = Default::default();
         self.auras = Default::default();
         self.book.invalidate();
+        self.interact = Default::default();
         self.setting = None;
         self.setting_error = None;
         self.menu_feedback = None;
@@ -984,6 +990,9 @@ impl ControlState {
             }
             Some("gamemenu" | "gmack") if let Some(stamp) = stamp() => {
                 self.observe_game_menu(doc, stamp, now);
+            }
+            Some("dialogs") if self.phase == WorldPhase::Ready => {
+                self.interact.observe(doc, stamp())
             }
             Some("auras") if self.phase == WorldPhase::Ready => {
                 self.auras.observe(doc, stamp());

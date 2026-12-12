@@ -2120,8 +2120,11 @@ do
         end,
     }
     C_Timer.NewTicker(0.1, function()
-        local holder = WC.capture and WC.capture.state().holder
-        if phase and (inCombat() or holder ~= ID or not leased() or not WC.padMap.armadaWorld()
+        local capture = WC.capture and WC.capture.state()
+        local holder = capture and capture.holder
+        if phase and capture and capture.under == ID and leased() then
+            dpadDown, startDown = nil, nil
+        elseif phase and (inCombat() or holder ~= ID or not leased() or not WC.padMap.armadaWorld()
             or (currentMenu and not currentMenu())) then
             release(false)
         elseif phase == "room" and (dpadDown == "PADDUP" or dpadDown == "PADDDOWN") and GetTime() >= repeatAt then

@@ -34,6 +34,7 @@ pub(crate) mod controller;
 mod dashboard;
 pub(crate) mod focus;
 pub(crate) mod icons;
+mod interact;
 mod navigation;
 pub(crate) mod paint;
 mod power;
@@ -238,6 +239,7 @@ enum Message {
     TouchCast(TouchCast),
     Belt(dashboard::belt::Event),
     Room(rooms::Message),
+    Interact(u64, crate::input_controls::interact::Action),
     PortraitLoaded(SystemTime, Option<iced::widget::image::Handle>),
     DashboardMap(terrain_view::Message),
 }
@@ -351,6 +353,7 @@ struct Companion {
     keyboard: Keyboard,
     trackpad: trackpad::Trackpad,
     rooms: rooms::RoomState,
+    interact: interact::State,
     terrain: Option<TerrainWorker>,
     icons: Rc<icons::LiveIcons>,
     dashboard_map: TerrainView,
@@ -461,6 +464,7 @@ impl Companion {
                 wings: Default::default(),
                 keyboard,
                 trackpad,
+                interact: Default::default(),
                 rooms: rooms::RoomState::new(Rc::clone(&icons), addons, atlas),
                 terrain,
                 icons,
@@ -558,7 +562,45 @@ impl Companion {
         if self.closing_at.is_some() && !matches!(message, Message::Tick) {
             return Task::none();
         }
+        if !self.covered()
+            && let Message::Key(key, _, _) = message
+            && self.interact.down == Some(key)
+        {
+            if matches!(message, Message::Key(_, _, false)) {
+                self.interact.down = None;
+            }
+            return Task::none();
+        }
+        if self.covered() {
+            match message {
+                Message::Key(key, modifiers, pressed) => {
+                    if !pressed || modifiers.is_empty() {
+                        self.modal_key(key, pressed);
+                    }
+                    return Task::none();
+                }
+                Message::Opened(_)
+                | Message::Window(..)
+                | Message::WingsHandle(..)
+                | Message::Focused(_)
+                | Message::Tick
+                | Message::Close
+                | Message::GameExited
+                | Message::Resized(_)
+                | Message::ScaleFactor(_)
+                | Message::HudWindowConfirmed(..)
+                | Message::Monitors(_)
+                | Message::Interact(..)
+                | Message::PortraitLoaded(..)
+                | Message::Room(rooms::Message::JournalPortraitsLoaded(_)) => {}
+                _ => return Task::none(),
+            }
+        }
         match message {
+            Message::Interact(revision, action) => {
+                self.modal_action(revision, action);
+                Task::none()
+            }
             Message::Opened(id) if id == self.window => {
                 let ui_scale = self.ui_scale;
                 Task::batch([
@@ -585,12 +627,19 @@ impl Companion {
                 _ => Task::none(),
             },
             Message::Focused(focused) => {
+                if !focused {
+                    self.interact.interrupt();
+                }
                 let changed = self.focused != focused;
                 self.focused = focused;
                 if !focused {
                     self.leave_home_bags();
                 }
-                if changed && self.relayed_pad && (focused || self.power == Power::Idle) {
+                if changed
+                    && self.relayed_pad
+                    && !self.covered()
+                    && (focused || self.power == Power::Idle)
+                {
                     self.release_relayed_pad();
                     if self.page == Page::HomeMenu && self.power == Power::Idle {
                         return self.show(Page::Home);
@@ -958,9 +1007,18 @@ impl Companion {
 
     fn poll_log(&mut self) -> bool {
         let mut smart_on = None;
-        let changed = if let Some(controls) = &mut self.controls {
-            let portrait = &mut self.rooms.portrait;
-            self.log.poll_with(|event| match event {
+        let portrait = &mut self.rooms.portrait;
+        let changed = self.log.poll_with(|event| {
+            self.interact.observe(&event);
+            if let LogObservation::Document(doc, _) = &event
+                && let Some(on) = crate::launch::smart_mode_seen(doc)
+            {
+                smart_on = Some(on);
+            }
+            let Some(controls) = &mut self.controls else {
+                return;
+            };
+            match event {
                 LogObservation::Restart => {
                     controls.reset_log();
                     *portrait = Default::default();
@@ -970,22 +1028,11 @@ impl Companion {
                     portrait.interrupt();
                 }
                 LogObservation::Document(doc, line) => {
-                    if let Some(on) = crate::launch::smart_mode_seen(doc) {
-                        smart_on = Some(on);
-                    }
                     controls.observe(doc, line);
                     portrait.observe(doc, line);
                 }
-            })
-        } else {
-            self.log.poll_with(|event| {
-                if let LogObservation::Document(doc, _) = event
-                    && let Some(on) = crate::launch::smart_mode_seen(doc)
-                {
-                    smart_on = Some(on);
-                }
-            })
-        };
+            }
+        });
         if let Some(on) = smart_on {
             self.settings.note_smart_mode(&self.log_path, on);
         }
@@ -1008,7 +1055,11 @@ impl Companion {
             .as_ref()
             .and_then(|d| d.craft.as_ref())
             .and_then(|d| d.cursor.clone());
+        let covered = self.covered();
         let changed = self.poll_log();
+        if covered != self.covered() {
+            self.sync_local_pad();
+        }
         let opened = std::mem::take(&mut self.log.world.profession_opened)
             && rooms::professions::active(&self.log.world).is_some();
         if opened && self.page == Page::Room(PROFESSIONS) {
@@ -1103,6 +1154,8 @@ impl Companion {
             } else {
                 self.show(Page::Home)
             }
+        } else if self.covered() {
+            Task::none()
         } else if opened
             && (self.page == Page::Home
                 || matches!(self.page, Page::Room(room) if matches!(room.key, "spellbook" | "controller")))
@@ -1427,6 +1480,7 @@ impl Companion {
         if let Some(pad) = &self.pad {
             pad.set_active(
                 self.focused
+                    && !self.covered()
                     && !self.relayed_pad
                     && !(self.controller_room() && self.controls.is_some()),
             );
@@ -1437,6 +1491,7 @@ impl Companion {
         self.log.world.in_world
             && self.page == Page::Home
             && self.power == Power::Idle
+            && !self.covered()
             && self.wheel.is_none()
             && self.context.is_none()
             && !self.dashboard.bags.active()
@@ -1446,6 +1501,13 @@ impl Companion {
     }
 
     fn handle_relayed_pad(&mut self, event: PadEvent) -> Task<Message> {
+        if self.covered() {
+            if event == PadEvent::Released {
+                self.relayed_pad = false;
+                self.context = None;
+            }
+            return Task::none();
+        }
         match event {
             PadEvent::HomeBags => {
                 if self.dashboard.bags.active() {
@@ -1579,6 +1641,9 @@ impl Companion {
     }
 
     fn navigate_pad(&mut self, press: PadPress) -> Task<Message> {
+        if self.covered() {
+            return Task::none();
+        }
         use PadPress::Navigate;
 
         if self.context.is_some() {
@@ -2249,6 +2314,12 @@ impl Companion {
         if id != self.window {
             return self.wings_view();
         }
+        stack![self.page_view()]
+            .push_maybe(self.modal_view())
+            .into()
+    }
+
+    fn page_view(&self) -> Element<'_, Message> {
         if self.power != Power::Idle {
             return self.power_view();
         }

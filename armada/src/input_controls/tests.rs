@@ -3512,3 +3512,68 @@ fn context_rejects_unadvertised_conflicting_or_reserved_actions() {
         assert!(f.taps.try_recv().is_err());
     }
 }
+
+#[test]
+fn interact_first_a_follows_the_overlay_and_never_disables_an_addon() {
+    use interact::Action::Answer;
+    let mut f = Fixture::new();
+    let hub = book_hub(false);
+    f.observe(hub.clone());
+    let mut dialogs = json!({"type":"dialogs","dv":"d37","mode":true,"touch":true,"pad":hub["hub"]["pad"],
+        "list":[{"i":1,"which":"INVITE","text":"Invite","fkey":"PADBACK","buttons":[{"k":1,"label":"Join"}]},
+        {"i":2,"which":"RECOVER_CORPSE","text":"Resurrect now?","padAB":true,"focus":true,
+        "cells":{"b1":6},"buttons":[{"k":1,"label":"Accept","key":"PAD1","on":true}]}]});
+    f.observe(dialogs.clone());
+    let docs = room_docs(&[dialogs.clone()]);
+    let active = docs.dialog().unwrap();
+    assert_eq!(active.text.as_deref(), Some("Resurrect now?"));
+    assert_eq!(active.answer("PAD1"), Some(1));
+    assert!(f.taps.try_recv().is_err());
+    f.controls.interact_at(&docs, Answer(1), f.now).unwrap();
+    f.expect_cells(9, &[6]);
+    dialogs["list"][1] = json!({"i":2,"which":"ADDON_ACTION_BLOCKED","focus":true,"guard":true,"safe":2,"never":1,
+        "cells":{"b1":6,"b2":7},"buttons":[{"k":1,"label":"Disable"},{"k":2,"label":"Ignore","key":"PAD1"}]});
+    f.observe(dialogs.clone());
+    let docs = room_docs(&[dialogs.clone()]);
+    assert_eq!(docs.dialog().unwrap().answer("PAD1"), Some(2));
+    assert_eq!(docs.dialog().unwrap().answer("PAD2"), Some(2));
+    assert!(f.controls.interact_at(&docs, Answer(1), f.now).is_err());
+    f.controls.interact_at(&docs, Answer(2), f.now).unwrap();
+    f.expect_cells(9, &[7]);
+    dialogs["list"][1]["top"] = json!("text");
+    let docs = room_docs(&[dialogs.clone()]);
+    assert_eq!(docs.dialog().unwrap().answer("PAD1"), None);
+    dialogs["list"][0]["roll"] = json!(87);
+    assert!(room_docs(&[dialogs]).dialog().is_none());
+}
+
+#[test]
+fn interact_blocks_delays_wrong_cells_and_interrupted_geometry() {
+    use interact::Action::Answer;
+    let mut f = Fixture::new();
+    let hub = book_hub(false);
+    f.observe(hub.clone());
+    let mut doc = json!({"type":"dialogs","dv":"d37","mode":true,"touch":true,"pad":hub["hub"]["pad"],
+        "list":[{"i":1,"which":"DEATH","focus":true,"delay":2,"cells":{"b1":0},"buttons":[{"k":1,"key":"PAD1","label":"Release Spirit"}]}]});
+    f.observe(doc.clone());
+    let docs = room_docs(&[doc.clone()]);
+    assert_eq!(docs.dialog().unwrap().answer("PAD1"), None);
+    assert!(f.controls.interact_at(&docs, Answer(1), f.now).is_err());
+    doc["list"][0]["delay"] = json!(0);
+    doc["list"][0]["cells"]["b1"] = json!(24);
+    f.observe(doc.clone());
+    assert!(
+        f.controls
+            .interact_at(&room_docs(&[doc.clone()]), Answer(1), f.now)
+            .is_err()
+    );
+    doc["list"][0]["cells"]["b1"] = json!(0);
+    doc["pad"]["x"] = json!(100);
+    f.observe(doc.clone());
+    let docs = room_docs(&[doc.clone()]);
+    assert!(f.controls.interact_at(&docs, Answer(1), f.now).is_err());
+    f.controls.invalidate_log();
+    f.observe(hub);
+    assert!(f.controls.interact_at(&docs, Answer(1), f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+}
