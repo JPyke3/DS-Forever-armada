@@ -1058,7 +1058,14 @@ impl Docs {
             "pglist" => keep(&mut self.polestar.list, GuideList::parse(&doc)),
             "pgstep" => self.polestar.detail(&doc),
             "pgroute" => self.polestar.route(&doc),
-            "pgop" => keep(&mut self.polestar.answer, PolestarAnswer::parse(&doc)),
+            "pgop" => {
+                let Some(answer) = PolestarAnswer::parse(&doc) else {
+                    return false;
+                };
+                self.polestar.reply_serial = self.polestar.reply_serial.wrapping_add(1);
+                self.polestar.answer = Some(answer);
+                true
+            }
             "pmenu" => {
                 self.polestar.menu = PlayerMenu::parse(&doc);
                 true
@@ -1720,6 +1727,7 @@ pub struct Polestar {
     pub list: Option<GuideList>,
     pub route: Option<Route>,
     pub answer: Option<PolestarAnswer>,
+    pub reply_serial: u64,
     pub menu: Option<PlayerMenu>,
     pub nav: Option<NavAnswer>,
     pub path: Option<NavPath>,
@@ -1861,6 +1869,58 @@ pub struct GuideTab {
     pub complete: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolKind {
+    Pause,
+    Lookup,
+    Report,
+    Options,
+    Arcade,
+    Cleanup,
+    Handins,
+    Free,
+    Size,
+    Reopen,
+    Next,
+    Pin,
+    EndTrip,
+    Service,
+    Arrow,
+    Lines,
+    Accept,
+    Turnin,
+    Shown,
+    Locked,
+    Opacity,
+    Vendor,
+    Repair,
+    Compact,
+    Transparent,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct GuideTool {
+    pub kind: ToolKind,
+    pub slot: i64,
+    pub stamp: i64,
+    pub value: Option<i64>,
+    pub title: Option<String>,
+}
+
+impl GuideTool {
+    fn parse(slot: usize, row: &Value) -> Option<Self> {
+        let row = row.as_object()?;
+        Some(Self {
+            kind: serde::Deserialize::deserialize(row.get("k")?).ok()?,
+            slot: slot as i64 + 1,
+            stamp: doc_whole(row, "s").filter(|s| (432..1296).contains(s))?,
+            value: doc_whole(row, "v"),
+            title: doc_text(row, "t", 100),
+        })
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Guide {
     pub have: bool,
@@ -1893,6 +1953,9 @@ pub struct Guide {
     pub open: bool,
     pub status: Option<String>,
     pub tabs: Vec<GuideTab>,
+    pub tools: Vec<GuideTool>,
+    pub hidden: bool,
+    pub new_tab: bool,
     pub active_tab: Option<i64>,
     pub started_title: Option<String>,
     pub started_stamp: Option<i64>,
@@ -1930,6 +1993,16 @@ impl Guide {
             undo: doc_bounded(doc, "u", 0, 1000).unwrap_or(0),
             open: doc_flag(doc, "tb"),
             status: doc_text(doc, "st", 4000),
+            hidden: doc_flag(doc, "hidden"),
+            new_tab: doc_flag(doc, "newTab"),
+            tools: doc_field(doc, "tools")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .take(128)
+                .enumerate()
+                .filter_map(|(slot, row)| GuideTool::parse(slot, row))
+                .collect(),
             tabs: doc_rows(doc, "tabs", MAX_GUIDE_TABS)
                 .into_iter()
                 .map(|tab| GuideTab {
@@ -2008,6 +2081,8 @@ impl GuideList {
 #[derive(Debug, PartialEq)]
 pub struct Goal {
     pub goal: i64,
+    pub kind: Option<String>,
+    pub npc: Option<String>,
     pub status: Option<String>,
     pub text: Option<String>,
     pub current: Option<i64>,
@@ -2019,6 +2094,7 @@ pub struct Goal {
 
 #[derive(Debug, PartialEq)]
 pub struct StepDetail {
+    pub current: Option<i64>,
     pub stamp: i64,
     pub index: i64,
     pub title: Option<String>,
@@ -2030,8 +2106,9 @@ pub struct StepDetail {
 
 impl StepDetail {
     fn parse(doc: &Map<String, Value>) -> Option<Self> {
-        let index = doc_whole(doc, "i").filter(|&index| index > 0)?;
+        let index = doc_whole(doc, "i").filter(|index| (1..=MAX_STEPS as i64).contains(index))?;
         Some(Self {
+            current: doc_whole(doc, "cur"),
             stamp: doc_whole(doc, "gs").unwrap_or(-1),
             index,
             title: doc_text(doc, "t", 120),
@@ -2044,6 +2121,8 @@ impl StepDetail {
                     let (current, max) = (doc_whole(goal, "c"), doc_whole(goal, "m"));
                     Goal {
                         goal: doc_whole(goal, "g").unwrap_or(0),
+                        kind: doc_text(goal, "k", 24),
+                        npc: doc_text(goal, "who", 80),
                         status: doc_text(goal, "s", 16),
                         text: doc_text(goal, "x", 160),
                         current: current.filter(|_| max.is_some()),
@@ -5648,6 +5727,32 @@ mod tests {
         assert!(!interact.open);
         assert!(interact.windows.is_empty());
         assert!(interact.current.is_none());
+    }
+
+    #[test]
+    fn polestar_keeps_wire_slots_and_identical_consecutive_replies() {
+        let mut docs = Docs::default();
+        let mut send = |v: Value| docs.accept(v.as_object().unwrap().clone());
+        assert!(send(
+            json!({"type":"pguide","gs":487,"have":true,"newTab":true,
+            "tools":[null, {"k":"other","s":499},{"k":"opacity","v":14,"s":490}]})
+        ));
+        assert!(send(json!({"type":"pgstep","gs":487,"i":2,"cur":7,
+            "g":[{"g":7,"k":"talk","who":"Keeper Dawn"}]})));
+        for _ in 0..2 {
+            assert!(send(json!({"type":"pgop","op":26,"ok":true})));
+        }
+        let ps = docs.polestar;
+        let guide = ps.guide.unwrap();
+        assert!(guide.new_tab);
+        assert_eq!(guide.tools.len(), 1);
+        assert_eq!(guide.tools[0].slot, 3);
+        assert_eq!(guide.tools[0].kind, ToolKind::Opacity);
+        assert_eq!(guide.tools[0].value, Some(14));
+        let step = &ps.details[&(487, 2)];
+        assert_eq!(step.current, Some(7));
+        assert_eq!(step.goals[0].npc.as_deref(), Some("Keeper Dawn"));
+        assert_eq!(ps.reply_serial, 2);
     }
 
     #[test]

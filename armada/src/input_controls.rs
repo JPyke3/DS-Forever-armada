@@ -148,6 +148,7 @@ pub(crate) struct InputControls {
     replies: Receiver<io::Result<()>>,
     pending: Option<PostOrigin>,
     portrait_error: Option<(SystemTime, String)>,
+    polestar_error: Option<String>,
 }
 
 impl InputControls {
@@ -232,6 +233,7 @@ impl InputControls {
             replies,
             pending: None,
             portrait_error: None,
+            polestar_error: None,
         })
     }
 
@@ -763,7 +765,7 @@ impl InputControls {
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Quest => self.state.quests.failed(error),
                 PostOrigin::Context => eprintln!("DS Forever context menu: {error}"),
-                PostOrigin::Polestar => eprintln!("DS Forever Polestar: {error}"),
+                PostOrigin::Polestar => self.polestar_error = Some(error.to_string()),
                 PostOrigin::Bag => self.state.bags.status = error.to_string(),
                 PostOrigin::Cast { starts_aim } => {
                     if starts_aim {
