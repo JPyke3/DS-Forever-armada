@@ -68,9 +68,17 @@ pub(crate) fn bottom_environment(command: &mut Command, socket: &Path) {
 
 /// X Shape and Gamescope's external overlay belong to the root XWayland server.
 pub(crate) fn single_environment(command: &mut Command) {
+    single_environment_with(command, |key| env::var_os(key), |_| false);
+}
+
+fn single_environment_with(
+    command: &mut Command,
+    variable: impl Fn(&str) -> Option<OsString>,
+    _is_root_display: impl FnOnce(&str) -> bool,
+) {
     command.env_remove("WAYLAND_DISPLAY");
-    if env::var_os("DISPLAY").is_none_or(|name| name.is_empty())
-        && let Some(display) = env::var_os("STEAM_GAME_DISPLAY_0")
+    if variable("DISPLAY").is_none_or(|name| name.is_empty())
+        && let Some(display) = variable("STEAM_GAME_DISPLAY_0")
     {
         command.env("DISPLAY", display);
     }
@@ -250,6 +258,32 @@ mod tests {
         assert_eq!(discover(""), None);
         fs::remove_file(&helper).unwrap();
         assert_eq!(discover("gamescope-0"), None);
+    }
+
+    #[test]
+    fn single_companion_uses_gamescopes_root_display() {
+        let runtime = tempfile::tempdir().unwrap();
+        fs::write(
+            runtime.path().join("gamescope-environment"),
+            "DISPLAY=:49\nGAMESCOPE_WAYLAND_DISPLAY=gamescope-0\n",
+        )
+        .unwrap();
+        let mut command = Command::new("companion");
+        single_environment_with(
+            &mut command,
+            |key| match key {
+                "XDG_RUNTIME_DIR" => Some(runtime.path().as_os_str().to_owned()),
+                "GAMESCOPE_WAYLAND_DISPLAY" => Some("gamescope-0".into()),
+                "DISPLAY" => Some(":50".into()),
+                _ => None,
+            },
+            |display| display == ":49",
+        );
+        let env: BTreeMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            env.get(OsStr::new("DISPLAY")),
+            Some(&Some(OsStr::new(":49")))
+        );
     }
 
     #[test]
