@@ -3978,3 +3978,154 @@ fn chat_reports_interrupted_sends_and_rejects_a_channel_change_after_verificatio
         assert!(f.taps.try_recv().is_err());
     }
 }
+
+#[test]
+fn interact_first_a_follows_the_overlay_and_never_disables_an_addon() {
+    use interact::Action::Answer;
+    let mut f = Fixture::new();
+    let hub = book_hub(false);
+    f.observe(hub.clone());
+    let mut dialogs = json!({"type":"dialogs","dv":"d37","mode":true,"touch":true,"pad":hub["hub"]["pad"],
+        "list":[{"i":1,"which":"INVITE","text":"Invite","fkey":"PADBACK","buttons":[{"k":1,"label":"Join"}]},
+        {"i":2,"which":"RECOVER_CORPSE","text":"Resurrect now?","padAB":true,"focus":true,
+        "cells":{"b1":6},"buttons":[{"k":1,"label":"Accept","key":"PAD1","on":true}]}]});
+    f.observe(dialogs.clone());
+    let docs = room_docs(&[dialogs.clone()]);
+    let active = docs.dialog().unwrap();
+    assert_eq!(active.text.as_deref(), Some("Resurrect now?"));
+    assert_eq!(active.answer("PAD1"), Some(1));
+    assert!(f.taps.try_recv().is_err());
+    f.controls.interact_at(&docs, Answer(1), f.now).unwrap();
+    f.expect_cells(9, &[6]);
+    dialogs["list"][1] = json!({"i":2,"which":"ADDON_ACTION_BLOCKED","focus":true,"guard":true,"safe":2,"never":1,
+        "cells":{"b1":6,"b2":7},"buttons":[{"k":1,"label":"Disable"},{"k":2,"label":"Ignore","key":"PAD1"}]});
+    f.observe(dialogs.clone());
+    let docs = room_docs(&[dialogs.clone()]);
+    assert_eq!(docs.dialog().unwrap().answer("PAD1"), Some(2));
+    assert_eq!(docs.dialog().unwrap().answer("PAD2"), Some(2));
+    assert!(f.controls.interact_at(&docs, Answer(1), f.now).is_err());
+    f.controls.interact_at(&docs, Answer(2), f.now).unwrap();
+    f.expect_cells(9, &[7]);
+    dialogs["list"][1]["top"] = json!("text");
+    let docs = room_docs(&[dialogs.clone()]);
+    assert_eq!(docs.dialog().unwrap().answer("PAD1"), None);
+    dialogs["list"][0]["roll"] = json!(87);
+    assert!(room_docs(&[dialogs]).dialog().is_none());
+}
+
+#[test]
+fn interact_blocks_delays_wrong_cells_and_interrupted_geometry() {
+    use interact::Action::Answer;
+    let mut f = Fixture::new();
+    let hub = book_hub(false);
+    f.observe(hub.clone());
+    let mut doc = json!({"type":"dialogs","dv":"d37","mode":true,"touch":true,"pad":hub["hub"]["pad"],
+        "list":[{"i":1,"which":"DEATH","focus":true,"delay":2,"cells":{"b1":0},"buttons":[{"k":1,"key":"PAD1","label":"Release Spirit"}]}]});
+    f.observe(doc.clone());
+    let docs = room_docs(&[doc.clone()]);
+    assert_eq!(docs.dialog().unwrap().answer("PAD1"), None);
+    assert!(f.controls.interact_at(&docs, Answer(1), f.now).is_err());
+    doc["list"][0]["delay"] = json!(0);
+    doc["list"][0]["cells"]["b1"] = json!(24);
+    f.observe(doc.clone());
+    assert!(
+        f.controls
+            .interact_at(&room_docs(&[doc.clone()]), Answer(1), f.now)
+            .is_err()
+    );
+    doc["list"][0]["cells"]["b1"] = json!(0);
+    doc["pad"]["x"] = json!(100);
+    f.observe(doc.clone());
+    let docs = room_docs(&[doc.clone()]);
+    assert!(f.controls.interact_at(&docs, Answer(1), f.now).is_err());
+    f.controls.invalidate_log();
+    f.observe(hub);
+    assert!(f.controls.interact_at(&docs, Answer(1), f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn interact_only_posts_the_current_advertised_stack_or_quest() {
+    use crate::world::interact::Target;
+    use interact::Action::{Finish, Look};
+    let mut f = Fixture::new();
+    let mut hub = book_hub(false);
+    for (name, idx) in [("isell", 28), ("iqty", 29), ("ipick", 7), ("iact", 8)] {
+        hub["hub"]["pad"]["rows"][name] = json!(idx);
+        hub["hub"]["pad"]["sizes"][name] = json!(40);
+    }
+    f.observe(hub.clone());
+    let mut doc = json!({"type":"interact","iv":"i193","mode":true,"holder":"npc","nav":{"on":true,"cur":"bag 0 3 101"},"pad":hub["hub"]["pad"],
+     "craft":{"k":1,"space":{"delete":true,"bags":[{"bag":0,"items":[{"bag":0,"slot":3,"id":101,"count":4,"quality":1}]}],
+     "cells":{"0":{"look":5,"del":9}},"confirm":{"key":"bag 0 3 101","token":4,"cell":11},"act":{"back":3}}}});
+    let target = Target::Item {
+        bag: 0,
+        slot: 3,
+        id: 101,
+    };
+    f.observe(doc.clone());
+    let docs = room_docs(&[doc.clone()]);
+    f.controls.interact_at(&docs, Look(target), f.now).unwrap();
+    f.expect_cells(29, &[2]);
+    f.expect_cells(7, &[5]);
+    f.controls
+        .interact_at(&docs, Finish(target), f.now)
+        .unwrap();
+    f.expect_cells(28, &[11]);
+    doc["craft"]["space"]["bags"][0]["items"][0]["id"] = json!(102);
+    f.observe(doc.clone());
+    assert!(
+        f.controls
+            .interact_at(&room_docs(&[doc]), Finish(target), f.now)
+            .is_err()
+    );
+    let mut quest = json!({"type":"interact","iv":"i193","mode":true,"holder":"npc","nav":{"on":true,"cur":"qfdel 12"},"pad":hub["hub"]["pad"],
+        "qfull":{"k":7,"quest":{"title":"The Offer"},"list":[{"id":12,"title":"Old quest","slot":6}]}});
+    f.observe(quest.clone());
+    f.controls
+        .interact_at(
+            &room_docs(&[quest.clone()]),
+            Finish(Target::Quest(12)),
+            f.now,
+        )
+        .unwrap();
+    f.expect_cells(7, &[6]);
+    quest["qfull"]["wait"] = json!({"id":12});
+    f.observe(quest.clone());
+    assert!(
+        f.controls
+            .interact_at(&room_docs(&[quest]), Finish(Target::Quest(12)), f.now)
+            .is_err()
+    );
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn clipped_tip_renews_then_releases_and_ignores_stale_axes() {
+    let mut f = Fixture::new();
+    f.observe(book_hub(false));
+    f.controls.tip_stick_at(false, f.now);
+    assert!(f.taps.try_recv().is_err());
+    f.controls.tip_stick_at(true, f.now);
+    f.expect_cells(2, &[39, 38, 0, 39, 1]);
+    f.observe(json!({"type":"tipstick", "y":99}));
+    assert_eq!(f.controls.tip_axis(f.now.steady), 0.);
+    f.observe_at(json!({"type":"tipstick", "y":70}), f.now.wall);
+    assert_eq!(f.controls.tip_axis(f.now.steady), 0.7);
+    f.advance(seconds(3));
+    f.controls.tip_stick_at(true, f.now);
+    assert!(f.taps.try_recv().is_err());
+    f.advance(seconds(1));
+    f.controls.tip_stick_at(true, f.now);
+    f.expect_cells(2, &[39, 38, 0, 39, 1]);
+    f.advance(seconds(1));
+    f.controls.tip_stick_at(false, f.now);
+    f.expect_cells(2, &[39, 38, 0, 39, 0]);
+    f.observe_at(json!({"type":"tipstick", "y":99}), f.now.wall);
+    assert_eq!(f.controls.tip_axis(f.now.steady), 0.);
+    f.advance(seconds(2));
+    f.controls.tip_stick_at(false, f.now);
+    f.controls.invalidate_log();
+    f.controls.tip_stick_at(true, f.now);
+    assert!(f.taps.try_recv().is_err());
+}

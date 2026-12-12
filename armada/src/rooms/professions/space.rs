@@ -134,7 +134,12 @@ impl State {
         false
     }
 
-    fn space_intent(&self, world: &World, dialog: &CraftSpace, de: bool) -> Option<Intent> {
+    pub(crate) fn space_intent(
+        &self,
+        world: &World,
+        dialog: &CraftSpace,
+        de: bool,
+    ) -> Option<Intent> {
         let key = icon_id(&dialog.craft["k"])?;
         let action = if de {
             Action::Disenchant(key)
