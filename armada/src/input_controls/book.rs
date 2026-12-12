@@ -349,6 +349,7 @@ impl Book {
     pub(super) fn invalidate(&mut self) {
         *self = Self {
             back: self.back || self.wanted.is_some(),
+            chat: self.chat.interrupted(),
             ..Self::default()
         };
     }
@@ -374,7 +375,7 @@ pub(super) fn taps(
         "chq" => (23, 40),
         "chr" => (24, 40),
         "chs" => (25, 40),
-        "chcmd" => (26, 4),
+        "chcmd" => (26, 8),
         "idlg" => (9, 40),
         "pause" => (10, 60),
         "radial" => (32, 30),

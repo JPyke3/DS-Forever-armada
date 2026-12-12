@@ -158,7 +158,7 @@ enum InputBoard {
 #[derive(Default)]
 pub(crate) struct State {
     filter: usize,
-    session: Option<u64>,
+    session: Value,
     group: Channel,
     channel: Channel,
     talk_channel: Channel,
@@ -193,24 +193,28 @@ impl State {
     }
 
     pub(crate) fn sync(&mut self, doc: &Value, controls: Option<&mut InputControls>) {
-        let session = doc["s"].as_u64();
-        if self.session.is_some() && self.session != session {
-            *self = Self::default();
+        let mut result = controls.and_then(InputControls::take_chat_result);
+        if self.session != doc["s"] {
+            if !self.session.is_null() {
+                *self = Self::default();
+                result = None;
+            }
+            self.session = doc["s"].clone();
         }
-        self.session = session;
-        if let Some(group) = Channel::group(doc)
-            && self.group != group
-        {
+        let changed = Channel::group(doc).filter(|group| self.group != *group);
+        if let Some(group) = changed {
             self.group = group;
             self.channel = group;
             self.talk_channel = group;
             self.status = "";
         }
-        if let Some(result) = controls.and_then(InputControls::take_chat_result) {
+        if let Some(result) = result {
             match result {
                 Ok((channel, body)) => {
                     typing::learn(&body, &self.local, &mut self.learned);
-                    self.talk_channel = channel;
+                    if changed.is_none() {
+                        self.talk_channel = channel;
+                    }
                     if self.draft.text() == body {
                         self.draft = Editor::default();
                         self.phrase_fill = None;
@@ -284,7 +288,10 @@ impl State {
                 }
             }
             Message::Channel(channel) => {
-                if channel == Channel::Say || channel == self.group {
+                if channel != self.channel && (channel == Channel::Say || channel == self.group) {
+                    if let Some(controls) = controls {
+                        controls.cancel_chat();
+                    }
                     self.channel = channel;
                     self.status = "";
                 }
@@ -580,6 +587,21 @@ mod tests {
         assert_eq!(chat.draft.text(), "Ready");
         chat.sync(&Value::Null, None);
         assert!(chat.draft.text().is_empty());
+    }
+
+    #[test]
+    fn new_chat_sessions_do_not_inherit_drafts_or_learned_words() {
+        let mut state = State::default();
+        let doc = serde_json::json!({"s":"first","can":{"party":true,"raid":false}});
+        state.sync(&doc, None);
+        state.draft.set("draft");
+        state.learned.push("zorbles".into());
+        state.sync(&doc, None);
+        assert_eq!(state.draft.text(), "draft");
+        state.sync(&serde_json::json!({"s":"second"}), None);
+        assert!(state.draft.text().is_empty());
+        assert!(state.learned.is_empty());
+        assert_eq!(state.channel, Channel::Say);
     }
 
     #[test]

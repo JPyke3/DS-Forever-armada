@@ -84,6 +84,13 @@ impl InputControls {
                 ))
             })
             .collect::<io::Result<_>>()?;
-        self.send(Dispatch::Spaced(taps), PostOrigin::Polestar, now.steady)
+        self.send(
+            Dispatch::Spaced {
+                taps,
+                cancelled: None,
+            },
+            PostOrigin::Polestar,
+            now.steady,
+        )
     }
 }

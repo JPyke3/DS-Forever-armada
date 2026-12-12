@@ -51,7 +51,15 @@ impl Channel {
         }
     }
 
-    fn column(self) -> u32 {
+    fn send_column(self) -> u32 {
+        match self {
+            Self::Say => 5,
+            Self::Party => 6,
+            Self::Raid => 7,
+        }
+    }
+
+    fn type_column(self) -> u32 {
         match self {
             Self::Say => 16,
             Self::Party => 17,
@@ -75,7 +83,7 @@ fn letters(body: &str) -> VecDeque<PadCell> {
             _ => ("chs", code - 88),
         });
     }
-    cells.push_back(("chq", 15));
+    cells.push_back(("chcmd", 4));
     cells
 }
 
@@ -92,6 +100,7 @@ struct Submission {
     body: String,
     phase: Phase,
     since: SystemTime,
+    cancelled: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -105,11 +114,20 @@ pub(super) struct Feed {
 impl Feed {
     pub(super) fn cancel(&mut self) {
         if let Some(s) = self.pending.take() {
+            s.cancelled.store(true, Ordering::Release);
             self.result = Some(Err(if matches!(s.phase, Phase::Sent) {
                 "Send unconfirmed. Check WoW before trying again."
             } else {
                 "Send cancelled. Check your draft and channel."
             }));
+        }
+    }
+
+    pub(super) fn interrupted(&mut self) -> Self {
+        self.cancel();
+        Self {
+            result: self.result.take().filter(Result::is_err),
+            ..Self::default()
         }
     }
 
@@ -129,6 +147,22 @@ impl Feed {
                 }
                 return;
             }
+            Some("chatq") => {
+                // A type change can arrive after the body check, before the send tap.
+                if let Some(s) = &self.pending
+                    && stamp >= s.since
+                    && !(doc.get("v").is_some_and(|v| v == "chat43")
+                        && doc.get("op").is_some_and(|v| v == "type")
+                        && doc.get("ok").is_some_and(|v| v == true)
+                        && doc
+                            .get("ty")
+                            .and_then(Value::as_str)
+                            .is_some_and(|ty| ty.eq_ignore_ascii_case(s.channel.label())))
+                {
+                    self.cancel();
+                }
+                return;
+            }
             Some("chatt") if doc.get("v").is_some_and(|v| v == "chat43") => {}
             _ => return,
         }
@@ -144,10 +178,8 @@ impl Feed {
         if stamp < s.since {
             return;
         }
-        let op = doc
-            .get("op")
-            .filter(|_| doc.get("row").is_some_and(|r| r == "chq"))
-            .and_then(Value::as_str);
+        let op = doc.get("op").and_then(Value::as_str);
+        let row = doc.get("row").and_then(Value::as_str);
         let matches =
             |key: &str, expected: u64| doc.get(key).and_then(Value::as_u64) == Some(expected);
         if !doc.get("ok").is_some_and(|v| v == true)
@@ -163,7 +195,10 @@ impl Feed {
         }
         match (&s.phase, op) {
             (Phase::Clear, Some("clear"))
-                if matches("len", 0) && matches("h", 0) && matches("col", 13) =>
+                if row == Some("chq")
+                    && matches("len", 0)
+                    && matches("h", 0)
+                    && matches("col", 13) =>
             {
                 s.phase = Phase::Typing(letters(&s.body));
             }
@@ -172,14 +207,21 @@ impl Feed {
                     .body
                     .bytes()
                     .fold(0u64, |h, b| (h * 31 + u64::from(b)) % 16777213);
-                if matches("len", s.body.len() as u64) && matches("h", hash) && matches("col", 15) {
+                if row == Some("chcmd")
+                    && matches("len", s.body.len() as u64)
+                    && matches("h", hash)
+                    && matches("col", 4)
+                {
                     s.phase = Phase::Ready;
                 } else {
                     self.cancel();
                 }
             }
             (Phase::Sent, Some("send"))
-                if matches("len", 0) && matches("h", 0) && matches("col", 23) =>
+                if row == Some("chcmd")
+                    && matches("len", 0)
+                    && matches("h", 0)
+                    && matches("col", u64::from(s.channel.send_column())) =>
             {
                 self.result = Some(Ok((s.channel, std::mem::take(&mut s.body))));
                 self.pending = None;
@@ -192,8 +234,15 @@ impl Feed {
 
 impl InputControls {
     pub(crate) fn chat_capture(&self) -> Option<SystemTime> {
+        let now = Clock::now();
+        let hub = self.state.fresh_hub(now).ok()?;
+        taps(hub, now, "chcmd", &[4]).ok()?;
         let chat = &self.state.book.chat;
         (chat.session.is_some() && chat.pending.is_none()).then(|| self.book_capture(Page::Chat))?
+    }
+
+    pub(crate) fn cancel_chat(&mut self) {
+        self.state.book.chat.cancel();
     }
 
     pub(crate) fn take_chat_result(&mut self) -> Option<Result<(Channel, String), &'static str>> {
@@ -234,12 +283,19 @@ impl InputControls {
         if hub.data["typing"] != false {
             return Err("Finish typing in WoW first.");
         }
-        self.post_chat(&[("chq", channel.column()), ("chq", 15), ("chq", 13)], now)?;
+        taps(hub, now, "chcmd", &[4, channel.send_column()])?;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.post_chat(
+            &[("chq", channel.type_column()), ("chq", 15), ("chq", 13)],
+            Arc::clone(&cancelled),
+            now,
+        )?;
         self.state.book.chat.pending = Some(Submission {
             channel,
             body,
             phase: Phase::Clear,
             since: now.wall,
+            cancelled,
         });
         Ok(())
     }
@@ -275,24 +331,37 @@ impl InputControls {
             }
             Phase::Ready => {
                 s.phase = Phase::Sent;
-                vec![("chq", 23)]
+                vec![("chcmd", s.channel.send_column())]
             }
             _ => return,
         };
         s.since = now.wall;
-        if let Err(why) = self.post_chat(&cells, now) {
+        let cancelled = Arc::clone(&s.cancelled);
+        if let Err(why) = self.post_chat(&cells, cancelled, now) {
             self.state.book.failed(why.into());
         }
     }
 
-    fn post_chat(&mut self, cells: &[PadCell], now: Clock) -> Result<(), &'static str> {
+    fn post_chat(
+        &mut self,
+        cells: &[PadCell],
+        cancelled: Arc<AtomicBool>,
+        now: Clock,
+    ) -> Result<(), &'static str> {
         let hub = self.state.fresh_hub(now)?;
         let mut batch = Vec::new();
         for &(row, col) in cells {
             let tap = taps(hub, now, row, &[col])?.pop().unwrap();
             batch.push(((row, col), tap));
         }
-        self.send(Dispatch::Spaced(batch), PostOrigin::Book, now.steady)
-            .map_err(|_| "WoW chat is unavailable.")
+        self.send(
+            Dispatch::Spaced {
+                taps: batch,
+                cancelled: Some(cancelled),
+            },
+            PostOrigin::Book,
+            now.steady,
+        )
+        .map_err(|_| "WoW chat is unavailable.")
     }
 }

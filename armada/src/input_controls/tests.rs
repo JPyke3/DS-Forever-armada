@@ -3370,7 +3370,7 @@ fn chat_fixture(party: bool) -> (Fixture, SystemTime) {
         ("chcmd", 26),
     ] {
         pad["rows"][row] = json!(index);
-        pad["sizes"][row] = json!(if row == "chcmd" { 4 } else { 40 });
+        pad["sizes"][row] = json!(if row == "chcmd" { 8 } else { 40 });
     }
     f.observe(report);
     f.observe(
@@ -3388,15 +3388,17 @@ fn chat_fixture(party: bool) -> (Fixture, SystemTime) {
 
 impl Fixture {
     fn chat_ack(&mut self, ty: &str, op: &str, n: u32, len: u32, h: u32) {
-        let col = match op {
-            "clear" => 13,
-            "body" => 15,
-            "send" => 23,
+        let (row, col) = match op {
+            "clear" => ("chq", 13),
+            "body" => ("chcmd", 4),
+            "send" if ty == "SAY" => ("chcmd", 5),
+            "send" if ty == "PARTY" => ("chcmd", 6),
+            "send" if ty == "RAID" => ("chcmd", 7),
             _ => unreachable!(),
         };
         self.advance(seconds(1));
         self.observe(
-            json!({"type":"chatt","v":"chat43","ty":ty,"into":"body","row":"chq",
+            json!({"type":"chatt","v":"chat43","ty":ty,"into":"body","row":row,
             "op":op,"col":col,"n":n,"ok":true,"len":len,"h":h}),
         );
         self.controls.tick_at(true, self.now);
@@ -3416,10 +3418,11 @@ fn chat_sends_only_after_checking_the_addon_buffer_and_waits_for_confirmation() 
         f.chat_ack(ty, "clear", 2, 0, 0);
         f.expect_cells(24, &[24]);
         f.expect_cells(25, &[17]);
-        f.expect_cells(23, &[25, 15]);
+        f.expect_cells(23, &[25]);
+        f.expect_cells(26, &[4]);
         assert!(f.taps.try_recv().is_err());
         f.chat_ack(ty, "body", 6, 3, 72480);
-        f.expect_cells(23, &[23]);
+        f.expect_cells(26, &[if channel == Say { 5 } else { 6 }]);
         assert!(f.controls.take_chat_result().is_none());
         assert!(
             f.controls
@@ -3469,7 +3472,7 @@ fn chat_rejects_stale_capture_and_unsafe_text_and_never_retargets_a_send() {
     f.expect_cells(23, &[27]);
     f.expect_cells(26, &[2]);
     f.expect_cells(24, &[25]);
-    f.expect_cells(23, &[15]);
+    f.expect_cells(26, &[4]);
     f.observe(
         json!({"type":"chat","chat":{"s":1,"v":"chat43","can":{"party":false,"raid":false}}}),
     );
@@ -3497,12 +3500,49 @@ fn chat_never_commits_a_dropped_letter_wrong_destination_or_lost_visit() {
         f.advance(COOLDOWN);
         f.controls.tick_at(true, f.now);
         f.expect_cells(25, &[15]);
-        f.expect_cells(23, &[15]);
+        f.expect_cells(26, &[4]);
         if lost {
             f.observe(json!({"type":"interact","holder":"npc"}));
         }
         f.chat_ack(ty, "body", 5, 2, hash);
         assert!(f.controls.take_chat_result().unwrap().is_err());
+        assert!(f.taps.try_recv().is_err());
+    }
+}
+
+#[test]
+fn chat_reports_interrupted_sends_and_rejects_a_channel_change_after_verification() {
+    use book::chat::Channel::Party;
+    for interruption in ["log reset", "channel change", "focus loss"] {
+        let (mut f, capture) = chat_fixture(true);
+        f.controls
+            .submit_chat_at(capture, Party, "Hi!".into(), f.now)
+            .unwrap();
+        f.expect_cells(23, &[17, 15, 13]);
+        let channel = |ty| json!({"type":"chatq","v":"chat43","ty":ty,"op":"type","ok":true});
+        f.observe_at(channel("PARTY"), f.now.wall);
+        f.chat_ack("PARTY", "clear", 2, 0, 0);
+        f.expect_cells(24, &[24]);
+        f.expect_cells(25, &[17]);
+        f.expect_cells(23, &[25]);
+        f.expect_cells(26, &[4]);
+        f.advance(seconds(1));
+        f.observe(
+            json!({"type":"chatt","v":"chat43","ty":"PARTY","into":"body","row":"chcmd",
+            "op":"body","col":4,"n":6,"ok":true,"len":3,"h":72480}),
+        );
+        match interruption {
+            "log reset" => {
+                f.controls.invalidate_log();
+                f.controls.reset_log();
+            }
+            "channel change" => f.observe(channel("SAY")),
+            "focus loss" => f.controls.cancel_chat(),
+            _ => unreachable!(),
+        }
+        f.controls.tick_at(true, f.now);
+        assert!(f.controls.take_chat_result().unwrap().is_err());
+        assert!(f.controls.take_chat_result().is_none());
         assert!(f.taps.try_recv().is_err());
     }
 }

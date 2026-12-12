@@ -584,6 +584,9 @@ impl Companion {
                 let changed = self.focused != focused;
                 self.focused = focused;
                 if !focused {
+                    if let Some(controls) = &mut self.controls {
+                        controls.cancel_chat();
+                    }
                     self.leave_home_bags();
                 }
                 if changed && self.relayed_pad && (focused || self.power == Power::Idle) {
