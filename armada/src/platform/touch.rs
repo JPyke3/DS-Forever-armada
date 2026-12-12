@@ -1,4 +1,4 @@
-use super::wait_with_timeout;
+use super::{GAME_X11_DISPLAY, wait_with_timeout};
 use std::{
     collections::VecDeque,
     env,
@@ -288,7 +288,10 @@ pub(crate) fn bind_selected_game(
         })?;
     let home = glib::home_dir();
     let runtime = crate::launch::runtime_at(&home).map_err(io::Error::other)?;
-    let command = crate::launch::proton_command(&runtime, &game, prefix)?;
+    let mut command = crate::launch::proton_command(&runtime, &game, prefix)?;
+    if let Some(display) = env::var_os(GAME_X11_DISPLAY) {
+        command.env("DISPLAY", display);
+    }
     WinePost::bind(&command, helper)
 }
 
