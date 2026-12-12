@@ -844,6 +844,24 @@ impl Companion {
                 }
                 Task::none()
             }
+            Message::Room(rooms::Message::Chat(event)) => {
+                use rooms::chat::{Menu, Message as Chat};
+                let home = self.page == Page::Home
+                    && matches!(
+                        event,
+                        Chat::Menu(Menu::Home) | Chat::Tab(_) | Chat::Close | Chat::Cursor(_)
+                    );
+                if !self.log.world.in_world || (!home && self.page != Page::Room(CHAT)) {
+                    return Task::none();
+                }
+                let chat = &mut self.rooms.chat;
+                let before = chat.preferences().clone();
+                let task = chat.update(event, self.controls.as_mut(), self.settings.prefs.typing);
+                if chat.preferences() != &before {
+                    self.settings.bottom.save_chat(chat.preferences());
+                }
+                task.map(Message::Room)
+            }
             Message::Room(rooms::Message::Aura(event)) => self.aura_event(event),
             Message::Room(message @ rooms::Message::JournalPortraitsLoaded(_)) => self
                 .rooms
@@ -887,6 +905,9 @@ impl Companion {
                             let doc = &self.log.world.fields["social"];
                             if let rooms::social::Event::Whisper(sel) = event {
                                 if let Some(name) = self.rooms.social.whisper(doc, &sel) {
+                                    if let Some(controls) = &mut self.controls {
+                                        controls.cancel_chat();
+                                    }
                                     self.rooms.chat.whisper(&name);
                                     return self.show(Page::Room(CHAT));
                                 }
@@ -998,19 +1019,6 @@ impl Companion {
                                 self.settings.prefs.typing,
                                 self.controls.as_mut(),
                             );
-                        }
-                        rooms::Message::Chat(event) => {
-                            if room == CHAT && self.log.world.in_world {
-                                return self
-                                    .rooms
-                                    .chat
-                                    .update(
-                                        event,
-                                        self.controls.as_mut(),
-                                        self.settings.prefs.typing,
-                                    )
-                                    .map(Message::Room);
-                            }
                         }
                         rooms::Message::Quest(action) if self.rooms.quest_room(room.key) => {
                             if action.takes_focus() {
@@ -1251,20 +1259,27 @@ impl Companion {
             return Task::none();
         }
 
-        self.rooms
-            .chat
-            .sync(&self.log.world.fields["chat"], self.controls.as_mut());
-        if changed {
-            self.rooms.chat.game_words(&self.log.world.fields);
-        }
-        self.keyboard.refresh();
-        self.trackpad.refresh();
         let in_world = self.log.world.in_world;
+        let chat = &mut self.rooms.chat;
         let character_changed = (changed || was_in_world != in_world)
             && self
                 .settings
                 .bottom
-                .character_changed(&self.log.world.fields);
+                .character_changed(&self.log.world.fields, chat);
+        if changed || was_in_world != in_world {
+            chat.observe(
+                &self.log.world.fields["chat"],
+                self.page == Page::Room(CHAT),
+            );
+            chat.game_words(&self.log.world.fields);
+        }
+        let before = chat.preferences().talk.clone();
+        chat.sync(self.controls.as_mut());
+        if chat.preferences().talk != before {
+            self.settings.bottom.save_chat(chat.preferences());
+        }
+        self.keyboard.refresh();
+        self.trackpad.refresh();
         if character_changed || !in_world {
             self.leave_home_bags();
             self.dashboard.editor.dismiss();
@@ -1865,6 +1880,14 @@ impl Companion {
         {
             return task.map(Message::Room);
         }
+        if self.page == Page::Room(CHAT) || self.rooms.chat.menu_open() {
+            if let Some(event) = self.rooms.chat.navigate(press) {
+                return self.update(Message::Room(rooms::Message::Chat(event)));
+            }
+            if self.rooms.chat.menu_open() {
+                return Task::none();
+            }
+        }
         if self.page == Page::Room(PROFESSIONS)
             && let Some(event) = self.rooms.professions.shortcut(press, &self.log.world)
         {
@@ -2039,6 +2062,10 @@ impl Companion {
     }
 
     fn show(&mut self, requested: Page) -> Task<Message> {
+        self.rooms.chat.dismiss_menu();
+        if requested == Page::Room(CHAT) {
+            self.rooms.chat.mark_read();
+        }
         let page = if !self.log.world.in_world && requested != Page::Settings {
             Page::Home
         } else {
@@ -2248,7 +2275,10 @@ impl Companion {
     }
 
     fn back(&mut self) -> Task<Message> {
-        if self.rooms.chat.cancel_talk() || self.dashboard.editor.dismiss() {
+        if self.rooms.chat.cancel_talk()
+            || self.rooms.chat.dismiss_menu()
+            || self.dashboard.editor.dismiss()
+        {
             return Task::none();
         }
         if self.wheel.is_some() {
@@ -2678,6 +2708,7 @@ impl Companion {
             .into(),
             _ if self.log.world.in_world => self.dashboard.view(
                 &self.dashboard_map,
+                &self.rooms.chat,
                 scale,
                 self.controller.display(),
                 layout,
@@ -2739,6 +2770,12 @@ impl Companion {
                         .width(Fill)
                         .height(Fill)
                     }),
+            )
+            .push_maybe(
+                self.rooms
+                    .chat
+                    .overlay()
+                    .map(|menu| menu.map(Message::Room)),
             )
             .into()
     }

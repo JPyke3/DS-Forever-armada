@@ -11,6 +11,7 @@ use super::{Companion, Message, Navigation, Page, focus, settings};
 use crate::input_controls::PadPress;
 use crate::localization::tr;
 use crate::platform::PadButton;
+use crate::rooms::chat;
 use crate::skin;
 use crate::terrain::MinimapZoom;
 
@@ -392,11 +393,23 @@ impl State {
         }
     }
 
-    pub(super) fn character_changed(&mut self, fields: &Value) -> bool {
+    pub(super) fn save_chat(&mut self, prefs: &chat::Preferences) {
+        if let Some(character) = self.character.clone() {
+            self.apply(Edit::Chat(&character, prefs));
+        }
+    }
+
+    pub(super) fn character_changed(&mut self, fields: &Value, chat: &mut chat::State) -> bool {
         let current = character(fields);
         if self.character == current {
             return false;
         }
+        chat.character(
+            current
+                .as_deref()
+                .map(|key| self.store.chat(key))
+                .unwrap_or_default(),
+        );
         self.character = current;
         self.confirmation = None;
         self.close_editor();
@@ -884,6 +897,7 @@ impl Companion {
         let prefs = self.settings.bottom.preferences();
         let preview = column![self.dashboard.view(
             &self.dashboard_map,
+            &self.rooms.chat,
             preview_scale,
             self.controller.display(),
             draft,

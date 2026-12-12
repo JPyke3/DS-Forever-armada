@@ -441,7 +441,7 @@ pub fn view<'a>(
         .spacing(5)
         .into(),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
-        "chat" => state.chat.view(&fields["chat"], ui_scale, controls, typing),
+        "chat" => state.chat.view(viewport.width, ui_scale, controls, typing),
         "controller" => records::controller(world, &art, state, controller, controls),
         name => records::view(
             name,

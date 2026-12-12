@@ -36,6 +36,7 @@ pub(super) struct Cell(pub &'static str, pub u32);
 impl Cell {
     pub(super) fn aim(self, hub: &Value, pad: &Value) -> Result<TouchAim, &'static str> {
         let Self(name, col) = self;
+        let row = TapRow::parse(hub, name)?;
         let (index, size) = match name {
             "ipick" => (7, 40),
             "iact" => (8, 40),
@@ -44,13 +45,12 @@ impl Cell {
             "chq" => (23, 40),
             "chr" => (24, 40),
             "chs" => (25, 40),
-            "chcmd" => (26, 8),
+            "chcmd" if matches!(col, 2 | 3) => book::chat::command_row(row.columns, &[col])?,
             "ibuy" => (27, 40),
             "iqty" => (29, 40),
             "gfl" => (51, 40),
             _ => return Err(BAD_CELL),
         };
-        let row = TapRow::parse(hub, name)?;
         if hub["rows"][name] != index
             || row.columns != size
             || pad["rows"][name] != index
