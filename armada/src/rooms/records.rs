@@ -2,10 +2,10 @@ use crate::input_controls::spellbook::{self, BarSlot, Destination, Spell, SpellA
 use crate::localization::{tr, tr_format};
 
 use super::{
-    Art, Entry, GOLD, INK, MUTED, PAPER_INK, Pane, SERIF, Surface, action, add_text,
-    assignment_name, clean, color, count, entry_detail, entry_face, flag, heading, hint, icon_id,
-    image_at, joined, list, note, number, or, pane_scroll, panel, press, rows, skin, stat, surface,
-    surface_art, tabs, word,
+    Art, Entry, GOLD, INK, MUTED, Pane, SERIF, Surface, action, add_text, assignment_name, clean,
+    color, count, entry_detail, entry_face, flag, heading, hint, icon_id, image_at, joined, list,
+    note, number, or, pane_scroll, panel, press, rows, skin, stat, surface, surface_art, tabs,
+    word,
 };
 use crate::companion::{controller, focus};
 use iced::widget::{Column, Space, column, container, row, scrollable, text};
