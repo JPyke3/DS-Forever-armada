@@ -139,8 +139,8 @@ struct Swing {
 }
 
 impl Swing {
-    fn progress(&self) -> Option<f32> {
-        let left = self.ends.checked_duration_since(Instant::now())?;
+    fn progress(&self, now: Instant) -> Option<f32> {
+        let left = self.ends.checked_duration_since(now)?;
         Some((1.0 - left.as_secs_f32() / self.duration).clamp(0.0, 1.0))
     }
 }
@@ -192,6 +192,7 @@ pub(super) struct Dashboard {
     pub(super) bags: bags::Cursor,
     pub live_hud: bool,
     pub top: wings::TopBar,
+    grow: wings::Slide,
     now: Instant,
     controller_live: bool,
     previous: [Value; 6],
@@ -268,6 +269,7 @@ impl Dashboard {
             bags: Default::default(),
             live_hud: false,
             top: Default::default(),
+            grow: Default::default(),
             now: Instant::now(),
             controller_live: false,
             previous: Default::default(),
@@ -302,7 +304,7 @@ impl Dashboard {
         });
     }
 
-    pub fn update(&mut self, fields: &Value, docs: &Docs) {
+    pub fn update(&mut self, fields: &Value, docs: &Docs, now: Instant) {
         let action_state = &fields["actionbar"]["hudS"];
         for (index, current) in [
             &fields["map"],
@@ -323,16 +325,28 @@ impl Dashboard {
                 1 => self.party = party_members(current),
                 2 => self.quest = focused_quest(current),
                 3 => {
-                    self.cast = active_cast(current);
-                    self.swings = ["sw", "so"].map(|key| active_swing(current, key));
+                    let previous = &self.previous[index];
+                    if self.cast.is_none() || current["cs"] != previous["cs"] {
+                        self.cast = active_cast(current, now);
+                    }
+                    for (swing, key) in self.swings.iter_mut().zip(["sw", "so"]) {
+                        if swing.is_none() || current[key] != previous[key] {
+                            *swing = active_swing(current, key, now);
+                        }
+                    }
                 }
                 4 => self.belt = cast_belt(current),
                 _ => self.clock.update_items(current),
             }
             self.previous[index].clone_from(current);
         }
-        self.top.observe(fields, Instant::now());
+        self.top.observe(fields, now);
         self.update_hud(fields, docs);
+        if self.top.live {
+            self.grow = Default::default();
+        } else {
+            self.grow.set(self.fight && !self.party_mode, now);
+        }
         self.editor
             .sync(&fields["castbar"], self.combat, self.party_mode);
         self.tracking.update(&fields["character"]);
@@ -558,10 +572,34 @@ impl Dashboard {
             .any(|s| s.charge.and_then(|c| c.progress(now)).is_some())
     }
 
-    pub fn tick(&mut self) {
-        self.now = Instant::now();
-        self.top.tick(self.now);
-        self.editor.tick(self.now);
+    pub(super) fn animating(&self, home: bool, cast_visible: bool, prefs: Preferences) -> bool {
+        self.top.moving()
+            || (cast_visible && self.cast_progress().is_some())
+            || (home
+                && (self.grow.moving()
+                    || self.editor.animating()
+                    || self.charging()
+                    || (self.swing_visible(prefs)
+                        && self
+                            .swings
+                            .iter()
+                            .flatten()
+                            .any(|swing| swing.ends > self.now))))
+    }
+
+    fn swing_visible(&self, prefs: Preferences) -> bool {
+        self.combat && (self.fight || self.top.away) && !self.top.cast && prefs.swing_timer
+    }
+
+    pub(super) fn frame(&mut self, now: Instant) {
+        self.now = now;
+        self.top.tick(now);
+        self.grow.tick(now);
+        self.editor.tick(now);
+    }
+
+    pub fn tick(&mut self, now: Instant) {
+        self.frame(now);
         if self.controller_live
             && let Ok(time) = glib::DateTime::now_local().and_then(|time| time.format("%-I:%M %p"))
         {
@@ -779,16 +817,20 @@ impl Dashboard {
         } else {
             self.top.slide()
         };
-        let grows =
-            (!self.top.live || preview.is_some()) && layout.controller_grows(fight, party_mode);
-        let thin = !grows && layout.rest == Rest::Thin;
-        let band_height = if grows {
-            416.0
-        } else if thin {
-            156.0
+        let grow = if preview.is_some() {
+            if layout.controller_grows(fight, party_mode) {
+                1.
+            } else {
+                0.
+            }
+        } else if layout.combat == bottom::Combat::SameSize {
+            0.
         } else {
-            226.0
+            self.grow.eased()
         };
+        let thin = layout.rest == Rest::Thin;
+        let rest_height = if thin { 156.0 } else { 226.0 };
+        let band_height = rest_height + grow * (416.0 - rest_height);
         let strip = if self.top.cast { 0. } else { 42. };
         let controller_height =
             (band_height * (1. - slide)).max(if slide > 0. { strip } else { 0. });
@@ -1006,7 +1048,7 @@ impl Dashboard {
             scale,
             controller,
             combat,
-            grows,
+            grow,
             thin,
             prefs,
             touch_cast,
@@ -1107,7 +1149,7 @@ impl Dashboard {
             return None;
         }
         let cast = self.cast.as_ref()?;
-        let left = cast.ends.checked_duration_since(Instant::now())?;
+        let left = cast.ends.checked_duration_since(self.now)?;
         let remaining = (left.as_secs_f32() / cast.duration).clamp(0.0, 1.0);
         Some((
             cast,
@@ -1526,7 +1568,7 @@ fn cast_belt(report: &Value) -> Option<BeltSlots> {
     })
 }
 
-fn active_swing(state: &Value, key: &str) -> Option<Swing> {
+fn active_swing(state: &Value, key: &str, now: Instant) -> Option<Swing> {
     let swing = &state[key];
     let (start, duration, game_time) = (
         swing["s"].as_f64()?,
@@ -1540,7 +1582,7 @@ fn active_swing(state: &Value, key: &str) -> Option<Swing> {
     let duration = Duration::try_from_secs_f64(duration).ok()?;
     let left = Duration::try_from_secs_f64(end - game_time).ok()?;
     Some(Swing {
-        ends: Instant::now().checked_add(left)?,
+        ends: now.checked_add(left)?,
         duration: duration.as_secs_f32(),
     })
 }
@@ -1631,6 +1673,51 @@ fn joined<const N: usize>(parts: [String; N]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn combat_timers_advance_between_reports_and_keep_their_deadlines_on_resend() {
+        let mut dashboard = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.);
+        let start = Instant::now();
+        let docs = Docs::default();
+        let mut fields = json!({"actionbar":{"hudS":{
+            "c":true,"aa":true,"g":100,
+            "cs":{"s":100,"e":102,"nm":"Heal"},"sw":{"s":100,"d":2}
+        }}});
+        dashboard.update(&fields, &docs, start);
+        dashboard.frame(start + Duration::from_millis(500));
+        assert_eq!(dashboard.cast_progress().unwrap().1, 0.25);
+        assert_eq!(
+            dashboard.swings[0]
+                .as_ref()
+                .unwrap()
+                .progress(dashboard.now),
+            Some(0.25)
+        );
+
+        // The repeated report took an extra quarter second to reach the companion.
+        fields["actionbar"]["hudS"]["g"] = json!(100.25);
+        dashboard.update(&fields, &docs, dashboard.now);
+        dashboard.frame(start + Duration::from_secs(1));
+        assert_eq!(dashboard.cast_progress().unwrap().1, 0.5);
+        assert_eq!(
+            dashboard.swings[0]
+                .as_ref()
+                .unwrap()
+                .progress(dashboard.now),
+            Some(0.5)
+        );
+
+        fields["actionbar"]["hudS"]["cs"] = json!({"s":101,"e":103,"nm":"Drain","k":"h"});
+        fields["actionbar"]["hudS"]["g"] = json!(101);
+        dashboard.update(&fields, &docs, dashboard.now);
+        dashboard.frame(start + Duration::from_millis(1250));
+        let (cast, progress) = dashboard.cast_progress().unwrap();
+        assert_eq!(cast.name, "Drain");
+        assert_eq!(progress, 0.875);
+        fields["actionbar"]["hudS"]["cs"] = Value::Null;
+        dashboard.update(&fields, &docs, dashboard.now);
+        assert!(dashboard.cast_progress().is_none());
+    }
 
     #[test]
     fn focused_card_keeps_every_objective_and_selects_the_next_unfinished_one() {

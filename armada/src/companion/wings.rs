@@ -76,25 +76,7 @@ impl Companion {
             return self.wings.close();
         };
         match &mut self.wings {
-            Layer::Ready {
-                id,
-                surface,
-                pieces,
-            } if surface.output == output => {
-                let size = Size::new(output.width.into(), output.height.into());
-                *pieces = top.pieces(self.log.world.docs.wings.as_ref(), size);
-                let clip: Vec<_> = pieces
-                    .iter()
-                    .flat_map(|p| p.boxes.iter().flatten().copied())
-                    .collect();
-                if let Err(error) = surface.show(&clip) {
-                    eprintln!("Wings overlay lost: {error}");
-                    let id = *id;
-                    self.wings = Layer::Failed(output);
-                    return window::close(id);
-                }
-                Task::none()
-            }
+            Layer::Ready { surface, .. } if surface.output == output => self.sync_wings_frame(),
             Layer::Opening(_, current) | Layer::Failed(current) if *current == output => {
                 Task::none()
             }
@@ -118,6 +100,34 @@ impl Companion {
                 ])
             }
         }
+    }
+
+    pub(super) fn sync_wings_frame(&mut self) -> Task<Message> {
+        let Layer::Ready {
+            id,
+            surface,
+            pieces,
+        } = &mut self.wings
+        else {
+            return Task::none();
+        };
+        let output = surface.output;
+        let size = Size::new(output.width.into(), output.height.into());
+        *pieces = self
+            .dashboard
+            .top
+            .pieces(self.log.world.docs.wings.as_ref(), size);
+        let clip: Vec<_> = pieces
+            .iter()
+            .flat_map(|p| p.boxes.iter().flatten().copied())
+            .collect();
+        if let Err(error) = surface.show(&clip) {
+            eprintln!("Wings overlay lost: {error}");
+            let id = *id;
+            self.wings = Layer::Failed(output);
+            return window::close(id);
+        }
+        Task::none()
     }
 
     pub(super) fn wings_view(&self) -> Element<'_, Message> {
