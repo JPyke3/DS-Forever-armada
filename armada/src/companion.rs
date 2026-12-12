@@ -417,7 +417,9 @@ impl Companion {
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
-            iced::time::every(Duration::from_millis(if self.relayed_pad {
+            iced::time::every(Duration::from_millis(if self.dashboard.charging() {
+                33
+            } else if self.relayed_pad {
                 50
             } else {
                 150
@@ -637,7 +639,19 @@ impl Companion {
                             }
                         }
                         rooms::Message::Spell(action)
-                            if room.key == "spellbook" && self.log.world.in_world =>
+                            if self.log.world.in_world
+                                && match action {
+                                    crate::input_controls::spellbook::SpellAction::EditButton {
+                                        revision,
+                                        ..
+                                    } => {
+                                        room.key == "controller"
+                                            && self.log.world.docs.pad_tabs.as_ref().is_some_and(
+                                                |c| c.on && c.revision == Some(revision),
+                                            )
+                                    }
+                                    _ => room.key == "spellbook",
+                                } =>
                         {
                             if let Some(controls) = &mut self.controls {
                                 let _ = controls.spell_action(action);
@@ -837,6 +851,13 @@ impl Companion {
             } else {
                 Task::none()
             }
+        } else if self.controller_room()
+            && self
+                .controls
+                .as_ref()
+                .is_some_and(InputControls::controller_released)
+        {
+            self.show(Page::Home)
         } else if bags_closed && matches!(self.page, Page::Room(room) if room.key == "bags") {
             self.show(Page::Home)
         } else if bags_opened && self.controls.is_some() && self.page == Page::Home {
@@ -866,7 +887,8 @@ impl Companion {
             if room_open { map } else { &Value::Null },
         );
         if was_in_world != in_world || (in_world && changed) {
-            self.dashboard.update(&self.log.world.fields);
+            self.dashboard
+                .update(&self.log.world.fields, &self.log.world.docs);
         }
         if in_world {
             self.dashboard.tick();
@@ -952,6 +974,10 @@ impl Companion {
         Task::batch([page_focus.chain(navigation), hud, portrait, journal])
     }
 
+    fn controller_room(&self) -> bool {
+        matches!(self.page, Page::Room(room) if room.key == "controller")
+    }
+
     fn game_has_spellbook_pad(&self) -> bool {
         let ctl = &self.log.world.fields["spellsctl"];
         matches!(self.page, Page::Room(room) if room.key == "spellbook")
@@ -961,7 +987,11 @@ impl Companion {
 
     fn sync_local_pad(&self) {
         if let Some(pad) = &self.pad {
-            pad.set_active(self.focused && !self.relayed_pad);
+            pad.set_active(
+                self.focused
+                    && !self.relayed_pad
+                    && !(self.controller_room() && self.controls.is_some()),
+            );
         }
     }
 
@@ -969,6 +999,7 @@ impl Companion {
         match event {
             PadEvent::Acquired | PadEvent::Touch => {
                 if !self.log.world.in_world
+                    || self.controller_room()
                     || matches!(self.page, Page::EditHome(_))
                     || self.keyboard.is_open()
                     || self.trackpad.is_open()
@@ -1135,7 +1166,8 @@ impl Companion {
         if let Some(controls) = &mut self.controls {
             controls.cancel_settings();
             controls.release_armada_pad();
-            if matches!(self.page, Page::Room(room) if room.key == "spellbook") {
+            if matches!(self.page, Page::Room(room) if matches!(room.key, "spellbook" | "controller"))
+            {
                 controls.leave_spellbook();
             } else if matches!(self.page, Page::Room(room) if room.key == "bags") {
                 controls.leave_bags();
@@ -1185,7 +1217,7 @@ impl Companion {
             self.rooms.auras.from_map = self.page == Page::Room(MAP);
         }
         if let Page::Room(room) = self.page {
-            if room.key == "spellbook"
+            if matches!(room.key, "spellbook" | "controller")
                 && let Some(controls) = &mut self.controls
             {
                 controls.leave_spellbook();
@@ -1207,6 +1239,13 @@ impl Companion {
         }
         if matches!(self.page, Page::EditHome(_)) {
             self.settings.bottom.close_editor();
+        }
+        if matches!(page, Page::Room(room) if room.key == "controller") {
+            self.relayed_pad = false;
+            self.rooms.spell_status.clear();
+            if let Some(controls) = &mut self.controls {
+                controls.enter_controller();
+            }
         }
         if matches!(page, Page::Room(room) if room.key == "spellbook") {
             self.rooms.spell_status.clear();
@@ -1231,6 +1270,7 @@ impl Companion {
             self.release_relayed_pad();
         }
         self.page = page;
+        self.sync_local_pad();
         if page == Page::HomeMenu {
             self.pause.open();
             self.sync_wheel_screens();
@@ -1283,6 +1323,22 @@ impl Companion {
         if self.close_tools() {
             self.release_relayed_pad();
             return self.focus_page();
+        }
+        if self.controller_room()
+            && let Some(cursor) = self.log.world.docs.pad_tabs.as_ref()
+            && cursor.on
+            && cursor.focus.as_deref() != Some("tabs")
+            && let Some(revision) = cursor.revision
+            && let Some(controls) = &mut self.controls
+            && let Some(capture) = controls.controller_capture()
+        {
+            use crate::input_controls::spellbook::{Edit, SpellAction};
+            let _ = controls.spell_action(SpellAction::EditButton {
+                capture,
+                revision,
+                edit: Edit::Back,
+            });
+            return Task::none();
         }
         if matches!(self.page, Page::Room(room) if room.key == "bags") {
             use crate::input_controls::bags::{Action, Intent, Mode};

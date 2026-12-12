@@ -223,7 +223,7 @@ pub fn view<'a>(
         "quests" => quests(&fields["quests"], &art, state.quest.as_ref()),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
         "chat" => state.chat.view(&fields["chat"], ui_scale),
-        "controller" => records::controller(fields, &art, &state.records, controller),
+        "controller" => records::controller(world, &art, state, controller, controls),
         name => records::view(name, fields, &art, &state.records, &state.spell_status),
     };
     container(contents)

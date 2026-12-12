@@ -1657,3 +1657,117 @@ fn aura_interruption_or_wrong_ack_never_sends_cancel() {
         assert!(f.taps.try_recv().is_err(), "{case}");
     }
 }
+
+fn controller_fixture() -> Fixture {
+    let mut f = Fixture::new();
+    let mut report = armada_pad_hub();
+    let pad = &mut report["hub"]["pad"];
+    pad["rows"]["spells"] = json!(3);
+    pad["sizes"]["spells"] = json!(40);
+    f.observe(report);
+    let mut win = json!({"armada":"c1", "croom":9, "guard":6, "mapRev":6, "vo0":27});
+    for g in 0..13 {
+        win[format!("vb{g}")] = json!(14 + g);
+    }
+    f.observe(json!({"type":"spells","s":{"win":win}}));
+    f.observe(armada_pad_event(12, 1, "acquired", None));
+    f.observe(armada_pad_event(12, 2, "press", Some("PADDRIGHT")));
+    f.controls.enter_controller_at(f.now);
+    assert_eq!(coordinates(&f.receive()), (414., 18., 420., 20.));
+    assert!(f.controls.take_armada_pad().is_none());
+    assert!(f.controls.controller_capture().is_none());
+    f.advance(COOLDOWN);
+    f
+}
+
+fn controller_report() -> Value {
+    json!({"pg":"book","ctrl":true,"croom":true,"mode":"book","on":true,"via":"touch",
+        "note":"croom","armadaCapture":8,"armadaRev":9,"mapRev":6})
+}
+
+#[test]
+fn controller_takes_first_tap_and_only_edits_the_confirmed_cursor() {
+    use spellbook::{Edit, SpellAction};
+    for (field, value) in [
+        ("armadaRev", 10),
+        ("armadaCapture", 11),
+        ("mapRev", 7),
+        ("armadaRev", 9),
+    ] {
+        let mut f = controller_fixture();
+        let mut ctl = controller_report();
+        f.observe_at(json!({"type":"spellsctl","ctl":ctl}), f.now.wall);
+        assert_eq!(f.controls.controller_capture(), Some(8));
+        ctl[field] = json!(value);
+        ctl["note"] = json!("armada-ready");
+        ctl["guard"] = json!(14);
+        guarded_request(
+            &mut f,
+            SpellAction::EditButton {
+                capture: 8,
+                revision: 9,
+                edit: Edit::Timing(13),
+            },
+            ctl,
+        );
+        if value != 9 {
+            assert!(!f.controls.spell_request_pending());
+            assert!(f.taps.try_recv().is_err());
+            continue;
+        }
+        assert_eq!(coordinates(&f.receive()), (480., 18., 486., 20.));
+        assert_eq!(coordinates(&f.receive()), (486., 18., 492., 20.));
+        assert!(f.controls.spell_request_pending());
+        let mut receipt = controller_report();
+        receipt["armadaAck"] = json!(14);
+        f.observe_at(json!({"type":"spellsctl","ctl":receipt}), f.now.wall);
+        f.controls.tick_at(true, f.now);
+        assert!(!f.controls.spell_request_pending());
+        assert!(f.controls.spell_status().is_empty());
+        f.observe_at(
+            json!({"type":"spellsctl","ctl":{"on":false,"note":"left-B"}}),
+            f.now.wall,
+        );
+        assert!(f.controls.controller_released());
+    }
+}
+
+#[test]
+fn controller_close_before_capture_still_releases_only_its_own_hold() {
+    let mut f = controller_fixture();
+    f.controls.leave_spellbook_at(f.now.wall);
+    f.controls.enter_spellbook();
+    let mut ctl = controller_report();
+    f.observe_at(json!({"type":"spellsctl","ctl":ctl}), f.now.wall);
+    f.controls.tick_at(true, f.now);
+    assert_eq!(coordinates(&f.receive()), (396., 18., 402., 20.));
+    ctl["note"] = json!("armada-ready");
+    ctl["guard"] = json!(15);
+    f.observe_at(json!({"type":"spellsctl","ctl":ctl}), f.now.wall);
+    f.controls.tick_at(true, f.now);
+    assert_eq!(coordinates(&f.receive()), (522., 18., 528., 20.));
+}
+
+#[test]
+fn closing_controller_cannot_close_a_replacement_book_or_controller() {
+    for replacement in [
+        json!({"pg":"book","via":"touch","on":true,"armadaCapture":9}),
+        {
+            let mut other = controller_report();
+            other["armadaCapture"] = json!(9);
+            other
+        },
+    ] {
+        let mut f = controller_fixture();
+        f.observe_at(
+            json!({"type":"spellsctl","ctl":controller_report()}),
+            f.now.wall,
+        );
+        assert_eq!(f.controls.controller_capture(), Some(8));
+        f.controls.leave_spellbook_at(f.now.wall);
+        f.observe_at(json!({"type":"spellsctl","ctl":replacement}), f.now.wall);
+        f.controls.advance_spell(f.now);
+        assert!(!f.controls.spell_request_pending());
+        assert!(f.taps.try_recv().is_err());
+    }
+}

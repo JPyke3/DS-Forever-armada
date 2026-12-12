@@ -13,6 +13,7 @@ use super::{Companion, Message, settings};
 use crate::launch::Settings;
 use crate::skin::ButtonArt;
 
+pub(crate) mod skills;
 pub(super) mod wheel;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]

@@ -223,7 +223,12 @@ local function rFix()
 end
 -- an event for the app (`rev`: what, numbered so the same one twice is two)
 local function rEvent(what) tc.revn = (tc.revn or 0) + 1; tc.rev = what end
-local function report(note)
+local ARMADA_PAGE = 12
+local holdRowThere
+local function report(note, placed)
+    -- p74's "put" marks a submitted choice. PadMap separately confirms the placement.
+    tc.placementRefused = placed == false or nil
+    tc.armadaRev = (tc.armadaRev or 0) + 1
     tc.note = note or tc.note
     formAuto()
     if tc.view == "radial" then rFix() end
@@ -237,14 +242,26 @@ local function report(note)
     -- the row under the chooser's cursor, by what it is (a spell id, a command key, "clear"): the app finds it in ITS list by that
     local ch = nil
     if tc.chooser then
-        local r = rows()[tc.chooser.row]
+        local list = rows()
+        local r = list[tc.chooser.row]
         -- a mount / an item row is named by its key ("m:<id>" / "i:<id>"): a mount and an item may share a number
         -- p58: a macro by "mc:<name>", a category header by "h:<cat>"
         local rid = r and ((r.kind == "mount" or r.kind == "item") and r.key or r.kind == "macro" and ("mc:" .. r.key)
             or r.kind == "head" and ("h:" .. r.key) or (r.id or r.key or r.kind)) or nil
         ch = { list = tc.chooser.list, row = tc.chooser.row, id = rid, tabs = tc.chooser.tabs or nil, hold = tc.chooser.hold or nil }   -- p59
+        ch.first = math.floor((math.max(1, tc.chooser.row) - 1) / ARMADA_PAGE) * ARMADA_PAGE + 1
+        ch.total, ch.entries = #list, {}
+        for i = ch.first, math.min(#list, ch.first + ARMADA_PAGE - 1) do
+            local e = list[i]
+            ch.entries[#ch.entries + 1] = { kind = e.kind, key = e.key, id = e.id, slot = e.slot, n = e.n }
+        end
     end
+    tc.armadaChoices = ch
+    tc.armadaSet = tc.view == "party" and PT.shown() or shownSet()
+    tc.armadaPage = pm and pm.page() or 1
     WC.send(WC.encode({ type = "padtabctl", v = CV, c = {
+        armadaRev = tc.armadaRev, canHold = tc.on and (tc.view == "normal" or tc.view == "combat") and holdRowThere() or nil,
+        partyOk = WC.partyOk == true or nil, placementRefused = tc.placementRefused,
         on = tc.on or nil, focus = tc.focus, set = tc.set, shown = shownSet(), pos = tc.pos, page = pm and pm.page() or 1,
         chooser = ch, box = box, lay = layout(), view = tc.view, note = tc.note, xo = CG.open(), gf = CG.gshutStr(),
         tcur = tc.tcur, sw = tc.sw, scur = tc.scur, dpos = tc.dpos,
@@ -474,17 +491,18 @@ local function act(thing, fightTouch)
         return
     end
     local pm = PM()
-    if not pm then return end
+    if not pm then return false end
+    local ok = false
     local page, set, pos = pm.page(), shownSet(), tc.pos
     -- p59 HOLD TO CAST (PadMap m190): the place's hold spell / thing (putHold / clearHold answer with padack "hold" / "unhold")
     if thing.hold then
         local htab = fightView() and "combat" or "normal"               -- PER TAB (the user on 1528): the tab on show's own hold
-        if thing.kind == "unhold" then pm.clearHold(page, set, pos, htab)
-        elseif SPELLISH[thing.kind] then pm.putHold(page, set, pos, "spell", thing.slot, htab)
-        elseif thing.kind == "command" or thing.kind == "macro" then pm.putHold(page, set, pos, thing.kind, thing.key, htab)
-        elseif thing.kind == "item" or thing.kind == "mount" then pm.putHold(page, set, pos, thing.kind, thing.id, htab) end
+        if thing.kind == "unhold" then ok = pm.clearHold(page, set, pos, htab)
+        elseif SPELLISH[thing.kind] then ok = pm.putHold(page, set, pos, "spell", thing.slot, htab)
+        elseif thing.kind == "command" or thing.kind == "macro" then ok = pm.putHold(page, set, pos, thing.kind, thing.key, htab)
+        elseif thing.kind == "item" or thing.kind == "mount" then ok = pm.putHold(page, set, pos, thing.kind, thing.id, htab) end
         tc.box, tc.chooser, tc.focus = nil, nil, "buttons"
-        return
+        return ok
     end
     -- p29: with a form chosen (the In combat tab, the bare set) a fight spell is THAT form's own (PadMap m55)
     local h = here()
@@ -492,37 +510,38 @@ local function act(thing, fightTouch)
     -- p43 (the user 2026-11-12: "All 5 on every button"): a form's set / a base X / Y / A take the fight layer's whole-button thing too
     -- (PadMap m141: putFight with the form, or set 1's face position)
     if whole and (fightView() or fightTouch) and h and (h.form or isFace(h)) and type(pm.putFight) == "function" then
-        pm.putFight(page, set, pos, thing.kind, (thing.kind == "command" or thing.kind == "bind" or thing.kind == "macro") and thing.key or thing.id, h.form)
+        ok = pm.putFight(page, set, pos, thing.kind, (thing.kind == "command" or thing.kind == "bind" or thing.kind == "macro") and thing.key or thing.id, h.form)
         tc.box, tc.chooser, tc.focus = nil, nil, "buttons"
-        return
+        return ok
     end
     if h and h.form and type(pm.putCombatForm) == "function" then
-        if thing.kind == "combat" or thing.kind == "cface" then pm.putCombatForm(h.form, pos, thing.slot, set)   -- p64: the set too
-        elseif thing.kind == "uncombat" or thing.kind == "uncface" then pm.clearCombatForm(h.form, pos, set) end
+        if thing.kind == "combat" or thing.kind == "cface" then ok = pm.putCombatForm(h.form, pos, thing.slot, set)   -- p64: the set too
+        elseif thing.kind == "uncombat" or thing.kind == "uncface" then ok = pm.clearCombatForm(h.form, pos, set) end
         tc.box, tc.chooser, tc.focus = nil, nil, "buttons"
-        return
+        return ok
     end
     -- p41 THE FIGHT-ONLY LAYER (the user, 2026-11-11: "Build a fight-only layer"; PadMap m132): an Extra / DS entry put on the In combat
     -- tab goes on the button's FIGHT LAYER only (PadMap.putFight); its WoW Defaults assignment stays as it is out of combat, and a fight
     -- spell there gives way (one fight-layer entry per button: the newer wins)
     if whole and (fightView() or fightTouch) and type(pm.putFight) == "function" then
-        pm.putFight(page, set, pos, thing.kind, (thing.kind == "command" or thing.kind == "bind" or thing.kind == "macro") and thing.key or thing.id)
+        ok = pm.putFight(page, set, pos, thing.kind, (thing.kind == "command" or thing.kind == "bind" or thing.kind == "macro") and thing.key or thing.id)
         tc.box, tc.chooser, tc.focus = nil, nil, "buttons"
-        return
+        return ok
     end
-    if thing.kind == "spell" then pm.putSpell(page, set, pos, thing.slot)
-    elseif thing.kind == "command" then pm.putCommand(page, set, pos, thing.key)
-    elseif thing.kind == "item" then pm.putItem(page, set, pos, thing.id)            -- p12: the bags' items (PadMap m33)
-    elseif thing.kind == "bind" then pm.putBind(page, set, pos, thing.key)            -- p15: a game binding (PadMap m34)
-    elseif thing.kind == "mount" then pm.putMount(page, set, pos, thing.id)          -- p12: the Mount Journal's
-    elseif thing.kind == "macro" then pm.putMacro(page, set, pos, thing.key)         -- p58 (PadMap m177): the player's macro by name
-    elseif thing.kind == "clear" then pm.clear(page, set, pos)
-    elseif thing.kind == "combat" then pm.putCombat(page, set, pos, thing.slot)
-    elseif thing.kind == "otherwise" then pm.putOtherwise(page, set, pos, thing.slot)
-    elseif thing.kind == "uncombat" then pm.clearCombat(page, set, pos)
-    elseif thing.kind == "cface" then pm.putCombatFace(pos, thing.slot)
-    elseif thing.kind == "uncface" then pm.clearCombatFace(pos) end
+    if thing.kind == "spell" then ok = pm.putSpell(page, set, pos, thing.slot)
+    elseif thing.kind == "command" then ok = pm.putCommand(page, set, pos, thing.key)
+    elseif thing.kind == "item" then ok = pm.putItem(page, set, pos, thing.id)            -- p12: the bags' items (PadMap m33)
+    elseif thing.kind == "bind" then ok = pm.putBind(page, set, pos, thing.key)            -- p15: a game binding (PadMap m34)
+    elseif thing.kind == "mount" then ok = pm.putMount(page, set, pos, thing.id)          -- p12: the Mount Journal's
+    elseif thing.kind == "macro" then ok = pm.putMacro(page, set, pos, thing.key)         -- p58 (PadMap m177): the player's macro by name
+    elseif thing.kind == "clear" then ok = pm.clear(page, set, pos)
+    elseif thing.kind == "combat" then ok = pm.putCombat(page, set, pos, thing.slot)
+    elseif thing.kind == "otherwise" then ok = pm.putOtherwise(page, set, pos, thing.slot)
+    elseif thing.kind == "uncombat" then ok = pm.clearCombat(page, set, pos)
+    elseif thing.kind == "cface" then ok = pm.putCombatFace(pos, thing.slot)
+    elseif thing.kind == "uncface" then ok = pm.clearCombatFace(pos) end
     tc.box, tc.chooser, tc.focus = nil, nil, "buttons"
+    return ok
 end
 
 -- the box a thing needs before it goes on, in the SPEC's order; nil = straight on
@@ -592,7 +611,7 @@ local function choose(thing)
     if not bindHere(thing) then return end
     local kind = boxFor(thing, false)
     if kind then tc.box = { kind = kind, thing = thing }; report("box-" .. kind)
-    else act(thing); report("put") end
+    else report("put", act(thing)) end
 end
 
 local function confirm()
@@ -619,8 +638,8 @@ local function confirm()
         local nextKind = boxFor(b.thing, true)
         if nextKind then tc.box = { kind = nextKind, thing = b.thing }; report("box-" .. nextKind) return end
     end
-    act(b.thing)
-    report(b.kind == "clear" and "cleared" or "put")
+    local ok = act(b.thing)
+    report(b.kind == "clear" and "cleared" or "put", ok)
 end
 
 -- ---------------------------------------------------------------- p9: tabs, switches, Move
@@ -907,7 +926,7 @@ local function skillView() return (tc.view == "normal" or tc.view == "combat") a
 local function skillsThere()
     return skillView() and not tc.carry and not GRIDS.STICK[tc.pos] and not toolbarHas(tc.pos) and here() ~= nil
 end
-local function holdRowThere()
+holdRowThere = function()
     if tc.pos == 7 then return bHere() end                         -- B bound: its Hold row is Back to Home (locked)
     local pm = PM()
     if not (pm and type(pm.holdOn) == "function" and pm.holdOn() and type(pm.holdOk) == "function") then return false end
@@ -1439,6 +1458,89 @@ WC.padTabCtl = {
         local pm = PM()
         if not (pm and type(pm.alertSet) == "function") then return false end
         return pm.alertSet(pm.page(), shownSet(), tc.pos, w, op)
+    end,
+    -- A guarded touch joins the same cursor, chooser and confirmation flow as a physical press.
+    armadaEdit = function(rev, op, n)
+        local pm = PM()
+        local set = tc.view == "party" and PT.shown() or shownSet()
+        if not tc.on or rev ~= tc.armadaRev or not pm or inCombat() or n < 1 or n > ARMADA_PAGE then return false end
+        if set ~= tc.armadaSet or pm.page() ~= tc.armadaPage then report("changed") return false end
+        if op == 3 and n == 4 then return WC.padTabCtl.press("PAD2") end
+        if tc.box then
+            if op ~= 3 or n ~= 5 or not tc.box.thing then return false end
+            if tc.box.thing.slot then
+                local same = false
+                for _, e in ipairs(WC.spellsBindableList()) do
+                    if e.id == tc.box.thing.id and e.slot == tc.box.thing.slot then same = true; break end
+                end
+                if not same then tc.box, tc.chooser = nil, nil; report("changed") return false end
+            end
+            return pressBox("PAD1") and not tc.placementRefused
+        end
+        if tc.chooser then
+            local ch = tc.armadaChoices
+            if op == 9 then
+                local prev = ch.entries[n]
+                local index = ch.first + n - 1
+                local e = rows()[index]
+                if not e or not prev or e.kind ~= prev.kind or e.key ~= prev.key or e.id ~= prev.id or e.slot ~= prev.slot then
+                    report("changed") return false
+                end
+                tc.chooser.row, tc.chooser.tabs = index, nil
+                return pressChooser("PAD1") and not tc.placementRefused
+                    and (tc.box ~= nil or tc.note == "fold" or tc.note == "put")
+            elseif op == 10 and n <= 4 then WC.padTabCtl.touchChooserTab(n)
+            elseif op == 10 and (n == 5 or n == 6) then
+                local first = ch.first + (n == 5 and -ARMADA_PAGE or ARMADA_PAGE)
+                if first < 1 or first > ch.total then return false end
+                tc.chooser.row, tc.chooser.tabs = first, nil
+                report("row")
+            else return false end
+            return true
+        end
+        if op == 0 and ROW[n] and not hidden(ROW[n]) then setTab(ROW[n]); return true end
+        if not skillView() and tc.view ~= "party" then return false end
+        if op == 1 and n <= 4 then
+            if tc.view == "party" then
+                if n == 4 then return false end
+                tc.pset, tc.focus = n, "pdiam"
+                report("set")
+            else WC.padTabCtl.touchSet(n) end
+        elseif op == 2 and n <= 8 then
+            if tc.view == "party" then
+                tc.ppos, tc.focus = n, "pdiam"
+                report("pmove")
+                return PT.pressDiam("PAD1") and tc.focus == "pright"
+            end
+            tc.pos, tc.focus = n, "buttons"
+            if not skillsThere() and not tc.carry then report("locked") return false end
+            return pressButtons("PAD1") and (tc.focus == "skills" or tc.note == "moved"
+                or tc.note == "swapped" or tc.note == "carry-cancel")
+        elseif tc.carry then return false
+        elseif op == 3 and n == 1 and tc.focus == "pright" then
+            tc.pright = #PT.rightRows()
+            return PT.pressRight("PAD1") and tc.chooser ~= nil
+        elseif op == 3 and tc.focus == "skills" and n <= 3 then
+            if n == 3 then return pressSkills("PAD4") and tc.carry ~= nil end
+            if n == 2 and not holdRowThere() then return false end
+            tc.krow = n
+            return pressSkills("PAD1") and tc.chooser ~= nil
+        elseif op == 4 and n <= 2 and modesThere() and gearRows()[n] then
+            tc.focus, tc.mrow = "modes", n
+            return pressModes("PAD1") and tc.focus == "sheet"
+        elseif tc.focus == "sheet" and modesThere() then
+            local v = (op == 6 or op == 8) and n + ARMADA_PAGE or n
+            if (op == 5 or op == 6) and v <= 19 and (tc.sheet == 1) == (v <= 2) then
+                local ok = WC.padTabCtl.holdMode(v)
+                report(ok and "holdmode" or "holdmode-refused")
+                return ok
+            elseif (op == 7 or op == 8) and fightView() and v <= 20 then
+                local ok = pm.alertSet(pm.page(), shownSet(), tc.pos, tc.sheet, v - 1)
+                report(ok and "alert" or "alert-refused")
+                return ok
+            else return false end
+        else return false end
+        return true
     end,
     -- the room is shown but not entered: its chosen set / button / page are sent, so the app shows (and touch changes) the same button
     sync = function() report("sync") end,

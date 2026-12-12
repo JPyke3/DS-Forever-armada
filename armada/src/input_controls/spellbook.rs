@@ -39,6 +39,11 @@ pub(crate) enum SpellAction {
     Start(Spell),
     Tab(Spell, Destination),
     Slot(Spell, bool, u8),
+    EditButton {
+        capture: u64,
+        revision: u64,
+        edit: Edit,
+    },
     Close(u64),
 }
 
@@ -46,9 +51,95 @@ impl SpellAction {
     fn spell(self) -> Option<Spell> {
         match self {
             Self::Start(s) | Self::Tab(s, _) | Self::Slot(s, ..) => Some(s),
-            Self::Close(_) => None,
+            Self::Close(_) | Self::EditButton { .. } => None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Press,
+    Alternate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Situation {
+    Normal,
+    Combat,
+    Party,
+    Radial,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edit {
+    Tab(Situation),
+    Layer(u8),
+    Select(u8),
+    Bind(Side),
+    Move,
+    Back,
+    Confirm,
+    Settings(Side),
+    Timing(u8),
+    Alert(u8),
+    Choose(u8),
+    List(u8),
+    Previous,
+    Next,
+}
+
+impl Edit {
+    fn groups(self) -> Result<[u8; 2], &'static str> {
+        let (op, value) = match self {
+            Self::Tab(tab) => (0, tab as u8 + 1),
+            Self::Layer(set @ 1..=4) => (1, set),
+            Self::Select(pos @ 1..=8) => (2, pos),
+            Self::Bind(side) => (3, side as u8 + 1),
+            Self::Move => (3, 3),
+            Self::Back => (3, 4),
+            Self::Confirm => (3, 5),
+            Self::Settings(side) => (4, side as u8 + 1),
+            Self::Timing(n @ 1..=12) => (5, n),
+            Self::Timing(n @ 13..=19) => (6, n - 12),
+            Self::Alert(n @ 0..=11) => (7, n + 1),
+            Self::Alert(n @ 12..=19) => (8, n - 11),
+            Self::Choose(n @ 1..=12) => (9, n),
+            Self::List(n @ 1..=4) => (10, n),
+            Self::Previous => (10, 5),
+            Self::Next => (10, 6),
+            _ => return Err(BAD_CELL),
+        };
+        // Two distinct group cells survive TapPad's repeat filter. A lone group never commits.
+        Ok([op, (op + value) % 13])
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Visit {
+    #[default]
+    Idle,
+    Queued(SystemTime),
+    Opening(SystemTime),
+    Held(u64),
+    Released,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Release {
+    Book,
+    Opening(SystemTime),
+    Controller(u64),
+}
+
+fn controller_capture(ctl: &Value) -> Option<u64> {
+    (ctl["on"] == true
+        && ctl["ctrl"] == true
+        && ctl["croom"] == true
+        && ctl["via"] == "touch"
+        && ctl["pg"] == "book"
+        && ctl["mode"] == "book")
+        .then(|| ctl["armadaCapture"].as_u64())
+        .flatten()
 }
 
 pub(crate) fn book_room(ctl: &Value) -> bool {
@@ -96,8 +187,9 @@ pub(super) struct SpellFeed {
     book: Option<(SystemTime, Value)>,
     bar: Option<(SystemTime, Value)>,
     ctl: Option<(SystemTime, Value)>,
+    visit: Visit,
     request: Option<Request>,
-    release: Option<SystemTime>,
+    release: Option<(Release, SystemTime)>,
     pub(super) status: String,
 }
 
@@ -125,6 +217,50 @@ impl SpellFeed {
                 && value["armadaAck"] == ticket
             {
                 request.accepted = Some(value["note"] != "armada-refused");
+            }
+            if doc["type"] == "spellsctl" {
+                // A close can race the first two reports ("taken", then "croom"). Only
+                // the latter identifies this visit. Never adopt another room's capture.
+                let opened = controller_capture(&value).filter(|_| value["note"] == "croom");
+                match self.release {
+                    Some((Release::Opening(sent), until)) if stamp >= sent => {
+                        if let Some(id) = opened {
+                            self.release = Some((Release::Controller(id), until));
+                        } else if value["note"] == "croom-nopad" {
+                            self.release = None;
+                        }
+                    }
+                    Some((Release::Controller(id), _))
+                        if controller_capture(&value) != Some(id) =>
+                    {
+                        self.release = None;
+                        if self
+                            .request
+                            .as_ref()
+                            .is_some_and(|r| r.action == SpellAction::Close(id))
+                        {
+                            self.request = None;
+                            self.status.clear();
+                        }
+                    }
+                    _ => {}
+                }
+                match self.visit {
+                    Visit::Opening(sent) if stamp >= sent => {
+                        if let Some(id) = opened {
+                            self.visit = Visit::Held(id);
+                            self.status.clear();
+                        } else if value["note"] == "croom-nopad" {
+                            self.visit = Visit::Idle;
+                            self.status = "WoW could not give the Controller room focus.".into();
+                        }
+                    }
+                    Visit::Held(id) if controller_capture(&value) != Some(id) => {
+                        self.visit = Visit::Released;
+                        self.request = None;
+                    }
+                    _ => {}
+                }
             }
             *target = Some((stamp, value));
         }
@@ -162,10 +298,34 @@ impl SpellFeed {
     ) -> Result<Vec<u32>, &'static str> {
         let book = self.book(action.spell(), now)?;
         let win = &book["win"];
-        if !book_room(ctl) || !ctl["mapRev"].is_u64() || ctl["mapRev"] != win["mapRev"] {
+        if !ctl["mapRev"].is_u64() || ctl["mapRev"] != win["mapRev"] {
             return Err(DIALOG_CHANGED);
         }
         let column = |name: &str| win_column(win, name);
+        if let SpellAction::EditButton {
+            capture,
+            revision,
+            edit,
+        } = action
+        {
+            if self.visit != Visit::Held(capture)
+                || controller_capture(ctl) != Some(capture)
+                || ctl["armadaRev"] != revision
+                || win["armada"] != "c1"
+            {
+                return Err("The controller selection changed. Select the button again.");
+            }
+            return edit
+                .groups()?
+                .into_iter()
+                .map(|g| column(&format!("vb{g}")))
+                .collect();
+        }
+        if !book_room(ctl)
+            && !matches!(action, SpellAction::Close(id) if controller_capture(ctl) == Some(id))
+        {
+            return Err(DIALOG_CHANGED);
+        }
         if let SpellAction::Close(capture) = action {
             if ctl["on"] != true || ctl["via"] != "touch" || ctl["armadaCapture"] != capture {
                 return Err(DIALOG_CHANGED);
@@ -242,6 +402,43 @@ fn spell_tap(
 }
 
 impl InputControls {
+    pub(crate) fn enter_controller(&mut self) {
+        self.enter_controller_at(Clock::now());
+    }
+
+    pub(super) fn enter_controller_at(&mut self, now: Clock) {
+        self.state.armada_pad.handoff();
+        self.state.spells.visit = Visit::Queued(now.wall + POST_TIME);
+        self.state.spells.status = "Waiting for WoW…".into();
+        self.collect_reply();
+        self.advance_spell(now);
+    }
+
+    pub(crate) fn controller_released(&self) -> bool {
+        self.state.spells.visit == Visit::Released
+    }
+
+    pub(crate) fn controller_capture(&self) -> Option<u64> {
+        match self.state.spells.visit {
+            Visit::Held(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn open_controller(&mut self, now: Clock, deadline: SystemTime) -> Result<(), &'static str> {
+        let hub = self.state.fresh_hub(now)?;
+        self.state.settings_ready(hub, now)?;
+        let win = &self.state.spells.book(None, now)?["win"];
+        if win["armada"] != "c1" || hub.pad_layout.is_none() {
+            return Err("Update the packaged Controller add-on to edit buttons.");
+        }
+        let tap = spell_tap(hub, win_column(win, "croom")?, deadline, now)?;
+        self.post(tap, PostOrigin::Spell, now.steady)
+            .map_err(|_| "WoW touch transport is unavailable.")?;
+        self.state.spells.visit = Visit::Opening(now.wall);
+        Ok(())
+    }
+
     pub(crate) fn spell_action(&mut self, action: SpellAction) -> io::Result<()> {
         let result = self.spell_action_at(action, Clock::now());
         if let Err(error) = &result {
@@ -299,15 +496,29 @@ impl InputControls {
     }
 
     pub(crate) fn leave_spellbook(&mut self) {
-        let wait_for_capture = self.state.spells.request.is_some()
-            || self
-                .state
-                .spells
-                .ctl
-                .as_ref()
-                .is_some_and(|(_, ctl)| ctl["via"] == "touch" && ctl["armadaCapture"].is_u64());
+        self.leave_spellbook_at(SystemTime::now());
+    }
+
+    pub(super) fn leave_spellbook_at(&mut self, now: SystemTime) {
+        let feed = &mut self.state.spells;
+        let target = match std::mem::take(&mut feed.visit) {
+            Visit::Opening(sent) => Release::Opening(sent),
+            Visit::Held(id) => Release::Controller(id),
+            Visit::Queued(_) | Visit::Released => return,
+            Visit::Idle => {
+                if feed.release.is_some()
+                    || (feed.request.is_none()
+                        && !feed.ctl.as_ref().is_some_and(|(_, ctl)| {
+                            book_room(ctl) && ctl["via"] == "touch" && ctl["armadaCapture"].is_u64()
+                        }))
+                {
+                    return;
+                }
+                Release::Book
+            }
+        };
         self.cancel_spell_request();
-        self.state.spells.release = wait_for_capture.then(|| SystemTime::now() + POST_TIME);
+        self.state.spells.release = Some((target, now + POST_TIME));
     }
 
     pub(crate) fn finish_spellbook(&mut self) -> bool {
@@ -317,30 +528,58 @@ impl InputControls {
     }
 
     pub(crate) fn enter_spellbook(&mut self) {
-        self.state.spells.release = None;
+        if matches!(self.state.spells.release, Some((Release::Book, _))) {
+            self.state.spells.release = None;
+        }
         self.state.spells.status.clear();
     }
 
     pub(super) fn advance_spell(&mut self, now: Clock) {
-        if let Some(until) = self.state.spells.release {
-            let capture = self.state.spells.ctl.as_ref().and_then(|(_, ctl)| {
-                (book_room(ctl) && ctl["on"] == true && ctl["via"] == "touch")
-                    .then(|| ctl["armadaCapture"].as_u64())
-                    .flatten()
-            });
+        if let Some((target, until)) = self.state.spells.release {
+            let capture = match target {
+                Release::Opening(_) => None,
+                Release::Controller(id) => Some(id),
+                Release::Book => self.state.spells.ctl.as_ref().and_then(|(_, ctl)| {
+                    (book_room(ctl) && ctl["on"] == true && ctl["via"] == "touch")
+                        .then(|| ctl["armadaCapture"].as_u64())
+                        .flatten()
+                }),
+            };
             if now.wall >= until {
                 self.state.spells.release = None;
             } else if let Some(capture) = capture
                 && self.pending.is_none()
+                && self.state.spells.request.is_none()
                 && self.state.next.is_none_or(|at| at <= now.steady)
-                && self
-                    .spell_action_at(SpellAction::Close(capture), now)
-                    .is_ok()
             {
-                self.state.spells.release = None;
+                let sent = self.spell_action_at(SpellAction::Close(capture), now);
+                // Retain the Controller id until the game confirms release. A refused
+                // guard can be retried, but can never adopt a newer capture.
+                if sent.is_ok() && target == Release::Book {
+                    self.state.spells.release = None;
+                }
             }
         }
 
+        if self.state.spells.release.is_none() && self.state.spells.request.is_none() {
+            match self.state.spells.visit {
+                Visit::Queued(deadline) if now.wall < deadline => {
+                    if self.pending.is_none()
+                        && self.state.setting.is_none()
+                        && let Err(error) = self.open_controller(now, deadline)
+                    {
+                        self.state.spells.status = error.into();
+                    }
+                }
+                Visit::Opening(sent) if now.wall < sent + POST_TIME => {}
+                Visit::Queued(_) | Visit::Opening(_) => {
+                    self.state.spells.visit = Visit::Idle;
+                    self.state.spells.status = "WoW did not confirm Controller focus.".into();
+                    self.state.armada_pad.request_release(now.steady);
+                }
+                _ => {}
+            }
+        }
         let Some(mut r) = self.state.spells.request.take() else {
             return;
         };
@@ -355,6 +594,9 @@ impl InputControls {
     fn advance_spell_request(&mut self, r: &mut Request, now: Clock) -> Result<bool, &'static str> {
         match r.accepted {
             Some(true) => return Ok(false),
+            Some(false) if matches!(r.action, SpellAction::EditButton { .. }) => {
+                return Err("WoW declined the controller change.");
+            }
             Some(false) => return Err(DIALOG_CHANGED),
             None => {}
         }
