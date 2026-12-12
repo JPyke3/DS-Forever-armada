@@ -1076,6 +1076,7 @@ impl Companion {
                 let ps = &self.log.world.docs.polestar;
                 if (self.page == Page::Home || self.display == Display::Single)
                     && self.log.world.in_world
+                    && self.settings.prefs.polestar.enabled
                     && ps.guide.as_ref().is_some_and(|g| g.have)
                 {
                     self.rooms.close_journal();
@@ -1448,6 +1449,15 @@ impl Companion {
         changed
     }
 
+    fn sync_polestar(&mut self) {
+        let options = self.settings.prefs.polestar;
+        self.rooms.quests.configure(options, &self.log.world);
+        self.room_map.guide_options = options;
+        self.dashboard_map.guide_options = options;
+        self.dashboard
+            .sync_guide(&self.log.world.docs, options.enabled);
+    }
+
     fn refresh_dashboard_map(&mut self) {
         let map = &self.log.world.fields["map"];
         let zoom = self
@@ -1521,7 +1531,7 @@ impl Companion {
             self.rooms.macros.sync(&self.log.world.fields["macros"]);
         }
         if changed || was_in_world != self.log.world.in_world {
-            self.rooms.quests.sync(&self.log.world);
+            self.sync_polestar();
             self.rooms.professions.tracker.sync(&self.log.world);
             self.dashboard
                 .set_task(self.rooms.professions.tracker.home(&self.log.world));

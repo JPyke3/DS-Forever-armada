@@ -1924,6 +1924,8 @@ impl GuideTool {
 #[derive(Debug, PartialEq)]
 pub struct Guide {
     pub have: bool,
+    pub companion: Option<bool>,
+    pub attached: bool,
     pub none: bool,
     pub id: Option<String>,
     pub stamp: i64,
@@ -1964,6 +1966,8 @@ pub struct Guide {
 impl Guide {
     fn parse(doc: &Map<String, Value>) -> Option<Self> {
         Some(Self {
+            companion: doc_field(doc, "comp").and_then(Value::as_bool),
+            attached: doc_flag(doc, "attached"),
             have: doc_flag(doc, "have"),
             none: doc_flag(doc, "none"),
             id: doc_text(doc, "gid", 40),

@@ -173,6 +173,8 @@ local function tool(key)
 end
 local function checkMenu()
     WC.charKey = value("Proofrunner-Realm")
+    assert(last.pguide.comp and options["ui.shown"])
+    assert(frame(30, 468, 1) and last.pguide.attached)
     local stamp = last.pguide.gs
     assert(last.pgstep.cur == 3 and last.pgstep.g[2].who == "Keeper Dawn")
     assert(frame(22, stamp, 0, 3) and last.pgstep.i == 3 and shown == 2)
@@ -223,6 +225,30 @@ local function checkMenu()
     assert(frame(13, 469))
     now = now + 35
     assert(WC.pg.isOpen())
+    assert(frame(30, 468, 1))
+    assert(tool("shown")() and not options["ui.shown"])
+    tap({36,0,1,11,14,27,19,2})
+    assert(WC.pnav.active)
+    InCombatLockdown = value(true)
+    assert(frame(30, 468, 0) and not WC.pg.attached() and not WC.pg.isOpen())
+    assert(not options["ui.shown"] and not last.pguide.comp)
+    assert(not frame(24, stamp) and shown == 3)
+    WC.snapshot("login")
+    assert(not WC.pg.isOpen() and not last.pguide.comp)
+    InCombatLockdown = value(false)
+    tick()
+    assert(not WC.pnav.active and options["ui.shown"] and options["behavior.autoAccept"])
+    assert(not paused and shown == 3)
+    options["ui.shown"] = false -- independently hidden
+    assert(frame(30, 468, 1) and frame(30, 468, 0))
+    assert(not options["ui.shown"])
+    options["ui.shown"] = true
+    assert(frame(30, 468, 1) and frame(13, 468))
+    assert(tool("shown")() and not options["ui.shown"])
+    now = now + 61
+    tick()
+    assert(not WC.pg.attached() and options["ui.shown"])
+    assert(frame(30, 468, 1) and frame(13, 468))
 end
 if not fixture then checkMenu() end
 local selected

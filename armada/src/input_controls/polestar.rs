@@ -2,6 +2,7 @@ use super::{Clock, Dispatch, InputControls, PostOrigin, TapRow, io};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Command {
+    Companion(bool),
     Open,
     Renew,
     Close,
@@ -45,6 +46,7 @@ impl Command {
             Self::NewTab { .. } => 27,
             Self::Skip { .. } => 28,
             Self::Undo { .. } => 29,
+            Self::Companion(_) => 30,
             Self::Navigate { .. } | Self::Keep | Self::Cancel => return None,
         })
     }
@@ -52,7 +54,7 @@ impl Command {
     /// Map.lua's pnav row. Only columns 0..35 are digits. 36..39 start or end a command.
     fn columns(self) -> Option<Vec<u32>> {
         let (stamp, index) = match self {
-            Self::Open | Self::Close => (468, None),
+            Self::Open | Self::Close | Self::Companion(_) => (468, None),
             Self::Renew => (469, None),
             Self::Undo { stamp }
             | Self::Back { stamp }
@@ -105,6 +107,7 @@ impl Command {
             cells.push(index as u32 % 36);
         }
         match self {
+            Self::Companion(enabled) => cells.push(u32::from(enabled)),
             Self::Tick { goal, .. } if (1..36).contains(&goal) => cells.push(goal as u32),
             Self::Tool { value, .. } if value == 0 || (6..=20).contains(&value) => {
                 cells.push(value as u32)
@@ -132,7 +135,7 @@ impl InputControls {
             return Err(io::Error::other("Waiting for the previous game request."));
         }
         let hub = self.state.fresh_hub(now).map_err(io::Error::other)?;
-        let plain = matches!(command.op(), Some(13..=16 | 19 | 22..=25 | 28 | 29));
+        let plain = matches!(command.op(), Some(13..=16 | 19 | 22..=25 | 28..=30));
         if plain && hub.data["combat"] == true {
             if hub.data["typing"] != false
                 || self.state.settled_at.is_some_and(|at| now.steady < at)
@@ -179,6 +182,14 @@ mod tests {
     fn guide_commands_keep_the_stamp_and_all_arguments_inside_the_frame() {
         let stamp = 487;
         let step = 61;
+        assert_eq!(
+            Companion(false).columns().unwrap(),
+            [38, 12, 30, 13, 0, 0, 7]
+        );
+        assert_eq!(
+            Companion(true).columns().unwrap(),
+            [38, 12, 30, 13, 0, 1, 8]
+        );
         assert_eq!(Open.columns().unwrap(), [38, 12, 13, 13, 0, 26]);
         assert_eq!(Renew.columns().unwrap(), [38, 12, 13, 13, 1, 27]);
         assert_eq!(Close.columns().unwrap(), [38, 12, 14, 13, 0, 27]);

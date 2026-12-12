@@ -2736,6 +2736,7 @@ function WC.pnav.say(op, ok, why)
     end)
 end
 function WC.pnav.go(m, x, y)
+    if WC.pg.disabled() then return WC.pnav.say("go", false, "disabled") end
     local api = WC.pnav.api()
     if not api then return WC.pnav.say("go", false, "no Polestar") end
     local okN, res = pcall(api.Navigate, WC.pnav.OWNER, m, x, y, "DS Forever")
@@ -3154,6 +3155,7 @@ function WC.pqol.now()
     return m
 end
 function WC.pqol.apply()
+    if WC.pg and WC.pg.disabled() then return end
     local P = WC.pqol.ns()
     if not P then return end
     if InCombatLockdown() then WC.pqol.pending = true; return end      -- Polestar's own listeners may touch its secure step button
@@ -3579,7 +3581,7 @@ C_Timer.NewTicker(1, function() pcall(WC.pstep.tick) end)
 WC.pg = { V = "pg4", byHand = {}, carried = {}, OPEN_S = 60, EVERY_S = 15, CHUNK = 40, PER_FRAME = 20, SUGGEST = 5, TAP_S = 2, OPEN_KEEP = 469,
           -- op -> its args' count
           LEN = { [13] = 0, [14] = 0, [15] = 2, [16] = 0, [17] = 2, [18] = 1, [19] = 0, [20] = 1, [21] = 0, [22] = 2, [23] = 3, [24] = 0, [25] = 0,
-                  [26] = 3, [27] = 2, [28] = 2, [29] = 0 },
+                  [26] = 3, [27] = 2, [28] = 2, [29] = 0, [30] = 1 },
           -- ops refused in a fight (D3): Load guide, Continue, Choose route, Reset
           FIGHT = { [17] = true, [18] = true, [20] = true, [21] = true, [26] = true, [27] = true },
           CATS = { "Leveling", "Class", "Professions", "Reputation", "Exploration", "Legacy", "Collectibles" },
@@ -3621,10 +3623,61 @@ function WC.pg.num(v)
     if type(v) ~= "number" or (WC.isPlain and not WC.isPlain(v)) then return nil end
     return v
 end
+-- The display preference is independent of installing Polestar. Mirror the
+-- opt-out so login cannot start a guide before Armada has a chance to connect.
+function WC.pg.disabled()
+    return type(WowCompanionDB) == "table" and WowCompanionDB.pgOff == true
+end
+function WC.pg.attached()
+    return WC.pg.at ~= nil and GetTime() - WC.pg.at <= WC.pg.OPEN_S
+end
+function WC.pg.restoreWindow()
+    local db = type(WowCompanionDB) == "table" and WowCompanionDB.pgHidden
+    local k = db and WC.pqol.key()
+    if not (k and db[k]) then return end
+    local P = WC.pqol.ns()
+    if not P then return end
+    if P.Get("ui.shown") == false then
+        if WC.pg.attached() and not WC.pg.restorePending then return end
+        WC.pg.restorePending = true
+        if InCombatLockdown() then return end
+        P.Set("ui.shown", true)
+        if not P.Get("ui.shown") then return end
+    end
+    db[k], WC.pg.restorePending = nil, nil
+end
+function WC.pg.window(P, show)
+    local k = WC.pqol.key()
+    if not k then return false end
+    if type(WowCompanionDB) ~= "table" then WowCompanionDB = {} end
+    local db = WowCompanionDB.pgHidden or {}
+    WowCompanionDB.pgHidden = db
+    P.Set("ui.shown", show)
+    if P.Get("ui.shown") ~= show then return false end
+    db[k] = not show or nil
+    WC.pg.restorePending = nil
+    return true
+end
+function WC.pg.disconnect()
+    local pg = WC.pg
+    pg.at, pg.openAt, pg.passN = nil, nil, (pg.passN or 0) + 1
+    WC.pnav.psAt, WC.pnav.psSaid = nil, true
+    WC.pnav.follow(false)
+    pg.releasing = WC.pnav.active
+    pg.dirty(false)
+    pg.release()
+end
+function WC.pg.release()
+    if WC.pg.releasing and not InCombatLockdown() then
+        WC.pnav.cancel("companion disconnected")
+        WC.pg.releasing = nil
+    end
+    WC.pg.restoreWindow()
+end
 -- the tab is open in the app (op 13 within OPEN_S)
 function WC.pg.isOpen()
     local at = WC.pg.openAt
-    return type(at) == "number" and GetTime() - at <= WC.pg.OPEN_S
+    return not WC.pg.disabled() and type(at) == "number" and GetTime() - at <= WC.pg.OPEN_S
 end
 -- something Polestar said changed: the docs again (at most once a second); [steps]: the step statuses / titles too
 function WC.pg.dirty(steps)
@@ -3943,6 +3996,7 @@ function WC.pg.controls(E, P, id, step, wanted)
             if second then enabled = enabled and P.Get(second) == true end
             add(key, function()
                 local new = not enabled
+                if key == "shown" then return WC.pg.window(P, new) end
                 if key == "transparent" then new = new and "transparent" or "standard" end
                 P.Set(path, new)
                 if second then P.Set(second, new) end
@@ -3971,7 +4025,8 @@ function WC.pg.summary()
     if not E then return { type = "pguide", v = WC.pg.V, have = false } end
     local id, g = WC.pg.active(E, G)
     local open = WC.pg.isOpen()
-    local d = { type = "pguide", v = WC.pg.V, have = true, tb = open or nil }
+    local d = { type = "pguide", v = WC.pg.V, have = true, tb = open or nil,
+                comp = not WC.pg.disabled(), attached = WC.pg.attached() }
     local okI, s = pcall(E.GetStepIndex)
     d.s = okI and WC.pg.num(s) or nil
     if open then
@@ -4215,7 +4270,7 @@ if WC.onSnapshot then
     WC.onSnapshot("polestar", function(reason)
         if not WC.pg.api() then return end
         if reason == "login" or reason == "manual" then
-            WC.pg.opened()
+            if WC.pg.disabled() then WC.pg.flush(true) else WC.pg.opened() end
         end
     end)
 end
@@ -4223,6 +4278,21 @@ end
 -- ---- one framed command: run it when whole, right and still meant for what Polestar shows
 function WC.pg.run(op, stamp, a)
     local E, G, P = WC.pg.api()
+    if op == 30 then
+        if stamp ~= 468 or (a[1] ~= 0 and a[1] ~= 1) then return WC.pg.say(op, false, "garbled") end
+        if type(WowCompanionDB) ~= "table" then WowCompanionDB = {} end
+        local enable = a[1] == 1
+        local changed = enable ~= WC.pg.attached() or enable == WC.pg.disabled()
+        WowCompanionDB.pgOff = not enable
+        if enable then
+            WC.pg.at = GetTime()
+        else
+            WC.pg.disconnect()
+        end
+        if changed then WC.pg.flush(true) end
+        return WC.pg.say(op, true)
+    end
+    if WC.pg.disabled() and op ~= 14 then return WC.pg.say(op, false, "disabled") end
     -- op 13's stamp: OPEN_KEEP (469) = the app's 20 s "still open" (the open goes on, nothing resent: the design's CPU rule, statuses
     -- only on Polestar's changes; a lapsed open is a fresh one); any other (the app's 468) = the tab opened (everything again, the pass)
     if op == 13 then
@@ -4725,6 +4795,9 @@ do
     local f = CreateFrame("Frame")
     pcall(function() f:RegisterEvent("PLAYER_LOGOUT") end)
     f:SetScript("OnEvent", function()
+        WC.pg.at = nil
+        pcall(WC.pg.restoreWindow)
+        if WC.pg.disabled() then return end
         local K = WC.pg.keep
         if K.state ~= "done" then return end                          -- (no look this session: the mirror stays as it was)
         pcall(K.note)
@@ -4751,6 +4824,15 @@ do
             return
         end
         PG.gone = false
+        if PG.at and not PG.attached() then pcall(PG.disconnect) end
+        pcall(PG.release)
+        if PG.disabled() then
+            if PG.dirtyAt or GetTime() - PG.sentAt > PG.EVERY_S then
+                PG.dirtyAt = nil
+                pcall(PG.flush, true)
+            end
+            return
+        end
         pcall(PG.listen)
         if PG.stepsDirty and PG.isOpen() then PG.stepsDirty = false; pcall(PG.pass) end
         -- pgk1 (issue 644): the login's look first (Polestar's progress put back after an end without a log out); pg3 waits for it

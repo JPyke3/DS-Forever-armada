@@ -20,9 +20,9 @@ pub enum Tab {
 }
 
 impl Tab {
-    fn available(docs: &Docs) -> Vec<Self> {
+    fn available(docs: &Docs, enabled: bool) -> Vec<Self> {
         let mut tabs = vec![Self::Log];
-        if docs.polestar.guide.as_ref().is_some_and(|g| g.have) {
+        if enabled && docs.polestar.guide.as_ref().is_some_and(|g| g.have) {
             tabs.push(Self::Polestar);
         }
         if docs.questie.header.as_ref().is_some_and(|h| h.ok) {
@@ -35,6 +35,7 @@ impl Tab {
 #[derive(Default)]
 pub(crate) struct State {
     tab: Tab,
+    options: crate::terrain_view::GuideOptions,
     on_tabs: bool,
     selected: Option<QuestKey>,
     guide: guide::Cursor,
@@ -118,17 +119,31 @@ impl State {
         self.error.take()
     }
 
+    pub(crate) fn configure(&mut self, options: crate::terrain_view::GuideOptions, world: &World) {
+        self.options = options;
+        if !options.enabled {
+            self.guide = guide::Cursor::default();
+            self.renew_route = None;
+        }
+        self.sync(world);
+    }
+
     pub(crate) fn sync(&mut self, world: &World) {
         if !world.in_world {
-            *self = Self::default();
+            *self = Self {
+                options: self.options,
+                ..Self::default()
+            };
             return;
         }
-        if !Tab::available(&world.docs).contains(&self.tab) {
+        if !Tab::available(&world.docs, self.options.enabled).contains(&self.tab) {
             self.tab = Tab::Log;
             self.on_tabs = false;
             self.error = None;
         }
-        self.guide.sync(&world.docs.polestar);
+        if self.options.enabled {
+            self.guide.sync(&world.docs.polestar);
+        }
         self.book.sync(&world.docs.questie);
         if world.fields["quests"]["list"]
             .as_array()
@@ -171,7 +186,7 @@ impl State {
         }
         let along_tabs = self.on_tabs && matches!(press, Navigate(Left | Right));
         if matches!(press, PageLeft | PageRight) || along_tabs {
-            let tabs = Tab::available(&world.docs);
+            let tabs = Tab::available(&world.docs, self.options.enabled);
             let index = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
             let next = if matches!(press, PageLeft | Navigate(Left)) {
                 index.checked_sub(1)
@@ -218,7 +233,13 @@ impl State {
         world: &World,
         controls: Option<&mut InputControls>,
     ) -> Task<Message> {
-        if matches!(action, Action::Idle) {
+        if matches!(action, Action::Idle)
+            || (!self.options.enabled
+                && matches!(
+                    action,
+                    Action::Guide(_) | Action::Opacity(_) | Action::Command(_)
+                ))
+        {
             return Task::none();
         }
         self.error = None;
@@ -226,7 +247,7 @@ impl State {
         let doc = &world.fields["quests"];
         match action {
             Action::OpenTab(tab) | Action::FocusTabs(tab) => {
-                if !Tab::available(&world.docs).contains(&tab) {
+                if !Tab::available(&world.docs, self.options.enabled).contains(&tab) {
                     return Task::none();
                 }
                 self.tab = tab;
@@ -302,7 +323,7 @@ impl State {
     ) -> Pane<'a> {
         let doc = &world.fields["quests"];
         let mut controls = row![].spacing(5).align_y(iced::Alignment::Center);
-        for item in Tab::available(&world.docs) {
+        for item in Tab::available(&world.docs, self.options.enabled) {
             let caption = match item {
                 Tab::Log => count(&doc["maxQ"]).filter(|n| *n > 0).map_or_else(
                     || tr("Quests").into(),
@@ -784,6 +805,57 @@ mod tests {
     }
 
     #[test]
+    fn companion_renews_only_a_supported_enabled_connection() {
+        let world = replay(&[json!({"type":"pguide","have":true,"comp":true,"attached":true})]);
+        let ps = &world.docs.polestar;
+        let now = Instant::now();
+        let mut session = guide::Session::default();
+        assert_eq!(
+            session.companion(true, ps, now),
+            Some(Command::Companion(true))
+        );
+        session.heartbeat = Some(now + Duration::from_secs(20));
+        assert_eq!(session.companion(true, ps, now), None);
+        assert_eq!(
+            session.companion(false, ps, now),
+            Some(Command::Companion(false))
+        );
+        let off = replay(&[json!({"type":"pguide","have":true,"comp":false})]);
+        assert_eq!(session.companion(false, &off.docs.polestar, now), None);
+        assert_eq!(
+            session.companion(true, &off.docs.polestar, now),
+            Some(Command::Companion(true))
+        );
+        let old = replay(&[json!({"type":"pguide","have":true})]);
+        assert_eq!(session.companion(true, &old.docs.polestar, now), None);
+    }
+
+    #[test]
+    fn disabling_polestar_drops_its_tab_but_keeps_questie_and_manual_selection() {
+        let mut world = replay(&[
+            json!({"type":"pguide","have":true,"gs":489,"s":1,"n":2}),
+            json!({"type":"qie","ok":true,"set":4}),
+        ]);
+        let mut state = State::default();
+        state.open_polestar(&world.docs.polestar);
+        world.fields["quests"] = json!({"list":[{"id":42,"title":"Keep this quest"}]});
+        state.selected = Some(QuestKey::by_id(42));
+        state.renew_route = Some(Instant::now());
+        let mut options = state.options;
+        options.enabled = false;
+        state.configure(options, &world);
+        assert_eq!(state.tab, Tab::Log);
+        assert!(state.renew_route.is_none());
+        assert_eq!(state.selected.as_ref().unwrap().id, Some(42));
+        assert_eq!(Tab::available(&world.docs, false), [Tab::Log, Tab::Questie]);
+        let _ = state.update("quests", Action::OpenTab(Tab::Polestar), &world, None);
+        assert_eq!(state.tab, Tab::Log);
+        state.configure(Default::default(), &world);
+        drive(&mut state, &world, "quests", &[Up, Right, Down]);
+        assert_eq!(state.tab, Tab::Polestar);
+    }
+
+    #[test]
     fn guide_follows_live_steps_but_keeps_manual_previews_and_the_reopened_tab() {
         let mut world = replay(&[
             json!({"type":"pguide","have":true,"ta":1,"gs":489,"n":20,"s":9,"tabs":[{"s":489},{"s":893}]}),
@@ -834,7 +906,10 @@ mod tests {
         state.sync(&world);
         assert_eq!(state.tab, Tab::Log);
         world.docs.polestar.guide = None;
-        assert_eq!(Tab::available(&world.docs), [Tab::Log]);
+        assert_eq!(
+            Tab::available(&world.docs, state.options.enabled),
+            [Tab::Log]
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(in crate::rooms::quests) struct Session {
     renew: Option<Instant>,
+    pub(in crate::rooms::quests) heartbeat: Option<Instant>,
     request: Option<(Command, Instant)>,
     pending: Option<(Command, u64, Instant)>,
     retry: Option<Instant>,
@@ -64,6 +65,17 @@ impl Session {
         Some(result)
     }
 
+    pub(in crate::rooms::quests) fn companion(
+        &self,
+        enabled: bool,
+        ps: &Polestar,
+        now: Instant,
+    ) -> Option<Command> {
+        let guide = ps.guide.as_ref()?;
+        let refresh = enabled && (!guide.attached || self.heartbeat.is_none_or(|at| at <= now));
+        (guide.companion? != enabled || refresh).then_some(Command::Companion(enabled))
+    }
+
     fn due(
         &mut self,
         visible: bool,
@@ -97,6 +109,9 @@ impl Session {
 
 impl State {
     pub(crate) fn open_polestar(&mut self, ps: &Polestar) {
+        if !self.options.enabled {
+            return;
+        }
         self.tab = Tab::Polestar;
         self.on_tabs = false;
         self.guide = Cursor::default();
@@ -115,6 +130,13 @@ impl State {
         let session = &mut self.session;
         if let Some(reply) = session.poll(ps, input, now) {
             match reply {
+                Ok(Command::Companion(enabled)) => {
+                    session.heartbeat = enabled.then_some(now + Duration::from_secs(20));
+                    if !enabled {
+                        session.renew = None;
+                        session.request = None;
+                    }
+                }
                 Ok(Command::Open | Command::Renew) => {
                     session.renew = Some(now + Duration::from_secs(20))
                 }
@@ -132,8 +154,10 @@ impl State {
                 {
                     self.guide = self.guide.at(Mode::Current);
                 }
-                Err(error) if visible => {
-                    self.error = Some(error);
+                Err(error) => {
+                    if visible {
+                        self.error = Some(error);
+                    }
                     session.retry = Some(now + Duration::from_secs(2));
                 }
                 _ => {}
@@ -142,7 +166,18 @@ impl State {
         if session.pending.is_some() || session.retry.is_some_and(|at| at > now) {
             return;
         }
-        let Some(command) = session.due(visible, self.guide, ps, now) else {
+        if !ps.guide.as_ref().is_some_and(|g| g.have) {
+            *session = Session::default();
+            return;
+        }
+        let enabled = self.options.enabled;
+        let Some(command) = session.companion(enabled, ps, now).or_else(|| {
+            if enabled {
+                session.due(visible, self.guide, ps, now)
+            } else {
+                None
+            }
+        }) else {
             return;
         };
         if session.send(input, command, ps, now).is_err() {
@@ -150,6 +185,7 @@ impl State {
             return;
         }
         match command {
+            Command::Companion(_) => {}
             Command::Open | Command::Renew => session.renew = Some(now + Duration::from_secs(5)),
             Command::Close => session.renew = None,
             _ => session.request = Some((command, now + Duration::from_secs(5))),

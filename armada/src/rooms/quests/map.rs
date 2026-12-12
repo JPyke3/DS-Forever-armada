@@ -85,7 +85,7 @@ impl State {
     // requested here, acknowledged by Polestar, while the player still has Map open.
     pub(crate) fn keep_route(&mut self, docs: &Docs, controls: &mut InputControls) {
         let now = Instant::now();
-        if self.renew_route.is_none_or(|at| now < at) {
+        if !self.options.enabled || self.renew_route.is_none_or(|at| now < at) {
             return;
         }
         if !navigating(docs) {
@@ -120,6 +120,7 @@ impl State {
             }),
             Navigate(Up)
                 if self.map.focus == Focus::Map
+                    && self.options.enabled
                     && navigating(&world.docs)
                     && !world.docs.corpse_run() =>
             {
@@ -135,7 +136,7 @@ impl State {
                 detail: true,
                 ..self.map
             }),
-            Navigate(Accept) if self.map.detail => {
+            Navigate(Accept) if self.map.detail && self.options.enabled => {
                 let target = selected.and_then(|q| destination(&world.fields["map"], q.key.id?));
                 route_action(world, target).unwrap_or(Action::Idle)
             }
@@ -194,7 +195,7 @@ impl State {
                 .push(iced::widget::horizontal_space())
                 .spacing(9)
                 .align_y(iced::Alignment::Center);
-        if navigating(&world.docs) && !world.docs.corpse_run() {
+        if self.options.enabled && navigating(&world.docs) && !world.docs.corpse_run() {
             let caption = if self.map.focus == Focus::Map {
                 format!("▲  {}", tr("Stop route"))
             } else {
@@ -214,14 +215,20 @@ impl State {
                 .padding(0)
                 .height(Fill)
         ]
-        .push_maybe(route_label(&world.docs).map(|s| text(s).size(16).color(GOLD)))
+        .push_maybe(
+            route_label(&world.docs)
+                .filter(|_| self.options.enabled || world.docs.corpse_run())
+                .map(|s| text(s).size(16).color(GOLD)),
+        )
         .spacing(4)
         .width(Length::FillPortion(3));
         if self.map.detail
             && let Some(q) = selected
         {
             let mut detail = quest_detail(q, doc, art);
-            if let Some(command) = route_action(world, target) {
+            if self.options.enabled
+                && let Some(command) = route_action(world, target)
+            {
                 detail = column![confirm(badge, "Route here", msg(command)), detail].spacing(6);
             }
             left =

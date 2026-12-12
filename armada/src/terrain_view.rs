@@ -19,6 +19,24 @@ use crate::terrain::{
 const GRID_YARDS: f64 = 50.0;
 const MINIMAP_ZOOM_DURATION: Duration = Duration::from_millis(180);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub(crate) struct GuideOptions {
+    pub enabled: bool,
+    pub inline: bool,
+    hidden: u16,
+}
+
+impl Default for GuideOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            inline: true,
+            hidden: 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
     ZoomIn,
@@ -110,6 +128,7 @@ impl MinimapScale {
 }
 
 pub(crate) struct TerrainView {
+    pub(crate) guide_options: GuideOptions,
     mode: Option<MapView>,
     place: Value,
     current: Option<MapFrame>,
@@ -123,6 +142,7 @@ pub(crate) struct TerrainView {
 impl TerrainView {
     pub(crate) fn new(pixel_scale: f32) -> Self {
         Self {
+            guide_options: GuideOptions::default(),
             mode: None,
             place: Value::Null,
             current: None,
@@ -810,7 +830,8 @@ impl TerrainView {
                 if let Some(point) = target.and_then(marker_point) {
                     ring(layer, point, gold);
                 }
-                if let Some(step) = docs.polestar.step.as_ref().filter(|s| Some(s.map) == zone)
+                if self.guide_options.enabled
+                    && let Some(step) = docs.polestar.step.as_ref().filter(|s| Some(s.map) == zone)
                     && let Some(point) = step.x.zip(step.y).and_then(marker_point)
                 {
                     ring(layer, point, ice);
@@ -818,7 +839,12 @@ impl TerrainView {
             }
             if let Some(projection) = projection {
                 let world = |c, x, y| projection.world_marker(c, x, y).map(pixel);
-                if let Some(path) = docs.polestar.path.as_ref().filter(|p| p.death == dead) {
+                if let Some(path) = docs
+                    .polestar
+                    .path
+                    .as_ref()
+                    .filter(|p| p.death == dead && (dead || self.guide_options.enabled))
+                {
                     for leg in &path.legs {
                         let mut points = leg
                             .points

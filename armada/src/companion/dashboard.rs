@@ -343,7 +343,6 @@ impl Dashboard {
             }
             self.previous[index].clone_from(current);
         }
-        self.polestar = guide_objective(docs);
         self.top.observe(fields, now);
         self.update_hud(fields, docs);
         if self.top.live {
@@ -679,6 +678,10 @@ impl Dashboard {
                 focus::control(stack![content, opaque(layer)], action, None)
             }
         }
+    }
+
+    pub(super) fn sync_guide(&mut self, docs: &Docs, enabled: bool) {
+        self.polestar = enabled.then(|| guide_objective(docs)).flatten();
     }
 
     fn card(&self) -> Option<&Quest> {
