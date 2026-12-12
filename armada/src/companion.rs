@@ -237,6 +237,7 @@ enum Message {
     Context(context::Touch),
     FaceLeft,
     FaceTop,
+    OpenPolestar,
     Power(PowerAction),
     GameExited,
     Wheel(wheel::Action),
@@ -655,6 +656,17 @@ impl Companion {
         if self.animating() {
             subscriptions
                 .push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
+        } else if self.closing_at.is_none()
+            && self.power == Power::Idle
+            && !self.settings.prefs.lighter
+            && (((self.page == Page::Home || self.inline_guide_map())
+                && self.dashboard_map.guide_animating())
+                || (self.page == Page::Room(MAP)
+                    && self.rooms.quest_room("map")
+                    && self.room_map.guide_animating()))
+        {
+            subscriptions
+                .push(iced::time::every(Duration::from_millis(50)).map(|_| Message::Frame));
         }
         if self.display == Display::Single {
             return Subscription::batch(subscriptions);
@@ -996,12 +1008,12 @@ impl Companion {
             Message::FaceLeft if self.page == Page::HomeMenu => {
                 self.select_pause(WheelControl::EditHome)
             }
-            Message::FaceLeft if self.page == Page::Room(SOCIAL) => {
+            Message::FaceLeft if matches!(self.page, Page::Room(SOCIAL | QUESTS)) => {
                 self.navigate_pad(PadPress::FaceLeft)
             }
             Message::FaceTop
                 if self.dashboard.bags.active()
-                    || self.page == Page::Room(SOCIAL)
+                    || matches!(self.page, Page::Room(SOCIAL | QUESTS))
                     || (self.display == Display::Single && self.page == Page::Room(MAP)) =>
             {
                 self.navigate_pad(PadPress::FaceTop)
@@ -1071,6 +1083,19 @@ impl Companion {
             Message::Tool(tool) if self.pause_tool().is_some() => self.open_pause_tool(tool),
             Message::Tool(_) => Task::none(),
             Message::Settings(event) => self.update_settings(event),
+            Message::OpenPolestar => {
+                let ps = &self.log.world.docs.polestar;
+                if (self.page == Page::Home || self.display == Display::Single)
+                    && self.log.world.in_world
+                    && self.settings.prefs.polestar.enabled
+                    && ps.guide.as_ref().is_some_and(|g| g.have)
+                {
+                    self.rooms.close_journal();
+                    self.rooms.quests.open_polestar(ps);
+                    return self.show(Page::Room(QUESTS));
+                }
+                Task::none()
+            }
             Message::Bottom(bottom::Event::TapQuest)
                 if self.page == Page::Home
                     && self.log.world.in_world
@@ -1120,6 +1145,12 @@ impl Companion {
                 .rooms
                 .update(message, &self.log.world, self.controls.as_mut())
                 .map(Message::Room),
+            Message::Room(rooms::Message::Quest(rooms::quests::Action::GuideMap(action))) => {
+                self.guide_map(action)
+            }
+            Message::Room(rooms::Message::Map(event)) if self.inline_guide_map() => {
+                self.handle(Message::DashboardMap(event))
+            }
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
                     match message {
@@ -1311,13 +1342,21 @@ impl Companion {
                 Task::none()
             }
             Message::DashboardMap(_)
-                if (self.page != Page::Home && self.display != Display::Single)
+                if (self.page != Page::Home
+                    && self.display != Display::Single
+                    && !self.inline_guide_map())
                     || self.dashboard.bags.tooltip().is_some() =>
             {
                 Task::none()
             }
             Message::DashboardMap(message) => {
                 let step = match message {
+                    terrain_view::Message::ExpandGuide => {
+                        return self.guide_map(rooms::quests::MapAction::Open(
+                            rooms::quests::Origin::Home,
+                            false,
+                        ));
+                    }
                     terrain_view::Message::ZoomIn => -1,
                     terrain_view::Message::ZoomOut => 1,
                     _ => return Task::none(),
@@ -1435,6 +1474,70 @@ impl Companion {
         changed
     }
 
+    fn inline_guide_map(&self) -> bool {
+        self.page == Page::Room(QUESTS)
+            && self.rooms.quest_room("quests")
+            && self.rooms.quests.inline_map()
+    }
+
+    fn guide_map(&mut self, action: rooms::quests::MapAction) -> Task<Message> {
+        use rooms::quests::{MapAction::*, Origin};
+        use settings::{Event, Preference};
+        let opts = self.settings.prefs.polestar;
+        if !opts.enabled || !self.log.world.in_world {
+            return Task::none();
+        }
+        match action {
+            Open(origin, layers) => {
+                if !self
+                    .log
+                    .world
+                    .docs
+                    .polestar
+                    .guide
+                    .as_ref()
+                    .is_some_and(|g| g.have && !g.none)
+                {
+                    return Task::none();
+                }
+                let task = if self.page == Page::Room(MAP) {
+                    Task::none()
+                } else {
+                    self.show(Page::Room(MAP))
+                };
+                self.rooms.quests.expand(origin, layers);
+                task
+            }
+            Return(origin) => {
+                self.rooms.quests.collapse();
+                match origin {
+                    Origin::Guide => {
+                        self.rooms
+                            .quests
+                            .open_polestar(&self.log.world.docs.polestar);
+                        self.show(Page::Room(QUESTS))
+                    }
+                    Origin::Home => self.show(Page::Home),
+                    Origin::Map => Task::none(),
+                }
+            }
+            Inline => self.update_settings(Event::Preference(Preference::InlineMap(!opts.inline))),
+            Layer(layer) => self.update_settings(Event::Preference(Preference::MapLayer(
+                layer,
+                !opts.shows(layer),
+            ))),
+        }
+    }
+
+    fn sync_polestar(&mut self) {
+        let options = self.settings.prefs.polestar;
+        self.rooms.quests.configure(options, &self.log.world);
+        self.room_map.sync_guide(options, &self.log.world.docs);
+        self.dashboard_map.sync_guide(options, &self.log.world.docs);
+        self.dashboard
+            .sync_guide(&self.log.world.docs, options.enabled);
+    }
+
     fn refresh_dashboard_map(&mut self) {
         let map = &self.log.world.fields["map"];
         let zoom = self
@@ -1444,6 +1547,7 @@ impl Companion {
             .minimap_zoom(map["indoors"].as_bool() == Some(true));
         let visible = self.log.world.in_world
             && (self.display == Display::Single
+                || self.inline_guide_map()
                 || (!matches!(self.page, Page::Room(_)) && !self.settings.prefs.lighter));
         self.dashboard_map.refresh_minimap(
             self.terrain.as_ref(),
@@ -1508,7 +1612,7 @@ impl Companion {
             self.rooms.macros.sync(&self.log.world.fields["macros"]);
         }
         if changed || was_in_world != self.log.world.in_world {
-            self.rooms.quests.sync(&self.log.world);
+            self.sync_polestar();
             self.rooms.professions.tracker.sync(&self.log.world);
             self.dashboard
                 .set_task(self.rooms.professions.tracker.home(&self.log.world));
@@ -1790,6 +1894,16 @@ impl Companion {
             }
             if self.page == Page::Room(BUFFS) || self.single.sheet == single::Sheet::AuraDetail {
                 controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
+            }
+            if in_world {
+                let guide_visible =
+                    self.page == Page::Room(QUESTS) && self.rooms.quest_room("quests");
+                self.rooms.quests.advance_guide(
+                    guide_visible,
+                    &self.log.world.docs.polestar,
+                    controls,
+                    now,
+                );
             }
             if in_world && room_open {
                 self.rooms.quests.keep_route(&self.log.world.docs, controls);
@@ -3121,7 +3235,11 @@ impl Companion {
                             &self.log.world,
                             &self.assets,
                             &self.rooms,
-                            &self.room_map,
+                            if self.inline_guide_map() {
+                                &self.dashboard_map
+                            } else {
+                                &self.room_map
+                            },
                             self.controller.display(),
                             self.ui_scale,
                             self.viewport,

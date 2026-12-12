@@ -74,6 +74,63 @@ Polestar = {
             GetRouteGeometry=function() return geometry end, IsHeld=function() return UnitIsGhost() end },
     QoL = {},
 }
+local options = {
+    ["ui.shown"]=true, ["ui.locked"]=false, ["ui.opacity"]=1, ["ui.compact"]=false, ["ui.style"]="standard",
+    ["nav.arrow"]=true, ["nav.routeLines"]=true, ["behavior.autoAccept"]=false, ["behavior.autoTurnin"]=false,
+    ["qol.sellJunk"]=false, ["qol.buyGoals"]=false, ["qol.autoRepair"]=false,
+}
+local paused, shown, pinned, skipped, ticked, opened, service, panel = false, 2, false, {}, false
+local P, E = Polestar, Polestar.Engine
+P.Get = function(key) return options[key] end
+P.Set = function(key, v) assert(options[key] ~= nil); options[key] = v end
+P.Paused = function() if paused then return "hand" end end
+P.TogglePaused = function() paused = not paused end
+P.UI = {
+    ShowLookup=function() panel = "lookup" end,
+    ShowOptions=function() panel = "options" end,
+    GuideCarried=value("carried"), ShowQuestRoom=function() panel = "cleanup" end,
+}
+P.Handins, P.RoutePlan = {Ready=value({101})}, {Unneeded=value({102})}
+P.Free = {IsOn=value(false),Toggle=function() end}
+local trip
+P.Nav.nearby = {MenuItems=value({{key="innkeeper",label="Innkeeper"}}), Go=function(key) service,trip = key,{}; return true end}
+P.Nav.Trip = function() return trip end
+P.Nav.EndTrip = function() trip=nil end
+P.Nav.API.Target = value({map=47,x=0.41,y=0.53,title="Keeper Dawn"})
+P.Compat = {IsOnQuest=value(true), IsQuestReadyForTurnIn=value(false), GetQuestTitle=C_QuestLog.GetTitleForQuestID}
+P.CharState = value({skipped={woods=skipped}})
+E.GetStepIndex = function() return shown end
+E.Next = function() shown = math.min(shown+1, 3) end
+E.Prev = function() shown = math.max(shown-1, 1) end
+E.Goto = function(i) shown = i end
+E.OpenTab = function(id) opened = id; return 2 end
+E.ClosedTabs = value({{guideId="lost",title="Closed guide"}})
+E.ReopenClosedTab = E.OpenTab
+E.IsPinned = function() return pinned end
+E.PinQuest = function(q, on) assert(q == 101); pinned = on; return true end
+E.Skip = function() local i = shown; skipped[i] = true; E.Next(); return i end
+E.Unskip = function(i) skipped[i] = nil; shown = i; return true end
+E.ToggleGoal = function(i, g) assert(i == 2 and g == 3); ticked = not ticked; return true end
+E.GetStepView = function(i)
+    return {title=names[99+i], current=3, note="The keeper waits by the bridge.",
+        goals={{text="Find the keeper", index=1, tickable=true, status="done"},
+               {text="Talk to Keeper Dawn", index=3, quest=101, tickable=true, ticked=ticked,
+                status=ticked and "done" or "active", npcName="Keeper Dawn", t="talk"}}}
+end
+local layers = {
+    ["nav.target"]={{map=47,x=41,y=53,f="e"}},
+    ["nav.areas"]={{c=0,wx=497,wy=635,areaOnly=true,hull={471,620,499,648,514,640,513,607}}},
+    ["nav.spots"]={{map=47,x=36,y=49},{map=47,x=38,y=53}},
+    ["nav.goals"]={{map=47,x=34,y=52}}, ["nav.route"]={{c=0,wx=415,wy=630,step=1}},
+    ["quests.turnin"]={{map=47,x=31,y=62}}, ["quests.available"]={{map=47,x=30,y=49}},
+    ["maps.services"]={{c=0,wx=401,wy=618}}, ["nav.upcoming"]={{map=47,x=44,y=43,text="3"}},
+}
+P.Compat.MapToWorld = function(m,x,y,f)
+    if x==41 and y==53 then assert(f=="e") end
+    if m==47 then return 0,1000-y*10,1000-x*10 end
+end
+P.Pins = {GetLayer=function(name) return layers[name] end, IsLayerVisible=value(true)}
+E.GetWaypoint = value({map=47,x=41,y=53,stepIndex=2,goalIndex=2,label="Keeper Dawn",kind="talk"})
 local emit = stage == "guide"
 C_Log = { LogMessage=function(line) if fixture and emit then print("[N][Lua] " .. line) end end }
 dofile(addon .. "WowCompanion/Safety.lua")
@@ -115,6 +172,127 @@ assert(last.pgroute.fs == last.pguide.fs and last.pgroute.o[1].rec)
 local function tap(columns)
     for _, col in ipairs(columns) do pnav(nil, col) end
 end
+local function frame(op, stamp, ...)
+    local cells, sum = {38,12,op,math.floor(stamp / 36),stamp % 36,...}, 0
+    for i = 3,#cells do sum = sum + cells[i] end
+    cells[#cells + 1] = sum % 36
+    last.pgop = nil
+    tap(cells)
+    assert(last.pgop and last.pgop.op == op)
+    return last.pgop.ok, last.pgop.why
+end
+local function tool(key)
+    for i, row in ipairs(last.pguide.tools) do
+        if row.k == key then
+            return function(arg) return frame(26, row.s, math.floor(i / 36), i % 36, arg or 0) end
+        end
+    end
+    error("missing control: " .. key)
+end
+local function checkMenu()
+    WC.charKey = value("Proofrunner-Realm")
+    assert(last.pguide.comp and options["ui.shown"])
+    assert(frame(30, 468, 1) and last.pguide.attached)
+    local stamp = last.pguide.gs
+    assert(last.pgstep.cur == 3 and last.pgstep.g[2].who == "Keeper Dawn")
+    assert(frame(22, stamp, 0, 3) and last.pgstep.i == 3 and shown == 2)
+    assert(not frame(23, stamp, 0, 2, 1) and not ticked)
+    assert(frame(23, stamp, 0, 2, 3) and last.pgstep.g[2].ti)
+    assert(frame(23, stamp, 0, 2, 3) and not last.pgstep.g[2].ti)
+    assert(frame(24, stamp) and shown == 3)
+    assert(not frame(28, stamp, 0, 2) and not skipped[2])
+    assert(frame(25, stamp) and shown == 2)
+    assert(frame(28, stamp, 0, 2) and skipped[2] and last.pguide.u == 1)
+    assert(frame(29, stamp) and not skipped[2] and shown == 2)
+    assert(frame(15, stamp, 0, 1) and shown == 1)
+    assert(frame(16, stamp) and shown == 2)
+    local accept = tool("accept")
+    InCombatLockdown = value(true)
+    assert(not accept() and last.pgop.why == "combat" and not options["behavior.autoAccept"])
+    assert(not frame(27, last.pglist.ls, 0, 2) and not opened)
+    InCombatLockdown = value(false)
+    WC.pqol.choose(0)
+    assert(accept() and options["behavior.autoAccept"])
+    WC.pqol.apply()
+    assert(options["behavior.autoAccept"] and not options["behavior.autoTurnin"])
+    assert(not accept() and last.pgop.why == "changed" and options["behavior.autoAccept"])
+    assert(tool("vendor")() and options["qol.sellJunk"] and options["qol.buyGoals"])
+    assert(tool("repair")() and options["qol.autoRepair"])
+    assert(not tool("opacity")(5) and options["ui.opacity"] == 1)
+    assert(tool("opacity")(13) and options["ui.opacity"] == 0.65)
+    assert(tool("shown")() and not options["ui.shown"] and not paused)
+    assert(frame(24, stamp) and shown == 3 and not options["ui.shown"])
+    assert(tool("shown")() and options["ui.shown"])
+    assert(tool("pause")() and paused)
+    assert(tool("pause")() and not paused)
+    assert(tool("service")() and service == "innkeeper")
+    assert(tool("pin")() and pinned)
+    assert(tool("pin")() and not pinned)
+    assert(tool("lookup")() and panel == "lookup")
+    assert(tool("options")() and panel == "options")
+    assert(not tool("free")() and last.pgop.why == "refused")
+    assert(frame(27, last.pglist.ls, 0, 2) and opened == "vale")
+    assert(tool("reopen")() and opened == "lost")
+    P.UI.ShowLookup = nil
+    assert(not tool("lookup")() and last.pgop.why == "changed")
+    assert(frame(14, 468))
+    WC.snapshot("heartbeat")
+    assert(not WC.pg.isOpen())
+    assert(frame(13, 468) and last.pguide.tb)
+    now = now + 30
+    assert(frame(13, 469))
+    now = now + 35
+    assert(WC.pg.isOpen())
+    assert(frame(30, 468, 1))
+    assert(tool("shown")() and not options["ui.shown"])
+    tap({36,0,1,11,14,27,19,2})
+    assert(WC.pnav.active)
+    InCombatLockdown = value(true)
+    assert(frame(30, 468, 0) and not WC.pg.attached() and not WC.pg.isOpen())
+    assert(not options["ui.shown"] and not last.pguide.comp)
+    assert(not frame(24, stamp) and shown == 3)
+    WC.snapshot("login")
+    assert(not WC.pg.isOpen() and not last.pguide.comp)
+    InCombatLockdown = value(false)
+    tick()
+    assert(not WC.pnav.active and not trip and options["ui.shown"] and options["behavior.autoAccept"])
+    assert(not paused and shown == 3)
+    options["ui.shown"] = false -- independently hidden
+    assert(frame(30, 468, 1) and frame(30, 468, 0))
+    assert(not options["ui.shown"])
+    options["ui.shown"] = true
+    assert(frame(30, 468, 1) and frame(13, 468))
+    assert(tool("service")())
+    local independent = {}
+    trip = independent -- the player replaced this trip
+    assert(tool("shown")() and not options["ui.shown"])
+    now = now + 61
+    tick()
+    assert(not WC.pg.attached() and options["ui.shown"] and trip == independent)
+    trip = nil
+    assert(frame(30, 468, 1) and frame(13, 468))
+end
+if not fixture then checkMenu() end
+Polestar.Nav.API.Active = function() return true, nil end
+assert(frame(30, 468, 1))
+tick()
+assert(last.pgpins.m==47 and last.pgpins.gs==last.pguide.gs and last.pgpins.i==shown)
+assert(last.pgpins.pins[1].x==470 and last.pgpins.pins[1].y==590 and #last.pgpins.pins[2].h==8)
+assert(last.pgpins.legs[1].p[5]==415 and #last.pgpins.pins==10)
+assert(last.pgpins.target.m==47 and last.pgpins.target.x==0.41 and last.pgpins.target.t=="Keeper Dawn")
+if not fixture then
+    P.Pins.IsLayerVisible = function(name) return name ~= "nav.spots" end
+    tick()
+    assert(#last.pgpins.pins == 8)
+    P.Pins.IsLayerVisible = value(true)
+    for i=1,1000 do layers["nav.spots"][i]={map=47,x=33,y=53} end
+    tick()
+    assert(#last.pgpins.pins==38 and #WC.encode(last.pgpins)<32768)
+    assert(frame(30,468,0) and last.pgpins.none)
+    assert(frame(30,468,1) and frame(13,468))
+end
+Polestar.Nav.API.Active = function() return true, "DSForever" end
+emit = false
 local selected
 Polestar.Engine.SelectTab = function(index) selected = index end
 tap({38,12,18,24,29,2,1})

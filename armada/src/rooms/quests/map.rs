@@ -85,7 +85,7 @@ impl State {
     // requested here, acknowledged by Polestar, while the player still has Map open.
     pub(crate) fn keep_route(&mut self, docs: &Docs, controls: &mut InputControls) {
         let now = Instant::now();
-        if self.renew_route.is_none_or(|at| now < at) {
+        if !self.options.enabled || self.renew_route.is_none_or(|at| now < at) {
             return;
         }
         if !navigating(docs) {
@@ -107,6 +107,18 @@ impl State {
         let list = log(&world.fields["quests"], self.selected.as_ref());
         let selected = list.quests.get(list.index);
         let action = match press {
+            FaceTop
+                if self.options.enabled
+                    && !world.docs.corpse_run()
+                    && world
+                        .docs
+                        .polestar
+                        .guide
+                        .as_ref()
+                        .is_some_and(|g| g.have && !g.none) =>
+            {
+                Action::GuideMap(MapAction::Open(Origin::Map, false))
+            }
             PageLeft => return Some(Message::Map(terrain_view::Message::ZoomOut)),
             PageRight => return Some(Message::Map(terrain_view::Message::ZoomIn)),
             Navigate(Back) => return self.back_action("map"),
@@ -120,6 +132,7 @@ impl State {
             }),
             Navigate(Up)
                 if self.map.focus == Focus::Map
+                    && self.options.enabled
                     && navigating(&world.docs)
                     && !world.docs.corpse_run() =>
             {
@@ -135,7 +148,7 @@ impl State {
                 detail: true,
                 ..self.map
             }),
-            Navigate(Accept) if self.map.detail => {
+            Navigate(Accept) if self.map.detail && self.options.enabled => {
                 let target = selected.and_then(|q| destination(&world.fields["map"], q.key.id?));
                 route_action(world, target).unwrap_or(Action::Idle)
             }
@@ -163,6 +176,7 @@ impl State {
         target: Option<(f64, f64)>,
     ) -> Pane<'a> {
         let navigation = Navigation::Room {
+            expanded: false,
             docs: &world.docs,
             quest_id,
             target,
@@ -183,6 +197,9 @@ impl State {
         map: &'a TerrainView,
         badge: controller::Badge,
     ) -> Pane<'a> {
+        if self.full_map() {
+            return self.guide.map_view(world, map, self.options);
+        }
         let place = &world.fields["map"];
         let doc = &world.fields["quests"];
         let log = log(doc, self.selected.as_ref());
@@ -194,7 +211,7 @@ impl State {
                 .push(iced::widget::horizontal_space())
                 .spacing(9)
                 .align_y(iced::Alignment::Center);
-        if navigating(&world.docs) && !world.docs.corpse_run() {
+        if self.options.enabled && navigating(&world.docs) && !world.docs.corpse_run() {
             let caption = if self.map.focus == Focus::Map {
                 format!("▲  {}", tr("Stop route"))
             } else {
@@ -208,20 +225,32 @@ impl State {
                 msg(Action::Command(Command::Cancel)),
             ));
         }
+        if self.options.enabled && map.guide_label().is_some() {
+            header = header.push(press(
+                action(text("Polestar").size(16), false),
+                msg(Action::GuideMap(MapAction::Open(Origin::Map, false))),
+            ));
+        }
         header = header.push(journal::door("Dungeons"));
         let mut left = column![
             panel(self.terrain(world, map, quest_id, target))
                 .padding(0)
                 .height(Fill)
         ]
-        .push_maybe(route_label(&world.docs).map(|s| text(s).size(16).color(GOLD)))
+        .push_maybe(
+            route_label(&world.docs)
+                .filter(|_| self.options.enabled || world.docs.corpse_run())
+                .map(|s| text(s).size(16).color(GOLD)),
+        )
         .spacing(4)
         .width(Length::FillPortion(3));
         if self.map.detail
             && let Some(q) = selected
         {
             let mut detail = quest_detail(q, doc, art);
-            if let Some(command) = route_action(world, target) {
+            if self.options.enabled
+                && let Some(command) = route_action(world, target)
+            {
                 detail = column![confirm(badge, "Route here", msg(command)), detail].spacing(6);
             }
             left =

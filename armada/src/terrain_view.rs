@@ -16,11 +16,33 @@ use crate::terrain::{
     MapFrame, MapProjection, MapRequest, MapView, MinimapZoom, TerrainWorker, map_dimensions,
 };
 
+mod guide;
+pub(crate) use guide::GuideLayer;
+
 const GRID_YARDS: f64 = 50.0;
 const MINIMAP_ZOOM_DURATION: Duration = Duration::from_millis(180);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub(crate) struct GuideOptions {
+    pub enabled: bool,
+    pub inline: bool,
+    hidden: u16,
+}
+
+impl Default for GuideOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            inline: true,
+            hidden: 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
+    ExpandGuide,
     ZoomIn,
     ZoomOut,
     Center,
@@ -63,6 +85,7 @@ pub(crate) enum Navigation<'a> {
     Room {
         docs: &'a crate::world::Docs,
         quest_id: Option<u64>,
+        expanded: bool,
         target: Option<(f64, f64)>,
     },
 }
@@ -110,6 +133,8 @@ impl MinimapScale {
 }
 
 pub(crate) struct TerrainView {
+    guide_options: GuideOptions,
+    guide: guide::GuideOverlay,
     mode: Option<MapView>,
     place: Value,
     current: Option<MapFrame>,
@@ -123,6 +148,8 @@ pub(crate) struct TerrainView {
 impl TerrainView {
     pub(crate) fn new(pixel_scale: f32) -> Self {
         Self {
+            guide_options: GuideOptions::default(),
+            guide: guide::GuideOverlay::default(),
             mode: None,
             place: Value::Null,
             current: None,
@@ -310,6 +337,7 @@ impl TerrainView {
         navigation: Option<Navigation<'a>>,
     ) -> Element<'a, Message> {
         let room = self.mode == Some(MapView::Room);
+        let guide_map = matches!(navigation, Some(Navigation::Room { expanded: true, .. }));
         let has_position = self.has_position();
         if room && !has_position {
             return container(text(tr("Waiting for map data")))
@@ -368,7 +396,48 @@ impl TerrainView {
             );
             let zoom_in = can_zoom_in.then_some(Message::ZoomIn);
             let zoom_out = can_zoom_out.then_some(Message::ZoomOut);
-            map = if room {
+            map = if guide_map {
+                let control = |label, event| {
+                    button(
+                        text(label)
+                            .size(19)
+                            .shaping(text::Shaping::Advanced)
+                            .center()
+                            .width(Fill),
+                    )
+                    .width(42)
+                    .height(38)
+                    .on_press_maybe(event)
+                    .style(|_, status| button::Style {
+                        background: Some(Color::from_rgba(0.04, 0.06, 0.06, 0.92).into()),
+                        border: iced::Border::default()
+                            .rounded(5)
+                            .width(1)
+                            .color(Color::from_rgb8(149, 121, 79)),
+                        text_color: if status == button::Status::Disabled {
+                            Color::from_rgb8(130, 117, 87)
+                        } else {
+                            Color::from_rgb8(249, 220, 152)
+                        },
+                        ..Default::default()
+                    })
+                };
+                map.push(
+                    container(
+                        column![
+                            control("+", zoom_in),
+                            control("−", zoom_out),
+                            control(
+                                "◎",
+                                (self.viewport.offset != (0., 0.)).then_some(Message::Center)
+                            )
+                        ]
+                        .spacing(7),
+                    )
+                    .align_bottom(Fill)
+                    .padding(iced::Padding::default().left(12).bottom(87)),
+                )
+            } else if room {
                 let center = button(tr("Center")).on_press_maybe(
                     (self.viewport.offset != (0.0, 0.0)).then_some(Message::Center),
                 );
@@ -399,6 +468,69 @@ impl TerrainView {
                 )
             };
         }
+        if !room
+            && let Some(label) = self.guide_label()
+            && has_position
+        {
+            let expand = crate::companion::focus::button(
+                button(
+                    text("⤢")
+                        .size(21. * scale)
+                        .shaping(text::Shaping::Advanced)
+                        .color(Color::WHITE),
+                )
+                .style(|_, _| button::Style {
+                    background: Some(Color::from_rgba(0.03, 0.06, 0.07, 0.9).into()),
+                    border: iced::Border::default()
+                        .rounded(5)
+                        .width(1)
+                        .color(Color::from_rgb8(189, 160, 107)),
+                    ..Default::default()
+                }),
+                Message::ExpandGuide,
+            );
+            let goal = column![
+                text(label)
+                    .size((16. * scale).max(13.))
+                    .color(Color::WHITE)
+                    .width(Fill)
+                    .wrapping(text::Wrapping::None),
+                iced::widget::row![
+                    text(self.guide_coords())
+                        .size((12. * scale).max(11.))
+                        .width(Fill),
+                    text(self.guide_distance().unwrap_or_default())
+                        .size((15. * scale).max(12.))
+                        .color(Color::from_rgb8(249, 202, 112))
+                ]
+            ]
+            .spacing(2);
+            map = map
+                .push(
+                    container(expand)
+                        .align_right(Fill)
+                        .align_bottom(Fill)
+                        .padding(
+                            iced::Padding::default()
+                                .bottom(126. * scale)
+                                .right(10. * scale),
+                        ),
+                )
+                .push(
+                    container(
+                        container(goal)
+                            .padding([6. * scale, 10. * scale])
+                            .width(Fill)
+                            .style(|_| {
+                                container::Style::default()
+                                    .background(Color::from_rgba(0.03, 0.06, 0.07, 0.88))
+                                    .color(Color::WHITE)
+                            }),
+                    )
+                    .align_bottom(Fill)
+                    .padding(iced::Padding::default().right(56. * scale)),
+                );
+        }
         column![map]
             .push_maybe(
                 frame
@@ -428,7 +560,7 @@ impl TerrainView {
             }
             Message::Center => self.viewport.offset = (0.0, 0.0),
             Message::Pan(x, y) => self.viewport.pan(x, y),
-            Message::QuestMarker(_) => {}
+            Message::QuestMarker(_) | Message::ExpandGuide => {}
         }
     }
 }
@@ -526,9 +658,15 @@ impl canvas::Program<Message> for MapCanvas<'_> {
         if drag.is_none()
             && let Some((contact, start)) = press
         {
-            let marker = self
-                .view
-                .quest_at(start - Vector::new(bounds.x, bounds.y), bounds.size());
+            let marker = if matches!(
+                self.navigation,
+                Some(Navigation::Room { expanded: true, .. })
+            ) {
+                None
+            } else {
+                self.view
+                    .quest_at(start - Vector::new(bounds.x, bounds.y), bounds.size())
+            };
             if marker.is_none() && self.view.viewport.zoom <= 1.0 {
                 return (Ignored, None);
             }
@@ -778,6 +916,7 @@ impl TerrainView {
                 docs,
                 quest_id,
                 target,
+                ..
             } = nav
             else {
                 if let Some(pt) = player {
@@ -814,15 +953,15 @@ impl TerrainView {
                 if let Some(point) = target.and_then(marker_point) {
                     ring(layer, point, gold);
                 }
-                if let Some(step) = docs.polestar.step.as_ref().filter(|s| Some(s.map) == zone)
-                    && let Some(point) = step.x.zip(step.y).and_then(marker_point)
-                {
-                    ring(layer, point, ice);
-                }
             }
             if let Some(projection) = projection {
                 let world = |c, x, y| projection.world_marker(c, x, y).map(pixel);
-                if let Some(path) = docs.polestar.path.as_ref().filter(|p| p.death == dead) {
+                if let Some(path) = docs
+                    .polestar
+                    .path
+                    .as_ref()
+                    .filter(|p| p.death == dead && (dead || self.guide_options.enabled))
+                {
                     for leg in &path.legs {
                         let mut points = leg
                             .points
@@ -889,6 +1028,11 @@ impl TerrainView {
             }
         }
 
+        if self.guide_options.enabled
+            && let Some(projection) = projection
+        {
+            self.draw_guide(layer, size, projection, room);
+        }
         if let Some(player) = player {
             let facing = self.place["facing"].as_f64().unwrap_or_default() as f32;
             let (top, bottom, fill, outline, stroke_width) = if room {

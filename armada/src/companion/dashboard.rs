@@ -216,6 +216,8 @@ pub(super) struct Dashboard {
     location: String,
     party: Option<Vec<PartyMember>>,
     quest: Option<Quest>,
+    polestar: Option<Quest>,
+    automatic_focus: bool,
     task: Option<Quest>,
 }
 
@@ -293,6 +295,8 @@ impl Dashboard {
             location: String::new(),
             party: None,
             quest: None,
+            polestar: None,
+            automatic_focus: false,
             task: None,
         }
     }
@@ -324,7 +328,15 @@ impl Dashboard {
             match index {
                 0 => self.update_map(current),
                 1 => self.party = party_members(current),
-                2 => self.quest = focused_quest(current),
+                2 => {
+                    self.quest = focused_quest(current);
+                    let focused = current["focus"].as_u64();
+                    self.automatic_focus = focused.is_some()
+                        && focused != current["pk"]["q"].as_u64()
+                        && rows(&current["list"])
+                            .take(100)
+                            .any(|q| q["id"].as_u64() == focused && q["watch"] == 0);
+                }
                 3 => {
                     let previous = &self.previous[index];
                     if self.cast.is_none() || current["cs"] != previous["cs"] {
@@ -678,6 +690,24 @@ impl Dashboard {
         }
     }
 
+    pub(super) fn sync_guide(&mut self, docs: &Docs, enabled: bool) {
+        self.polestar = enabled.then(|| guide_objective(docs)).flatten();
+    }
+
+    fn guide_card(&self) -> bool {
+        self.polestar.is_some()
+            && self.task.is_none()
+            && (self.quest.is_none() || self.automatic_focus)
+    }
+
+    fn card(&self) -> Option<&Quest> {
+        if self.guide_card() {
+            self.polestar.as_ref()
+        } else {
+            self.task.as_ref().or(self.quest.as_ref())
+        }
+    }
+
     fn quest_view(
         &self,
         docks: Docks,
@@ -688,8 +718,7 @@ impl Dashboard {
         if docks.quest == QuestPlacement::Off {
             return None;
         }
-        let quest = self.task.as_ref().or(self.quest.as_ref());
-        if quest.is_none() && matches!(mode, Mode::Play { .. }) {
+        if self.card().is_none() && matches!(mode, Mode::Play { .. }) {
             return None;
         }
         let frame = self.quest_card(docks, scale, height, 1.);
@@ -697,7 +726,7 @@ impl Dashboard {
     }
 
     pub(super) fn quest_height(&self, docks: Docks, scale: f32) -> Option<f32> {
-        let quest = self.quest.as_ref()?;
+        let quest = self.card()?;
         let lines = match docks.look() {
             CardLook::Name => 0,
             CardLook::Line => usize::from(quest.next < quest.details.len()),
@@ -718,7 +747,7 @@ impl Dashboard {
         height: f32,
         alpha: f32,
     ) -> Element<'_, Message> {
-        let quest = self.quest.as_ref();
+        let quest = self.card();
         let title = quest.map_or_else(|| tr("Focused quest"), |q| &q.title);
         let look = docks.look();
         let font = scale
@@ -727,12 +756,17 @@ impl Dashboard {
             } else {
                 1.0
             };
-        let headline = text(format!("!  {title}"))
-            .font(SERIF)
-            .color(QUEST_BLUE.scale_alpha(alpha))
-            .size(29.0 * font)
-            .wrapping(text::Wrapping::None)
-            .width(Fill);
+        let guide = self.guide_card();
+        let headline = text(if guide {
+            title.to_owned()
+        } else {
+            format!("!  {title}")
+        })
+        .font(SERIF)
+        .color(QUEST_BLUE.scale_alpha(alpha))
+        .size(29.0 * font)
+        .wrapping(text::Wrapping::None)
+        .width(Fill);
         let mut contents =
             column![headline.line_height(iced::Pixels(34.0 * font))].spacing(3.0 * scale);
         if look != CardLook::Name
@@ -770,8 +804,21 @@ impl Dashboard {
                 .padding([7.0 * scale, 16.0 * scale]),
             bottom::Event::TapQuest.into(),
         );
+        let mut line = row![].align_y(Alignment::Center);
+        if self.polestar.is_some() {
+            let shortcut = focus::button(
+                flat_button(rooms::polestar_mark(
+                    "star",
+                    Color::from_rgb8(244, 206, 133).scale_alpha(alpha),
+                    34. * scale,
+                ))
+                .padding([7. * scale, 10. * scale]),
+                Message::OpenPolestar,
+            );
+            line = line.push(tooltip(shortcut, text("Polestar"), tooltip::Position::Top));
+        }
         container(stack![
-            card,
+            line.push(card),
             accent(move |theme| skin::colors(theme).accent.scale_alpha(alpha))
         ])
         .max_height(height)
@@ -963,8 +1010,13 @@ impl Dashboard {
         if matches!(mode, Mode::Preview { .. }) {
             map = stack![self.widget(map, Widget::Map, mode, scale)];
         }
-        let map_quest = if docks.quest == QuestPlacement::Map {
+        let mut map_quest = if docks.quest == QuestPlacement::Map {
             quest.take()
+        } else {
+            None
+        };
+        let guide_card = if self.guide_card() {
+            map_quest.take()
         } else {
             None
         };
@@ -977,16 +1029,16 @@ impl Dashboard {
                     .width(Fill),
             );
         }
-        let map_contents = column![
-            map_header,
-            map,
-            text(&self.location)
-                .size(14.0 * scale)
-                .color(Color::from_rgb8(183, 195, 232))
-                .center()
-                .width(Fill),
-        ]
-        .spacing(8.0 * scale);
+        let map_contents = column![map_header, map]
+            .push_maybe(guide_card)
+            .push(
+                text(&self.location)
+                    .size(14.0 * scale)
+                    .color(Color::from_rgb8(183, 195, 232))
+                    .center()
+                    .width(Fill),
+            )
+            .spacing(8.0 * scale);
         let mut map_panel = Some(
             container(map_contents)
                 .style(|theme| framed(theme, Color::from_rgb8(37, 59, 121)))
@@ -1510,6 +1562,45 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
     Some(members)
 }
 
+fn guide_objective(docs: &Docs) -> Option<Quest> {
+    let ps = &docs.polestar;
+    let guide = ps.guide.as_ref().filter(|g| g.have)?;
+    let detail = guide
+        .shown
+        .or(guide.live)
+        .and_then(|step| ps.details.get(&(guide.stamp, step)));
+    let goal = detail.and_then(|d| d.goals.iter().find(|g| Some(g.goal) == d.current));
+    let step = ps.step.as_ref().filter(|_| !guide.none && !guide.complete);
+    let action = step
+        .and_then(|s| s.action.as_ref().or(s.words.as_ref()))
+        .or_else(|| goal?.text.as_ref());
+    let title = step
+        .and_then(|s| s.quest_title.as_ref())
+        .or_else(|| detail?.title.as_ref())
+        .or_else(|| step?.title.as_ref())
+        .or(guide.title.as_ref())
+        .cloned()
+        .unwrap_or_else(|| "Polestar".into());
+    let next = if guide.waiting {
+        Some(tr("Choose your path").into())
+    } else if guide.complete {
+        Some(tr("Guide complete").into())
+    } else if guide.none {
+        Some(tr("Choose guide").into())
+    } else {
+        action.cloned().or_else(|| {
+            guide
+                .shown
+                .map(|n| format!("{} {n}/{}", tr("Step"), guide.steps))
+        })
+    };
+    Some(Quest {
+        title,
+        details: next.into_iter().collect(),
+        next: 0,
+    })
+}
+
 fn focused_quest(quests: &Value) -> Option<Quest> {
     let focus = quests["focus"].as_u64().filter(|id| *id > 0);
     let quest = focus
@@ -1700,6 +1791,39 @@ fn joined<const N: usize>(parts: [String; N]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn guide_shortcut_and_objective_preserve_player_picks_and_professions() {
+        use std::io::Write;
+        let mut log = tempfile::NamedTempFile::new().unwrap();
+        for (i, doc) in [
+            json!({"type":"pguide","have":true,"gs":712,"s":2,"n":4}),
+            json!({"type":"pstep","qt":"Watch duty","a":"Talk to the guard"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            writeln!(log, "[N][Lua] WCB1|{}|1/1|{}", i + 1, doc).unwrap();
+        }
+        let mut replay = crate::world::WorldLog::new(log.path().into());
+        assert!(replay.poll());
+        let docs = &replay.world.docs;
+        let mut home = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.);
+        let mut fields =
+            json!({"quests":{"focus":23,"list":[{"id":23,"title":"Delivery","watch":0}]}});
+        home.update(&fields, docs, Instant::now());
+        home.sync_guide(docs, true);
+        assert_eq!(home.card().unwrap().details, ["Talk to the guard"]);
+        fields["quests"]["pk"] = json!({"q":23});
+        home.update(&fields, docs, Instant::now());
+        assert_eq!(home.card().unwrap().title, "Delivery");
+        home.set_task(Some(("Alchemy".into(), vec![])));
+        assert_eq!(home.card().unwrap().title, "Alchemy");
+        home.sync_guide(docs, false);
+        assert!(home.polestar.is_none());
+        home.set_task(None);
+        assert_eq!(home.card().unwrap().title, "Delivery");
+    }
 
     #[test]
     fn combat_timers_advance_between_reports_and_keep_their_deadlines_on_resend() {

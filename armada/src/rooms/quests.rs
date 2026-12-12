@@ -8,7 +8,23 @@ use std::time::{Duration, Instant};
 
 mod book;
 mod guide;
+pub(crate) use guide::mark as polestar_mark;
 mod map;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Origin {
+    Home,
+    Guide,
+    Map,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MapAction {
+    Open(Origin, bool),
+    Return(Origin),
+    Inline,
+    Layer(crate::terrain_view::GuideLayer),
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -19,9 +35,9 @@ pub enum Tab {
 }
 
 impl Tab {
-    fn available(docs: &Docs) -> Vec<Self> {
+    fn available(docs: &Docs, enabled: bool) -> Vec<Self> {
         let mut tabs = vec![Self::Log];
-        if docs.polestar.guide.as_ref().is_some_and(|g| g.have) {
+        if enabled && docs.polestar.guide.as_ref().is_some_and(|g| g.have) {
             tabs.push(Self::Polestar);
         }
         if docs.questie.header.as_ref().is_some_and(|h| h.ok) {
@@ -34,9 +50,11 @@ impl Tab {
 #[derive(Default)]
 pub(crate) struct State {
     tab: Tab,
+    options: crate::terrain_view::GuideOptions,
     on_tabs: bool,
     selected: Option<QuestKey>,
     guide: guide::Cursor,
+    session: guide::Session,
     book: book::Cursor,
     map: map::Cursor,
     renew_route: Option<Instant>,
@@ -51,7 +69,9 @@ pub enum Action {
     Move(isize),
     Book(book::Cursor),
     Guide(guide::Cursor),
+    Opacity(Option<i16>),
     Map(map::Cursor),
+    GuideMap(MapAction),
     Command(Command),
     Idle,
 }
@@ -60,14 +80,7 @@ impl Action {
     pub(crate) fn takes_focus(&self) -> bool {
         matches!(
             self,
-            Self::Select(_)
-                | Self::Command(
-                    Command::Continue { .. }
-                        | Command::Load { .. }
-                        | Command::Step { .. }
-                        | Command::Choose { .. }
-                        | Command::Navigate { .. }
-                )
+            Self::Select(_) | Self::Command(Command::Navigate { .. })
         )
     }
 }
@@ -122,17 +135,31 @@ impl State {
         self.error.take()
     }
 
+    pub(crate) fn configure(&mut self, options: crate::terrain_view::GuideOptions, world: &World) {
+        self.options = options;
+        if !options.enabled {
+            self.guide = guide::Cursor::default();
+            self.renew_route = None;
+        }
+        self.sync(world);
+    }
+
     pub(crate) fn sync(&mut self, world: &World) {
         if !world.in_world {
-            *self = Self::default();
+            *self = Self {
+                options: self.options,
+                ..Self::default()
+            };
             return;
         }
-        if !Tab::available(&world.docs).contains(&self.tab) {
+        if !Tab::available(&world.docs, self.options.enabled).contains(&self.tab) {
             self.tab = Tab::Log;
             self.on_tabs = false;
             self.error = None;
         }
-        self.guide.sync(&world.docs.polestar);
+        if self.options.enabled {
+            self.guide.sync(&world.docs.polestar);
+        }
         self.book.sync(&world.docs.questie);
         if world.fields["quests"]["list"]
             .as_array()
@@ -144,6 +171,7 @@ impl State {
     }
 
     pub(super) fn leave(&mut self) {
+        self.guide.leave();
         self.map = map::Cursor::default();
         self.renew_route = None;
         self.on_tabs = false;
@@ -151,6 +179,11 @@ impl State {
     }
 
     pub(crate) fn back_action(&self, room: &str) -> Option<Message> {
+        if room == "map"
+            && let Some(action) = self.guide.close_map()
+        {
+            return Some(msg(action));
+        }
         let action = if room == "map" {
             let mut cursor = self.map;
             cursor.detail = false;
@@ -171,11 +204,14 @@ impl State {
         use PadButton::*;
         use PadPress::*;
         if room == "map" {
+            if self.full_map() {
+                return self.guide.map_press(press);
+            }
             return self.map_press(world, press);
         }
         let along_tabs = self.on_tabs && matches!(press, Navigate(Left | Right));
         if matches!(press, PageLeft | PageRight) || along_tabs {
-            let tabs = Tab::available(&world.docs);
+            let tabs = Tab::available(&world.docs, self.options.enabled);
             let index = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
             let next = if matches!(press, PageLeft | Navigate(Left)) {
                 index.checked_sub(1)
@@ -189,7 +225,8 @@ impl State {
             });
         }
         let Navigate(button) = press else {
-            return None;
+            return (self.tab == Tab::Polestar && !self.on_tabs)
+                .then(|| msg(self.guide.press(&world.docs.polestar, press)));
         };
         if button == Back {
             return self.back_action(room);
@@ -209,7 +246,7 @@ impl State {
                 Down => Action::Move(1),
                 _ => Action::Idle,
             },
-            Tab::Polestar => self.guide.press(&world.docs.polestar, button),
+            Tab::Polestar => self.guide.press(&world.docs.polestar, press),
             Tab::Questie => self.book.press(&world.docs.questie, button),
         }))
     }
@@ -221,7 +258,13 @@ impl State {
         world: &World,
         controls: Option<&mut InputControls>,
     ) -> Task<Message> {
-        if matches!(action, Action::Idle) {
+        if matches!(action, Action::Idle)
+            || (!self.options.enabled
+                && matches!(
+                    action,
+                    Action::Guide(_) | Action::Opacity(_) | Action::Command(_)
+                ))
+        {
             return Task::none();
         }
         self.error = None;
@@ -229,7 +272,7 @@ impl State {
         let doc = &world.fields["quests"];
         match action {
             Action::OpenTab(tab) | Action::FocusTabs(tab) => {
-                if !Tab::available(&world.docs).contains(&tab) {
+                if !Tab::available(&world.docs, self.options.enabled).contains(&tab) {
                     return Task::none();
                 }
                 self.tab = tab;
@@ -253,13 +296,24 @@ impl State {
             }
             Action::Book(cursor) => self.book = cursor,
             Action::Guide(cursor) => self.guide = cursor,
+            Action::Opacity(Some(value)) => {
+                self.guide.opacity = Some(value);
+                return Task::none();
+            }
+            Action::Opacity(None) => {
+                let Some(command) = self.guide.opacity_command(&world.docs.polestar) else {
+                    return Task::none();
+                };
+                return self.update(room, Action::Command(command), world, controls);
+            }
             Action::Map(cursor) => self.map = cursor,
+            Action::GuideMap(_) => return Task::none(),
             Action::Command(command) => {
-                if matches!(command, Command::Continue { .. }) {
-                    self.guide.focus_bar();
-                }
                 self.error = match controls {
-                    Some(input) => input.polestar(command).err().map(|error| error.to_string()),
+                    Some(input) => self
+                        .session
+                        .send(input, command, &world.docs.polestar, Instant::now())
+                        .err(),
                     None => Some(
                         tr("Inspect only. Start WoW with Armada to use Polestar controls.").into(),
                     ),
@@ -277,7 +331,9 @@ impl State {
             }
             Action::Idle => return Task::none(),
         }
-        if room == "map" || self.tab == Tab::Log {
+        if self.full_map() {
+            self.guide.reveal_map()
+        } else if room == "map" || self.tab == Tab::Log {
             let log = log(doc, self.selected.as_ref());
             reveal(log.index, log.quests.len())
         } else if self.tab == Tab::Questie {
@@ -287,10 +343,16 @@ impl State {
         }
     }
 
-    pub(super) fn view<'a>(&self, world: &World, art: &Art, badge: controller::Badge) -> Pane<'a> {
+    pub(super) fn view<'a>(
+        &self,
+        world: &World,
+        art: &Art,
+        glyphs: controller::Glyphs,
+        map: &'a TerrainView,
+    ) -> Pane<'a> {
         let doc = &world.fields["quests"];
         let mut controls = row![].spacing(5).align_y(iced::Alignment::Center);
-        for item in Tab::available(&world.docs) {
+        for item in Tab::available(&world.docs, self.options.enabled) {
             let caption = match item {
                 Tab::Log => count(&doc["maxQ"]).filter(|n| *n > 0).map_or_else(
                     || tr("Quests").into(),
@@ -303,11 +365,14 @@ impl State {
         }
         let body = match self.tab {
             Tab::Log => log_view(doc, art, log(doc, self.selected.as_ref())),
-            Tab::Polestar => self.guide.view(&world.docs.polestar, badge),
+            Tab::Polestar => {
+                self.guide
+                    .view(&world.docs.polestar, glyphs, map, self.options.inline)
+            }
             Tab::Questie => self.book.view(
                 &world.docs.questie,
                 count(&world.fields["map"]["mapID"]),
-                badge,
+                glyphs.badge(controller::Face::A),
             ),
         };
         column![
@@ -772,36 +837,123 @@ mod tests {
     }
 
     #[test]
-    fn guide_bar_flips_without_wrapping_and_returns_to_the_selected_step() {
+    fn expanded_guide_map_backs_out_of_layers_to_its_origin() {
+        let world = replay(&[json!({"type":"pguide","have":true,"gs":450,"n":3,"s":2})]);
+        for origin in [Origin::Guide, Origin::Home, Origin::Map] {
+            let mut state = State::default();
+            state.open_polestar(&world.docs.polestar);
+            assert!(state.inline_map());
+            state.expand(origin, false);
+            assert!(state.full_map() && !state.inline_map());
+            drive(&mut state, &world, "map", &[Accept, Down]);
+            assert!(matches!(
+                state.press("map", &world, Navigate(Accept)),
+                Some(Message::Quest(Action::GuideMap(MapAction::Layer(
+                    crate::terrain_view::GuideLayer::Areas
+                ))))
+            ));
+            drive(&mut state, &world, "map", &[Back]);
+            assert!(
+                matches!(state.back_action("map"),Some(Message::Quest(Action::GuideMap(MapAction::Return(o)))) if o==origin)
+            );
+            state.collapse();
+            assert!(state.inline_map());
+        }
+    }
+
+    #[test]
+    fn companion_renews_only_a_supported_enabled_connection() {
+        let world = replay(&[json!({"type":"pguide","have":true,"comp":true,"attached":true})]);
+        let ps = &world.docs.polestar;
+        let now = Instant::now();
+        let mut session = guide::Session::default();
+        assert_eq!(
+            session.companion(true, ps, now),
+            Some(Command::Companion(true))
+        );
+        session.heartbeat = Some(now + Duration::from_secs(20));
+        assert_eq!(session.companion(true, ps, now), None);
+        assert_eq!(
+            session.companion(false, ps, now),
+            Some(Command::Companion(false))
+        );
+        let off = replay(&[json!({"type":"pguide","have":true,"comp":false})]);
+        assert_eq!(session.companion(false, &off.docs.polestar, now), None);
+        assert_eq!(
+            session.companion(true, &off.docs.polestar, now),
+            Some(Command::Companion(true))
+        );
+        let old = replay(&[json!({"type":"pguide","have":true})]);
+        assert_eq!(session.companion(true, &old.docs.polestar, now), None);
+    }
+
+    #[test]
+    fn disabling_polestar_drops_its_tab_but_keeps_questie_and_manual_selection() {
+        let mut world = replay(&[
+            json!({"type":"pguide","have":true,"gs":489,"s":1,"n":2}),
+            json!({"type":"qie","ok":true,"set":4}),
+        ]);
+        let mut state = State::default();
+        state.open_polestar(&world.docs.polestar);
+        world.fields["quests"] = json!({"list":[{"id":42,"title":"Keep this quest"}]});
+        state.selected = Some(QuestKey::by_id(42));
+        state.renew_route = Some(Instant::now());
+        let mut options = state.options;
+        options.enabled = false;
+        state.configure(options, &world);
+        assert_eq!(state.tab, Tab::Log);
+        assert!(state.renew_route.is_none());
+        assert_eq!(state.selected.as_ref().unwrap().id, Some(42));
+        assert_eq!(Tab::available(&world.docs, false), [Tab::Log, Tab::Questie]);
+        let _ = state.update("quests", Action::OpenTab(Tab::Polestar), &world, None);
+        assert_eq!(state.tab, Tab::Log);
+        state.configure(Default::default(), &world);
+        drive(&mut state, &world, "quests", &[Up, Right, Down]);
+        assert_eq!(state.tab, Tab::Polestar);
+    }
+
+    #[test]
+    fn guide_follows_live_steps_but_keeps_manual_previews_and_the_reopened_tab() {
         let mut world = replay(&[
             json!({"type":"pguide","have":true,"ta":1,"gs":489,"n":20,"s":9,"tabs":[{"s":489},{"s":893}]}),
             json!({"type":"qie","ok":true,"set":4}),
         ]);
         let mut state = State::default();
         state.sync(&world);
-        drive(&mut state, &world, "quests", &[Up, Right, Down, Down, Left]);
+        drive(&mut state, &world, "quests", &[Up, Right, Down]);
         assert_eq!(state.tab, Tab::Polestar);
-        let action = |state: &State, key| state.press("quests", &world, Navigate(key));
         assert!(matches!(
-            action(&state, Left),
-            Some(Message::Quest(Action::Idle))
-        ));
-        assert!(matches!(
-            action(&state, Right),
-            Some(Message::Quest(Action::Command(Command::Continue {
-                stamp: 893,
-                tab: 2
+            state.press("quests", &world, PadPress::TriggerLeft),
+            Some(Message::Quest(Action::Command(Command::Previous {
+                stamp: 489
             })))
         ));
+        world.docs.polestar.guide.as_mut().unwrap().shown = Some(10);
+        state.sync(&world);
+        let Some(Message::Quest(action)) = state.press("quests", &world, PadPress::FaceLeft) else {
+            panic!()
+        };
+        let _ = state.update("quests", action, &world, None);
         drive(&mut state, &world, "quests", &[Down]);
+        world.docs.polestar.guide.as_mut().unwrap().shown = Some(12);
+        state.sync(&world);
         assert!(matches!(
-            action(&state, Accept),
+            state.press("quests", &world, Navigate(Accept)),
             Some(Message::Quest(Action::Command(Command::Step {
                 stamp: 489,
-                step: 10
+                step: 11
             })))
         ));
-        drive(&mut state, &world, "quests", &[Left, Up, Right, Down]);
+        drive(&mut state, &world, "quests", &[Back]);
+        assert!(state.back_action("quests").is_none());
+        state.leave();
+        state.sync(&world);
+        assert_eq!(state.tab, Tab::Polestar);
+        assert!(matches!(
+            state.press("quests", &world, PadPress::PageRight),
+            Some(Message::Quest(Action::OpenTab(Tab::Questie)))
+        ));
+        drive(&mut state, &world, "quests", &[Up, Right, Down]);
         assert_eq!(state.tab, Tab::Questie);
         assert!(matches!(
             state.press("quests", &world, PadPress::PageRight),
@@ -811,7 +963,38 @@ mod tests {
         state.sync(&world);
         assert_eq!(state.tab, Tab::Log);
         world.docs.polestar.guide = None;
-        assert_eq!(Tab::available(&world.docs), [Tab::Log]);
+        assert_eq!(
+            Tab::available(&world.docs, state.options.enabled),
+            [Tab::Log]
+        );
+    }
+
+    #[test]
+    fn goal_ids_survive_folding_and_inspection_never_claims_success() {
+        let world = replay(&[
+            json!({"type":"pguide","have":true,"gs":489,"n":20,"s":9}),
+            json!({"type":"pgstep","gs":489,"i":9,"cur":7,"g":[
+                {"g":2,"s":"done","tk":true},{"g":7,"s":"active","tk":true}
+            ]}),
+        ]);
+        let mut state = State::default();
+        state.open_polestar(&world.docs.polestar);
+        drive(&mut state, &world, "quests", &[Down]);
+        assert!(matches!(
+            state.press("quests", &world, Navigate(Accept)),
+            Some(Message::Quest(Action::Command(Command::Tick {
+                stamp: 489,
+                step: 9,
+                goal: 7
+            })))
+        ));
+        drive(&mut state, &world, "quests", &[Accept]);
+        assert!(state.take_error().unwrap().contains("Inspect only"));
+        drive(&mut state, &world, "quests", &[Up, Accept, Down]);
+        assert!(matches!(
+            state.press("quests", &world, Navigate(Accept)),
+            Some(Message::Quest(Action::Idle))
+        ));
     }
 
     #[test]

@@ -73,6 +73,9 @@ impl Tab {
 pub(super) enum Preference {
     Display(Display),
     Lighter(bool),
+    Polestar(bool),
+    InlineMap(bool),
+    MapLayer(crate::terrain_view::GuideLayer, bool),
     Suggestions(bool),
     Autocorrect(bool),
     Reset(Reset),
@@ -194,6 +197,7 @@ impl Event {
 pub(super) struct Preferences {
     pub(super) display: Option<Display>,
     pub(super) lighter: bool,
+    pub(super) polestar: crate::terrain_view::GuideOptions,
     pub(super) typing: crate::rooms::typing::Options,
     #[serde(rename = "thin_controller", skip_serializing_if = "Option::is_none")]
     legacy_thin_controller: Option<bool>,
@@ -230,6 +234,9 @@ impl Preferences {
         match change {
             Preference::Display(display) => prefs.display = Some(display),
             Preference::Lighter(lighter) => prefs.lighter = lighter,
+            Preference::Polestar(value) => prefs.polestar.enabled = value,
+            Preference::InlineMap(value) => prefs.polestar.inline = value,
+            Preference::MapLayer(layer, on) => prefs.polestar.set(layer, on),
             Preference::Suggestions(value) => prefs.typing.suggestions = value,
             Preference::Autocorrect(value) => prefs.typing.autocorrect = value,
             Preference::Reset(_) => {}
@@ -447,6 +454,7 @@ impl Companion {
                     .take()
                     .and_then(|(_, intent)| intent);
                 self.settings.prefs = prefs;
+                self.sync_polestar();
                 if let Some(scope) = reset {
                     if scope.settings() {
                         self.settings.save_language(LanguageChoice::System);
@@ -645,7 +653,19 @@ impl Companion {
                         self.game_group(Picture::Combat, "Combat helpers", Group::Combat),
                     ],
                 )),
-            Tab::Addons => self.settings.addons.view(&self.button_art, open),
+            Tab::Addons => {
+                let enabled = self.settings.prefs.polestar.enabled;
+                column![
+                    tile("Polestar companion", column![
+                        note(tr("Show Polestar in Quests, Home and maps. Turning this off leaves the game add-on and its progress intact.")),
+                        choices([
+                            ("Off", !enabled, Preference::Polestar(false)),
+                            ("On", enabled, Preference::Polestar(true)),
+                        ]),
+                    ].spacing(8)),
+                    self.settings.addons.view(&self.button_art, open).spacing(14),
+                ]
+            }
             Tab::Performance => self.performance_settings(),
         };
         let content = scrollable(content.spacing(14).padding([16, 22]).width(Fill))
@@ -1137,6 +1157,25 @@ fn choices_with_widths<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polestar_opt_out_survives_an_unrelated_update_and_can_be_reenabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        fs::write(&path, br#"{"lighter":true}"#).unwrap();
+        let read = || Preferences::read(&path).unwrap().polestar;
+        assert!(read().enabled && read().inline);
+        let layer = crate::terrain_view::GuideLayer::Spawns;
+        Preferences::update(&path, Preference::InlineMap(false)).unwrap();
+        Preferences::update(&path, Preference::MapLayer(layer, false)).unwrap();
+        Preferences::update(&path, Preference::Polestar(false)).unwrap();
+        Preferences::update(&path, Preference::Suggestions(false)).unwrap();
+        assert!(!read().enabled);
+        Preferences::update(&path, Preference::Polestar(true)).unwrap();
+        assert!(read().enabled && Preferences::read(&path).unwrap().lighter);
+        assert!(!read().inline && !read().shows(layer));
+        assert!(read().shows(crate::terrain_view::GuideLayer::Route));
+    }
 
     #[test]
     fn typing_preferences_default_on_persist_independently_and_reset() {
