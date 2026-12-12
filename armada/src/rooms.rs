@@ -21,6 +21,7 @@ use crate::world::{Docs, World};
 
 pub(crate) mod auras;
 mod bag_actions;
+pub(crate) use bag_actions::follow_disenchant;
 mod calendar;
 pub(crate) mod chat;
 pub(crate) mod collections;

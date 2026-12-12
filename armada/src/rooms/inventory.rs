@@ -176,6 +176,9 @@ pub(super) fn bags<'a>(
     controls: Option<&'a InputControls>,
 ) -> Pane<'a> {
     let actions = BagActions::new(fields, controls);
+    if let Some(grid) = actions.disenchant(art) {
+        return grid;
+    }
     let doc = actions.doc;
     let trash = actions.trash_active();
     let grouped_view = state.grouped && !trash;
@@ -481,7 +484,7 @@ pub(super) fn bags<'a>(
             ]
             .push_maybe(
                 (!trash && doc["de"].is_object())
-                    .then(|| actions.button("Disenchant", Action::Disenchant)),
+                    .then(|| actions.button("Disenchant", Action::OpenDisenchant)),
             )
             .spacing(10)
             .align_y(iced::Alignment::Center),
