@@ -20,6 +20,7 @@ use std::{
     os::unix::{
         ffi::OsStrExt,
         fs::{FileTypeExt, OpenOptionsExt},
+        process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -30,6 +31,8 @@ use std::{
 const BOTTOM_SHELL: &str = "armada-bottom-screen.service";
 const PLASMA_SESSION: &str = "/usr/libexec/armada/armada-plasma-session";
 const GAME_X11_DISPLAY: &str = "DSF_GAME_X11_DISPLAY";
+const X11_SCALE: &str = "WINIT_X11_SCALE_FACTOR";
+const GAME_X11_SCALE: &str = "DSF_GAME_X11_SCALE_FACTOR";
 
 /// Find the Gamescope secondary socket when Armada's Plasma helper is installed.
 pub(crate) fn bottom_display() -> Option<PathBuf> {
@@ -82,6 +85,7 @@ fn single_environment_with(
     is_root_display: impl FnOnce(&str) -> bool,
 ) {
     command.env_remove("WAYLAND_DISPLAY");
+    single_scale_environment(command, variable(X11_SCALE));
     let inherited = variable("DISPLAY").filter(|display| !display.is_empty());
     let steam_display = || variable("STEAM_GAME_DISPLAY_0");
     let root = advertised_gamescope_display(&variable)
@@ -98,6 +102,42 @@ fn single_environment_with(
         command.env("DISPLAY", display);
     }
     companion_environment(command);
+}
+
+pub(crate) fn ensure_single_overlay_scale() -> io::Result<()> {
+    let inherited = env::var_os(X11_SCALE);
+    if inherited.as_deref() == Some(OsStr::new("1")) {
+        return Ok(());
+    }
+    let mut command = Command::new(env::current_exe()?);
+    command.args(env::args_os().skip(1));
+    single_scale_environment(&mut command, inherited);
+    Err(command.exec())
+}
+
+fn single_scale_environment(command: &mut Command, inherited: Option<OsString>) {
+    let mut game_scale = OsString::new();
+    if let Some(scale) = inherited {
+        // The prefix distinguishes an explicitly empty override from an absent one.
+        game_scale.push("=");
+        game_scale.push(scale);
+    }
+    // The overlay starts with the X11 root's physical size, in pixels.
+    command.env(X11_SCALE, "1").env(GAME_X11_SCALE, game_scale);
+}
+
+fn game_x11_environment(command: &mut Command, variable: impl Fn(&str) -> Option<OsString>) {
+    if let Some(display) = variable(GAME_X11_DISPLAY) {
+        command.env("DISPLAY", display);
+    }
+    if let Some(scale) = variable(GAME_X11_SCALE) {
+        command.env_remove(GAME_X11_SCALE);
+        if let Some(original) = scale.as_bytes().strip_prefix(b"=") {
+            command.env(X11_SCALE, OsStr::from_bytes(original));
+        } else {
+            command.env_remove(X11_SCALE);
+        }
+    }
 }
 
 fn advertised_gamescope_display(variable: impl Fn(&str) -> Option<OsString>) -> Option<String> {
@@ -347,6 +387,27 @@ mod tests {
             Some(&Some(OsStr::new(":49")))
         );
         assert_eq!(env[OsStr::new(GAME_X11_DISPLAY)], Some(OsStr::new(":50")));
+    }
+
+    #[test]
+    fn single_companion_passes_the_inherited_scale_to_game_input() {
+        for inherited in [None, Some(""), Some("2.5")] {
+            let mut companion = Command::new("companion");
+            single_scale_environment(&mut companion, inherited.map(OsString::from));
+            companion.env(GAME_X11_DISPLAY, ":50");
+            let companion_env: BTreeMap<_, _> = companion.get_envs().collect();
+
+            let mut helper = Command::new("proton");
+            game_x11_environment(&mut helper, |key| {
+                companion_env
+                    .get(OsStr::new(key))
+                    .and_then(|value| value.map(OsStr::to_os_string))
+            });
+            let helper_env: BTreeMap<_, _> = helper.get_envs().collect();
+            assert_eq!(helper_env[OsStr::new("DISPLAY")], Some(OsStr::new(":50")));
+            assert_eq!(helper_env[OsStr::new(X11_SCALE)], inherited.map(OsStr::new));
+            assert_eq!(helper_env[OsStr::new(GAME_X11_SCALE)], None);
+        }
     }
 
     #[test]

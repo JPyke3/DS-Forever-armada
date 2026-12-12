@@ -121,6 +121,9 @@ fn main() {
 }
 
 fn run(options: Options) -> Result<(), String> {
+    if matches!(options.display, Some(DisplayMode::Single)) {
+        platform::ensure_single_overlay_scale().map_err(|error| error.to_string())?;
+    }
     localization::init();
     let assets = assets_dir()?;
     if options.companion_only {
