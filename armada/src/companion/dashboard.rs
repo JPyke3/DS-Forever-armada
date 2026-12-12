@@ -20,6 +20,7 @@ use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
 use super::{CALENDAR, CHAT, MAP, Message, Navigation, Page, focus};
 use crate::input_controls::{TouchCast, context::Unit};
 use crate::localization::{tr, tr_format};
+use crate::platform::TriggerLayer;
 use crate::rooms::{self, chat};
 use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
@@ -49,6 +50,12 @@ const FRAME_EDGE: Color = Color::from_rgb(0.46, 0.39, 0.29);
 const QUEST_BLUE: Color = Color::from_rgb(0.52, 0.81, 1.0);
 const DIRECTIONS: [&str; 4] = ["left", "up", "right", "down"];
 const FACE_PLATES: [&str; 4] = ["x", "y", "b", "a"];
+const HUD_LAYERS: [(TriggerLayer, &str); 4] = [
+    (TriggerLayer::Base, "n"),
+    (TriggerLayer::Left, "lt"),
+    (TriggerLayer::Right, "rt"),
+    (TriggerLayer::Both, "lr"),
+];
 
 #[derive(Default)]
 struct Slot {
@@ -196,6 +203,7 @@ pub(super) struct Dashboard {
     grow: wings::Slide,
     now: Instant,
     controller_live: bool,
+    local_trigger_layer: Option<TriggerLayer>,
     previous: [Value; 6],
     art: HashMap<String, image::Handle>,
     plates: [Option<image::Handle>; 8],
@@ -273,6 +281,7 @@ impl Dashboard {
             grow: Default::default(),
             now: Instant::now(),
             controller_live: false,
+            local_trigger_layer: None,
             previous: Default::default(),
             art,
             plates,
@@ -385,18 +394,7 @@ impl Dashboard {
 
     fn update_hud(&mut self, fields: &Value, docs: &Docs) {
         let bar = &fields["actionbar"];
-        let bars_usable = bar["hudS"]["bu"] != 0;
-        let active = bar["activeLayer"]
-            .as_str()
-            .filter(|key| bars_usable && matches!(*key, "n" | "lt" | "rt" | "lr"))
-            .unwrap_or("n");
         let hud = &bar["hud"];
-        let mut actions: [Option<&Value>; 8] = [None; 8];
-        for action in rows(&hud["L"][active]).take(8) {
-            if let Some(index) = slot_number(&action["p"]) {
-                actions[index] = Some(action);
-            }
-        }
         let state = &bar["hudS"];
         let combat = state["c"].as_bool() == Some(true);
         let fight =
@@ -414,22 +412,6 @@ impl Dashboard {
                     .any(|layer| layer.as_array().is_some_and(|actions| !actions.is_empty()))
             });
 
-        // A harmful press can arm the upper bar before combat starts.
-        let fight_slots = combat || self.top.away;
-        let toolbar = &fields["padmap"]["dpad"];
-        let show_toolbar = hud["ok"] == true
-            && active == "n"
-            && !fight_slots
-            && !party_mode
-            && (toolbar["on"] == true
-                || (toolbar["want"] == true && (!bars_usable || toolbar["aside"] == "room")));
-        let set: u8 = match active {
-            "lt" => 2,
-            "rt" => 3,
-            "lr" => 4,
-            _ => 1,
-        };
-        let layer = usize::from(set - 1);
         let alerts = docs.alerts.as_ref().filter(|a| live && combat && a.fight);
         if let Some(belt) = &mut self.belt {
             for layer in [&mut belt.base, &mut belt.combat, &mut belt.party] {
@@ -454,6 +436,67 @@ impl Dashboard {
                 }
             }
         }
+        self.update_actions(fields, docs);
+        self.clock.update_bags(&fields["bags"], &fields["equipped"]);
+    }
+
+    pub(super) fn set_trigger_layer(
+        &mut self,
+        layer: Option<TriggerLayer>,
+        fields: &Value,
+        docs: &Docs,
+    ) {
+        self.local_trigger_layer = layer;
+        if self.controller_live {
+            self.update_actions(fields, docs);
+        }
+    }
+
+    fn update_actions(&mut self, fields: &Value, docs: &Docs) {
+        let bar = &fields["actionbar"];
+        let hud = &bar["hud"];
+        let state = &bar["hudS"];
+        let bars_usable = state["bu"].as_u64() != Some(0);
+        let live = self.controller_live;
+        let layer = if bars_usable {
+            // A local release also takes precedence over a delayed WoW report.
+            HUD_LAYERS
+                .iter()
+                .position(|&(layer, key)| {
+                    live && self.local_trigger_layer == Some(layer) && hud["L"][key].is_array()
+                })
+                .or_else(|| {
+                    HUD_LAYERS
+                        .iter()
+                        .position(|&(_, key)| bar["activeLayer"] == key)
+                })
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let active = HUD_LAYERS[layer].1;
+        let set = layer as u8 + 1;
+        let mut actions: [Option<&Value>; 8] = [None; 8];
+        for action in rows(&hud["L"][active]).take(8) {
+            if let Some(index) = slot_number(&action["p"]) {
+                actions[index] = Some(action);
+            }
+        }
+
+        // A harmful press can arm the upper bar before combat starts.
+        let fight_slots = self.combat || self.top.away;
+        let party_mode = self.party_mode;
+        let toolbar = &fields["padmap"]["dpad"];
+        let show_toolbar = hud["ok"] == true
+            && layer == 0
+            && !fight_slots
+            && !party_mode
+            && (toolbar["on"] == true
+                || (toolbar["want"] == true && (!bars_usable || toolbar["aside"] == "room")));
+        let alerts = docs
+            .alerts
+            .as_ref()
+            .filter(|a| live && self.combat && a.fight);
         self.actions = std::array::from_fn(|slot| {
             if slot < 4 && show_toolbar {
                 let binding = &toolbar["d"][(slot + 1).to_string()];
@@ -562,8 +605,6 @@ impl Dashboard {
                 ..Slot::default()
             }
         });
-
-        self.clock.update_bags(&fields["bags"], &fields["equipped"]);
     }
 
     pub fn charging(&self) -> bool {

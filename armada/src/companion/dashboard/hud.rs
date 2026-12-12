@@ -859,6 +859,98 @@ mod tests {
 
     use super::*;
     use crate::companion::icons::LiveIcons;
+    use crate::companion::{Companion, Display, Page, REFERENCE_LAYOUT_SIZE, settings};
+    use crate::platform::TriggerLayer;
+
+    #[test]
+    fn gaming_mode_hud_follows_local_trigger_press_and_release_before_wow_reports_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut companion, _) = Companion::new(
+            dir.path().into(),
+            Display::GamingMode,
+            Display::GamingMode,
+            dir.path().into(),
+            false,
+            None,
+            REFERENCE_LAYOUT_SIZE,
+            settings::State::new(),
+        );
+        companion.log.world.in_world = true;
+        companion.log.world.fields = json!({
+            "actionbar": {
+                "activeLayer": "n",
+                "hud": {"ok": true, "L": {
+                    "n": [{"p": 1, "n": "Heal", "c": 0}],
+                    "lt": [{"p": 1, "n": "Shield", "c": 8}],
+                    "rt": [{"p": 1, "n": "Smite", "c": 16}],
+                    "lr": [{"p": 1, "n": "Renew", "c": 24}]
+                }},
+                "hudS": {"bu": 1}
+            }
+        });
+        let report = |companion: &mut Companion| {
+            companion.dashboard.update(
+                &companion.log.world.fields,
+                &companion.log.world.docs,
+                Instant::now(),
+            );
+        };
+        report(&mut companion);
+        assert_eq!(companion.dashboard.actions[0].label, "Heal");
+
+        for (layer, label, cell) in [
+            (TriggerLayer::Left, "Shield", 8),
+            (TriggerLayer::Both, "Renew", 24),
+            (TriggerLayer::Right, "Smite", 16),
+        ] {
+            let _ = companion.update(Message::TriggerLayer(Some(layer)));
+            assert_eq!(companion.dashboard.actions[0].label, label);
+            assert_eq!(
+                companion.dashboard.actions[0].touch_cast,
+                TouchCast::from_report(&json!(cell))
+            );
+            assert_eq!(companion.log.world.fields["actionbar"]["activeLayer"], "n");
+        }
+        companion.log.world.fields["actionbar"]["activeLayer"] = json!("lt");
+        report(&mut companion);
+        assert_eq!(companion.dashboard.actions[0].label, "Smite");
+
+        let _ = companion.update(Message::TriggerLayer(Some(TriggerLayer::Base)));
+        assert_eq!(companion.dashboard.actions[0].label, "Heal");
+        report(&mut companion);
+        assert_eq!(companion.dashboard.actions[0].label, "Heal");
+        assert_eq!(companion.page, Page::Home);
+
+        let _ = companion.update(Message::TriggerLayer(None));
+        assert_eq!(companion.dashboard.actions[0].label, "Shield");
+    }
+
+    #[test]
+    fn unusable_bars_show_only_the_base_layer_even_with_a_trigger_held() {
+        let mut dashboard = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.);
+        let mut fields = json!({
+            "actionbar": {
+                "activeLayer": "lt",
+                "hud": {"ok": true, "L": {
+                    "n": [{"p": 1, "n": "Heal"}],
+                    "lt": [{"p": 1, "n": "Shield"}]
+                }},
+                "hudS": {"bu": 0}
+            }
+        });
+        let docs = Default::default();
+        dashboard.update(&fields, &docs, Instant::now());
+        dashboard.set_trigger_layer(Some(TriggerLayer::Left), &fields, &docs);
+        assert_eq!(dashboard.actions[0].label, "Heal");
+
+        fields["actionbar"]["hudS"]["bu"] = json!(1);
+        dashboard.update(&fields, &docs, Instant::now());
+        assert_eq!(dashboard.actions[0].label, "Shield");
+
+        fields["actionbar"]["hudS"]["bu"] = json!(0);
+        dashboard.update(&fields, &docs, Instant::now());
+        assert_eq!(dashboard.actions[0].label, "Heal");
+    }
 
     #[test]
     fn a_room_or_loot_window_keeps_the_wanted_toolbar_but_never_replaces_combat_or_party() {

@@ -1,6 +1,7 @@
 use evdev::{AbsInfo, AbsoluteAxisCode, Device, EventSummary, InputEvent, KeyCode};
 use glib::prelude::*;
-use iced::futures::{channel::oneshot, future};
+use iced::Subscription;
+use iced::futures::{Stream, channel::oneshot, future, stream};
 use regex::Regex;
 use std::{
     collections::{HashMap, VecDeque},
@@ -28,6 +29,40 @@ pub(crate) enum PadButton {
     Down,
     Left,
     Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TriggerLayer {
+    Base,
+    Left,
+    Right,
+    Both,
+}
+
+pub(crate) fn trigger_layers() -> Subscription<Option<TriggerLayer>> {
+    Subscription::run(trigger_layer_stream)
+}
+
+fn trigger_layer_stream() -> impl Stream<Item = Option<TriggerLayer>> {
+    let steam = crate::launch::launched_by_steam();
+    stream::unfold(
+        (EvdevPads::new(), None),
+        move |(mut pads, previous)| async move {
+            loop {
+                pads.poll(None);
+                let layer = pads.trigger_layer(steam);
+                if layer != previous {
+                    return Some((layer, (pads, layer)));
+                }
+                tokio::time::sleep(if pads.devices.is_empty() {
+                    pads.scan_at.saturating_duration_since(Instant::now())
+                } else {
+                    EVDEV_POLL
+                })
+                .await;
+            }
+        },
+    )
 }
 
 fn button_event(path: &str, payload: &glib::Variant) -> Option<(PadButton, bool)> {
@@ -294,6 +329,7 @@ impl PadControls {
 struct EvdevPad {
     device: Device,
     controls: PadControls,
+    triggers: Option<PadTriggers>,
 }
 
 impl EvdevPad {
@@ -304,23 +340,34 @@ impl EvdevPad {
             return None;
         }
         device.set_nonblocking(true).ok()?;
+        let down = device.get_key_state().ok()?;
         let mut controls = PadControls::default();
-        for key in device.get_key_state().ok()?.iter() {
+        for key in down.iter() {
             controls.event(evdev::KeyEvent::new(key, 1).into());
         }
         for (axis, range) in device.get_absinfo().ok()? {
             controls.axes.insert(axis, range);
             controls.event(evdev::AbsoluteAxisEvent::new(axis, range.value()).into());
         }
-        Some(Self { device, controls })
+        let triggers = PadTriggers::new(keys, &down, &controls.axes);
+        Some(Self {
+            device,
+            controls,
+            triggers,
+        })
     }
 
-    fn poll(&mut self, queue: &Mutex<PadQueue>) -> bool {
+    fn poll(&mut self, queue: Option<&Mutex<PadQueue>>) -> bool {
         match self.device.fetch_events() {
             Ok(events) => {
                 for event in events {
-                    if let Some(button) = self.controls.event(event) {
+                    if let Some(queue) = queue
+                        && let Some(button) = self.controls.event(event)
+                    {
                         queue.lock().unwrap().evdev_press(button, event.timestamp());
+                    }
+                    if let Some(triggers) = &mut self.triggers {
+                        triggers.observe(event);
                     }
                 }
                 true
@@ -333,27 +380,169 @@ impl EvdevPad {
     }
 }
 
-async fn receive_evdev(queue: Arc<Mutex<PadQueue>>) {
-    let mut pads = HashMap::<PathBuf, EvdevPad>::new();
-    let mut scan_at = Instant::now();
-    loop {
+const EVDEV_POLL: Duration = Duration::from_millis(20);
+
+struct EvdevPads {
+    devices: HashMap<PathBuf, EvdevPad>,
+    scan_at: Instant,
+}
+
+impl EvdevPads {
+    fn new() -> Self {
+        Self {
+            devices: HashMap::new(),
+            scan_at: Instant::now(),
+        }
+    }
+
+    fn poll(&mut self, queue: Option<&Mutex<PadQueue>>) {
         let now = Instant::now();
-        if now >= scan_at {
-            scan_at = now + Duration::from_millis(750);
+        if now >= self.scan_at {
+            self.scan_at = now + Duration::from_millis(750);
             for entry in fs::read_dir("/dev/input").into_iter().flatten().flatten() {
                 if !entry.file_name().as_encoded_bytes().starts_with(b"event") {
                     continue;
                 }
                 let path = entry.path();
-                if !pads.contains_key(&path)
+                if !self.devices.contains_key(&path)
                     && let Some(pad) = EvdevPad::open(&path)
                 {
-                    pads.insert(path, pad);
+                    self.devices.insert(path, pad);
                 }
             }
         }
-        pads.retain(|_, pad| pad.poll(&queue));
-        glib::timeout_future(Duration::from_millis(20)).await;
+        self.devices.retain(|_, pad| pad.poll(queue));
+    }
+
+    fn trigger_layer(&self, steam: bool) -> Option<TriggerLayer> {
+        let pad = match self.devices.len() {
+            0 => None,
+            1 => self.devices.values().next(),
+            _ if steam => {
+                // Steam Input can leave the physical source visible beside its virtual gamepad.
+                let mut virtual_pads = self.devices.values().filter(|pad| {
+                    let id = pad.device.input_id();
+                    (id.vendor(), id.product()) == (0x28de, 0x11ff)
+                });
+                let pad = virtual_pads.next()?;
+                virtual_pads.next().is_none().then_some(pad)
+            }
+            _ => None,
+        }?;
+        pad.triggers.as_ref().map(PadTriggers::layer)
+    }
+}
+
+async fn receive_evdev(queue: Arc<Mutex<PadQueue>>) {
+    let mut pads = EvdevPads::new();
+    loop {
+        pads.poll(Some(&queue));
+        glib::timeout_future(EVDEV_POLL).await;
+    }
+}
+
+struct PadTriggers {
+    left: Trigger,
+    right: Trigger,
+}
+
+impl PadTriggers {
+    fn new(
+        keys: &evdev::AttributeSetRef<KeyCode>,
+        down: &evdev::AttributeSetRef<KeyCode>,
+        axes: &HashMap<AbsoluteAxisCode, AbsInfo>,
+    ) -> Option<Self> {
+        use AbsoluteAxisCode as Axis;
+        Some(Self {
+            left: Trigger::new(
+                KeyCode::BTN_TL2,
+                [Axis::ABS_HAT2Y, Axis::ABS_BRAKE, Axis::ABS_Z],
+                keys,
+                down,
+                axes,
+            )?,
+            right: Trigger::new(
+                KeyCode::BTN_TR2,
+                [Axis::ABS_HAT2X, Axis::ABS_GAS, Axis::ABS_RZ],
+                keys,
+                down,
+                axes,
+            )?,
+        })
+    }
+
+    fn observe(&mut self, event: InputEvent) {
+        let event = event.destructure();
+        self.left.observe(&event);
+        self.right.observe(&event);
+    }
+
+    fn layer(&self) -> TriggerLayer {
+        match (self.left.down, self.right.down) {
+            (false, false) => TriggerLayer::Base,
+            (true, false) => TriggerLayer::Left,
+            (false, true) => TriggerLayer::Right,
+            (true, true) => TriggerLayer::Both,
+        }
+    }
+}
+
+enum TriggerControl {
+    Key(KeyCode),
+    Axis(AbsoluteAxisCode, AbsInfo),
+}
+
+struct Trigger {
+    control: TriggerControl,
+    down: bool,
+}
+
+impl Trigger {
+    fn new(
+        key: KeyCode,
+        axis_codes: [AbsoluteAxisCode; 3],
+        keys: &evdev::AttributeSetRef<KeyCode>,
+        down: &evdev::AttributeSetRef<KeyCode>,
+        axes: &HashMap<AbsoluteAxisCode, AbsInfo>,
+    ) -> Option<Self> {
+        for code in axis_codes {
+            if let Some(&range) = axes
+                .get(&code)
+                .filter(|range| range.minimum() >= 0 && range.maximum() > range.minimum())
+            {
+                return Some(Self {
+                    control: TriggerControl::Axis(code, range),
+                    down: Self::pressed(range, range.value(), false),
+                });
+            }
+        }
+        keys.contains(key).then(|| Self {
+            control: TriggerControl::Key(key),
+            down: down.contains(key),
+        })
+    }
+
+    fn observe(&mut self, event: &EventSummary) {
+        match (&self.control, event) {
+            (TriggerControl::Key(code), EventSummary::Key(_, key, value @ (0 | 1)))
+                if code == key =>
+            {
+                self.down = *value == 1;
+            }
+            (TriggerControl::Axis(code, range), EventSummary::AbsoluteAxis(_, axis, value))
+                if code == axis =>
+            {
+                self.down = Self::pressed(*range, *value, self.down);
+            }
+            _ => {}
+        }
+    }
+
+    fn pressed(range: AbsInfo, value: i32, down: bool) -> bool {
+        let min = f64::from(range.minimum());
+        let span = f64::from(range.maximum()) - min;
+        let threshold = if down { 0.40 } else { 0.50 };
+        f64::from(value) - min >= span * threshold
     }
 }
 
@@ -720,6 +909,79 @@ mod tests {
             queue.buttons.drain(..).collect::<Vec<_>>(),
             [PadButton::Accept]
         );
+    }
+
+    #[test]
+    fn digital_trigger_edges_select_layers_without_navigating() {
+        use KeyCode as Key;
+        use TriggerLayer::*;
+        let mut keys = evdev::AttributeSet::new();
+        keys.insert(Key::BTN_TL2);
+        keys.insert(Key::BTN_TR2);
+        let mut down = evdev::AttributeSet::new();
+        down.insert(Key::BTN_TR2);
+        let mut triggers = PadTriggers::new(&keys, &down, &HashMap::new()).unwrap();
+        let mut navigation = PadControls::default();
+        assert_eq!(triggers.layer(), Right);
+        for (code, value, expected) in [
+            (Key::BTN_TL2, 1, Both),
+            (Key::BTN_TL2, 2, Both),
+            (Key::BTN_TR2, 0, Left),
+            (Key::BTN_TR, 1, Left),
+            (Key::BTN_TL2, 0, Base),
+        ] {
+            let event = evdev::KeyEvent::new(code, value).into();
+            triggers.observe(event);
+            assert_eq!(triggers.layer(), expected);
+            assert_eq!(navigation.event(event), None);
+        }
+    }
+
+    #[test]
+    fn centered_stick_axes_cannot_force_a_trigger_layer() {
+        use AbsoluteAxisCode as Axis;
+        let centered = AbsInfo::new(0, -127, 127, 0, 15, 0);
+        let axes = HashMap::from([(Axis::ABS_Z, centered), (Axis::ABS_RZ, centered)]);
+        let mut keys = evdev::AttributeSet::new();
+        let down = evdev::AttributeSet::new();
+        assert!(PadTriggers::new(&keys, &down, &axes).is_none());
+
+        keys.insert(KeyCode::BTN_TL2);
+        keys.insert(KeyCode::BTN_TR2);
+        let mut triggers = PadTriggers::new(&keys, &down, &axes).unwrap();
+        assert_eq!(triggers.layer(), TriggerLayer::Base);
+        triggers.observe(evdev::KeyEvent::new(KeyCode::BTN_TL2, 1).into());
+        assert_eq!(triggers.layer(), TriggerLayer::Left);
+    }
+
+    #[test]
+    fn analog_trigger_layers_follow_the_controller_range_with_release_hysteresis() {
+        use AbsoluteAxisCode as Axis;
+        use TriggerLayer::*;
+        for (left, right) in [
+            (Axis::ABS_Z, Axis::ABS_RZ),
+            (Axis::ABS_HAT2Y, Axis::ABS_HAT2X),
+            (Axis::ABS_BRAKE, Axis::ABS_GAS),
+        ] {
+            let keys = evdev::AttributeSet::new();
+            let axes = HashMap::from([
+                (left, AbsInfo::new(100, 100, 1100, 0, 0, 0)),
+                (right, AbsInfo::new(0, 0, 255, 0, 0, 0)),
+            ]);
+            let mut triggers = PadTriggers::new(&keys, &keys, &axes).unwrap();
+            for (code, value, expected) in [
+                (left, 599, Base),
+                (left, 600, Left),
+                (left, 530, Left),
+                (right, 255, Both),
+                (left, 499, Right),
+                (left, 530, Right),
+                (right, 0, Base),
+            ] {
+                triggers.observe(evdev::AbsoluteAxisEvent::new(code, value).into());
+                assert_eq!(triggers.layer(), expected);
+            }
+        }
     }
 
     #[test]
