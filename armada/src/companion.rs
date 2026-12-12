@@ -888,6 +888,14 @@ impl Companion {
         let grid_position = |bulk: &Value| (bulk["sel"].as_u64(), bulk["xs"].as_u64());
         let previous_grid = grid_position(&previous_bags["bulk"]);
         let previous_bag_cursor = crate::input_controls::bags::Slot::parse(&previous_bags["cur"]);
+        let previous_space = self
+            .log
+            .world
+            .docs
+            .interact
+            .as_ref()
+            .and_then(|d| d.craft.as_ref())
+            .and_then(|d| d.cursor.clone());
         let changed = self.poll_log();
         let opened = std::mem::take(&mut self.log.world.profession_opened)
             && rooms::professions::active(&self.log.world).is_some();
@@ -909,6 +917,17 @@ impl Companion {
             && previous_grid != grid_position(bulk)
         {
             rooms::follow_disenchant(bulk).map(Message::Room)
+        } else if self.page == Page::Room(PROFESSIONS)
+            && let Some(space) = self
+                .log
+                .world
+                .docs
+                .interact
+                .as_ref()
+                .and_then(|d| d.craft.as_ref())
+            && previous_space != space.cursor
+        {
+            rooms::professions::follow_space(space).map(Message::Room)
         } else {
             Task::none()
         };

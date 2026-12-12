@@ -11,6 +11,7 @@ use crate::input_controls::{
     professions::{Action, Intent},
 };
 use iced::widget::column;
+pub(crate) use space::follow_space;
 
 fn profession_overview<'a>(message: String, art: &Art) -> Pane<'a> {
     let card = |title: &'static str, artwork: &'static str| {
@@ -217,12 +218,12 @@ impl State {
                     )
                     .collect();
                 let from = pages.iter().position(|&id| id == self.page).unwrap_or(0);
-                let step = if press == PadPress::PageRight {
-                    1
+                let next = if press == PadPress::PageRight {
+                    from + 1
                 } else {
-                    pages.len() - 1
+                    from.checked_sub(1)?
                 };
-                Some(Event::Page(pages[(from + step) % pages.len()]))
+                pages.get(next).copied().map(Event::Page)
             }
             PadPress::Select => {
                 let id = self.page?;
@@ -679,6 +680,13 @@ mod tests {
         let mut room = State::default();
         room.enter(&world);
         assert_eq!(room.page, Some(165));
+        assert!(room.shortcut(PadPress::PageRight, &world).is_none());
+        assert!(matches!(
+            room.shortcut(PadPress::PageLeft, &world),
+            Some(Event::Page(None))
+        ));
+        room.update(Event::Page(None), &world, None);
+        assert!(room.shortcut(PadPress::PageLeft, &world).is_none());
         for key in ["foreign", "openListed"] {
             world.fields["professions"][key] = json!(key == "foreign");
             room.enter(&world);
