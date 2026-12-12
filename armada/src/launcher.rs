@@ -675,7 +675,9 @@ impl Launcher {
             match self.page {
                 Page::ArmadaUpdate { ref state, .. } => match state {
                     ArmadaUpdate::Available(_) => Some(Action::UpdateArmada),
-                    ArmadaUpdate::Failed(_) => Some(Action::SkipArmadaUpdate),
+                    ArmadaUpdate::Checking(_) | ArmadaUpdate::Failed(_) => {
+                        Some(Action::SkipArmadaUpdate)
+                    }
                     _ => None,
                 },
                 Page::Folder(_) => self.region.map(|_| Action::Install),
@@ -942,7 +944,8 @@ impl Launcher {
                 }
                 Page::Menu => self.show(Page::Ready),
                 Page::ArmadaUpdate {
-                    state: ArmadaUpdate::Available(_) | ArmadaUpdate::Failed(_),
+                    state:
+                        ArmadaUpdate::Checking(_) | ArmadaUpdate::Available(_) | ArmadaUpdate::Failed(_),
                     ..
                 } => {
                     return self.skip_armada_update();
@@ -1004,10 +1007,10 @@ impl Launcher {
 
     fn show_armada_update(&mut self, request: Request, state: ArmadaUpdate) {
         self.checks.status = match state {
-            ArmadaUpdate::Checking(_) => "Checking for Armada updates…",
-            ArmadaUpdate::Available(_) => "An Armada update is available on the upper screen.",
-            ArmadaUpdate::Installing(_) => "Updating and restarting Armada…",
-            ArmadaUpdate::Failed(_) => "See the upper screen for the Armada update error.",
+            ArmadaUpdate::Checking(_) => "Checking GitHub for a newer DS Forever Armada…",
+            ArmadaUpdate::Available(_) => "Choose whether to update Armada on the upper screen.",
+            ArmadaUpdate::Installing(_) => "Updating DS Forever Armada",
+            ArmadaUpdate::Failed(_) => "See the upper screen for error details.",
         }
         .into();
         self.show(Page::ArmadaUpdate { request, state });

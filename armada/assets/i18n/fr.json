@@ -1179,5 +1179,16 @@
   "{wheel}: open": "{wheel} : ouvrir",
   "{wheel}: pick": "{wheel} : choisir",
   "{width} px · default {default} px": "{width} px · par défaut {default} px",
-  "{yards} yd": "{yards} yd"
+  "{yards} yd": "{yards} yd",
+  "Armada update available": "Mise à jour d’Armada disponible",
+  "Armada update failed": "La mise à jour d’Armada a échoué",
+  "Checking for an Armada update": "Recherche d’une mise à jour d’Armada",
+  "Checking GitHub for a newer DS Forever Armada…": "Recherche d’une version plus récente de DS Forever Armada sur GitHub…",
+  "Choose whether to update Armada on the upper screen.": "Choisissez sur l’écran supérieur si vous voulez mettre à jour Armada.",
+  "Continue": "Continuer",
+  "DS Forever Armada {version} is ready to install. You have {current}. Armada restarts after it verifies the download.": "DS Forever Armada {version} est prête à être installée. Vous avez {current}. Armada redémarre après avoir vérifié le téléchargement.",
+  "Skip for this launch": "Ignorer pour ce lancement",
+  "Update and restart": "Mettre à jour et redémarrer",
+  "Downloading, verifying, and restarting Armada…": "Téléchargement, vérification et redémarrage d’Armada…",
+  "Updating DS Forever Armada": "Mise à jour de DS Forever Armada"
 }

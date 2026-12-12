@@ -165,7 +165,7 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
     match launcher.page {
         Page::ArmadaUpdate { ref state, .. } => match state {
             ArmadaUpdate::Available(_) => vec![Action::UpdateArmada, Action::SkipArmadaUpdate],
-            ArmadaUpdate::Failed(_) => vec![Action::SkipArmadaUpdate],
+            ArmadaUpdate::Checking(_) | ArmadaUpdate::Failed(_) => vec![Action::SkipArmadaUpdate],
             _ => Vec::new(),
         },
         Page::Folder(_) if launcher.region.is_none() => regions.to_vec(),
@@ -228,15 +228,15 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
     let (title, content) = match &launcher.page {
         Page::ArmadaUpdate { state, .. } => match state {
             ArmadaUpdate::Checking(_) => (
-                "Checking for Armada updates",
-                column![body_text("Checking GitHub for releases…", layout)],
+                "Checking for an Armada update",
+                status_line(&launcher.checks, true, layout).push(buttons(launcher, &[Action::SkipArmadaUpdate], layout)),
             ),
             ArmadaUpdate::Available(update) => (
-                "An Armada update is available",
+                "Armada update available",
                 column![
                     text(tr_format(
-                        "DS Forever Armada {version} is available.",
-                        &[("version", update.version())],
+                        "DS Forever Armada {version} is ready to install. You have {current}. Armada restarts after it verifies the download.",
+                        &[("version", update.version()), ("current", update.current_version())],
                     ))
                     .font(skin::body_font())
                     .size(layout.px(16))
@@ -250,17 +250,17 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
                 ],
             ),
             ArmadaUpdate::Installing(_) => (
-                "Updating Armada",
+                "Updating DS Forever Armada",
                 column![body_text(
                     "Downloading, verifying, and restarting Armada…",
                     layout
                 )],
             ),
             ArmadaUpdate::Failed(error) => (
-                "Armada couldn’t update",
+                "Armada update failed",
                 column![
                     body_text(error, layout),
-                    buttons(launcher, &[Action::SkipArmadaUpdate], layout),
+                    control_with_label(launcher, Action::SkipArmadaUpdate, "Continue", Shrink, true, layout),
                 ],
             ),
         },

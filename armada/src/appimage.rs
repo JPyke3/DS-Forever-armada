@@ -109,6 +109,7 @@ struct GitHubRelease {
 
 #[derive(Deserialize)]
 struct GitHubAsset {
+    state: String,
     name: String,
     size: u64,
     digest: Option<String>,
@@ -134,10 +135,9 @@ impl Release {
             return None;
         }
         let version = tag_version(&release.tag_name)?;
-        let asset = release
-            .assets
-            .into_iter()
-            .find(|asset| asset.name == ASSET && asset.size > 0)?;
+        let asset = release.assets.into_iter().find(|asset| {
+            asset.name == ASSET && asset.state == "uploaded" && (1..=1 << 30).contains(&asset.size)
+        })?;
         let mut sha256 = [0; 32];
         hex::decode_to_slice(asset.digest?.strip_prefix("sha256:")?, &mut sha256).ok()?;
         Some(Self {
@@ -171,6 +171,10 @@ pub(crate) struct Update {
 }
 
 impl Update {
+    pub(crate) fn current_version(&self) -> &Version {
+        &self.image.version
+    }
+
     pub(crate) fn version(&self) -> &Version {
         &self.release.version
     }
@@ -253,7 +257,20 @@ impl Update {
         ensure_unchanged(path, &self.image.stamp)?;
         fs::rename(&next_path, path)?;
         let restart = directory.sync_all().and_then(|()| {
-            let child = command.spawn()?;
+            // A concurrent fork can briefly inherit the download's writable descriptor.
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let child = loop {
+                match command.spawn() {
+                    Err(error)
+                        if error.raw_os_error() == Some(libc::ETXTBSY)
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(50));
+                        ensure_unchanged(path, &staged_stamp)?;
+                    }
+                    result => break result?,
+                }
+            };
             wait_for_ready(
                 child,
                 &staging.path().join(READY_FILE),
@@ -276,7 +293,10 @@ impl Update {
                 if let Err(sync) = directory.sync_all() {
                     eprintln!("Could not sync the restored AppImage: {sync}");
                 }
-                Err(error)
+                Err(io::Error::other(format!(
+                    "{error} Restored Armada {}.",
+                    self.image.version
+                )))
             }
         }
     }
@@ -378,7 +398,7 @@ impl RestartNotice {
             .ok_or_else(|| io::Error::other("The restarted AppImage has no release version."))?;
         let mut notice = tempfile::NamedTempFile::new_in(&self.0)?;
         write!(notice, "{version}")?;
-        notice.persist(self.0.join(READY_FILE))?;
+        notice.persist_noclobber(self.0.join(READY_FILE))?;
         Ok(())
     }
 }
@@ -395,8 +415,8 @@ mod tests {
             "draft": false,
             "prerelease": tag.contains("-preview."),
             "assets": [
-                {"name": "SHA256SUMS", "size": 42, "digest": format!("sha256:{}", "ab".repeat(32))},
-                {"name": ASSET, "size": 100, "digest": format!("sha256:{}", "cd".repeat(32))}
+                {"state": "uploaded", "name": "SHA256SUMS", "size": 42, "digest": format!("sha256:{}", "ab".repeat(32))},
+                {"state": "uploaded", "name": ASSET, "size": 100, "digest": format!("sha256:{}", "cd".repeat(32))}
             ]
         })
     }
@@ -448,6 +468,8 @@ mod tests {
         draft["draft"] = json!(true);
         let mut wrong_asset = github_release("v3.0.0");
         wrong_asset["assets"][1]["name"] = json!("DS-Forever-Armada-x86_64.AppImage");
+        let mut pending = github_release("v2.1.0");
+        pending["assets"][1]["state"] = json!("starter");
         let mut no_digest = github_release("v2.0.0");
         no_digest["assets"][1]["digest"] = Value::Null;
         let mut invalid_digest = github_release("v1.0.0");
@@ -457,6 +479,7 @@ mod tests {
             json!([
                 draft,
                 wrong_asset,
+                pending,
                 no_digest,
                 invalid_digest,
                 github_release("v0.5"),
@@ -516,11 +539,19 @@ mod tests {
             let update = update(&path, bytes);
             let original = fs::metadata(&path).unwrap();
             let result = update.install_with(
-                |file| file.write_all(bytes),
+                |file| {
+                    let writer = file.try_clone()?;
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(100));
+                        drop(writer);
+                    });
+                    file.write_all(bytes)
+                },
                 Command::new(&path),
                 Duration::from_millis(500),
             );
-            assert!(result.unwrap_err().to_string().contains(error));
+            let actual = result.unwrap_err().to_string();
+            assert!(actual.contains(error), "expected {error}, got {actual}");
             assert_eq!(fs::read(&path).unwrap(), b"previous AppImage");
             assert_eq!(
                 path.metadata().unwrap().permissions(),

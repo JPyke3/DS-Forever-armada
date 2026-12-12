@@ -33,9 +33,11 @@ Current builds automatically select this tool. If the script reports an incompat
 3. On first launch, select **US**, **EU**, **Korea**, or **Taiwan**. Choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
 4. When the checks finish, select **Play** and sign in in WoW. To sign in through Armada, select **Battle.net login**, enter your email and password, and choose **Save login** or **Use once**. Unlock the system wallet if prompted. Armada reuses a saved login for the same client.
 
-On a normal launch, tagged AppImages check GitHub Releases for a newer Armada version, including previews. Choose **Update and restart** to verify the download against GitHub’s SHA-256 digest and replace the AppImage at the same path. If the new launcher fails to open, Armada restores the previous AppImage. Choose **Skip for this launch** to continue to the WoW checks. Those checks also continue when GitHub is unavailable.
+On a normal launch, tagged AppImages check GitHub Releases for a newer Armada version, including previews. Armada compares SemVer precedence, so `preview.10` follows `preview.9`. Older releases and changes to build metadata alone never prompt an update.
 
-Install a current release manually once if your AppImage predates automatic updates. Source builds, untagged AppImages, and explicit launcher options such as `--choose` or `--update` proceed directly to their usual action.
+Choose **Update and restart** to verify the download against GitHub’s SHA-256 digest and replace the AppImage at the same path. If the new launcher fails to display its window and confirm the expected version within 45 seconds, Armada restores the previous AppImage. Choose **Skip for this launch** to continue to the WoW checks. Those checks also continue when GitHub is unavailable.
+
+If you use Preview 5 or earlier, install a release that includes the updater manually once. Source builds, untagged AppImages, and explicit launcher options such as `--choose` or `--update` proceed directly to their usual action.
 
 **Mainland China (CN)** requires [NetEase sign-in in a browser](https://github.com/Jreese702/DS-Forever/blob/6439cef143ae0cc16a878c770fd930689c998a46/companion/app/src/main/java/com/jrees/wowcompanion/GameRegion.kt#L94-L99). WoW’s in-game password screen cannot complete that step. Armada can read CN patch tables, but it cannot launch a mainland China session. A saved CN region, a CN build, or an inherited CN portal stops setup. If you also play in a supported region, select it and confirm its game folder.
 
@@ -71,7 +73,7 @@ For optional offline dictation, install PipeWire’s `pw-record` and whisper.cpp
 
 Use Steam’s **Performance Overlay Level** to show MangoHud. For Armada’s per-game tweaks, including Auto HDR, set the shortcut’s **Launch Options** to `/usr/libexec/armada/armada-game-launch %command%` and choose the HDR mode in Armada Control.
 
-When you update the AppImage, replace it at the same path to keep using the same Steam shortcut and controller layout. You can use the project icon as the shortcut icon. [DS Forever Armada icon](armada/io.github.JPyke3.DSForeverArmada.png)
+When you update the AppImage manually, replace it at the same path to keep using the same Steam shortcut and controller layout. You can use the project icon as the shortcut icon. [DS Forever Armada icon](armada/io.github.JPyke3.DSForeverArmada.png)
 
 If Steam can’t mount the AppImage, use this setting for the shortcut’s **Launch Options**.
 
