@@ -1010,8 +1010,13 @@ impl Dashboard {
         if matches!(mode, Mode::Preview { .. }) {
             map = stack![self.widget(map, Widget::Map, mode, scale)];
         }
-        let map_quest = if docks.quest == QuestPlacement::Map {
+        let mut map_quest = if docks.quest == QuestPlacement::Map {
             quest.take()
+        } else {
+            None
+        };
+        let guide_card = if self.guide_card() {
+            map_quest.take()
         } else {
             None
         };
@@ -1024,16 +1029,16 @@ impl Dashboard {
                     .width(Fill),
             );
         }
-        let map_contents = column![
-            map_header,
-            map,
-            text(&self.location)
-                .size(14.0 * scale)
-                .color(Color::from_rgb8(183, 195, 232))
-                .center()
-                .width(Fill),
-        ]
-        .spacing(8.0 * scale);
+        let map_contents = column![map_header, map]
+            .push_maybe(guide_card)
+            .push(
+                text(&self.location)
+                    .size(14.0 * scale)
+                    .color(Color::from_rgb8(183, 195, 232))
+                    .center()
+                    .width(Fill),
+            )
+            .spacing(8.0 * scale);
         let mut map_panel = Some(
             container(map_contents)
                 .style(|theme| framed(theme, Color::from_rgb8(37, 59, 121)))
