@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{LauncherOptions, Login};
 use crate::installer::{CheckedBuild, UpdateCheck};
-use crate::launch::{self, Game, LaunchPreferences, LoginCredentials, Settings};
+use crate::launch::{self, Game, LaunchPreferences, LoginCredentials, PlayDisplay, Settings};
 use crate::localization::tr_format;
 use crate::platform;
 
@@ -225,34 +225,6 @@ pub(super) enum Event {
 pub(super) struct Opening {
     pub(super) ready: mpsc::Sender<bool>,
     pub(super) show_startup_hint: bool,
-}
-
-enum PlayDisplay {
-    SteamLower(PathBuf),
-    Companion,
-    SteamSingle,
-    GamescopeSingle,
-}
-
-impl PlayDisplay {
-    fn detect(monitor_count: u32) -> Self {
-        if !launch::launched_by_steam() {
-            Self::Companion
-        } else if let Some(bottom) = platform::bottom_display() {
-            Self::SteamLower(bottom)
-        } else if monitor_count > 1 {
-            Self::Companion
-        } else if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty())
-        {
-            Self::GamescopeSingle
-        } else {
-            Self::SteamSingle
-        }
-    }
-
-    fn waits_for_gamescope(&self) -> bool {
-        matches!(self, Self::SteamLower(_) | Self::GamescopeSingle)
-    }
 }
 
 pub(super) enum Outcome {
@@ -506,36 +478,28 @@ fn play_game(
     } else {
         launch::spawn_game(runtime, game, &prefix, &log, preferences)?
     };
-    let game_open = match display {
-        PlayDisplay::SteamSingle => true,
-        PlayDisplay::Companion => launch::wait_for_game_window(&mut game_process, game, &prefix),
-        PlayDisplay::GamescopeSingle | PlayDisplay::SteamLower(_) => {
-            launch::wait_for_gamescope_window(&mut game_process, game, &prefix, |saving| {
-                let status = if saving {
-                    "Saving game data…"
-                } else {
-                    "Opening the game…"
-                };
-                send(Event::Progress(status.into()));
-            })
-        }
+    let game_open = if display.waits_for_gamescope() {
+        launch::wait_for_gamescope_window(&mut game_process, game, &prefix, |saving| {
+            let status = if saving {
+                "Saving game data…"
+            } else {
+                "Opening the game…"
+            };
+            send(Event::Progress(status.into()));
+        })
+    } else {
+        launch::wait_for_game_window(&mut game_process, game, &prefix)
     };
     let running = matches!(game_process.try_wait(), Ok(None));
-    let mut companion = match display {
-        PlayDisplay::SteamLower(_) | PlayDisplay::Companion if game_open && running => {
-            let bottom = match &display {
-                PlayDisplay::SteamLower(bottom) => Some(bottom.as_path()),
-                _ => None,
-            };
-            launch::launch_session_companion(game, bottom, pack, &log)
-                .inspect_err(|error| eprintln!("Could not open the companion: {error}"))
-                .ok()
-        }
-        _ => None,
-    };
-    if game_open && running {
+    let mut companion = if game_open && running {
+        let child = launch::launch_session_companion(game, &display, pack, &log)
+            .inspect_err(|error| eprintln!("Could not open the companion: {error}"))
+            .ok();
         send(Event::Hide);
-    }
+        child
+    } else {
+        None
+    };
     let result = game_process.wait();
     let game_exited = result.as_ref().is_ok_and(ExitStatus::success);
     let companion_status = companion

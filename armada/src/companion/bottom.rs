@@ -481,7 +481,10 @@ impl Companion {
                 };
                 DockEdit::Size(size).apply(&mut editor.draft, editor.scene);
             }
-            Event::TapQuest if self.page == Page::Home && self.log.world.in_world => {
+            Event::TapQuest
+                if (self.page == Page::Home || self.display == super::Display::Single)
+                    && self.log.world.in_world =>
+            {
                 let scene = self.dashboard.scene();
                 let character = bottom.character.clone();
                 if bottom.layout().docks(scene).card_size != CardSize::Large {

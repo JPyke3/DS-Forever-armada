@@ -566,6 +566,10 @@ pub(crate) fn set<M: Send + 'static>(id: &'static str) -> Task<M> {
     iced::advanced::widget::operate(operation::focusable::focus(Id::new(id)))
 }
 
+pub(super) fn clear<M: Send + 'static>() -> Task<M> {
+    iced::advanced::widget::operate(operation::focusable::focus(Id::unique()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

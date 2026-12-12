@@ -519,3 +519,37 @@ fn reticle_tooltip_defaults_on_and_tracks_the_saved_choice_at_launch() {
         );
     }
 }
+
+#[test]
+fn only_single_steam_sessions_share_the_game_display() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    for display in [PlayDisplay::SteamSingle, PlayDisplay::GamescopeSingle] {
+        let command = companion_command(&game, &display, None).unwrap();
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args.ends_with(&[
+            OsStr::new("--game-controls"),
+            OsStr::new("--display"),
+            OsStr::new("single")
+        ]));
+        let env: std::collections::HashMap<_, _> = command.get_envs().collect();
+        for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SteamOverlayGameId"] {
+            assert_eq!(env[OsStr::new(key)], None);
+        }
+        assert_eq!(
+            env[OsStr::new("DISABLE_GAMESCOPE_WSI")],
+            Some(OsStr::new("1"))
+        );
+    }
+    let lower = PlayDisplay::SteamLower("/run/gamescope-secondary".into());
+    let bottom = companion_command(&game, &lower, None).unwrap();
+    assert_eq!(bottom.get_args().last(), Some(OsStr::new("gaming-mode")));
+    assert!(
+        bottom
+            .get_envs()
+            .any(|(k, v)| k == "WAYLAND_DISPLAY"
+                && v == Some(OsStr::new("/run/gamescope-secondary")))
+    );
+    let desktop = companion_command(&game, &PlayDisplay::Companion, None).unwrap();
+    assert!(!desktop.get_args().any(|arg| arg == "--display"));
+}

@@ -9170,7 +9170,7 @@ local function partyMode()
     -- ends)"): in single screen mode (R.singleOn) the rooms that open as pods over the game - Quests ("pad:quests"), the Map ("pad:map",
     -- Map.lua's own "map") and Bags ("bags") - only SUSPEND Party mode, as a prompt does: the router steps aside while the pod holds,
     -- Party mode stays on, and the router binds it again when the pod lets go. Two screens: unchanged (a room still ends it)
-    PM.POD_HOLDERS = { ["pad:quests"] = true, ["pad:map"] = true, map = true, bags = true }
+    PM.POD_HOLDERS = { ["pad:armada"] = true, ["pad:chat"] = true, ["pad:quests"] = true, ["pad:map"] = true, map = true, bags = true }
     function PM.podHolds(h)
         if type(h) ~= "string" or not PM.POD_HOLDERS[h] then return false end
         local ok, on = pcall(R.singleOn)

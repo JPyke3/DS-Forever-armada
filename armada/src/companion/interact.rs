@@ -243,6 +243,11 @@ impl State {
     }
 }
 
+enum Notice {
+    Reopen(&'static str),
+    Hold(Charge),
+}
+
 impl Companion {
     pub(super) fn covered(&self) -> bool {
         let docs = &self.log.world.docs;
@@ -382,47 +387,68 @@ impl Companion {
         Task::none()
     }
 
+    fn modal_notice(&self) -> Option<Notice> {
+        if self.covered() || self.power != Power::Idle || !self.log.world.in_world {
+            return None;
+        }
+        if self.interact.commerce_hidden
+            && self.page == Page::Home
+            && self.wheel.is_none()
+            && !self.keyboard.is_open()
+            && !self.trackpad.is_open()
+            && let Some(market) = self.log.world.docs.commerce()
+        {
+            return Some(Notice::Reopen(market.title()));
+        }
+        if self.interact.acknowledged && self.interact.charging() && self.wheel.is_none() {
+            return self.interact.sent.map(Notice::Hold);
+        }
+        None
+    }
+
+    pub(super) fn notice_region(&self) -> Option<(iced::Rectangle, bool)> {
+        let (width, height, interactive) = match self.modal_notice()? {
+            Notice::Reopen(_) => (160_f32, 48., true),
+            Notice::Hold(_) => (260., 80., false),
+        };
+        let width = width.min(self.viewport.width);
+        Some((
+            iced::Rectangle {
+                x: (self.viewport.width - width) / 2.,
+                y: 0.,
+                width,
+                height,
+            },
+            interactive,
+        ))
+    }
+
     pub(super) fn modal_view(&self) -> Option<Element<'_, Message>> {
         if !self.covered() {
-            if self.interact.commerce_hidden
-                && self.power == Power::Idle
-                && self.log.world.in_world
-                && self.page == Page::Home
-                && self.wheel.is_none()
-                && !self.keyboard.is_open()
-                && !self.trackpad.is_open()
-                && let Some(market) = self.log.world.docs.commerce()
-            {
-                let reopen = button(text(market.title()))
-                    .padding([8, 16])
-                    .on_press(Message::ToggleCommerce(self.interact.revision));
-                return Some(container(reopen).center_x(Fill).padding(8).into());
-            }
-            let sent = self.interact.sent?;
-            if !self.interact.acknowledged
-                || !self.interact.charging()
-                || !self.log.world.in_world
-                || self.power != Power::Idle
-                || self.wheel.is_some()
-            {
-                return None;
-            }
-            let label = match sent.target {
-                Target::Quest(_) => "Abandoning quest…",
-                Target::Item { .. } => "Deleting item…",
-            };
-            let remaining = (1. - sent.start.elapsed().as_secs_f32() / 0.8).max(0.);
-            let notice = column![
-                skin::heading(label, 17),
-                progress_bar(0.0..=1., remaining).height(6)
-            ]
-            .spacing(6);
-            return Some(
-                container(container(notice).width(260).padding(12).style(skin::panel))
-                    .center_x(Fill)
-                    .padding(12)
-                    .into(),
-            );
+            return Some(match self.modal_notice()? {
+                Notice::Reopen(label) => {
+                    let reopen = button(text(label))
+                        .padding([8, 16])
+                        .on_press(Message::ToggleCommerce(self.interact.revision));
+                    container(reopen).center_x(Fill).padding(8).into()
+                }
+                Notice::Hold(sent) => {
+                    let label = match sent.target {
+                        Target::Quest(_) => "Abandoning quest…",
+                        Target::Item { .. } => "Deleting item…",
+                    };
+                    let remaining = (1. - sent.start.elapsed().as_secs_f32() / 0.8).max(0.);
+                    let notice = column![
+                        skin::heading(label, 17),
+                        progress_bar(0.0..=1., remaining).height(6)
+                    ]
+                    .spacing(6);
+                    container(container(notice).width(260).padding(12).style(skin::panel))
+                        .center_x(Fill)
+                        .padding(12)
+                        .into()
+                }
+            });
         }
         let docs = &self.log.world.docs;
         let card = if let Some(dialog) = docs.dialog() {

@@ -5,7 +5,7 @@ use iced::{Fill, Length, Task, clipboard};
 use serde_json::Value;
 
 use super::typing::{self, Editor, Options, Pick};
-use crate::companion::focus::{button as press, confirm_button};
+use crate::companion::focus::{button as press, button_with_id, confirm_button, press_button};
 use crate::input_controls::{
     InputControls,
     book::chat::{Channel, MAX_BYTES as MAX_DRAFT_BYTES, validate as validate_draft},
@@ -34,6 +34,13 @@ const CHAT_DRAFT_PX: f32 = 16.0 * THOR_ANDROID_SP_TO_PX;
 const DRAFT_LINE_HEIGHT: f32 = 1.3;
 const DRAFT_PADDING_PX: f32 = 5.0;
 const DRAFT_HEIGHT_PX: f32 = 2.0 * (CHAT_DRAFT_PX * DRAFT_LINE_HEIGHT + DRAFT_PADDING_PX);
+pub(crate) const POD_TYPE_FOCUS: &str = "single-type";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    Room,
+    Pod,
+}
 
 fn chat_color(channel: &str) -> &'static str {
     match channel {
@@ -553,12 +560,72 @@ impl State {
         Task::none()
     }
 
-    pub(super) fn view<'a>(
+    pub(crate) fn keyboard_button(&self, layout: Layout) -> Pane<'static> {
+        let (label, size, id) = match layout {
+            Layout::Room => ("Keyboard", 16, None),
+            Layout::Pod => ("Type", 19, Some(POD_TYPE_FOCUS)),
+        };
+        button_with_id(
+            action(
+                text(tr(label)).size(size).center(),
+                matches!(self.board, InputBoard::Keyboard(_)),
+            ),
+            RoomMessage::Chat(Message::ToggleKeyboard),
+            id,
+        )
+    }
+
+    pub(crate) fn voice_controls(&self) -> Option<Pane<'static>> {
+        (self.copy_whisper.is_none()).then(|| {
+            if self.review.is_some() {
+                press(
+                    action(text(tr("Cancel")).size(16).center(), false),
+                    RoomMessage::Chat(Message::CancelSpeech),
+                )
+            } else {
+                let target = self
+                    .talk
+                    .as_ref()
+                    .map_or(&self.tabs.prefs.talk, |(target, _)| target);
+                let recording = self.talk.as_ref().is_some_and(|(_, talk)| talk.recording());
+                row![
+                    press_button(
+                        action(
+                            text(tr(if recording {
+                                "Listening"
+                            } else {
+                                "Hold to Talk"
+                            }))
+                            .size(15),
+                            recording
+                        ),
+                        RoomMessage::Chat(Message::TalkDown(target.clone())),
+                        RoomMessage::Chat(Message::TalkUp),
+                    ),
+                    press(
+                        action(
+                            text(format!("{}  ▴", view::shorten(&target.caption(), 18)))
+                                .shaping(text::Shaping::Advanced)
+                                .color(target.tint())
+                                .size(15),
+                            false
+                        ),
+                        RoomMessage::Chat(Message::Menu(Menu::Talk))
+                    ),
+                ]
+                .spacing(4)
+                .into()
+            }
+        })
+    }
+
+    pub(crate) fn view<'a>(
         &'a self,
         width: f32,
         ui_scale: f32,
         controls: Option<&InputControls>,
         options: Options,
+        layout: Layout,
     ) -> Pane<'a> {
         let draft = self.draft.text();
         let error = (!draft.is_empty())
@@ -608,69 +675,28 @@ impl State {
                 RoomMessage::Chat(message),
             )
         };
-        let voice = (self.copy_whisper.is_none()).then(|| {
-            if self.review.is_some() {
-                control("Cancel", false, Message::CancelSpeech)
-            } else {
-                let target = self
-                    .talk
-                    .as_ref()
-                    .map_or(&self.tabs.prefs.talk, |(target, _)| target);
-                let recording = self.talk.as_ref().is_some_and(|(_, talk)| talk.recording());
-                row![
-                    crate::companion::focus::press_button(
-                        action(
-                            text(tr(if recording {
-                                "Listening"
-                            } else {
-                                "Hold to Talk"
-                            }))
-                            .size(15),
-                            recording
-                        ),
-                        RoomMessage::Chat(Message::TalkDown(target.clone())),
-                        RoomMessage::Chat(Message::TalkUp),
-                    ),
-                    press(
-                        action(
-                            text(format!("{}  ▴", view::shorten(&target.caption(), 18)))
-                                .shaping(text::Shaping::Advanced)
-                                .color(target.tint())
-                                .size(15),
-                            false
-                        ),
-                        RoomMessage::Chat(Message::Menu(Menu::Talk))
-                    ),
-                ]
-                .spacing(4)
-                .into()
-            }
-        });
-        let tools = row![
-            control(
-                "Keyboard",
-                matches!(self.board, InputBoard::Keyboard(_)),
-                Message::ToggleKeyboard
-            ),
-            control(
+        let tools = row![]
+            .push_maybe((layout == Layout::Room).then(|| self.keyboard_button(layout)))
+            .push(control(
                 "Quick chat",
                 matches!(self.board, InputBoard::Phrases),
-                Message::TogglePhrases
-            ),
-            control("Clear", false, Message::Clear),
-            text(format!(
-                "{} / {MAX_DRAFT_BYTES} {}",
-                draft.len(),
-                tr("bytes")
+                Message::TogglePhrases,
             ))
-            .color(MUTED)
-            .size(14)
-            .width(Fill),
-            copy,
-        ]
-        .push_maybe(send)
-        .align_y(iced::Alignment::Center)
-        .spacing(7);
+            .push(control("Clear", false, Message::Clear))
+            .push(
+                text(format!(
+                    "{} / {MAX_DRAFT_BYTES} {}",
+                    draft.len(),
+                    tr("bytes")
+                ))
+                .color(MUTED)
+                .size(14)
+                .width(Fill),
+            )
+            .push(copy)
+            .push_maybe(send)
+            .align_y(iced::Alignment::Center)
+            .spacing(7);
         let board = match &self.board {
             InputBoard::Closed => None,
             InputBoard::Keyboard(board) => Some(board.view(
@@ -721,7 +747,11 @@ impl State {
                     .align_y(iced::Alignment::Center),
                     tools,
                     Row::new()
-                        .push_maybe(voice)
+                        .push_maybe(
+                            (layout == Layout::Room)
+                                .then(|| self.voice_controls())
+                                .flatten()
+                        )
                         .push(
                             text(tr(error.unwrap_or(status)).to_owned())
                                 .size(15)
