@@ -237,3 +237,83 @@ assert(cb.at(8).id == 332 and cb.at(2).id == 336)
 drop(8, 9)
 assert(not cb.at(8) and cb.at(2,"p").id == 332 and cb.at(1,"f").id == 331)
 print("Home drops swap and remove only base slots. A fight or changed bar refused the entire gesture.")
+
+local atlasAllowed = function() return true end
+local function widget()
+    return setmetatable({
+        SetPoint = function(self, _, _, _, x, y) self.x, self.y = x, y end,
+        SetTexture = function(self, texture) self.texture = texture end,
+        SetAtlas = function(self, atlas)
+            if not atlasAllowed(atlas) then return false end
+            self.atlas = atlas
+        end,
+        SetText = function(self, word) self.text = word end,
+        Show = function(self) self.visible = true end,
+        Hide = function(self) self.visible = false end,
+        IsShown = function(self) return self.visible == true end,
+        CreateTexture = widget,
+        CreateFontString = widget,
+        CreateMaskTexture = widget,
+    }, { __index = function(_, method) if method:match("^%u") then return noop end end })
+end
+CreateFrame = widget
+local jumpIcon = 135992
+local stockButtons = { [8] = { icon = { GetTexture = function() return jumpIcon end } } }
+GamepadMainActionBarFrame = { PageUnit = { actionBars = { topBar = { actionButtons = stockButtons } } } }
+local nbar = wc.nbar
+WowCompanionSpellsDB.padLayout = "swap"
+wc.nbarSet(true)
+local frame = nbar.f
+local faces = {
+    { p = 8, dx = 0, dy = -1, swap = "B", plain = "A" },
+    { p = 7, dx = 1, dy = 0, swap = "A", plain = "B" },
+    { p = 5, dx = -1, dy = 0, swap = "Y", plain = "X" },
+    { p = 6, dx = 0, dy = 1, swap = "X", plain = "Y" },
+}
+local function checkDiamond(name, cx, cy, dx, dy)
+    for _, layout in ipairs({ "swap", "plain" }) do
+        WowCompanionSpellsDB.padLayout = layout
+        nbar.refresh()
+        local jump = frame.btn[8]
+        assert(jump.icon.texture == jumpIcon and jump.icon:IsShown())
+        for _, held in ipairs({ false, true }) do
+            nbar.pressLook(held and 255 or 0)
+            local drop = held and 2 or 0
+            local plateSuffix = held and "-pressed" or "-normal"
+            for _, face in ipairs(faces) do
+                local b, letter = frame.btn[face.p], face[layout]:lower()
+                local label = name .. " " .. layout .. " slot " .. face.p
+                assert(b.x == cx + face.dx * dx and b.y == cy + face.dy * dy - drop, label .. " moved off its physical button")
+                local glyph = layout == "swap" and "gamepad-switch-128x-face-" .. letter .. plateSuffix
+                    or "gamepad-xbox1-button" .. letter .. (held and "-down" or "-normal")
+                assert(b.glyph:IsShown() and b.glyph.atlas == glyph, label .. " drew the wrong glyph")
+                if face.p ~= 8 then
+                    assert(b.bg.atlas == "gamepad-actionbar-circleslot-xbox-" .. letter .. plateSuffix, label .. " drew the wrong empty plate")
+                end
+            end
+            local left = frame.btn[1]
+            assert(left.glyph.atlas == "gamepad-xbox1-dpadleft" .. (held and "-down" or "-normal"))
+            assert(left.bg.atlas == "gamepad-actionbar-squareslot-generic-dpadleft" .. plateSuffix)
+        end
+        nbar.pressLook(0)
+        assert(jump.hb:IsShown() and jump.hb.x < 0 and jump.hb.y < 0, name .. " moved the south hold badge")
+    end
+end
+checkDiamond("Nintendo bar", nbar.DX, 0, nbar.OFF, nbar.OFF)
+nbar.top.shown, nbar.ox, nbar.oy = true, nbar.TOP.OFF_X, nbar.TOP.OFF_Y
+nbar.topPlace({ l = { x = 100, y = 120 }, r = { x = 500, y = 100 } }, { s = 1, fsc = 1, kk = 1 })
+checkDiamond("Wings", 200, 10, nbar.TOP.OFF_X, nbar.TOP.OFF_Y)
+
+WowCompanionSpellsDB.padLayout = "swap"
+stockButtons[8] = nil
+atlasAllowed = function(atlas) return not atlas:find("^gamepad%-switch%-128x%-face%-") end
+nbar.refresh()
+local south = frame.btn[8]
+assert(south.glyph:IsShown() and south.glyph.atlas == "Gamepad_Rev_B_64")
+assert(south.bg.atlas == "gamepad-actionbar-circleslot-xbox-b-normal")
+atlasAllowed = function(atlas) return not atlas:find("^Gamepad_Rev_") and not atlas:find("^gamepad%-switch%-128x%-face%-") end
+nbar.pressLook(128)
+assert(not south.glyph:IsShown() and south.word.text == "B")
+assert(south.bg.atlas == "gamepad-actionbar-circleslot-xbox-b-pressed")
+assert(wc.padGlyphAtlas("PAD1")[1] == "Gamepad_Rev_A_64")
+print("Nintendo bar and Wings kept Jump south, drew the physical face labels and pressed art, and preserved Xbox and D-pad glyphs.")

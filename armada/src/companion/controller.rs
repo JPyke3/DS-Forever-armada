@@ -610,6 +610,16 @@ mod tests {
     }
 
     #[test]
+    fn nintendo_letters_keep_jump_south_and_back_east() {
+        let profile = tempfile::tempdir().unwrap();
+        let mut app = in_world_companion(profile.path());
+        app.controller.prefs.location = Some(Location::Nintendo);
+        let display = app.controller.display();
+        assert_eq!(display.position_of(7), 7, "Jump belongs on the south button");
+        assert_eq!(display.position_of(6), 6, "Back belongs on the east button");
+    }
+
+    #[test]
     fn pause_wheel_enter_and_space_open_the_tab_focused_room() {
         for confirm in [Named::Enter, Named::Space] {
             let profile = tempfile::tempdir().unwrap();
