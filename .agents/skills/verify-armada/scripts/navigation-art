@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script=$(realpath -- "${BASH_SOURCE[0]}")
+scripts=$(dirname -- "$script")
+repo=$(cd -- "$scripts/../../../.." && pwd)
+magick=$(command -v magick || command -v convert)
+
+cached_pack() {
+    python3 - "$ARMADA_GAME_FLAVOR/../.build.info" "$repo/armada/harvest/kit.json" <<'PY'
+import hashlib
+import os
+import sys
+from pathlib import Path
+
+build, recipe = (Path(arg).read_bytes() for arg in sys.argv[1:])
+key = hashlib.sha256(build + hashlib.sha256(recipe).digest()).hexdigest()[:24]
+print(Path(os.environ["XDG_CACHE_HOME"]) / "ds-forever-armada" / "art" / key)
+PY
+}
+
+publish_pack() {
+    local pack=$1 color=$2
+    mkdir -p -- "$(dirname -- "$pack")"
+    local stage
+    stage=$(mktemp -d "$(dirname -- "$pack")/.synthetic.XXXXXXXX")
+    mkdir -p -- "$stage/ui/kit"
+    "$magick" -size 64x64 "xc:$color" "$stage/ui/kit/ricon_map.png"
+    printf '{}\n' > "$stage/manifest.json"
+    mv -T -- "$stage" "$pack"
+}
+
+expect_map_icon() {
+    local icon=$1 mask=$2 attempt
+    local snapshot="$ARMADA_EVIDENCE/$icon.png"
+    local map_button_area=19x20+22+618
+    for ((attempt = 0; attempt < 20; attempt++)); do
+        import -window "$window" "$snapshot"
+        if [[ $("$magick" "$snapshot" -crop "$map_button_area" +repage \
+            -fx "$mask" -format '%[fx:mean>.1]' info:) == 1 ]]; then
+            echo "PASS $ARMADA_NAV_CASE: the Map button renders the $icon icon"
+            return
+        fi
+        sleep 0.25
+    done
+    echo "FAIL $ARMADA_NAV_CASE: the Map button never rendered the $icon icon" >&2
+    return 1
+}
+
+case ${1:-} in
+    --companion-only)
+        printf 'navigation art fixture\n' > "$ARMADA_GAME_FLAVOR/../.build.info"
+        case $ARMADA_NAV_CASE in
+            ready) publish_pack "$(cached_pack)" magenta ;;
+            override)
+                publish_pack "$(cached_pack)" lime
+                export DSF_ART_DIR="$HOME/override"
+                publish_pack "$DSF_ART_DIR" magenta
+                rm -- "$DSF_ART_DIR/manifest.json"
+                ;;
+        esac
+        exec "$ARMADA_NAV_BINARY" "$@"
+        ;;
+    --check)
+        armada-ui doctor
+        window=$(armada-ui window)
+        cp -- "$scripts/../fixtures/world.log" "$ARMADA_GAME_FLAVOR/Logs/General.log"
+        if [[ $ARMADA_NAV_CASE == late ]]; then
+            expect_map_icon fallback 'r>.6&&g>.5&&b>.35&&r>g&&g>b'
+            publish_pack "$(cached_pack)" magenta
+        fi
+        expect_map_icon synthetic 'r>.55&&g<.25&&b>.55'
+        exit
+        ;;
+esac
+
+ARMADA_NAV_BINARY=$(realpath -- "${ARMADA_BINARY:-$repo/armada/target/debug/ds-forever-armada}")
+test -x "$ARMADA_NAV_BINARY"
+export ARMADA_NAV_BINARY
+export ARMADA_BINARY=$script ICED_BACKEND=tiny-skia ARMADA_NAV_CASE
+result=0
+for ARMADA_NAV_CASE in ready late override; do
+    "$scripts/session" companion "$script" --check || result=1
+done
+exit "$result"
