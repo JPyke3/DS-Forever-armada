@@ -55,6 +55,7 @@ pub(crate) enum Event {
     SkillUp,
     Count(u32),
     Send(Intent),
+    Favorite(u32, u32, Intent),
     Recipe(u32, u32),
 }
 
@@ -161,6 +162,15 @@ impl State {
                 self.filter.skill_up = !self.filter.skill_up;
                 self.recipe = None;
             }
+            Event::Favorite(id, rid, intent) if self.page == Some(id) => {
+                if self.recipe != Some(rid) {
+                    self.count = 1;
+                }
+                self.recipe = Some(rid);
+                if let Some(c) = controls {
+                    c.profession_action(world, &intent);
+                }
+            }
             Event::Count(n) => self.count = n.clamp(1, 26),
             Event::Send(intent) if intent.matches(self.page, self.recipe, self.count) => {
                 if let Some(controls) = controls {
@@ -188,6 +198,11 @@ impl State {
                     pages.len() - 1
                 };
                 Some(Event::Page(pages[(from + step) % pages.len()]))
+            }
+            PadPress::Select => {
+                let id = self.page?;
+                let rid = self.recipe?;
+                favorite(world, id, rid)
             }
             PadPress::FaceLeft => {
                 let id = self.page?;
@@ -365,6 +380,15 @@ impl State {
             ));
         }
         let mut entries = column![].spacing(3);
+        if group.items.is_empty() {
+            entries = entries.push(note(
+                if self.filter.query.is_empty() && !self.filter.skill_up && !self.filter.makeable {
+                    "No favorites yet. Select a star beside a recipe."
+                } else {
+                    "No matching recipes."
+                },
+            ));
+        }
         for &(r, can) in &group.items {
             let Some(rid) = icon_id(&r["id"]) else {
                 continue;
@@ -382,10 +406,32 @@ impl State {
                         .width(Fill),
                 )
                 .push(text(can.to_string()).color(GOLD));
-            entries = entries.push(press(
-                action(face, self.recipe == Some(rid)).width(Fill),
-                Message::Profession(Event::Recipe(id, rid)),
-            ));
+            let select = Message::Profession(Event::Recipe(id, rid));
+            let button = action(face, self.recipe == Some(rid)).width(Fill);
+            let marked = is_favorite(book, rid);
+            let star = action(
+                text(if marked { "★" } else { "☆" })
+                    .size(19)
+                    .color(if marked { GOLD } else { MUTED }),
+                false,
+            )
+            .padding([5, 7]);
+            let (pick, star) =
+                if let Some(event) = favorite(world, id, rid).filter(|_| controls.is_some()) {
+                    let toggle = Message::Profession(event);
+                    (
+                        crate::companion::focus::hold_button(
+                            button,
+                            select,
+                            toggle.clone(),
+                            std::time::Duration::from_millis(600),
+                        ),
+                        confirm_button(star, toggle),
+                    )
+                } else {
+                    (press(button, select), star.into())
+                };
+            entries = entries.push(row![pick, star].spacing(3));
         }
         let details = if let Some((rid, r)) = self.recipe.and_then(|rid| {
             group
@@ -395,6 +441,17 @@ impl State {
                 .map(|(r, _)| (rid, *r))
         }) {
             let mut details = recipe_details(r, world, self.count);
+            if let Some(event) = favorite(world, id, rid).filter(|_| controls.is_some()) {
+                let label = if is_favorite(book, rid) {
+                    "Remove favorite"
+                } else {
+                    "Add favorite"
+                };
+                details = details.push(confirm_button(
+                    action(text(label).size(15), false),
+                    Message::Profession(event),
+                ));
+            }
             if live {
                 if world.fields["professions"]["sel"] != rid {
                     details = details.push(note(if r["slot"].is_number() {
@@ -444,6 +501,24 @@ impl State {
         )
         .into()
     }
+}
+
+fn is_favorite(book: &Value, rid: u32) -> bool {
+    list(&book["fav"], 2000).any(|v| *v == rid)
+}
+
+fn favorite(world: &World, id: u32, rid: u32) -> Option<Event> {
+    let want = !is_favorite(&world.fields["recipes"], rid);
+    let action = if world.fields["professions"]["sel"] == rid {
+        Action::Favorite(want)
+    } else {
+        Action::SelectFavorite(want)
+    };
+    Some(Event::Favorite(
+        id,
+        rid,
+        Intent::new(world, id, rid, action)?,
+    ))
 }
 
 fn game_button(

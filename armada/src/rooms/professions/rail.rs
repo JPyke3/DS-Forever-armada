@@ -3,6 +3,7 @@ use std::cmp::Reverse;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Category {
+    Favorites,
     Named(u32),
     Other,
 }
@@ -39,6 +40,9 @@ pub(super) fn groups<'a>(
     let known: std::collections::HashSet<_> = cats.iter().map(|c| c.0).collect();
     let query = filter.query.trim().to_lowercase();
     let mut by_category: HashMap<Category, Vec<_>> = HashMap::new();
+    let favorites: std::collections::HashSet<_> =
+        list(&book["fav"], 2000).filter_map(icon_id).collect();
+    by_category.insert(Category::Favorites, Vec::new());
     let mut stock = HashMap::new();
     for r in rows(&book["r"], 2000) {
         if icon_id(&r["id"]).is_none() || (filter.skill_up && number(&r["diff"], 0, 2).is_none()) {
@@ -72,14 +76,20 @@ pub(super) fn groups<'a>(
             .filter(|c| known.contains(c))
             .map(Category::Named)
             .unwrap_or(Category::Other);
+        if icon_id(&r["id"]).is_some_and(|rid| favorites.contains(&rid)) {
+            by_category
+                .entry(Category::Favorites)
+                .or_default()
+                .push((r, can));
+        }
         by_category.entry(category).or_default().push((r, can));
     }
     let mut result = Vec::new();
-    for (category, name) in cats
-        .into_iter()
-        .map(|(id, _, name)| (Category::Named(id), name))
-        .chain([(Category::Other, tr("Other").into())])
-    {
+    for (category, name) in std::iter::once((Category::Favorites, tr("Favorites").into())).chain(
+        cats.into_iter()
+            .map(|(id, _, name)| (Category::Named(id), name))
+            .chain([(Category::Other, tr("Other").into())]),
+    ) {
         if let Some(mut items) = by_category.remove(&category) {
             items.sort_by_cached_key(|(r, _)| {
                 (
@@ -107,10 +117,12 @@ pub(super) fn shown<'a, 'b>(
         .iter()
         .find(|g| Some(g.category) == category)
         .or_else(|| {
-            groups
-                .iter()
-                .find(|g| g.items.iter().any(|(r, _)| icon_id(&r["id"]) == chosen))
+            groups.iter().find(|g| {
+                g.category != Category::Favorites
+                    && g.items.iter().any(|(r, _)| icon_id(&r["id"]) == chosen)
+            })
         })
+        .or_else(|| groups.iter().find(|g| g.category != Category::Favorites))
         .or_else(|| groups.first())
 }
 
@@ -121,13 +133,16 @@ mod tests {
     #[test]
     fn rail_filters_materials_orders_categories_and_follows_selection() {
         let world = World::default();
-        let book = json!({"cats":[{"id":2,"ord":2,"name":"Armor"},{"id":1,"ord":1,"name":"Materials"},{"id":3,"ord":3,"name":"Empty"}],
+        let book = json!({"fav":[10,21],"cats":[{"id":2,"ord":2,"name":"Armor"},{"id":1,"ord":1,"name":"Materials"},{"id":3,"ord":3,"name":"Empty"}],
             "r":[{"id":10,"cat":1,"triv":40},{"id":20,"cat":2,"triv":60,"n":3,"reag":[{"name":"Leather"}]},{"id":21,"cat":2,"triv":80},{"id":30,"cat":99}]});
         let rail = groups(&world, &book, true, &Filter::default());
         assert_eq!(
             rail.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
-            ["Materials", "Armor", "Other"]
+            ["Favorites", "Materials", "Armor", "Other"]
         );
+        let stars = shown(&rail, Some(Category::Favorites), None).unwrap();
+        assert_eq!(stars.items.len(), 2);
+        assert_eq!(stars.items[0].0["id"], 21);
         let group = shown(&rail, None, Some(20)).unwrap();
         assert_eq!(group.items[0].0["id"], 21);
         let filter = Filter {
@@ -136,7 +151,8 @@ mod tests {
             ..Default::default()
         };
         let narrowed = groups(&world, &book, true, &filter);
-        assert_eq!(narrowed.len(), 1);
-        assert_eq!(narrowed[0].items[0].0["id"], 20);
+        assert_eq!(narrowed.len(), 2);
+        assert!(narrowed[0].items.is_empty());
+        assert_eq!(narrowed[1].items[0].0["id"], 20);
     }
 }

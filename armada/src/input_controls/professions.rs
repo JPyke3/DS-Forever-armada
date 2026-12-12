@@ -14,6 +14,8 @@ pub(crate) enum Action {
     Close,
     Open,
     Select,
+    SelectFavorite(bool),
+    Favorite(bool),
     Create(u32),
     All,
     Space,
@@ -118,9 +120,18 @@ impl Intent {
                     return None;
                 }
                 let r = unique(&book["r"], "id", recipe)?;
-                if action == Action::Space && overview["sel"] == recipe {
+                let marked = book["fav"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|v| *v == recipe));
+                if matches!(action,Action::Favorite(want)|Action::SelectFavorite(want) if want==marked)
+                {
+                    return None;
+                }
+                if matches!(action, Action::Favorite(_)) && overview["sel"] == recipe {
+                    ctl("fav")?
+                } else if action == Action::Space && overview["sel"] == recipe {
                     ctl("space")?
-                } else if action == Action::Select {
+                } else if matches!(action, Action::Select | Action::SelectFavorite(_)) {
                     let slot = integer(&r["slot"], 0, 39)?;
                     unique(&book["r"], "slot", slot)?;
                     if overview["sel"] == recipe {
@@ -164,6 +175,7 @@ pub(super) struct Feed {
     overview: Option<SystemTime>,
     book: Option<SystemTime>,
     space: Option<SystemTime>,
+    favorite: Option<(Intent, Instant)>,
     waiting: Option<Intent>,
     disenchant: Option<Intent>,
     visit: Option<(Action, Instant)>,
@@ -264,7 +276,8 @@ impl Feed {
                 }
                 let op = doc.get("op").and_then(Value::as_str);
                 let expected = match intent.action {
-                    Action::Select => "select",
+                    Action::Select | Action::SelectFavorite(_) => "select",
+                    Action::Favorite(_) => "fav",
                     Action::Create(_) => "make",
                     Action::All => "all",
                     Action::Space => "space",
@@ -288,6 +301,11 @@ impl Feed {
                         self.waiting = Some(intent.clone());
                     }
                     if doc.get("ok").is_some_and(|v| v == true) {
+                        if let Action::SelectFavorite(want) = intent.action {
+                            let mut next = intent.clone();
+                            next.action = Action::Favorite(want);
+                            self.favorite = Some((next, sent.steady + POST_TIME));
+                        }
                         self.fail("");
                     } else {
                         self.fail(
@@ -321,6 +339,7 @@ impl InputControls {
         feed.visit = Some((action, Instant::now() + POST_TIME * 2));
         feed.presses.clear();
         feed.waiting = None;
+        feed.favorite = None;
         feed.disenchant = None;
         feed.fail("");
     }
@@ -334,6 +353,20 @@ impl InputControls {
             .is_some_and(|(_, sent)| now.steady >= sent.steady + POST_TIME)
         {
             feed.fail("WoW did not confirm the request.");
+        }
+        if let Some((request, until)) = feed.favorite.take() {
+            if now.steady < until {
+                if let Some(intent) =
+                    Intent::new(world, request.profession, request.recipe, request.action)
+                    && intent.who == request.who
+                    && self.can_profession(world, &intent)
+                {
+                    self.profession_action(world, &intent);
+                } else {
+                    self.state.professions.favorite = Some((request, until));
+                }
+            }
+            return;
         }
         let Some((mut action, until)) = feed.visit else {
             return;
@@ -384,7 +417,13 @@ impl InputControls {
         feed.status.clear();
         if matches!(
             intent.action,
-            Action::Open | Action::Select | Action::Create(_) | Action::All | Action::Space
+            Action::Open
+                | Action::Select
+                | Action::SelectFavorite(_)
+                | Action::Favorite(_)
+                | Action::Create(_)
+                | Action::All
+                | Action::Space
         ) {
             feed.pending = Some((intent.clone(), now));
         }
@@ -441,7 +480,7 @@ impl InputControls {
         }
         let (key, index) = match intent.action {
             Action::Open | Action::Close => ("profopen", 49),
-            Action::Select => ("profsel", 48),
+            Action::Select | Action::SelectFavorite(_) => ("profsel", 48),
             Action::Back(_) | Action::Disenchant(_) => ("iact", 8),
             _ => ("prof", 47),
         };

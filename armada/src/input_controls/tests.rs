@@ -2655,3 +2655,17 @@ fn professions_full_bag_return_only_checks_space_for_the_original_recipe() {
     f.observe(json!({"type":"profack","v":"p30","op":"space","id":10,"ok":true,"res":"room"}));
     assert!(f.taps.try_recv().is_err());
 }
+
+#[test]
+fn professions_favorite_never_toggles_a_changed_recipe_or_an_already_marked_one() {
+    use professions::{Action, Intent};
+    let (mut f, mut w) = profession_fixture();
+    assert!(Intent::new(&w, 165, 10, Action::Favorite(true)).is_none());
+    w.fields["professions"]["sel"] = json!(10);
+    let mark = Intent::new(&w, 165, 10, Action::Favorite(true)).unwrap();
+    w.fields["recipes"]["fav"] = json!([10]);
+    assert!(f.controls.profession_action_at(&w, &mark, f.now).is_err());
+    let unmark = Intent::new(&w, 165, 10, Action::Favorite(false)).unwrap();
+    f.controls.profession_action_at(&w, &unmark, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (594., 106., 600., 108.));
+}
