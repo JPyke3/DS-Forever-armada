@@ -627,7 +627,7 @@ impl canvas::Program<Message> for MinimapRaster<'_> {
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut layer = canvas::Frame::new(renderer, bounds.size());
+        let mut layer = crate::companion::paint::frame(renderer, bounds);
         let size = bounds.size() * (self.frame.projection.width() / self.range) as f32;
         let position = Point::new(
             (bounds.width - size.width) / 2.0,

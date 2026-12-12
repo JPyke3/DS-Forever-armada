@@ -4,14 +4,46 @@ use crate::world::Wings;
 use iced::{Point, Rectangle, Size, Vector};
 
 #[derive(Default)]
+pub(super) struct Slide {
+    target: bool,
+    progress: f32,
+    last: Option<Instant>,
+}
+
+impl Slide {
+    pub(super) fn set(&mut self, target: bool, now: Instant) {
+        if self.target != target {
+            self.tick(now);
+            self.target = target;
+            self.last = Some(now);
+        }
+    }
+
+    pub(super) fn moving(&self) -> bool {
+        self.last.is_some()
+    }
+
+    pub(super) fn tick(&mut self, now: Instant) {
+        let Some(last) = self.last else { return };
+        let step = now.saturating_duration_since(last).as_secs_f32() / 0.240;
+        self.progress = (self.progress + if self.target { step } else { -step }).clamp(0., 1.);
+        self.last = (self.progress != if self.target { 1. } else { 0. }).then_some(now);
+    }
+
+    pub(super) fn eased(&self) -> f32 {
+        let t = self.progress;
+        t * t * (3. - 2. * t)
+    }
+}
+
+#[derive(Default)]
 pub(in crate::companion) struct TopBar {
     pub live: bool,
     pub app_capable: bool,
     app_owns: bool,
     pub away: bool,
     pub cast: bool,
-    progress: f32,
-    last: Option<Instant>,
+    slide: Slide,
 }
 
 impl TopBar {
@@ -32,36 +64,29 @@ impl TopBar {
         self.live = pad["ct"] == 1 && pad["ss"] != 1;
         self.app_capable = self.live && matches!(pad["aw"].as_u64(), Some(0 | 1));
         self.app_owns = self.app_capable && pad["aw"] == 1 && pad["mu"] != 1;
-        let away = self.live && active;
-        self.cast = away && pad["cc"] == 1;
-        if away != self.away {
-            self.last = Some(now);
-            self.away = away;
-        }
-        if !self.live {
-            self.last = None;
-            self.progress = 0.;
+        self.away = self.live && active;
+        self.cast = self.away && pad["cc"] == 1;
+        if self.live {
+            self.slide.set(self.away, now);
+        } else {
+            self.slide = Slide::default();
         }
     }
 
     pub fn moving(&self) -> bool {
-        self.last.is_some()
+        self.slide.moving()
     }
 
     pub(super) fn tick(&mut self, now: Instant) {
-        let Some(last) = self.last else { return };
-        let step = now.duration_since(last).as_secs_f32() / 0.240;
-        self.progress = (self.progress + if self.away { step } else { -step }).clamp(0., 1.);
-        self.last = (self.progress != if self.away { 1. } else { 0. }).then_some(now);
+        self.slide.tick(now);
     }
 
     pub(super) fn slide(&self) -> f32 {
-        let t = self.progress;
-        t * t * (3. - 2. * t)
+        self.slide.eased()
     }
 
     pub fn pieces(&self, plan: Option<&Wings>, screen: Size) -> Option<Pieces> {
-        if !self.app_owns || self.progress == 0. || plan.is_some_and(|p| !p.slide) {
+        if !self.app_owns || self.slide.progress == 0. || plan.is_some_and(|p| !p.slide) {
             return None;
         }
         let mut boxes = [None; 12];

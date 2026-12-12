@@ -21,7 +21,7 @@ pub(super) struct ControllerBand<'a> {
     pub(super) scale: f32,
     pub(super) controller: controller::Display,
     pub(super) combat: bool,
-    pub(super) grows: bool,
+    pub(super) grow: f32,
     pub(super) thin: bool,
     pub(super) prefs: Preferences,
     pub(super) touch_cast: bool,
@@ -47,13 +47,6 @@ impl ControllerBand<'_> {
             let offset = [-1.5, -0.5, 1.5, 0.5][part];
             let pitch = (width / 12.0).min(104.0);
             (center + offset * pitch, 66.0, 0.91 * pitch)
-        } else if self.grows {
-            let pitch = (width / 7.0).min(170.0);
-            (
-                center + across * pitch,
-                210.0 + down * 92.0,
-                if left { 172.0 } else { 164.0 },
-            )
         } else {
             (
                 center + across * 96.0,
@@ -61,7 +54,18 @@ impl ControllerBand<'_> {
                 if left { 93.0 } else { REST_FACE_SIZE },
             )
         };
-        at(Point::new(x, y), size)
+        let pitch = (width / 7.0).min(170.0);
+        at(
+            Point::new(
+                self.grown(x, center + across * pitch),
+                self.grown(y, 210.0 + down * 92.0),
+            ),
+            self.grown(size, if left { 172.0 } else { 164.0 }),
+        )
+    }
+
+    fn grown(&self, rest: f32, fight: f32) -> f32 {
+        rest + (fight - rest) * self.grow
     }
 
     pub(super) fn slot_at(&self, point: Point, bounds: Rectangle) -> Option<usize> {
@@ -200,10 +204,10 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                         side,
                         Rectangle::new(
                             Point::new(x - 61., 3.),
-                            Size::new(122., if thin { 82. } else { 96. }),
+                            Size::new(122., self.grown(if thin { 82. } else { 96. }, 96.)),
                         ),
                     );
-                    if !thin {
+                    if !thin || self.grow > 0. {
                         painter.trigger(
                             frame,
                             side,
@@ -214,7 +218,8 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 for index in 0..dashboard.actions.len() {
                     painter.slot(frame, index, self.slot_bounds(index, width));
                 }
-                if !self.grows {
+                if self.grow < 1. {
+                    let opacity = 1. - self.grow;
                     let x = width / 2.0;
                     if dashboard.controller_live {
                         label(
@@ -222,7 +227,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                             &dashboard.clock.time,
                             Point::new(x, if thin { 40.0 } else { 42.0 }),
                             if thin { 23.0 } else { 31.0 },
-                            colors.text,
+                            colors.text.scale_alpha(opacity),
                             Font {
                                 weight: iced::font::Weight::Bold,
                                 ..Font::DEFAULT
@@ -243,7 +248,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                                     &caption,
                                     Point::new(x, y),
                                     14.0,
-                                    colors.accent,
+                                    colors.accent.scale_alpha(opacity),
                                     Font::DEFAULT,
                                 );
                                 label(
@@ -251,7 +256,7 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                                     value,
                                     Point::new(x, y + 17.0),
                                     15.0,
-                                    colors.text,
+                                    colors.text.scale_alpha(opacity),
                                     Font::DEFAULT,
                                 );
                             }
@@ -262,23 +267,15 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                             tr("Waiting for controller"),
                             Point::new(x, 82.0),
                             18.0,
-                            colors.muted,
+                            colors.muted.scale_alpha(opacity),
                             Font::DEFAULT,
                         );
                     }
                 }
             });
         }
-        if self.combat
-            && (dashboard.fight || dashboard.top.away)
-            && !dashboard.top.cast
-            && self.prefs.swing_timer
-        {
-            let y = if self.grows {
-                height - 19.0
-            } else {
-                height - 33.0
-            };
+        if self.combat && dashboard.swing_visible(self.prefs) {
+            let y = height - self.grown(33., 19.);
             let width = (width - 6.0) * 0.5;
             for (index, (swing, color)) in dashboard
                 .swings
@@ -289,7 +286,10 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 ])
                 .enumerate()
             {
-                if let Some(progress) = swing.as_ref().and_then(|swing| swing.progress()) {
+                if let Some(progress) = swing
+                    .as_ref()
+                    .and_then(|swing| swing.progress(dashboard.now))
+                {
                     let x = 3.0 + width * index as f32;
                     frame.fill_rectangle(Point::new(x, y), Size::new(width, 5.0), colors.ink);
                     frame.fill_rectangle(Point::new(x, y), Size::new(width * progress, 5.0), color);
@@ -297,8 +297,8 @@ impl canvas::Program<Message> for ControllerBand<'_> {
             }
         }
         if let Some((cast, progress)) = dashboard.cast_progress() {
-            let y = if self.grows { 4.0 } else { height - 17.0 };
-            let lane = if self.grows { 20.0 } else { 12.0 };
+            let y = self.grown(height - 17., 4.);
+            let lane = self.grown(12., 20.);
             draw_cast(
                 &mut frame,
                 Rectangle::new(Point::new(3.0, y), Size::new(width - 6.0, lane)),
@@ -742,7 +742,7 @@ pub(super) fn slot_label(
     );
 }
 
-pub(super) fn active_cast(state: &Value) -> Option<Cast> {
+pub(super) fn active_cast(state: &Value, now: Instant) -> Option<Cast> {
     let cast = &state["cs"];
     let (start, end, game_time) = (
         cast["s"].as_f64()?,
@@ -761,7 +761,7 @@ pub(super) fn active_cast(state: &Value) -> Option<Cast> {
         } else {
             name
         },
-        ends: Instant::now().checked_add(left)?,
+        ends: now.checked_add(left)?,
         duration: duration.as_secs_f32(),
         channel: cast["k"].as_str() == Some("h"),
     })
@@ -794,7 +794,7 @@ mod tests {
             fields["padmap"]["dpad"]["aside"] = json!(aside);
             fields["actionbar"]["hudS"] = json!({"c":combat,"bu":usable});
             fields["party"] = json!({"on":party});
-            dashboard.update(&fields, &Default::default());
+            dashboard.update(&fields, &Default::default(), Instant::now());
             assert_eq!(dashboard.actions[0].art.as_deref() == Some("map"), toolbar);
             assert_eq!(dashboard.actions[0].touch_cast.is_none(), toolbar);
             assert_eq!(dashboard.actions[1].label.is_empty(), toolbar);
@@ -829,7 +829,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        dashboard.update(&fields, &docs);
+        dashboard.update(&fields, &docs, Instant::now());
         assert_eq!(dashboard.actions[5].label, "Flash Heal");
         assert!(dashboard.actions[5].touch_cast.is_none());
         assert_eq!(dashboard.actions[5].alert, Some(main));
@@ -846,10 +846,10 @@ mod tests {
             Some(main)
         );
         fields["actionbar"]["hudS"]["fs"][0]["cd"] = json!(1);
-        dashboard.update(&fields, &docs);
+        dashboard.update(&fields, &docs, Instant::now());
         assert_eq!(dashboard.actions[5].alert, None);
         fields["actionbar"]["hudS"]["c"] = json!(false);
-        dashboard.update(&fields, &docs);
+        dashboard.update(&fields, &docs, Instant::now());
         assert!(dashboard.actions[5].alternate.is_none());
         assert!(dashboard.actions[5].touch_cast.is_some());
         assert_eq!(dashboard.actions[5].alert, None);
@@ -867,13 +867,14 @@ mod tests {
                 }
             }),
             &Default::default(),
+            Instant::now(),
         );
         let band = ControllerBand {
             dashboard: &dashboard,
             scale: 0.5,
             controller: controller::State::new().display(),
             combat: false,
-            grows: false,
+            grow: 0.,
             thin: false,
             prefs: Preferences::default(),
             touch_cast: true,

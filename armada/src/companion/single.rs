@@ -37,7 +37,6 @@ pub(super) enum Event {
     Sheet(Sheet),
     Party(u8, PartyAction),
     Inspect(Option<u8>),
-    Frame,
 }
 
 impl From<Event> for Message {
@@ -58,7 +57,7 @@ impl Fade {
     fn value(&self, now: Instant) -> f32 {
         let t =
             (now.duration_since(self.start).as_secs_f32() / self.duration.as_secs_f32()).min(1.);
-        self.from + (self.to - self.from) * t
+        self.from + (self.to - self.from) * (t * t * (3. - 2. * t))
     }
 }
 
@@ -81,6 +80,12 @@ impl State {
 
     pub fn animating(&self) -> bool {
         !self.fades.is_empty()
+    }
+
+    pub fn finish_fades(&mut self, now: Instant) -> bool {
+        let count = self.fades.len();
+        self.fades.retain(|fade| now - fade.start < fade.duration);
+        self.fades.len() != count
     }
 
     fn opacity(&self, dock: Dock, covered: bool) -> f32 {
@@ -256,14 +261,14 @@ impl Companion {
             return Task::none();
         }
         match event {
-            Event::Sheet(sheet) => return self.map_sheet(sheet),
+            Event::Sheet(sheet) => self.map_sheet(sheet),
             Event::Inspect(unit) => {
                 self.single.inspect = unit;
-                return if unit.is_some() {
+                if unit.is_some() {
                     focus::set("party-focus")
                 } else {
                     self.focus_page()
-                };
+                }
             }
             Event::Party(unit, action) => {
                 self.single.inspect = None;
@@ -280,11 +285,9 @@ impl Companion {
                     self.single
                         .hint("Start WoW with Armada to select a party member.");
                 }
-                return self.focus_page();
+                self.focus_page()
             }
-            Event::Frame => {}
         }
-        Task::none()
     }
 
     pub(super) fn single_back(&mut self) -> Option<Task<Message>> {
