@@ -59,6 +59,21 @@ pub(crate) fn press_button<M: Clone + 'static>(
         content: button.into(),
         press,
         release,
+        cancel: None,
+    })
+}
+
+pub(super) fn guarded_press<M: Clone + 'static>(
+    button: Button<'_, M>,
+    press: M,
+    release: M,
+    cancel: M,
+) -> Element<'_, M> {
+    Element::new(PressControl {
+        content: button.on_press(press.clone()).into(),
+        press,
+        release,
+        cancel: Some(cancel),
     })
 }
 
@@ -332,6 +347,7 @@ struct PressControl<'a, M> {
     content: Element<'a, M>,
     press: M,
     release: M,
+    cancel: Option<M>,
 }
 
 impl<M: Clone + 'static> Widget<M, Theme, Renderer> for PressControl<'_, M> {
@@ -385,6 +401,24 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for PressControl<'_, M> {
     ) -> event::Status {
         let state = tree.state.downcast_mut::<Focus>();
         let bounds = layout.bounds();
+        if let (Some(cancel), Some((held, _))) = (&self.cancel, state.pressed) {
+            let inside = |point| bounds.contains(point) && viewport.contains(point);
+            let lost = match (held, &event) {
+                (Pointer::Mouse, Event::Mouse(mouse::Event::CursorMoved { position })) => {
+                    !inside(*position)
+                }
+                (Pointer::Mouse, Event::Mouse(mouse::Event::CursorLeft)) => true,
+                (
+                    Pointer::Touch(finger),
+                    Event::Touch(touch::Event::FingerMoved { id, position }),
+                ) if finger == *id => !inside(*position),
+                _ => false,
+            };
+            if lost {
+                state.pressed = None;
+                shell.publish(cancel.clone());
+            }
+        }
         let pointer_event = match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 Some((Pointer::Mouse, true, cursor.position()))
@@ -417,7 +451,12 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for PressControl<'_, M> {
             }
             if !down && state.pressed.is_some_and(|(held, _)| held == pointer) {
                 state.pressed = None;
-                shell.publish(self.release.clone());
+                let release = if inside {
+                    &self.release
+                } else {
+                    self.cancel.as_ref().unwrap_or(&self.release)
+                };
+                shell.publish(release.clone());
                 return event::Status::Captured;
             }
             return event::Status::Ignored;

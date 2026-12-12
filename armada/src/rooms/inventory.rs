@@ -961,7 +961,7 @@ fn equipment<'a>(
             info,
         );
         if selected == Some(slot) {
-            let mut details = vec![
+            let details = vec![
                 slot_name,
                 stat("Item level", &item["ilvl"]),
                 count(&item["dur"])
@@ -969,15 +969,18 @@ fn equipment<'a>(
                     .unwrap_or_default(),
                 stat("Quantity", &item["count"]),
             ];
-            details.extend(
-                rows(&item["tip"], 30).map(|line| joined([word(&line["t"]), word(&line["r"])])),
-            );
-            detail = Some(inspect(
+            let mut card = inspect(
                 or(title, || tr("Empty slot").into()),
                 details,
                 number(&item["quality"], 0, 8),
                 Message::Equipment(None),
-            ));
+            );
+            if item["tip"].is_array() {
+                use super::item_tip;
+                let lines = item_tip::tooltip(column![].spacing(4), &item["tip"]);
+                card = card.push(item_tip::capped(lines, &item["tip"], item_tip::ROOM, 300.));
+            }
+            detail = Some(card);
         }
         if y == 8 {
             weapons = weapons.push(control);
