@@ -97,4 +97,31 @@ tap(state.keys.x)
 assert(state.rem == 1 and writes == 4)
 tap(state.keys.b)
 assert(not state.rem and writes == 4)
+local function stale(op)
+    body = body .. "\n/wave"
+    tap(state.keys.a)
+    assert(ack.op == op and not ack.ok and ack.why == "changed" and writes == 4 and copies == 3)
+end
+tap(state.keys.x)
+stale("remove")
+tap(state.keys.s0 + 3)
+tap(state.keys.y)
+tap(state.keys.s0 + 4)
+assert(state.mv.from == 2 and state.mv.at == 3)
+stale("move")
+local function more(op)
+    pick(22)
+    for i, row in ipairs(state.pop.rows) do
+        if row.o == op then pick(i - 1); return end
+    end
+    error("missing option " .. op)
+end
+more("del")
+assert(state.del)
+stale("delete")
+more("pre")
+pick(0)
+tap(state.keys.ok)
+assert(state.ps.arm)
+stale("preset")
 print("Macros kept combat drafts, saved on B, checked stale and refused writes, and pinned Tooltip above movable lines.")

@@ -1357,6 +1357,16 @@ function MR.selIndex()
     end
     return nil
 end
+-- Keep a prompt tied to the slot and body the player saw, even with duplicate names.
+function MR.snapshot()
+    local i = MR.selIndex()
+    if not i then return end
+    local name, _, body = MR.info(i)
+    return { i = i, mac = name, body = body }
+end
+function MR.matches(before, i, name, body)
+    return before and before.i == i and before.mac == name and before.body == body
+end
 -- (s10 review) how many macros on either tab are called [name] (case aside, as the name rules compare: the cautious count)
 function MR.named(name)
     if type(name) ~= "string" then return 0 end
@@ -2035,7 +2045,7 @@ function MR.openDraft(idx, at)
     local name, _, body = MR.info(i)
     local lines = MR.lines(body)
     local d = st.draft
-    local same = d and d.mac == name and d.i == i and d.body == body and d.idx == idx and (idx ~= nil or d.at == at)
+    local same = MR.matches(d, i, name, body) and d.idx == idx and (idx ~= nil or d.at == at)
     if not same then
         if idx then
             local L = MR.parse(lines[idx])
@@ -2924,17 +2934,18 @@ function MR.setIcon(icon)
     if not ok or not MR.findAndFocus(name, i) then return false, "refused" end
     return true
 end
-function MR.delete()
+function MR.delete(before)
     local why = MR.canWrite()
     if why then return false, why end
     local i = MR.selIndex()
     if not i then return false, "missing" end
-    local name = MR.info(i)
+    local name, _, body = MR.info(i)
+    if not MR.matches(before, i, name, body) then return false, "changed" end
     local pos = i - MR.base(st.tab)
-    local before = MR.tabCount()
+    local count = MR.tabCount()
     local ok = CALL(function() return DeleteMacro(i) end)
     -- (s10 review) gone = the tab holds one fewer (a twin of the same name may now sit at [i]: that is not a refusal)
-    if not ok or MR.tabCount() >= before then return false, "refused" end
+    if not ok or MR.tabCount() >= count then return false, "refused" end
     -- our stored binds of it go, unless another macro still answers to that name (they find the first by name: they run that one now)
     if name and MR.named(name) == 0 and type(WC.padMap) == "table" and type(WC.padMap.macroDeleted) == "function" then
         pcall(WC.padMap.macroDeleted, name, st.tab == "g")
@@ -2969,7 +2980,7 @@ function MR.bDone(op)
     if h then st.bc = hc or st.bc; MR.ack(op, false, h) return end
     local why = MR.canWrite()
     if why then MR.ack(op, false, why) return end
-    if d.i ~= i or d.mac ~= name or d.body ~= body then MR.ack(op, false, "changed") return end
+    if not MR.matches(d, i, name, body) then MR.ack(op, false, "changed") return end
     if not MR.dirty(d) then
         st.draft, st.pop, st.mode = nil, nil, "edit"
         st.efk = "l" .. d.idx
@@ -2999,7 +3010,7 @@ function MR.bRemove()
         if not i then return end
         local name, _, body = MR.info(i)
         local lines = MR.lines(body)
-        if lines[d.idx] ~= d.orig then MR.ack("remove", false, "changed") return end
+        if not MR.matches(d, i, name, body) then MR.ack("remove", false, "changed") return end
         table.remove(lines, d.idx)
         local ok, err = MR.writeBody(i, name, MR.join(lines))
         MR.ack("remove", ok, err)
@@ -3282,7 +3293,7 @@ function MR.openPreset(k, back)
     end
     local picks = {}
     for x, n in ipairs(t.picks) do picks[x] = n end
-    st.ps = { t = t, picks = picks, cur = (#t.picks > 0) and "p1" or "done", back = back }
+    st.ps = { t = t, picks = picks, cur = (#t.picks > 0) and "p1" or "done", back = back, before = MR.snapshot() }
     st.mode, st.pop = "ps", nil
 end
 function MR.psRows(ps)
@@ -3309,6 +3320,7 @@ function MR.psDone()
     local i = MR.selIndex()
     if not i then MR.ack("preset", false, "missing") return end
     local name, _, body = MR.info(i)
+    if not MR.matches(ps.before, i, name, body) then ps.armAt = nil; MR.ack("preset", false, "changed") return end
     if MR.trim(body) ~= "" and not (ps.armAt and GetTime() - ps.armAt <= MR.DEL_S) then
         ps.armAt = GetTime()
         C_Timer.After(MR.DEL_S + 0.1, function() MR.emit() end)
@@ -3339,12 +3351,12 @@ end
 function MR.askDel()
     local why = MR.canWrite()
     if why then MR.ack("delete", false, why) return end
-    st.delAt = GetTime()
+    st.delAt, st.before = GetTime(), MR.snapshot()
     C_Timer.After(MR.DEL_S + 0.1, function() MR.emit() end)
 end
 function MR.delNow()
     st.delAt = nil
-    local ok, why = MR.delete()
+    local ok, why = MR.delete(st.before)
     MR.ack("delete", ok, why)
     if ok then st.mode = "grid" end
 end
@@ -3354,24 +3366,24 @@ function MR.eAskRem(l, lines)
     if lines[l]:find("|", 1, true) then MR.ack("remove", false, "locked") return end
     local why = MR.canWrite()
     if why then MR.ack("remove", false, why) return end
-    st.remAt, st.remLn, st.remOrig = GetTime(), l, lines[l]
+    st.remAt, st.remLn, st.before = GetTime(), l, MR.snapshot()
     C_Timer.After(MR.DEL_S + 0.1, function() MR.emit() end)
 end
 -- the ask's A: ONE EditMacro without that line (the macro changed elsewhere meanwhile: refused); the glow stays in the line's place
 function MR.eRemove()
-    local l, orig = st.remLn, st.remOrig
-    st.remAt, st.remLn, st.remOrig = nil, nil, nil
+    local l, before = st.remLn, st.before
+    st.remAt, st.remLn, st.before = nil, nil, nil
     local i = MR.selIndex()
     if not (i and l) then return end
     local name, _, body = MR.info(i)
     local lines = MR.lines(body)
-    if lines[l] ~= orig then MR.ack("remove", false, "changed") return end
+    if not MR.matches(before, i, name, body) then MR.ack("remove", false, "changed") return end
     table.remove(lines, l)
     local ok, err = MR.writeBody(i, name, MR.join(lines))
     MR.ack("remove", ok, err)
     if not ok then return end
     local d = st.draft                                                   -- a draft held for this macro follows its line
-    if d and d.i == i and d.mac == name and d.body == body then
+    if MR.matches(d, i, name, body) then
         d.body = MR.join(lines)
         if d.idx == l then st.draft = nil
         elseif d.idx and d.idx > l then d.idx = d.idx - 1
@@ -3395,7 +3407,7 @@ function MR.asking()
     if st.mode == "build" and st.remAt and now - st.remAt <= MR.DEL_S then return "rem" end
     if st.mode == "ps" and st.ps and st.ps.armAt and now - st.ps.armAt <= MR.DEL_S then return "rep" end
 end
-function MR.askNo() st.delAt, st.remAt, st.remLn, st.remOrig = nil, nil, nil, nil; if st.ps then st.ps.armAt = nil end end
+function MR.askNo() st.delAt, st.remAt, st.remLn, st.before = nil, nil, nil, nil; if st.ps then st.ps.armAt = nil end end
 
 -- ---------------------------------------------------------------- the actions (a press or a finger's a / x / b / y / ok)
 function MR.enterEdit()
@@ -3469,7 +3481,7 @@ function MR.editA(x, y)
     local l = r and tonumber(r:match("^l(%d+)$"))
     local t = r and tonumber(r:match("^t(%d+)$"))
     if y then
-        if l and lines[l] and not MR.isTip(lines[l]) then st.mv = { from = l, at = l }; st.mode = "move"
+        if l and lines[l] and not MR.isTip(lines[l]) then st.mv = { from = l, at = l, before = MR.snapshot() }; st.mode = "move"
         else MR.moreOpen() end                                           -- s15: Y = More where Y has no work of its own
         return
     end
@@ -3499,6 +3511,7 @@ function MR.moveDrop()
     local i = MR.selIndex()
     if not i then return end
     local name, _, body = MR.info(i)
+    if not MR.matches(mv.before, i, name, body) then MR.ack("move", false, "changed") return end
     local lines = MR.lines(body)
     local ln = table.remove(lines, mv.from)
     if not ln then return end
