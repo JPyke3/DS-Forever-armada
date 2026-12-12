@@ -882,6 +882,7 @@ dependencies = [
  "md5",
  "regex",
  "rfd",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

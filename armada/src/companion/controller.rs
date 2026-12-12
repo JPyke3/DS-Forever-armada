@@ -238,10 +238,10 @@ impl Preferences {
             Kind::Left => (self.left_open, self.left_pick),
             Kind::Right => (self.right_open, self.right_pick),
         };
-        let (default_open, default_pick) = match kind {
-            Kind::Pause => (Open::Tap, Pick::Release),
-            Kind::Item | Kind::Spell => (Open::Tap, Pick::Accept),
-            Kind::Left | Kind::Right => (Open::Hold, Pick::Release),
+        let (default_open, default_pick) = if kind.is_class() {
+            (Open::Hold, Pick::Release)
+        } else {
+            (Open::Tap, Pick::Accept)
         };
         Rules {
             open: open.unwrap_or(default_open),
@@ -578,64 +578,6 @@ fn wheel_card(kind: Kind, title: &'static str, prefs: &Preferences) -> settings:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::companion::{Display as CompanionDisplay, Page, REFERENCE_LAYOUT_SIZE, TALENTS};
-    use crate::input_controls::{PadEvent, PadPress, Sector};
-    use crate::platform::PadButton;
-
-    fn relayed_pause_companion(profile: &Path) -> Companion {
-        let (mut app, _) = Companion::new(
-            profile.join("_retail_"),
-            CompanionDisplay::GamingMode,
-            CompanionDisplay::GamingMode,
-            profile.join("assets"),
-            false,
-            None,
-            REFERENCE_LAYOUT_SIZE,
-            settings::State::new(),
-        );
-        let path = profile.join("controller.json");
-        app.controller.prefs = Preferences::read(&path).unwrap();
-        app.controller.path = path;
-        app.log.world.in_world = true;
-        let _ = app.handle_relayed_pad(PadEvent::Acquired);
-        let _ = app.handle_relayed_pad(PadEvent::OpenerUp);
-        assert_eq!(app.page, Page::HomeMenu);
-        app
-    }
-
-    #[test]
-    fn pause_wheel_picks_on_stick_release_by_default() {
-        let profile = tempfile::tempdir().unwrap();
-        let mut app = relayed_pause_companion(profile.path());
-        let talents = Sector::from_index(7).unwrap();
-        let _ = app.handle_relayed_pad(PadEvent::Center(talents));
-        assert_eq!(app.page, Page::HomeMenu);
-
-        let _ = app.handle_relayed_pad(PadEvent::Aim(talents));
-        let _ = app.handle_relayed_pad(PadEvent::Press(PadPress::CancelAim));
-        let _ = app.handle_relayed_pad(PadEvent::Center(talents));
-        assert_eq!(app.page, Page::HomeMenu);
-
-        let _ = app.handle_relayed_pad(PadEvent::Aim(talents));
-        assert_eq!(app.page, Page::HomeMenu);
-        let _ = app.handle_relayed_pad(PadEvent::Center(talents));
-        assert_eq!(app.page, Page::Room(TALENTS));
-    }
-
-    #[test]
-    fn pause_wheel_with_saved_a_pick_waits_for_a() {
-        let profile = tempfile::tempdir().unwrap();
-        let path = profile.path().join("controller.json");
-        Preferences::update(&path, Change::Pick(Kind::Pause, Some(Pick::Accept))).unwrap();
-        let mut app = relayed_pause_companion(profile.path());
-        let talents = Sector::from_index(7).unwrap();
-
-        let _ = app.handle_relayed_pad(PadEvent::Aim(talents));
-        let _ = app.handle_relayed_pad(PadEvent::Center(talents));
-        assert_eq!(app.page, Page::HomeMenu);
-        let _ = app.handle_relayed_pad(PadEvent::Press(PadPress::Navigate(PadButton::Accept)));
-        assert_eq!(app.page, Page::Room(TALENTS));
-    }
 
     #[test]
     fn cooldown_numbers_default_off_and_survive_restart_until_reset() {

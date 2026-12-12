@@ -11,7 +11,8 @@ use x11rb::{
     protocol::{
         randr::ConnectionExt as _,
         xproto::{
-            AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, Window,
+            AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask,
+            Rectangle, Window,
         },
     },
     rust_connection::RustConnection,
@@ -166,7 +167,7 @@ pub(crate) struct WingsSurface {
     connection: RustConnection,
     window: Window,
     pub output: UpperOutput,
-    shape: Vec<iced::Rectangle>,
+    shape: Vec<Rectangle>,
 }
 
 impl WingsSurface {
@@ -203,11 +204,8 @@ impl WingsSurface {
     pub fn show(&mut self, pieces: &[iced::Rectangle]) -> Result<(), Box<dyn std::error::Error>> {
         use x11rb::protocol::{
             shape::{ConnectionExt as _, SK, SO},
-            xproto::{ClipOrdering, Rectangle, StackMode},
+            xproto::{ClipOrdering, StackMode},
         };
-        if self.shape == pieces {
-            return Ok(());
-        }
         let screen = iced::Rectangle::with_size(Size::new(
             self.output.width.into(),
             self.output.height.into(),
@@ -222,6 +220,10 @@ impl WingsSurface {
                 height: (r.y + r.height).ceil() as u16 - r.y.floor() as u16,
             })
             .collect();
+        let bounds = |rect: &Rectangle| (rect.x, rect.y, rect.width, rect.height);
+        if self.shape.iter().map(bounds).eq(shape.iter().map(bounds)) {
+            return Ok(());
+        }
         if self.shape.is_empty() {
             self.connection
                 .configure_window(
@@ -241,8 +243,7 @@ impl WingsSurface {
                 &shape,
             )?
             .check()?;
-        self.shape.clear();
-        self.shape.extend_from_slice(pieces);
+        self.shape = shape;
         Ok(())
     }
 }

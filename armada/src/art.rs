@@ -11,6 +11,7 @@ pub(crate) mod casc;
 pub(crate) mod db2;
 pub(crate) mod dungeons;
 mod kit;
+pub(crate) mod live_cache;
 pub(crate) mod pixels;
 pub(crate) mod tga;
 
@@ -189,7 +190,7 @@ pub(crate) struct HarvestControl<'a> {
 }
 
 impl HarvestControl<'_> {
-    fn check(&self) -> Result<(), &'static str> {
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err("Setup cancelled");
         }

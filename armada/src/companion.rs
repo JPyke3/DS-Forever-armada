@@ -241,6 +241,7 @@ enum Message {
     Key(Named, keyboard::Modifiers, bool),
     Close,
     Animate,
+    Frame,
     Tick,
     CheckNavigationArt,
     Pick(Page),
@@ -560,7 +561,6 @@ impl Companion {
                 if self.dashboard.charging()
                     || self.interact.charging()
                     || self.dashboard.editor.animating()
-                    || self.dashboard.top.moving()
                     || (self.tips.clipped.is_some()
                         && self
                             .controls
@@ -617,13 +617,11 @@ impl Companion {
                 iced::time::every(Duration::from_secs(1)).map(|_| Message::CheckNavigationArt),
             );
         }
+        if self.animating() {
+            subscriptions
+                .push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
+        }
         if self.display == Display::Single {
-            if self.single.animating() {
-                subscriptions.push(
-                    iced::time::every(Duration::from_millis(16))
-                        .map(|_| single::Event::Frame.into()),
-                );
-            }
             return Subscription::batch(subscriptions);
         }
         if self.closing_at.is_none() && self.display != Display::GamingMode {
@@ -642,10 +640,45 @@ impl Companion {
         Subscription::batch(subscriptions)
     }
 
+    fn animating(&self) -> bool {
+        if self.closing_at.is_some() || !self.log.world.in_world {
+            return false;
+        }
+        let visible = self.power == Power::Idle
+            && self.wheel.is_none()
+            && self.context.is_none()
+            && self.pause_tool().is_none();
+        let separate = self.display != Display::Single;
+        let home = visible && separate && matches!(self.page, Page::Home | Page::HomeMenu);
+        let cast = visible && separate && !matches!(self.page, Page::EditHome(_));
+        self.dashboard
+            .animating(home, cast, self.settings.bottom.preferences())
+            || (visible && (home || !separate) && self.dashboard_map.minimap_animating())
+            || self.interact.charging()
+            || self.single.animating()
+    }
+
+    fn animate_frame(&mut self) -> Task<Message> {
+        let now = Instant::now();
+        let moving_wings = self.dashboard.top.moving();
+        self.dashboard.frame(now);
+        if self.display == Display::Single && self.single.finish_fades(now) {
+            return self.sync_overlay();
+        }
+        if moving_wings {
+            return self.sync_wings_frame();
+        }
+        Task::none()
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         let opened = matches!(message, Message::Opened(id) if self.window == id);
+        let frame = matches!(message, Message::Frame);
         let covered = self.covered();
         let mut task = self.handle(message);
+        if frame {
+            return task;
+        }
         if self.display == Display::Single && covered != self.covered() {
             task = task.chain(if covered {
                 self.focus_page()
@@ -687,6 +720,7 @@ impl Companion {
                 | Message::Window(..)
                 | Message::WingsHandle(..)
                 | Message::Focused(_)
+                | Message::Frame
                 | Message::Tick
                 | Message::CheckNavigationArt
                 | Message::Close
@@ -696,7 +730,6 @@ impl Companion {
                 | Message::HudWindowConfirmed(..)
                 | Message::Monitors(_)
                 | Message::Shaped(_)
-                | Message::Single(single::Event::Frame)
                 | Message::Interact(..)
                 | Message::Hold(..)
                 | Message::Quantity(..)
@@ -900,6 +933,7 @@ impl Companion {
                 }
                 Task::none()
             }
+            Message::Frame => self.animate_frame(),
             Message::Pick(Page::Room(_)) if matches!(self.page, Page::EditHome(_)) => Task::none(),
             Message::Pick(requested) => {
                 let page = match (self.page, requested) {
@@ -1193,6 +1227,7 @@ impl Companion {
                 };
                 let indoors = self.log.world.fields["map"]["indoors"].as_bool() == Some(true);
                 self.settings.bottom.step_minimap_zoom(indoors, step);
+                self.refresh_dashboard_map();
                 Task::none()
             }
         }
@@ -1301,6 +1336,23 @@ impl Companion {
             self.settings.note_smart_mode(&self.log_path, on);
         }
         changed
+    }
+
+    fn refresh_dashboard_map(&mut self) {
+        let map = &self.log.world.fields["map"];
+        let zoom = self
+            .settings
+            .bottom
+            .preferences()
+            .minimap_zoom(map["indoors"].as_bool() == Some(true));
+        let visible = self.log.world.in_world
+            && (self.display == Display::Single
+                || (!matches!(self.page, Page::Room(_)) && !self.settings.prefs.lighter));
+        self.dashboard_map.refresh_minimap(
+            self.terrain.as_ref(),
+            if visible { map } else { &Value::Null },
+            zoom,
+        );
     }
 
     fn refresh(&mut self) -> Task<Message> {
@@ -1543,26 +1595,10 @@ impl Companion {
         } else {
             Task::none()
         };
+        self.refresh_dashboard_map();
         let map = &self.log.world.fields["map"];
         let spot = self.rooms.journal_map(&self.log.world.docs);
         let room_open = self.page == Page::Room(MAP) || spot.is_some();
-        let zoom = self
-            .settings
-            .bottom
-            .preferences()
-            .minimap_zoom(map["indoors"].as_bool() == Some(true));
-        self.dashboard_map.refresh_minimap(
-            self.terrain.as_ref(),
-            if in_world
-                && (self.display == Display::Single
-                    || (!matches!(self.page, Page::Room(_)) && !self.settings.prefs.lighter))
-            {
-                map
-            } else {
-                &Value::Null
-            },
-            zoom,
-        );
         self.room_map.refresh(
             self.terrain.as_ref(),
             MapView::Room,
@@ -1573,12 +1609,13 @@ impl Companion {
                     &Value::Null
                 }),
         );
+        let now = Instant::now();
         if was_in_world != in_world || (in_world && changed) {
             self.dashboard
-                .update(&self.log.world.fields, &self.log.world.docs);
+                .update(&self.log.world.fields, &self.log.world.docs, now);
         }
         if in_world {
-            self.dashboard.tick();
+            self.dashboard.tick(now);
             self.sync_belt_edit();
             self.sync_home_bags();
             if let Some(terrain) = &self.terrain {
