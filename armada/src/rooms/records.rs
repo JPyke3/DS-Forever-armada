@@ -7,10 +7,7 @@ use super::{
     image_at, joined, list, note, number, or, pane_scroll, panel, press, rows, skin, stat, surface,
     surface_art, tabs, word,
 };
-use crate::companion::{
-    controller::{self, Face},
-    focus,
-};
+use crate::companion::{controller, focus};
 use iced::widget::{Column, Space, column, container, row, scrollable, text};
 use iced::widget::{canvas, stack};
 use iced::{Fill, Length};
@@ -1328,10 +1325,9 @@ const DIRECTIONS: [(&str, &str); 4] = [
 ];
 
 fn button_name(slot: usize, controller: controller::Display) -> &'static str {
-    Face::for_slot(slot).map_or_else(
-        || DIRECTIONS[slot].0,
-        |face| controller.glyphs.badge(face).name,
-    )
+    controller
+        .badge_at(controller.position_of(slot))
+        .map_or_else(|| DIRECTIONS[slot].0, |badge| badge.name)
 }
 
 fn pad_badge<'a>(
@@ -1346,9 +1342,7 @@ fn pad_badge<'a>(
     else {
         return Space::new(0, 0).into();
     };
-    let slot = controller.at_position(index);
-    if let Some(face) = Face::for_slot(slot) {
-        let badge = controller.glyphs.badge(face);
+    if let Some(badge) = controller.badge_at(index) {
         if let Some(icon) = art.kit(badge.art) {
             return image_at(icon, size).into();
         }
@@ -1358,7 +1352,7 @@ fn pad_badge<'a>(
             .color(badge.ink)
             .into();
     }
-    text(DIRECTIONS[slot].1)
+    text(DIRECTIONS[index].1)
         .shaping(text::Shaping::Advanced)
         .size(size)
         .color(GOLD)

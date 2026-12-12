@@ -253,18 +253,31 @@ impl Preferences {
 #[derive(Clone, Copy)]
 pub(crate) struct Display {
     nintendo: bool,
+    steam_swapped: bool,
     pub(crate) glyphs: Glyphs,
     pub(crate) hold: Duration,
     pub(crate) cooldown_numbers: bool,
 }
 
+fn face_index(index: usize, swap: bool) -> usize {
+    if swap && (4..8).contains(&index) {
+        index ^ 1
+    } else {
+        index
+    }
+}
+
 impl Display {
     pub(crate) fn at_position(self, index: usize) -> usize {
-        if self.nintendo && index >= 4 {
-            index ^ 1
-        } else {
-            index
-        }
+        face_index(index, self.steam_swapped)
+    }
+
+    pub(crate) fn artwork_at(self, index: usize) -> usize {
+        face_index(index, self.nintendo)
+    }
+
+    pub(crate) fn badge_at(self, index: usize) -> Option<Badge> {
+        Face::for_slot(self.artwork_at(index)).map(|face| self.glyphs.badge(face))
     }
 
     pub(crate) fn position_of(self, slot: usize) -> usize {
@@ -281,7 +294,7 @@ pub(crate) enum Face {
 }
 
 impl Face {
-    pub(crate) fn for_slot(slot: usize) -> Option<Self> {
+    fn for_slot(slot: usize) -> Option<Self> {
         slot.checked_sub(4)
             .and_then(|index| [Self::X, Self::Y, Self::B, Self::A].get(index).copied())
     }
@@ -353,7 +366,8 @@ impl Glyphs {
 pub(super) struct State {
     path: PathBuf,
     prefs: Preferences,
-    steam_nintendo: bool,
+    steam_swap: Option<bool>,
+    thor: bool,
 }
 
 impl State {
@@ -363,17 +377,20 @@ impl State {
         Self {
             path,
             prefs,
-            steam_nintendo: crate::platform::steam_face_swap() != Some(false),
+            steam_swap: crate::platform::steam_face_swap(),
+            thor: fs::read("/sys/firmware/devicetree/base/compatible")
+                .is_ok_and(|ids| ids.split(|&b| b == 0).any(|id| id == b"ayn,thor")),
         }
     }
 
     pub(super) fn display(&self) -> Display {
         Display {
             nintendo: match self.prefs.location.unwrap_or_default() {
-                Location::Auto => self.steam_nintendo,
+                Location::Auto => self.thor || self.steam_swap.unwrap_or(true),
                 Location::Nintendo => true,
                 Location::Xbox => false,
             },
+            steam_swapped: self.steam_swap == Some(true),
             glyphs: self.prefs.glyphs.unwrap_or_default(),
             hold: self.prefs.hold.unwrap_or_default().duration(),
             cooldown_numbers: self.prefs.cooldown_numbers.unwrap_or_default(),
@@ -611,12 +628,33 @@ mod tests {
 
     #[test]
     fn nintendo_letters_keep_jump_south_and_back_east() {
-        let profile = tempfile::tempdir().unwrap();
-        let mut app = in_world_companion(profile.path());
-        app.controller.prefs.location = Some(Location::Nintendo);
-        let display = app.controller.display();
-        assert_eq!(display.position_of(7), 7, "Jump belongs on the south button");
+        let mut state = State {
+            path: PathBuf::new(),
+            prefs: Preferences::default(),
+            steam_swap: Some(false),
+            thor: true,
+        };
+        let letters =
+            |display: Display| [4, 5, 6, 7].map(|index| display.badge_at(index).unwrap().symbol);
+        let display = state.display();
+        assert_eq!(
+            display.position_of(7),
+            7,
+            "Jump belongs on the south button"
+        );
         assert_eq!(display.position_of(6), 6, "Back belongs on the east button");
+        assert_eq!(letters(display), ["Y", "X", "A", "B"]);
+        state.prefs.location = Some(Location::Xbox);
+        assert_eq!(letters(state.display()), ["X", "Y", "B", "A"]);
+        state.prefs.location = None;
+        state.thor = false;
+        assert_eq!(letters(state.display()), ["X", "Y", "B", "A"]);
+        state.prefs.location = Some(Location::Nintendo);
+        assert_eq!(state.display().at_position(7), 7);
+        assert_eq!(letters(state.display()), ["Y", "X", "A", "B"]);
+        state.steam_swap = Some(true);
+        assert_eq!(state.display().at_position(7), 6);
+        assert_eq!(letters(state.display()), ["Y", "X", "A", "B"]);
     }
 
     #[test]
