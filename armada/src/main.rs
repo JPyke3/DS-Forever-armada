@@ -1,4 +1,5 @@
 mod appearance;
+mod appimage;
 mod art;
 mod companion;
 mod dependencies;
@@ -20,7 +21,7 @@ mod world;
 use std::env;
 use std::path::PathBuf;
 
-use clap::{Parser, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum DisplayMode {
@@ -109,7 +110,14 @@ fn main() {
         localization::init();
         assets_dir().and_then(launcher::run_lower_status)
     } else {
-        run(Options::parse())
+        let assets = assets_dir();
+        let mut command = Options::command();
+        if let Some(version) = assets.as_deref().ok().and_then(appimage::package_version) {
+            command = command.version(version.to_string());
+        }
+        let options =
+            Options::from_arg_matches_mut(&mut command.get_matches()).unwrap_or_else(|e| e.exit());
+        assets.and_then(|assets| run(options, assets))
     };
     match result {
         Ok(()) => {}
@@ -120,9 +128,8 @@ fn main() {
     }
 }
 
-fn run(options: Options) -> Result<(), String> {
+fn run(options: Options, assets: PathBuf) -> Result<(), String> {
     localization::init();
-    let assets = assets_dir()?;
     if options.companion_only {
         let flavor = match (options.game_flavor, options.game_root) {
             (Some(flavor), None) => flavor,

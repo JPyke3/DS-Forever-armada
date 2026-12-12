@@ -35,6 +35,13 @@ id=io.github.JPyke3.DSForeverArmada
 mkdir -p -- "$app/armada"
 install -m755 armada/AppRun "$app/AppRun"
 install -m644 "armada/$id.desktop" "armada/$id.png" LICENSE THIRD_PARTY_NOTICES "$app/"
+if [[ -n ${APPIMAGE_RELEASE_TAG:-} ]]; then
+    [[ $APPIMAGE_RELEASE_TAG =~ ^v[0-9][0-9A-Za-z.+-]*$ ]] || {
+        printf 'APPIMAGE_RELEASE_TAG must be a v-prefixed SemVer tag.\n' >&2
+        exit 2
+    }
+    printf '%s\n' "$APPIMAGE_RELEASE_TAG" > "$app/armada/release-tag"
+fi
 ln -s "$id.png" "$app/.DirIcon"
 cp -a -- armada/assets "$app/armada/"
 cp -a -- armada/notices "$app/"
