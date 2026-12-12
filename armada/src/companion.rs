@@ -591,11 +591,15 @@ impl Companion {
         }
         match message {
             Message::Single(event) => self.single_event(event),
-            Message::Shaped(Ok(())) if !self.single.ready => {
-                self.single.ready = true;
-                window::change_mode(self.window, window::Mode::Windowed)
+            Message::Shaped(Ok(())) => {
+                self.single.shaping = false;
+                if self.single.ready {
+                    Task::none()
+                } else {
+                    self.single.ready = true;
+                    window::change_mode(self.window, window::Mode::Windowed)
+                }
             }
-            Message::Shaped(Ok(())) => Task::none(),
             Message::Shaped(Err(error)) => {
                 eprintln!("{error}");
                 self.begin_close()

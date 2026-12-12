@@ -106,6 +106,7 @@ impl Companion {
                 tr(title).to_owned()
             })
             .size(25)
+            .shaping(iced::widget::text::Shaping::Advanced)
             .font(skin::SERIF)
             .color(skin::GOLD),
             Space::with_width(Fill)

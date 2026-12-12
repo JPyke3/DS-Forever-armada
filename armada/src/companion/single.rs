@@ -69,6 +69,7 @@ pub(super) struct State {
     fades: Vec<Fade>,
     regions: Option<Regions>,
     pub ready: bool,
+    pub shaping: bool,
     pub sheet: Sheet,
     inspect: Option<u8>,
     talk: bool,
@@ -231,10 +232,16 @@ impl Companion {
             self.page == Page::Room(BAGS) && self.rooms.bag_detail(&self.log.world),
         );
         self.single.change(plan);
+        // Several input events can arrive before the window task runs. Its reply
+        // will resync the newest plan without racing another shape request.
+        if self.single.shaping {
+            return Task::none();
+        }
         let regions = self.single.regions(self.viewport, full);
         if self.single.regions.as_ref() == Some(&regions) {
             return Task::none();
         }
+        self.single.shaping = true;
         self.single.regions = Some(regions.clone());
         regions.apply(self.window).map(Message::Shaped)
     }
