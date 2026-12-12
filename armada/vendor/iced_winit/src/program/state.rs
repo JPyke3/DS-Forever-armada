@@ -96,7 +96,9 @@ where
                 }
                 if *is_synthetic && matches!(
                     event.logical_key,
-                    Key::Named(NamedKey::Enter | NamedKey::Space)
+                    Key::Named(
+                        NamedKey::Enter | NamedKey::Space | NamedKey::Escape | NamedKey::Backspace
+                    )
                 ) {
                     if event.state == ElementState::Pressed {
                         let _ = self.focus_keys.insert(key);
