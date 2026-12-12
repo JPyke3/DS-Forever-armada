@@ -581,8 +581,9 @@ mod tests {
     use crate::companion::{Display as CompanionDisplay, Page, REFERENCE_LAYOUT_SIZE, TALENTS};
     use crate::input_controls::{PadEvent, PadPress, Sector};
     use crate::platform::PadButton;
+    use iced::keyboard::Modifiers;
 
-    fn relayed_pause_companion(profile: &Path) -> Companion {
+    fn in_world_companion(profile: &Path) -> Companion {
         let (mut app, _) = Companion::new(
             profile.join("_retail_"),
             CompanionDisplay::GamingMode,
@@ -597,10 +598,35 @@ mod tests {
         app.controller.prefs = Preferences::read(&path).unwrap();
         app.controller.path = path;
         app.log.world.in_world = true;
+        app
+    }
+
+    fn relayed_pause_companion(profile: &Path) -> Companion {
+        let mut app = in_world_companion(profile);
         let _ = app.handle_relayed_pad(PadEvent::Acquired);
         let _ = app.handle_relayed_pad(PadEvent::OpenerUp);
         assert_eq!(app.page, Page::HomeMenu);
         app
+    }
+
+    #[test]
+    fn pause_wheel_enter_and_space_open_the_tab_focused_room() {
+        for confirm in [Named::Enter, Named::Space] {
+            let profile = tempfile::tempdir().unwrap();
+            let mut app = in_world_companion(profile.path());
+            let _ = app.update(Message::Pick(Page::Home));
+            assert_eq!(app.page, Page::HomeMenu);
+
+            for key in [Named::Tab, Named::Tab, Named::Tab, confirm] {
+                let _ = app.update(Message::Key(key, Modifiers::empty(), true));
+                let _ = app.update(Message::Key(key, Modifiers::empty(), false));
+            }
+            assert!(
+                matches!(app.page, Page::Room(room) if room.key == "character"),
+                "{confirm:?} left the companion on {:?}",
+                app.page
+            );
+        }
     }
 
     #[test]
