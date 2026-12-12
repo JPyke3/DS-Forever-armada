@@ -71,7 +71,12 @@ fn book(world: &World, id: u32) -> (&Value, bool) {
     }
 }
 
-fn skill(data: &Value) -> String {
+fn skill(line: &Value, book: &Value, live: bool) -> String {
+    let data = if (live || count(&line["rank"]).unwrap_or(0) == 0) && book["rank"].is_number() {
+        book
+    } else {
+        line
+    };
     let Some(rank) = count(&data["rank"]) else {
         return String::new();
     };
@@ -141,7 +146,7 @@ impl State {
                         .map(|icon| image_at(icon, 42)),
                 )
                 .push(heading(title.clone()).size(21))
-                .push(text(skill(profession)).color(GOLD));
+                .push(text(skill(profession, &Value::Null, false)).color(GOLD));
             for control in rows(&profession["btn"], 2) {
                 let status = match control["trk"].as_u64() {
                     Some(1) => " (on)",
@@ -173,7 +178,7 @@ impl State {
         let mut page = column![
             row![
                 heading(word(&profession["name"])).size(22),
-                text(skill(profession)).size(20).color(GOLD)
+                text(skill(profession, book, live)).size(20).color(GOLD)
             ]
             .spacing(12)
         ]
@@ -291,5 +296,14 @@ mod tests {
         }
         world.fields["professions"]["list"][0]["craft"] = json!(false);
         assert_eq!(active(&world), None);
+    }
+
+    #[test]
+    fn rank_tracks_the_live_skill_line_then_the_overview() {
+        let line = json!({"rank":230,"max":300,"mod":5});
+        let book = json!({"rank":194,"max":225});
+        assert_eq!(skill(&line, &book, true), "194 / 225");
+        assert_eq!(skill(&line, &book, false), "230 (+5) / 300");
+        assert_eq!(skill(&Value::Null, &book, false), "194 / 225");
     }
 }
