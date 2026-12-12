@@ -659,15 +659,11 @@ impl Companion {
                 _ => Task::none(),
             },
             Message::Focused(focused) => {
-                if !focused {
-                    self.interact.interrupt();
-                }
                 let changed = self.focused != focused;
                 self.focused = focused;
                 if !focused {
-                    if let Some(controls) = &mut self.controls {
-                        controls.cancel_chat();
-                    }
+                    self.interact.interrupt();
+                    self.interrupt_chat();
                     self.leave_home_bags();
                 }
                 if changed
@@ -683,7 +679,6 @@ impl Companion {
                 self.sync_local_pad();
                 if !focused {
                     self.dashboard.editor.dismiss();
-                    self.rooms.chat.cancel_talk();
                     self.wheel_keys.clear();
                     if self.power == Power::Idle {
                         return self.close_wheel();
@@ -1149,6 +1144,10 @@ impl Companion {
         let changed = self.poll_log();
         let modal_scroll = self.refresh_modal();
         if covered != self.covered() {
+            if !covered {
+                // The dialog takes the release event away from Hold to Talk.
+                self.interrupt_chat();
+            }
             self.sync_local_pad();
         }
         let opened = std::mem::take(&mut self.log.world.profession_opened)
@@ -1591,6 +1590,13 @@ impl Companion {
         matches!(self.page, Page::Room(room) if room.key == "spellbook")
             && crate::input_controls::spellbook::book_room(ctl)
             && ctl["on"] == true
+    }
+
+    fn interrupt_chat(&mut self) {
+        self.rooms.chat.cancel_talk();
+        if let Some(controls) = &mut self.controls {
+            controls.cancel_chat();
+        }
     }
 
     fn sync_local_pad(&self) {
