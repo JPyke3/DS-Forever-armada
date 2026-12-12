@@ -41,6 +41,14 @@ read-only adapter, patches, and build recipe are in `armada/harvest/`.
 The launcher derives art from the player’s own game files and writes it to
 a private cache, not to the AppImage.
 
+## Companion interiors
+
+The Linux `dsf-interiors` helper uses the DS Forever native interiors generator
+under GPL-3.0 and Recast Navigation v1.6.0 under the zlib license. See
+[the source revisions](armada/interiors/SOURCES.md). The AppImage includes
+Recast's license in `notices/LICENSE.Recast`. Armada builds interior maps from
+the installed game's assets.
+
 ## System and game files
 
 GLib, GdkPixbuf, curl, and Proton come from the installed Armada system.

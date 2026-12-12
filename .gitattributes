@@ -2,3 +2,5 @@
 *.png binary
 armada/assets/** -text
 armada/harvest/LICENSE.CascLib -text whitespace=cr-at-eol
+armada/interiors/upstream/** -text -whitespace
+armada/interiors/recast/** -text -whitespace
