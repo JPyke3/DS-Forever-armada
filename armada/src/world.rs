@@ -424,7 +424,7 @@ impl World {
         }
 
         let was_in_world = self.in_world;
-        let mut changed = false;
+        let mut changed = live.is_some_and(|at| self.docs.holds.observe(&doc, at));
         if doc.get("type").is_some_and(|kind| kind == "load") {
             changed |= self.clear_live_controls();
             changed |= self.docs.pad_tabs.take().is_some();
@@ -466,9 +466,6 @@ impl World {
                 keep(&mut self.docs.auras, Some(next))
             }
             "pos" => self.update_full(doc, false),
-            "facecast" | "holdcd" | "facecd" => {
-                live.is_some_and(|at| self.docs.holds.observe(&doc, at))
-            }
             "bagsctl" if live.is_some() => doc
                 .remove("ctl")
                 .filter(Value::is_object)
@@ -4323,7 +4320,17 @@ impl WorldLog {
                 let live = if read.status.is_none()
                     && matches!(
                         doc.get("type").and_then(Value::as_str),
-                        Some("full" | "pos" | "bagsctl" | "facecast" | "facecd" | "holdcd")
+                        Some(
+                            "full"
+                                | "pos"
+                                | "bagsctl"
+                                | "facecast"
+                                | "facecd"
+                                | "holdcd"
+                                | "trigcd"
+                                | "castcd"
+                                | "itemcd"
+                        )
                     ) {
                     crate::input_controls::bags::live_publication(line, self.started, now).and_then(
                         |stamp| {
@@ -4498,8 +4505,8 @@ mod tests {
         assert!(holds.charge(0, 5).is_some());
         assert!(holds.hold_cd(0, 5).is_some());
         assert!(holds.hold_cd(1, 5).is_none());
-        assert!(holds.face_cd(5).is_none());
-        assert!(holds.face_cd(4).is_some());
+        assert!(holds.action_cd(0, 5, &Value::Null, true).is_none());
+        assert!(holds.action_cd(0, 4, &Value::Null, true).is_some());
         send(5, now, json!({"type":"load"}));
         reader.poll();
         assert_eq!(reader.world.docs.holds, holds::Holds::default());

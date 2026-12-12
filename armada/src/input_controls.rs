@@ -15,6 +15,7 @@ use crate::platform::touch::{TouchAim, TouchKey, bind_selected_game};
 
 mod auras;
 pub(crate) mod bags;
+mod bars;
 pub(crate) mod book;
 mod pad;
 mod placement;
@@ -780,6 +781,7 @@ struct ControlState {
     placement: placement::CastPlacement,
     hub_first: Option<SystemTime>,
     feed: Feed,
+    numbers: bars::Mirror,
     spells: spellbook::SpellFeed,
     book: book::Book,
     quests: quests::QuestFeed,
@@ -809,6 +811,7 @@ impl ControlState {
             placement: Default::default(),
             hub_first: None,
             feed: Feed::default(),
+            numbers: Default::default(),
             spells: Default::default(),
             book: Default::default(),
             quests: Default::default(),
@@ -844,6 +847,7 @@ impl ControlState {
         self.portrait_cell = None;
         self.live_cast_hud = false;
         self.feed = Feed::default();
+        self.numbers = Default::default();
         self.armada_pad.invalidate(false);
         self.clear_requests();
     }
@@ -895,6 +899,7 @@ impl ControlState {
                     self.bags.reset_reports();
                     self.portrait_cell = None;
                     self.feed.clear_loading();
+                    self.numbers = Default::default();
                     self.armada_pad.invalidate(false);
                     self.clear_requests();
                     if self.phase != WorldPhase::LoggedOut {
@@ -934,6 +939,7 @@ impl ControlState {
                         self.bags.reset_reports();
                         self.portrait_cell = None;
                         self.feed = Feed::default();
+                        self.numbers = Default::default();
                         self.live_cast_hud = false;
                         self.placement = Default::default();
                         self.clear_requests();
@@ -1029,6 +1035,11 @@ impl ControlState {
                         .duration_since(*stamp)
                         .is_ok_and(|age| age < FRESH_TIME)
                 }) {
+                    if doc["type"] == "padmap"
+                        && let Some(dpad) = doc.get("m").and_then(|m| m.get("dpad"))
+                    {
+                        self.numbers.observe(&dpad["cn"]);
+                    }
                     self.spells.observe(doc, stamp);
                     self.book.observe(doc, stamp);
                     self.feed.observe(doc, stamp, now);

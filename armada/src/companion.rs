@@ -1034,6 +1034,9 @@ impl Companion {
             if arranging && !controls.arranging_bar() && !controls.spell_status().is_empty() {
                 self.dashboard.editor.hint(controls.spell_status());
             }
+            if in_world {
+                controls.sync_numbers(self.controller.display().cooldown_numbers);
+            }
             if self.page == Page::Room(BUFFS) {
                 controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
             }
@@ -2029,9 +2032,12 @@ impl Companion {
                     && self.log.world.in_world
                     && layout.belt != bottom::Belt::Off)
                     .then(|| {
-                        canvas(dashboard::belt::Overlay(&self.dashboard))
-                            .width(Fill)
-                            .height(Fill)
+                        canvas(dashboard::belt::Overlay {
+                            dashboard: &self.dashboard,
+                            numbers: self.controller.display().cooldown_numbers,
+                        })
+                        .width(Fill)
+                        .height(Fill)
                     }),
             )
             .into()

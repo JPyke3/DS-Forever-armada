@@ -22,7 +22,10 @@ use crate::input_controls::TouchCast;
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
-use crate::world::{Docs, SkillAlerts, SkillLook, holds::Charge};
+use crate::world::{
+    Docs, SkillAlerts, SkillLook,
+    holds::{Charge, Cooldown},
+};
 
 pub(super) mod bags;
 pub(super) mod belt;
@@ -55,9 +58,12 @@ struct Slot {
     alert: Option<SkillLook>,
     alternate: Option<Alternate>,
     charge: Option<Charge>,
+    cooldown: Option<Cooldown>,
+    item: Option<u64>,
 }
 
 struct Alternate {
+    cooldown: Option<Cooldown>,
     icon: Option<u32>,
     label: String,
     alert: Option<SkillLook>,
@@ -70,7 +76,7 @@ fn skill_alert(
     assigned: i64,
     shown: Option<i64>,
     state: Option<&Value>,
-    cooldown: Option<Instant>,
+    cooldown: Option<Cooldown>,
 ) -> Option<SkillLook> {
     let look = look?;
     if !alerts.fight || assigned <= 0 {
@@ -81,8 +87,12 @@ fn skill_alert(
     }
     (shown == Some(assigned)
         && state.is_none_or(|s| s["u"] == 1 && s["cd"] != 1)
-        && cooldown.is_none_or(|end| end <= Instant::now()))
+        && cooldown.is_none_or(|cd| cd.ends <= Instant::now()))
     .then_some(look)
+}
+
+fn usable(status: Option<&Value>) -> bool {
+    status.is_none_or(|s| s["u"] != 0 && s["m"] != 1)
 }
 
 fn spell_id(entry: &Value) -> Option<i64> {
@@ -393,24 +403,26 @@ impl Dashboard {
         let layer = usize::from(set - 1);
         let alerts = docs.alerts.as_ref().filter(|a| live && combat && a.fight);
         if let Some(belt) = &mut self.belt {
-            for slot in belt
-                .base
-                .iter_mut()
-                .chain(&mut belt.combat)
-                .chain(&mut belt.party)
-                .flatten()
-            {
-                slot.alert = alerts.and_then(|a| {
-                    let id = slot.spell?;
-                    skill_alert(
-                        a,
-                        a.looks.get(&id).copied(),
-                        id,
-                        Some(id),
-                        spell_state(state, Some(id)),
-                        None,
-                    )
-                });
+            for layer in [&mut belt.base, &mut belt.combat, &mut belt.party] {
+                for (i, entry) in layer.iter_mut().enumerate() {
+                    let Some(slot) = entry else { continue };
+                    let status = spell_state(state, slot.spell);
+                    slot.cooldown = docs
+                        .holds
+                        .cast_cd(i, slot.item)
+                        .filter(|_| !slot.dimmed && usable(status));
+                    slot.alert = alerts.and_then(|a| {
+                        let id = slot.spell?;
+                        skill_alert(
+                            a,
+                            a.looks.get(&id).copied(),
+                            id,
+                            Some(id),
+                            status,
+                            slot.cooldown,
+                        )
+                    });
+                }
             }
         }
         self.actions = std::array::from_fn(|slot| {
@@ -463,24 +475,24 @@ impl Dashboard {
                     .take(8)
                     .find(|entry| slot_number(&entry["p"]) == Some(slot))
             };
+            let cooldown = docs
+                .holds
+                .action_cd(layer, slot, item, combat)
+                .filter(|_| live && item.is_object() && item["k"] != "" && usable(status));
             let checked = status.is_some_and(|s| s["chk"] == 1);
             let place = alerts
                 .filter(|_| !party_mode)
                 .and_then(|a| Some((a, a.place(set, pos)?)));
-            let alert = place.and_then(|(a, p)| {
-                skill_alert(
-                    a,
-                    p.press,
-                    p.id,
-                    spell,
-                    status,
-                    (set == 1).then(|| docs.holds.face_cd(slot)).flatten(),
-                )
-            });
+            let alert =
+                place.and_then(|(a, p)| skill_alert(a, p.press, p.id, spell, status, cooldown));
             let alt = &mapping[if combat { "hc" } else { "h" }];
             let alternate = (live && !party_mode && alt.is_object()).then(|| {
                 let id = spell_id(alt);
                 Alternate {
+                    cooldown: docs
+                        .holds
+                        .hold_cd(layer, slot)
+                        .filter(|_| usable(spell_state(state, id))),
                     icon: file_id(&alt["i"]),
                     label: action_name(alt),
                     alert: place.and_then(|(a, p)| {
@@ -505,6 +517,7 @@ impl Dashboard {
                 label: action_name(item),
                 icon,
                 checked,
+                cooldown,
                 art,
                 // A combat override can replace the spell shown by the underlying
                 // secure cell. Only the displayed action may advertise a tap.
@@ -855,7 +868,8 @@ impl Dashboard {
                 .width(Fill)
                 .height(Fill),
         );
-        let draw_belt = |slots, range| self.belt_view(slots, range, scale, mode);
+        let draw_belt =
+            |slots, range| self.belt_view(slots, range, scale, mode, controller.cooldown_numbers);
         let belt_at = |placement, edge| {
             belt.filter(|_| layout.belt == placement && layout.belt_edge == edge)
                 .map(|slots| draw_belt(slots, 0..8))
@@ -955,8 +969,10 @@ impl Dashboard {
         range: std::ops::Range<usize>,
         scale: f32,
         mode: Mode,
+        numbers: bool,
     ) -> Element<'a, Message> {
         let belt = CastBelt {
+            numbers,
             dashboard: self,
             slots,
             range,
@@ -1359,6 +1375,9 @@ fn cast_belt(report: &Value) -> Option<BeltSlots> {
                 slots[index] = Some(Slot {
                     label: action_name(entry),
                     spell: spell_id(entry),
+                    item: (entry["k"] == "item")
+                        .then(|| entry["id"].as_u64())
+                        .flatten(),
                     icon: file_id(&entry["i"]),
                     count: count.filter(|&count| count != 1 || entry["cons"].as_u64() == Some(1)),
                     dimmed: entry["q"].as_u64() == Some(1)

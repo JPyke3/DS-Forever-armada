@@ -310,7 +310,12 @@ impl Book {
     }
 }
 
-fn taps(hub: &FreshHub, now: Clock, name: &str, columns: &[u32]) -> Result<Vec<Tap>, &'static str> {
+pub(super) fn taps(
+    hub: &FreshHub,
+    now: Clock,
+    name: &str,
+    columns: &[u32],
+) -> Result<Vec<Tap>, &'static str> {
     let (index, size) = match name {
         "padtab" => (2, 40),
         "idlg" => (9, 40),
@@ -369,7 +374,7 @@ impl InputControls {
         .then_some(visit)
     }
 
-    fn book_idle(&self, now: Clock) -> bool {
+    pub(super) fn book_idle(&self, now: Clock) -> bool {
         self.pending.is_none()
             && self.state.setting.is_none()
             && !self.spell_request_pending()

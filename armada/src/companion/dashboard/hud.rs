@@ -4,7 +4,7 @@ use iced::widget::canvas;
 use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch};
 use serde_json::Value;
 
-use super::{Cast, Dashboard, FRAME_EDGE, clean_text};
+use super::{Cast, Cooldown, Dashboard, FRAME_EDGE, clean_text};
 use crate::companion::bottom::Preferences;
 use crate::companion::{
     Message,
@@ -303,6 +303,9 @@ impl canvas::Program<Message> for ControllerBand<'_> {
             } else {
                 slot_label(&mut frame, &slot.label, center, size * 0.17, colors.text);
             }
+            if self.controller.cooldown_numbers {
+                countdown(&mut frame, slot.cooldown, center, size);
+            }
             if let Some(look) = slot.alert {
                 skills::alert(&mut frame, center, size * 0.44, look, false);
             }
@@ -324,6 +327,9 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                         colors.text,
                         Font::DEFAULT,
                     );
+                }
+                if self.controller.cooldown_numbers {
+                    countdown(&mut frame, alt.cooldown, badge, radius * 2.);
                 }
                 if let Some(look) = alt.alert {
                     skills::alert(&mut frame, badge, radius, look, true);
@@ -539,6 +545,34 @@ fn draw_cast(
     );
     let center = Point::new(track.x + track.width * 0.25, track.center_y());
     slot_label(frame, &cast.name, center, track.height * 0.85, colors.text);
+}
+
+pub(super) fn countdown(
+    frame: &mut canvas::Frame,
+    cooldown: Option<Cooldown>,
+    center: Point,
+    size: f32,
+) {
+    let Some(words) = cooldown.and_then(|cd| cd.label(Instant::now())) else {
+        return;
+    };
+    let font = Font {
+        weight: iced::font::Weight::Bold,
+        ..Font::DEFAULT
+    };
+    let height = size * if words.len() > 2 { 0.24 } else { 0.32 };
+    let offset = (height * 0.065).max(1.);
+    for (x, y) in [(-offset, 0.), (offset, 0.), (0., offset), (0., -offset)] {
+        label(
+            frame,
+            &words,
+            center + Vector::new(x, y),
+            height,
+            Color::BLACK,
+            font,
+        );
+    }
+    label(frame, &words, center, height, Color::WHITE, font);
 }
 
 fn metal(

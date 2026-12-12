@@ -3082,3 +3082,26 @@ fn bar_drop_checks_revision_and_keeps_order_until_the_game_replies() {
         assert!(f.taps.try_recv().is_err());
     }
 }
+
+#[test]
+fn cooldown_numbers_mirror_only_a_live_padmap_mismatch() {
+    let mut f = Fixture::new();
+    f.observe(book_hub(false));
+    f.controls.sync_numbers_at(true, f.now);
+    assert!(f.controls.pending.is_none());
+    f.observe(json!({"type":"padmap","m":{"dpad":{"cn":0}}}));
+    f.controls.sync_numbers_at(true, f.now);
+    f.expect_cells(2, &[39, 38, 0, 36]);
+    f.advance(seconds(1));
+    f.controls.sync_numbers_at(true, f.now);
+    assert!(f.controls.pending.is_none());
+    f.observe(json!({"type":"padmap","m":{"dpad":{"cn":1}}}));
+    f.advance(seconds(3));
+    f.controls.sync_numbers_at(true, f.now);
+    assert!(f.controls.pending.is_none());
+    f.controls.sync_numbers_at(false, f.now);
+    f.expect_cells(2, &[39, 38, 0, 35]);
+    f.advance(seconds(21));
+    f.controls.sync_numbers_at(false, f.now);
+    assert!(f.controls.pending.is_none());
+}
