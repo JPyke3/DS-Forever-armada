@@ -18,6 +18,10 @@ Forever for Android and GameNative. Its inherited notices are available at the
 linked source revision. This port does not ship the Android or Windows runtime
 components referenced in those notices.
 
+The patch server order for mainland China follows
+[DS Forever’s CdnHttps.kt](https://github.com/Jreese702/DS-Forever/blob/6439cef143ae0cc16a878c770fd930689c998a46/companion/app/src/main/java/com/jrees/wowcompanion/CdnHttps.kt#L23-L33),
+which credits [YipShuKim’s Android fork](https://github.com/YipShuKim/wow-forever-android/commit/99186331b7cc5c76f9076ebba10c1e0810a66a40).
+
 ## AppImage runtime
 
 The release packages the upstream AArch64 AppImage Type 2 runtime, build
