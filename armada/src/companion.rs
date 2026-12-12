@@ -1225,7 +1225,11 @@ impl Companion {
                     terrain_view::Message::ZoomOut => 1,
                     _ => return Task::none(),
                 };
-                let indoors = self.log.world.fields["map"]["indoors"].as_bool() == Some(true);
+                let indoors = self.log.world.fields["map"]["indoors"] == true
+                    || self
+                        .terrain
+                        .as_ref()
+                        .is_some_and(TerrainWorker::interior_active);
                 self.settings.bottom.step_minimap_zoom(indoors, step);
                 self.refresh_dashboard_map();
                 Task::none()
@@ -1308,6 +1312,17 @@ impl Companion {
         let mut smart_on = None;
         let portrait = &mut self.rooms.portrait;
         let changed = self.log.poll_with(|event| {
+            if let Some(worker) = &self.terrain {
+                match event {
+                    LogObservation::MapPosition(map, at) => {
+                        worker.observe_interior_position(map, at)
+                    }
+                    LogObservation::Restart | LogObservation::Invalidated => {
+                        worker.update_interior_position(&Value::Null)
+                    }
+                    LogObservation::Document(..) => {}
+                }
+            }
             self.interact.observe(&event);
             if let LogObservation::Document(doc, _) = &event
                 && let Some(on) = crate::launch::smart_mode_seen(doc)
@@ -1330,6 +1345,7 @@ impl Companion {
                     controls.observe(doc, line);
                     portrait.observe(doc, line);
                 }
+                LogObservation::MapPosition(..) => {}
             }
         });
         if let Some(on) = smart_on {
@@ -1340,11 +1356,19 @@ impl Companion {
 
     fn refresh_dashboard_map(&mut self) {
         let map = &self.log.world.fields["map"];
-        let zoom = self
-            .settings
-            .bottom
-            .preferences()
-            .minimap_zoom(map["indoors"].as_bool() == Some(true));
+        if let Some(worker) = &self.terrain {
+            worker.update_interior_position(if self.log.world.in_world {
+                map
+            } else {
+                &Value::Null
+            });
+        }
+        let indoors = map["indoors"] == true
+            || self
+                .terrain
+                .as_ref()
+                .is_some_and(TerrainWorker::interior_active);
+        let zoom = self.settings.bottom.preferences().minimap_zoom(indoors);
         let visible = self.log.world.in_world
             && (self.display == Display::Single
                 || (!matches!(self.page, Page::Room(_)) && !self.settings.prefs.lighter));

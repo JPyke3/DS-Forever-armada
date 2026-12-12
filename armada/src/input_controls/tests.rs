@@ -150,6 +150,7 @@ impl Fixture {
             LogObservation::Restart => self.controls.reset_log(),
             LogObservation::Invalidated => self.controls.invalidate_log(),
             LogObservation::Document(doc, line) => self.controls.state.observe(doc, line, now),
+            LogObservation::MapPosition(..) => {}
         });
     }
 

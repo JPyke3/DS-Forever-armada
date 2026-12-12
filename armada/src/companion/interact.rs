@@ -111,6 +111,7 @@ impl State {
                 _ => {}
             },
             LogObservation::Restart | LogObservation::Invalidated => self.interrupt(),
+            LogObservation::MapPosition(..) => {}
         }
     }
 

@@ -1,7 +1,7 @@
 use super::HarvestControl;
 use glib::{ChecksumType, compute_checksum_for_data};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::thread;
@@ -43,7 +43,7 @@ impl<'a> Reader<'a> {
         let mut reader = Self {
             child,
             input,
-            output: BufReader::new(TimedPipe { pipe, control }),
+            output: BufReader::new(TimedPipe::new(pipe, control)),
         };
         let status = reader.header()?;
         if status != "ready" {
@@ -142,36 +142,48 @@ impl Drop for Reader<'_> {
     }
 }
 
-struct TimedPipe<'a> {
+pub(crate) struct TimedPipe<'a> {
     pipe: ChildStdout,
     control: &'a HarvestControl<'a>,
 }
 
+impl<'a> TimedPipe<'a> {
+    pub(crate) fn new(pipe: ChildStdout, control: &'a HarvestControl<'a>) -> Self {
+        Self { pipe, control }
+    }
+}
+
 impl Read for TimedPipe<'_> {
     fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
-        let mut descriptor = libc::pollfd {
-            fd: self.pipe.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        loop {
-            self.control.check().map_err(io::Error::other)?;
-            let remaining = self
-                .control
-                .deadline
-                .saturating_duration_since(Instant::now());
-            let millis = remaining.as_millis().clamp(1, 100) as i32;
-            // The ChildStdout owns the descriptor for the duration of the poll.
-            match unsafe { libc::poll(&mut descriptor, 1, millis) } {
-                0 => continue,
-                -1 => {
-                    let err = io::Error::last_os_error();
-                    if err.kind() != io::ErrorKind::Interrupted {
-                        return Err(err);
-                    }
+        wait_fd(self.pipe.as_fd(), libc::POLLIN, self.control)?;
+        self.pipe.read(data)
+    }
+}
+
+pub(crate) fn wait_fd(
+    fd: BorrowedFd<'_>,
+    events: i16,
+    control: &HarvestControl<'_>,
+) -> io::Result<()> {
+    let mut descriptor = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events,
+        revents: 0,
+    };
+    loop {
+        control.check().map_err(io::Error::other)?;
+        let remaining = control.deadline.saturating_duration_since(Instant::now());
+        let millis = remaining.as_millis().clamp(1, 100) as i32;
+        // BorrowedFd keeps the descriptor valid while polling.
+        match unsafe { libc::poll(&mut descriptor, 1, millis) } {
+            0 => continue,
+            -1 => {
+                let err = io::Error::last_os_error();
+                if err.kind() != io::ErrorKind::Interrupted {
+                    return Err(err);
                 }
-                _ => return self.pipe.read(data),
             }
+            _ => return Ok(()),
         }
     }
 }

@@ -34,6 +34,7 @@ enum Storage {
 
 pub(crate) struct Record<'a, const N: usize> {
     pub values: [i64; N],
+    pub parent: Option<u32>,
     bits: [usize; N],
     strings: &'a [u8],
     string_offset: i64,
@@ -62,6 +63,23 @@ impl<'a, const N: usize> Record<'a, N> {
 pub(crate) fn rows<const N: usize>(
     data: &[u8],
     fields: [usize; N],
+    visit: impl FnMut(u32, Record<'_, N>) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    visit_rows(data, fields, false, visit)
+}
+
+pub(crate) fn related_rows<const N: usize>(
+    data: &[u8],
+    fields: [usize; N],
+    visit: impl FnMut(u32, Record<'_, N>) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    visit_rows(data, fields, true, visit)
+}
+
+fn visit_rows<const N: usize>(
+    data: &[u8],
+    fields: [usize; N],
+    related: bool,
     mut visit: impl FnMut(u32, Record<'_, N>) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     if data.len() < HEADER || &data[..4] != b"WDC5" {
@@ -211,6 +229,19 @@ pub(crate) fn rows<const N: usize>(
             return Err(INVALID);
         }
 
+        let mut parents = Vec::new();
+        if related && section.relationships != 0 {
+            let start = ids + section.ids + section.copies * 8;
+            let block = &data[start..end];
+            if block.len() < 12 || word(block, 0).checked_mul(8) != Some(block.len() - 12) {
+                return Err("Invalid WDC5 relationship table");
+            }
+            parents.resize(section.records, None);
+            for entry in block[12..].chunks_exact(8) {
+                let parent = parents.get_mut(word(entry, 4)).ok_or(INVALID)?;
+                *parent = Some(word(entry, 0) as u32);
+            }
+        }
         let inline_id = formats
             .get(id_field)
             .filter(|fmt| !matches!(fmt.storage, Storage::Common(..)));
@@ -235,6 +266,7 @@ pub(crate) fn rows<const N: usize>(
                 id,
                 Record {
                     values,
+                    parent: parents.get(row).copied().flatten(),
                     bits,
                     strings: &data[strings..ids],
                     string_offset: (row as i64 - count as i64) * stride as i64,

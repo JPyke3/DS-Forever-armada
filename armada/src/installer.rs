@@ -85,6 +85,7 @@ impl fmt::Display for Key {
 
 struct Cancellation<'a> {
     requested: &'a AtomicBool,
+    deadline: Option<Instant>,
     aborted: AtomicBool,
 }
 
@@ -92,12 +93,18 @@ impl Cancellation<'_> {
     fn new(requested: &AtomicBool) -> Cancellation<'_> {
         Cancellation {
             requested,
+            deadline: None,
             aborted: AtomicBool::new(false),
         }
     }
 
     fn check(&self) -> Result<()> {
-        if self.requested.load(Ordering::Relaxed) || self.aborted.load(Ordering::Relaxed) {
+        if self.requested.load(Ordering::Relaxed)
+            || self.aborted.load(Ordering::Relaxed)
+            || self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
             Err(Error::Cancelled)
         } else {
             Ok(())
@@ -669,19 +676,23 @@ pub(crate) fn cache_map_object(
     game: &Path,
     cache: &Path,
     key: &str,
-    cancelled: &AtomicBool,
+    control: &crate::art::HarvestControl<'_>,
 ) -> bool {
-    try_cache_map_object(game, cache, key, cancelled).unwrap_or(false)
+    let cancel = Cancellation {
+        deadline: Some(control.deadline),
+        ..Cancellation::new(control.cancelled)
+    };
+    try_cache_map_object(game, cache, key, &cancel).unwrap_or(false)
 }
 
 fn try_cache_map_object(
     game: &Path,
     cache: &Path,
     key: &str,
-    cancelled: &AtomicBool,
+    cancel: &Cancellation<'_>,
 ) -> Result<bool> {
     let key_value = Key::parse(key, "map object key")?;
-    let cancel = Cancellation::new(cancelled);
+    cancel.check()?;
     let marker = managed::file_path(game, Path::new(".build.info"))?;
     let info = managed::read_file(&marker, METADATA_MAX)?
         .ok_or_else(|| invalid("Missing .build.info for map data"))?;
@@ -728,11 +739,11 @@ fn try_cache_map_object(
     }
 
     let transport = Curl;
-    let build = http::target(&transport, region, &cancel)?;
+    let build = http::target(&transport, region, cancel)?;
     if row.get(path) != Some(&build.path.as_str()) {
         return Err(invalid("Installed and published content paths differ"));
     }
-    let cdn = Cdn::new(&transport, &build, &cancel);
+    let cdn = Cdn::new(&transport, &build, cancel);
     let mut out = Cursor::new(Vec::new());
     let verify = |source: &mut dyn http::Spool| verify_map_object(source, key_value);
     if !cdn.fetch("data", key, &mut out, MAP_OBJECT_MAX, None, true, verify)? {
@@ -744,7 +755,7 @@ fn try_cache_map_object(
             .collect::<Result<Vec<_>>>()?;
         let indices = managed::checked_path(game, Path::new("Data/indices"), true, false)?;
         let locations =
-            tact::archive_locations(&indices, &archives, HashSet::from([key_value]), &cancel)?;
+            tact::archive_locations(&indices, &archives, HashSet::from([key_value]), cancel)?;
         let Some(location) = locations
             .get(&key_value)
             .filter(|location| (1..=MAP_OBJECT_MAX).contains(&location.span.length))

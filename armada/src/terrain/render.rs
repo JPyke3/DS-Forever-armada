@@ -1,12 +1,11 @@
 use super::{
-    FrameResult, Framing, MAP_DB2, MINIMAP_MAX_PX, MapFrame, MapRequest, RgbaImage, minimap_width,
+    FrameResult, Framing, MINIMAP_MAX_PX, MapFrame, MapRequest, RgbaImage, game, minimap_width,
 };
-use crate::art::{db2, pixels};
+use crate::art::pixels;
 use gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
 use glib::Bytes;
 use std::collections::{HashMap, VecDeque};
 
-const MAP_WDT_FIELD: usize = 21;
 const ADT_YARDS: f64 = 533.33333;
 const MAX_SPAN: f64 = 4.0 * ADT_YARDS;
 const GRID: i32 = 64;
@@ -26,14 +25,7 @@ impl Terrain {
         read: &mut impl FnMut(u32) -> Result<Option<Vec<u8>>, String>,
     ) -> Result<Option<&[u32]>, String> {
         if self.wdts.is_none() {
-            let data = read(MAP_DB2)?.ok_or("Map.db2 is unavailable")?;
-            let mut wdts = HashMap::new();
-            db2::rows(&data, [MAP_WDT_FIELD], |id, row| {
-                wdts.insert(id, row.values[0] as u32);
-                Ok(())
-            })
-            .map_err(|err| format!("Read Map.db2: {err}"))?;
-            self.wdts = Some(wdts);
+            self.wdts = Some(game::map_wdts(read)?);
         }
         let wdts = self.wdts.as_ref().unwrap();
         let Some(&fid) = wdts.get(&continent).filter(|&&fid| fid != 0) else {
@@ -200,6 +192,7 @@ impl Terrain {
             image: RgbaImage::from_pixbuf(image),
             map_id: request.map_id,
             projection,
+            interior: None,
         }))
     }
 }

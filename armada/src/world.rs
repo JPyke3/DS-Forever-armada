@@ -214,6 +214,7 @@ pub enum LogObservation<'a> {
     Restart,
     Invalidated,
     Document(&'a Map<String, Value>, &'a [u8]),
+    MapPosition(&'a Value, std::time::Instant),
 }
 
 impl WcbAssembler {
@@ -677,7 +678,7 @@ impl World {
         } else if let Some(player) = &player {
             let place: Map<_, _> = [
                 "ok", "mapID", "zone", "subzone", "pvp", "x", "y", "facing", "cont", "wx", "wy",
-                "rect", "indoors", "pois", "quests",
+                "rect", "indoors", "onTaxi", "pois", "quests",
             ]
             .into_iter()
             .filter_map(|key| player.get(key).map(|value| (key.into(), value.clone())))
@@ -4649,7 +4650,21 @@ impl WorldLog {
                     self.world.aura_at =
                         Some(crate::input_controls::publication_time(line, now).unwrap_or(now));
                 }
+                let position = read.status.is_none()
+                    && matches!(
+                        doc.get("type").and_then(Value::as_str),
+                        Some("full" | "pos")
+                    );
                 changed |= self.world.accept(doc, live);
+                if position {
+                    let map = if self.world.in_world {
+                        &self.world.fields["map"]
+                    } else {
+                        &Value::Null
+                    };
+                    let observed = live.unwrap_or_else(std::time::Instant::now);
+                    observer.borrow_mut()(LogObservation::MapPosition(map, observed));
+                }
             },
             || {
                 gap.set(true);
@@ -4753,6 +4768,28 @@ mod tests {
         let mut docs = Vec::new();
         assembler.feed(data, |doc, _| docs.push(Value::Object(doc)), || {});
         docs
+    }
+
+    #[test]
+    fn log_poll_reports_each_merged_position_in_order() {
+        let log = TestLog::new();
+        log.send(
+            1,
+            json!({"type": "full", "map": {
+                "mapID": 1429, "zone": "Fixture", "x": 0.1, "y": 0.2, "indoors": true,
+                "rect": {"c": 0, "t": 100, "b": 0, "l": 100, "r": 0}
+            }}),
+        );
+        log.send(2, json!({"type": "pos", "map": {"x": 0.2, "y": 0.2}}));
+        log.send(3, json!({"type": "pos", "map": {"x": 0.3, "y": 0.2}}));
+        let mut positions = Vec::new();
+        log.reader().poll_with(|event| {
+            if let LogObservation::MapPosition(map, _) = event {
+                assert_eq!(map["indoors"], true);
+                positions.push(map["wy"].as_f64().unwrap());
+            }
+        });
+        assert_eq!(positions, vec![90.0, 80.0, 70.0]);
     }
 
     #[test]

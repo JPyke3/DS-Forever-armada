@@ -12,19 +12,22 @@
 //! Use [RgbaImage::handle] to draw the image with Iced. The worker handles all
 //! game reads, decoding, and scaling.
 
+mod game;
+mod interiors;
 mod loose;
 mod render;
 
+use game::GameFiles;
 use render::Terrain;
 
-use crate::art::{HarvestControl, casc, live_cache, pixels};
+use crate::art::{HarvestControl, pixels};
 use gdk_pixbuf::{InterpType, Pixbuf};
 use iced::widget::image::Handle;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread;
@@ -164,6 +167,12 @@ enum Framing {
     Room { zoom: f64, offset: (f64, f64) },
 }
 
+#[derive(Clone, Copy)]
+struct RoomExtent {
+    north: (f64, f64),
+    west: (f64, f64),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MapRequest {
     map_id: Option<u32>,
@@ -173,6 +182,8 @@ pub(crate) struct MapRequest {
     width: i32,
     height: i32,
     framing: Framing,
+    indoors: bool,
+    on_taxi: bool,
 }
 
 impl MapRequest {
@@ -197,9 +208,6 @@ impl MapRequest {
         zoom: f64,
         offset: (f64, f64),
     ) -> Option<Self> {
-        if place["indoors"].as_bool() == Some(true) {
-            return None;
-        }
         Self::from_map(place, width, height, Framing::Room { zoom, offset })
     }
 
@@ -241,10 +249,16 @@ impl MapRequest {
             width: ((f64::from(width) * factor) as i32).max(2),
             height: ((f64::from(height) * factor) as i32).max(2),
             framing,
+            indoors: place["indoors"] == true,
+            on_taxi: place["onTaxi"] == true || place["onTaxi"].as_f64() == Some(1.0),
         })
     }
 
     pub(crate) fn projection(self) -> Result<Option<MapProjection>, String> {
+        self.projection_for(None)
+    }
+
+    fn projection_for(self, interior: Option<RoomExtent>) -> Result<Option<MapProjection>, String> {
         let rect = self.rect.or_else(|| {
             let recipe = RECTS.as_ref().ok()?;
             recipe.get(&self.map_id?).copied()
@@ -258,18 +272,38 @@ impl MapRequest {
         }) else {
             return Ok(None);
         };
-        let (width, offset) = match self.framing {
-            Framing::Room { zoom, offset } => (ROOM_YARDS / zoom, offset),
-            Framing::Minimap(zoom) => (minimap_width(zoom, rect), (0.0, 0.0)),
+        let aspect = f64::from(self.height) / f64::from(self.width);
+        let (width, offset, anchor) = match self.framing {
+            Framing::Room { zoom, offset } => {
+                let (span, anchor) = interior.map_or((ROOM_YARDS, player), |extent| {
+                    let span = (extent.west.1 - extent.west.0)
+                        .max((extent.north.1 - extent.north.0) / aspect);
+                    let anchor = WorldPoint {
+                        north: (extent.north.0 + extent.north.1) / 2.0,
+                        west: (extent.west.0 + extent.west.1) / 2.0,
+                        ..player
+                    };
+                    ((span * 1.25).max(45.0), anchor)
+                });
+                (span / zoom, offset, anchor)
+            }
+            Framing::Minimap(zoom) => {
+                let width = if interior.is_some() {
+                    f64::from(zoom.yards())
+                } else {
+                    minimap_width(zoom, rect)
+                };
+                (width, (0.0, 0.0), player)
+            }
         };
         if !offset.0.is_finite() || !offset.1.is_finite() {
             return Err("Invalid terrain pan".into());
         }
-        let height = width * f64::from(self.height) / f64::from(self.width);
+        let height = width * aspect;
         let center = WorldPoint {
-            west: player.west + offset.0 * width,
-            north: player.north + offset.1 * height,
-            ..player
+            west: anchor.west + offset.0 * width,
+            north: anchor.north + offset.1 * height,
+            ..anchor
         };
         Ok(Some(MapProjection {
             center,
@@ -373,6 +407,7 @@ pub(crate) struct MapFrame {
     pub(crate) image: RgbaImage,
     pub(crate) map_id: Option<u32>,
     pub(crate) projection: MapProjection,
+    pub(crate) interior: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -383,9 +418,15 @@ pub(crate) enum MapView {
 
 type FrameResult = Result<Option<MapFrame>, String>;
 
+#[derive(Clone, PartialEq)]
+struct FrameRequest {
+    map: MapRequest,
+    interior: Option<interiors::Scene>,
+}
+
 #[derive(Default)]
 struct MapSlot {
-    request: Option<MapRequest>,
+    request: Option<FrameRequest>,
     generation: u64,
     result: Option<FrameResult>,
     retry_at: Option<Instant>,
@@ -401,7 +442,7 @@ struct Queue {
 }
 
 enum Job {
-    Map(MapView, u64, MapRequest),
+    Map(MapView, u64, FrameRequest),
     Icon(u32),
 }
 
@@ -411,6 +452,7 @@ impl Queue {
             let slot = &self.maps[view as usize];
             return slot
                 .request
+                .clone()
                 .map(|request| Job::Map(view, slot.generation, request));
         }
         self.pending_icons.pop_front().map(Job::Icon)
@@ -426,29 +468,65 @@ struct Shared {
 
 pub(crate) struct TerrainWorker {
     shared: Arc<Shared>,
+    interiors: Option<interiors::Worker>,
 }
 
 impl TerrainWorker {
     pub(crate) fn start(game_root: &Path, assets: &Path) -> io::Result<Self> {
+        Self::start_with_cache(game_root, assets, crate::art::cache_root())
+    }
+
+    fn start_with_cache(
+        game_root: &Path,
+        assets: &Path,
+        cache_root: Option<PathBuf>,
+    ) -> io::Result<Self> {
         let helper = assets.join("harvest/dsf-casc-read");
         let root = game_root.to_path_buf();
+        let interiors = interiors::Worker::start(
+            assets.join("harvest/dsf-interiors"),
+            helper.clone(),
+            root.clone(),
+            cache_root.clone(),
+        );
         let shared = Arc::new(Shared::default());
         let thread_state = shared.clone();
         thread::Builder::new()
             .name("armada-terrain".into())
-            .spawn(move || {
-                run(
-                    &thread_state,
-                    &helper,
-                    &root,
-                    crate::art::cache_root().as_deref(),
-                )
-            })?;
-        Ok(Self { shared })
+            .spawn(move || run(&thread_state, &helper, &root, cache_root.as_deref()))?;
+        Ok(Self { shared, interiors })
+    }
+
+    pub(crate) fn update_interior_position(&self, place: &Value) {
+        self.observe_interior_position(place, Instant::now());
+    }
+
+    pub(crate) fn observe_interior_position(&self, place: &Value, at: Instant) {
+        if let Some(worker) = &self.interiors {
+            worker.update(place, at);
+        }
+    }
+
+    pub(crate) fn interior_active(&self) -> bool {
+        self.interiors
+            .as_ref()
+            .is_some_and(interiors::Worker::active)
+    }
+
+    pub(crate) fn interior_id(&self, request: MapRequest) -> Option<u64> {
+        self.interiors
+            .as_ref()?
+            .scene(request)
+            .map(|scene| scene.id)
     }
 
     /// Replace the pending request for this view. Repeated requests avoid duplicate renders.
     pub(crate) fn request_frame(&self, view: MapView, request: Option<MapRequest>) {
+        let request = request.map(|map| FrameRequest {
+            map,
+            interior: self.interiors.as_ref().and_then(|worker| worker.scene(map)),
+        });
+        let pending = request.is_some();
         let mut queue = self.shared.queue.lock().unwrap();
         let slot = &mut queue.maps[view as usize];
         if slot.request == request && slot.retry_at.is_none_or(|time| Instant::now() < time) {
@@ -461,7 +539,7 @@ impl TerrainWorker {
         queue
             .pending_maps
             .retain(|&pending| pending as usize != view as usize);
-        if request.is_some() {
+        if pending {
             queue.pending_maps.push_back(view);
             self.shared.ready.notify_one();
         }
@@ -529,89 +607,37 @@ impl Shared {
 }
 
 fn run(shared: &Shared, helper: &Path, root: &Path, cache_root: Option<&Path>) {
-    let loose_cache = cache_root.map(|dir| dir.join("map-objects"));
-    let cache = loose_cache.as_deref();
-    let mut live = cache_root.and_then(|dir| live_cache::Cache::open(dir, root));
-    let mut build = None;
+    let mut files = GameFiles::new(helper, root, cache_root);
     let mut terrain = Terrain::default();
-    let mut open_error: Option<(Instant, String)> = None;
-    let mut attempted = HashSet::new();
     while let Some(mut job) = shared.next_job(None) {
         let control = HarvestControl {
             deadline: Instant::now() + SESSION_TIMEOUT,
             cancelled: &shared.cancelled,
         };
-        let mut reader = None;
+        let mut session = files.session(&control);
         loop {
-            let current = live.as_ref().and_then(|_| live_cache::Build::read(root));
-            if build != current {
-                build = current;
-                reader = None;
-                open_error = None;
-                attempted.clear();
+            if session.refresh_build() {
                 terrain = Terrain::default();
             }
-            let mut read = |fid| {
-                control.check()?;
-                if let Some(data) = live
-                    .as_ref()
-                    .zip(build.as_ref())
-                    .and_then(|(cache, build)| cache.read(build, fid))
-                {
-                    return Ok(Some(data));
-                }
-                if reader.is_none() {
-                    if let Some((retry_at, err)) = &open_error
-                        && Instant::now() < *retry_at
-                    {
-                        return Err(err.clone());
-                    }
-                    match casc::Reader::open(helper, root, cache, &control) {
-                        Ok(new) => {
-                            reader = Some(new);
-                            open_error = None;
-                        }
-                        Err(err) => {
-                            open_error = Some((Instant::now() + RETRY, err.clone()));
-                            return Err(err);
-                        }
-                    }
-                }
-                let mut result = reader.as_mut().unwrap().read(fid);
-                if let (Ok(Err(missing)), Some(cache)) = (&result, cache)
-                    && let Some((_, key)) = loose::object_path(missing)
-                    && attempted.len() < 12
-                    && attempted.insert(key.to_owned())
-                    && crate::installer::cache_map_object(root, cache, key, &shared.cancelled)
-                {
-                    result = reader.as_mut().unwrap().read(fid);
-                }
-                match result {
-                    Ok(Ok(blob)) => {
-                        if let Some((cache, build)) = live.as_mut().zip(build.as_ref())
-                            && live_cache::Build::read(root).as_ref() == Some(build)
-                        {
-                            let _ = cache.store(build, fid, &blob.data);
-                        }
-                        Ok(Some(blob.data))
-                    }
-                    Ok(Err(missing)) if fid == MAP_DB2 => loose::map_sections(cache, &missing)
-                        .map(Some)
-                        .map_err(|err| format!("Read Map.db2: {missing}. {err}")),
-                    Ok(Err(_)) => Ok(None),
-                    Err(err) => {
-                        reader = None;
-                        Err(err)
-                    }
-                }
-            };
+            let mut read = |fid| session.read(fid);
             match job {
                 Job::Map(view, generation, request) => {
-                    let result = terrain.render(request, &mut read);
+                    let interior = request
+                        .interior
+                        .as_ref()
+                        .and_then(|scene| scene.render(request.map).ok().flatten());
+                    let use_terrain = interior.is_none();
+                    let result = if let Some(frame) = interior {
+                        Ok(Some(frame))
+                    } else {
+                        terrain.render(request.map, &mut read)
+                    };
                     let mut queue = shared.queue.lock().unwrap();
                     let slot = &mut queue.maps[view as usize];
                     if slot.generation == generation {
-                        if !matches!(&result, Ok(Some(_))) {
+                        if !matches!(&result, Ok(Some(_)))
+                            || (use_terrain && request.interior.is_some())
+                        {
                             slot.retry_at = Some(Instant::now() + RETRY);
                         }
                         slot.result = Some(result);
@@ -686,6 +712,7 @@ mod tests {
             thread::scope(|scope| {
                 let worker = TerrainWorker {
                     shared: Arc::new(Shared::default()),
+                    interiors: None,
                 };
                 let shared = worker.shared.clone();
                 scope.spawn(move || run(&shared, helper, &self.game, Some(self.root.path())));

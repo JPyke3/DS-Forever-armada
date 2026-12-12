@@ -549,10 +549,7 @@ fn retry_recovers_python_ordered_journal_before_network() {
 #[test]
 fn blte_rejects_truncated_trailing_oversized_and_bad_digest_streams() {
     let requested = AtomicBool::new(false);
-    let cancel = Cancellation {
-        requested: &requested,
-        aborted: AtomicBool::new(false),
-    };
+    let cancel = Cancellation::new(&requested);
     let data = b"zlib input".repeat(8192);
     let encoded = raw(&data);
     let content = Key::digest(&data);

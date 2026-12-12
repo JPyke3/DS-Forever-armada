@@ -189,9 +189,17 @@ impl TerrainView {
         }
         let previous_minimap = self.minimap;
         self.minimap = minimap_zoom.and_then(|zoom| {
-            let projection = MapRequest::minimap(place, 2, 2, zoom)
-                .and_then(|request| request.projection().ok().flatten());
-            let target = projection.map_or(f64::from(zoom.yards()), MapProjection::width);
+            let request = MapRequest::minimap(place, 2, 2, zoom);
+            let projection = request.and_then(|request| request.projection().ok().flatten());
+            let indoors = worker
+                .zip(request)
+                .and_then(|(worker, request)| worker.interior_id(request))
+                .is_some();
+            let target = if indoors {
+                f64::from(zoom.yards())
+            } else {
+                projection.map_or(f64::from(zoom.yards()), MapProjection::width)
+            };
             if projection.is_none() && self.position().is_none() {
                 return None;
             }
@@ -219,12 +227,21 @@ impl TerrainView {
             }
         }
         let Some(worker) = worker else { return };
+        let interior = request.and_then(|request| worker.interior_id(request));
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|f| f.interior.is_some() && f.interior != interior)
+        {
+            self.current = None;
+            self.wider_minimap_frame = None;
+        }
         let mut previous = None;
         if let Some(result) = worker.take_frame(view) {
-            let frame = result
-                .ok()
-                .flatten()
-                .filter(|frame| request.is_some_and(|request| request.map_id() == frame.map_id));
+            let frame = result.ok().flatten().filter(|frame| {
+                request.is_some_and(|request| request.map_id() == frame.map_id)
+                    && (frame.interior.is_none() || frame.interior == interior)
+            });
             let zoom_changed = previous_minimap.map(|scale| scale.zoom) != minimap_zoom;
             if frame.is_some() || !zoom_changed {
                 previous = std::mem::replace(&mut self.current, frame);
@@ -242,7 +259,9 @@ impl TerrainView {
                 self.wider_minimap_frame = previous
                     .into_iter()
                     .chain(wider)
-                    .filter(|frame| frame.projection.width() > width)
+                    .filter(|previous| {
+                        previous.interior == frame.interior && previous.projection.width() > width
+                    })
                     .max_by(|a, b| a.projection.width().total_cmp(&b.projection.width()));
             }
         }
@@ -725,7 +744,7 @@ impl TerrainView {
             } else {
                 Color::from_rgb(0.22, 0.31, 0.46)
             };
-            if room || frame.is_none() {
+            if frame.is_none() || (room && frame.is_some_and(|f| f.interior.is_none())) {
                 draw_grid(
                     layer,
                     size,
