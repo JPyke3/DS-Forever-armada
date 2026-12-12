@@ -486,7 +486,7 @@ impl Companion {
                         || wheel
                             .preview
                             .as_ref()
-                            .is_some_and(|preview| !preview.showing_entries())
+                            .is_none_or(|preview| !preview.showing_entries())
                     {
                         Motion::Confirm
                     } else {
