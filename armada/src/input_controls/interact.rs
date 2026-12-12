@@ -121,9 +121,9 @@ impl InputControls {
                 let sp = docs
                     .space()
                     .filter(|_| {
-                        docs.interact
-                            .as_ref()
-                            .is_some_and(|i| i.version.as_deref() == Some("i193") && !i.fighting)
+                        docs.interact.as_ref().is_some_and(|i| {
+                            matches!(i.version.as_deref(), Some("i193" | "i194")) && !i.fighting
+                        })
                     })
                     .ok_or_else(invalid)?;
                 let (name, index, col) = match other {

@@ -4386,7 +4386,7 @@ fn interact_only_posts_the_current_advertised_stack_or_quest() {
             .interact_at(&room_docs(&[doc]), Finish(target), f.now)
             .is_err()
     );
-    let mut quest = json!({"type":"interact","iv":"i193","mode":true,"holder":"npc","nav":{"on":true,"cur":"qfdel 12"},"pad":hub["hub"]["pad"],
+    let mut quest = json!({"type":"interact","iv":"i194","mode":true,"holder":"npc","nav":{"on":true,"cur":"qfdel 12"},"pad":hub["hub"]["pad"],
         "qfull":{"k":7,"quest":{"title":"The Offer"},"list":[{"id":12,"title":"Old quest","slot":6}]}});
     f.observe(quest.clone());
     f.controls
