@@ -1,6 +1,8 @@
 use std::io;
 use std::mem::MaybeUninit;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -80,10 +82,15 @@ enum Request {
     },
 }
 
+type PadCell = (&'static str, u32);
+
 enum Dispatch {
     One(Request),
     TapBatch(Vec<Tap>, Duration),
-    Polestar(Vec<(u32, Tap)>),
+    Spaced {
+        taps: Vec<(PadCell, Tap)>,
+        cancelled: Option<Arc<AtomicBool>>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -172,18 +179,26 @@ impl InputControls {
         thread::Builder::new()
             .name("dsf-touch-controls".into())
             .spawn(move || {
-                let mut pnav_ready = [Instant::now(); 40];
+                let mut ready_at = std::collections::HashMap::new();
                 for dispatch in dispatches {
                     let result = match dispatch {
                         Dispatch::One(request) => post(request),
-                        Dispatch::Polestar(taps) => taps.into_iter().try_for_each(|(col, tap)| {
-                            // TapPad ignores a second press on the same cell within 250 ms.
-                            let ready = &mut pnav_ready[col as usize];
-                            thread::sleep(ready.saturating_duration_since(Instant::now()));
-                            post(Request::Tap(tap))?;
-                            *ready = Instant::now() + COOLDOWN;
-                            Ok(())
-                        }),
+                        Dispatch::Spaced { taps, cancelled } => {
+                            taps.into_iter().try_for_each(|(cell, tap)| {
+                                // TapPad ignores a second press on the same cell within 250 ms.
+                                let ready = ready_at.entry(cell).or_insert_with(Instant::now);
+                                thread::sleep(ready.saturating_duration_since(Instant::now()));
+                                if cancelled
+                                    .as_ref()
+                                    .is_some_and(|flag| flag.load(Ordering::Acquire))
+                                {
+                                    return Err(io::Error::other("WoW chat was cancelled."));
+                                }
+                                post(Request::Tap(tap))?;
+                                *ready = Instant::now() + COOLDOWN;
+                                Ok(())
+                            })
+                        }
                         Dispatch::TapBatch(taps, gap) => {
                             taps.into_iter().enumerate().try_for_each(|(index, tap)| {
                                 if index > 0 && !gap.is_zero() {
@@ -519,6 +534,7 @@ impl InputControls {
         }
         self.advance_spell(now);
         self.advance_book(now);
+        self.advance_chat(now);
         if let Some(mut attempt) = self.state.setting.take() {
             let result = self.advance_setting(&mut attempt, now);
             match result {

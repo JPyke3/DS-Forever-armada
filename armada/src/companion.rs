@@ -589,6 +589,9 @@ impl Companion {
                 let changed = self.focused != focused;
                 self.focused = focused;
                 if !focused {
+                    if let Some(controls) = &mut self.controls {
+                        controls.cancel_chat();
+                    }
                     self.leave_home_bags();
                 }
                 if changed && self.relayed_pad && (focused || self.power == Power::Idle) {
@@ -600,6 +603,7 @@ impl Companion {
                 self.sync_local_pad();
                 if !focused {
                     self.dashboard.editor.dismiss();
+                    self.rooms.chat.cancel_talk();
                     self.wheel_keys.clear();
                     if self.power == Power::Idle {
                         return self.close_wheel();
@@ -860,7 +864,27 @@ impl Companion {
                         rooms::Message::OpenSpellWheel if room.key == "controller" => {
                             return self.open_wheel(WheelKind::Spell, false);
                         }
-                        rooms::Message::Chat(_) if room != CHAT || !self.log.world.in_world => {}
+                        rooms::Message::Search(event) if self.log.world.in_world => {
+                            self.rooms.update_search(
+                                room.key,
+                                event,
+                                &self.log.world,
+                                self.settings.prefs.typing,
+                            );
+                        }
+                        rooms::Message::Chat(event) => {
+                            if room == CHAT && self.log.world.in_world {
+                                return self
+                                    .rooms
+                                    .chat
+                                    .update(
+                                        event,
+                                        self.controls.as_mut(),
+                                        self.settings.prefs.typing,
+                                    )
+                                    .map(Message::Room);
+                            }
+                        }
                         rooms::Message::Quest(action) if self.rooms.quest_room(room.key) => {
                             if action.takes_focus() {
                                 self.rooms.professions.tracker.release();
@@ -1005,6 +1029,8 @@ impl Companion {
     fn refresh(&mut self) -> Task<Message> {
         let was_in_world = self.log.world.in_world;
         let previous_bags = &self.log.world.fields["bagsctl"];
+        use crate::input_controls::bags::Mode;
+        let was_searching = Mode::parse(previous_bags) == Some(Mode::Search);
         let bags_were_open = previous_bags["on"] == true;
         let was_trashing = previous_bags["trash"] == true;
         let grid_position = |bulk: &Value| (bulk["sel"].as_u64(), bulk["xs"].as_u64());
@@ -1049,6 +1075,11 @@ impl Companion {
         self.pause.legacy_lock =
             rooms::legacy::locked(&self.log.world.docs.legacy).map(str::to_owned);
         let current_bags = &self.log.world.fields["bagsctl"];
+        let searching = Mode::parse(current_bags) == Some(Mode::Search);
+        if self.page == Page::Room(BAGS) && searching != was_searching {
+            self.rooms
+                .bag_search_mode(&self.log.world.fields, searching);
+        }
         let bulk = &current_bags["bulk"];
         let follow_grid = if self.page == Page::Room(BAGS)
             && bulk.is_object()
@@ -1085,6 +1116,12 @@ impl Companion {
             return Task::none();
         }
 
+        self.rooms
+            .chat
+            .sync(&self.log.world.fields["chat"], self.controls.as_mut());
+        if changed {
+            self.rooms.chat.game_words(&self.log.world.fields);
+        }
         self.keyboard.refresh();
         self.trackpad.refresh();
         let in_world = self.log.world.in_world;
@@ -1143,7 +1180,7 @@ impl Companion {
                 .is_some_and(|c| c.controller_released() || c.bar_added())
         {
             self.show(Page::Home)
-        } else if matches!(self.page, Page::Room(LEGACY | COLLECTIONS | MACROS))
+        } else if matches!(self.page, Page::Room(LEGACY | COLLECTIONS | MACROS | CHAT))
             && self.controls.as_mut().is_some_and(InputControls::book_back)
         {
             self.show(Page::Home)
@@ -1313,13 +1350,16 @@ impl Companion {
             self.rooms
                 .collections
                 .sync(&self.log.world.docs.collections, self.controls.as_mut());
-            if let Some(controls) = &mut self.controls {
-                for press in controls.collection_presses() {
-                    if self.page != Page::Room(COLLECTIONS) {
-                        break;
-                    }
-                    navigation = navigation.chain(self.navigate_pad(press));
+        }
+        if matches!(self.page, Page::Room(COLLECTIONS | CHAT))
+            && let Some(controls) = &mut self.controls
+        {
+            let page = self.page;
+            for press in controls.book_presses() {
+                if self.page != page {
+                    break;
                 }
+                navigation = navigation.chain(self.navigate_pad(press));
             }
         }
         while let Some(event) = self
@@ -1335,7 +1375,7 @@ impl Companion {
             && !self.game_has_spellbook_pad()
             && !(matches!(
                 self.page,
-                Page::Room(LEGACY | COLLECTIONS | PROFESSIONS | MACROS)
+                Page::Room(LEGACY | COLLECTIONS | PROFESSIONS | MACROS | CHAT)
             ) && self.controls.is_some())
             && !(matches!(self.page, Page::Room(room) if room.key == "bags")
                 && self.log.world.fields["bagsctl"]["on"] == true
@@ -1401,7 +1441,7 @@ impl Companion {
                 Page::Settings
                     | Page::EditHome(_)
                     | Page::HomeMenu
-                    | Page::Room(LEGACY | COLLECTIONS | PROFESSIONS | MACROS)
+                    | Page::Room(LEGACY | COLLECTIONS | PROFESSIONS | MACROS | CHAT)
             )
             || self
                 .controls
@@ -1621,6 +1661,12 @@ impl Companion {
         {
             return task;
         }
+        if let Page::Room(room) = self.page
+            && press != Navigate(PadButton::Back)
+            && let Some(task) = self.rooms.navigate_search(room.key, press)
+        {
+            return task.map(Message::Room);
+        }
         if self.page == Page::Room(PROFESSIONS)
             && let Some(event) = self.rooms.professions.shortcut(press, &self.log.world)
         {
@@ -1723,6 +1769,7 @@ impl Companion {
     }
 
     fn begin_close(&mut self) -> Task<Message> {
+        self.rooms.chat.cancel_talk();
         self.close_tools();
         if let Some(controls) = &mut self.controls {
             controls.cancel_settings();
@@ -1794,6 +1841,7 @@ impl Companion {
                 self.rooms.macros.sync(&self.log.world.fields["macros"]);
                 Some(BookPage::Macros)
             }
+            Page::Room(CHAT) => Some(BookPage::Chat),
             Page::Room(LEGACY) => {
                 self.rooms.legacy = Default::default();
                 self.rooms.legacy.from_talents = self.page == Page::Room(TALENTS);
@@ -1811,7 +1859,7 @@ impl Companion {
         if book.is_some() {
             self.release_relayed_pad();
         }
-        if (book.is_some() || matches!(self.page, Page::Room(LEGACY | COLLECTIONS | MACROS)))
+        if (book.is_some() || matches!(self.page, Page::Room(LEGACY | COLLECTIONS | MACROS | CHAT)))
             && let Some(controls) = &mut self.controls
         {
             controls.book_page(book);
@@ -1869,6 +1917,7 @@ impl Companion {
                     controls.leave_bags();
                 }
             }
+            self.rooms.chat.cancel_talk();
             self.rooms.leave_room(room.key);
         }
         self.dashboard.editor.dismiss();
@@ -1905,6 +1954,10 @@ impl Companion {
         if matches!(page, Page::Room(room) if room.key == "bags") {
             self.release_relayed_pad();
             self.rooms.follow_bag_cursor();
+            use crate::input_controls::bags::Mode;
+            if Mode::parse(&self.log.world.fields["bagsctl"]) == Some(Mode::Search) {
+                self.rooms.bag_search_mode(&self.log.world.fields, true);
+            }
             if let Some(controls) = &mut self.controls {
                 controls.enter_bags();
             }
@@ -1961,7 +2014,7 @@ impl Companion {
     }
 
     fn back(&mut self) -> Task<Message> {
-        if self.dashboard.editor.dismiss() {
+        if self.rooms.chat.cancel_talk() || self.dashboard.editor.dismiss() {
             return Task::none();
         }
         if self.wheel.is_some() {
@@ -2340,6 +2393,7 @@ impl Companion {
                             self.ui_scale,
                             self.viewport,
                             self.controls.as_ref(),
+                            self.settings.prefs.typing,
                         )
                         .map(Message::Room),
                     )

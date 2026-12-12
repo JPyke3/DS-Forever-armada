@@ -1,3 +1,4 @@
+use super::search::{Event as SearchEvent, Search};
 use super::*;
 use crate::input_controls::{
     InputControls, PadPress,
@@ -6,10 +7,9 @@ use crate::input_controls::{
         collections::{Action, Target},
     },
 };
-use crate::keyboard::{self, Board};
-use crate::platform::{PadButton, touch::TouchKey};
+use crate::platform::PadButton;
 use crate::world::{Collections, Heirloom, LookCategory, Mount, Pet, Toy};
-use iced::widget::{column, text_input};
+use iced::widget::column;
 use std::time::{Duration, Instant, SystemTime};
 
 const PAGE_SIZE: usize = 7;
@@ -196,11 +196,8 @@ impl Item<'_> {
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
     Tab(Tab),
-    Query(String),
     Favorites,
     Select(Key),
-    Keyboard,
-    Key(keyboard::Message),
     Run {
         action: Action,
         capture: SystemTime,
@@ -220,17 +217,16 @@ enum Focus {
 #[derive(Default)]
 pub(crate) struct State {
     tab: Tab,
-    queries: [String; 5],
+    searches: [Search; 5],
     favorites: [bool; 5],
     cursor: Option<Key>,
     focus: Focus,
-    keyboard: Option<Board>,
     pick_after: Option<Instant>,
 }
 
 impl State {
-    fn items<'a>(&self, data: &'a Collections) -> Vec<Item<'a>> {
-        let mut items: Vec<_> = match self.tab {
+    fn all<'a>(tab: Tab, data: &'a Collections) -> Vec<Item<'a>> {
+        match tab {
             Tab::Mounts => data.mounts.iter().flatten().map(Item::Mount).collect(),
             Tab::Pets => data.pets.iter().flatten().map(Item::Pet).collect(),
             Tab::Toys => data
@@ -246,8 +242,43 @@ impl State {
                 .map(Item::Heirloom)
                 .collect(),
             Tab::Appearances => data.looks.iter().flatten().map(Item::Appearance).collect(),
-        };
-        let q = self.queries[self.tab as usize].trim().to_lowercase();
+        }
+    }
+
+    pub(super) fn search(&self) -> &Search {
+        &self.searches[self.tab as usize]
+    }
+
+    pub(super) fn search_mut(&mut self) -> &mut Search {
+        &mut self.searches[self.tab as usize]
+    }
+
+    pub(super) fn update_search(
+        &mut self,
+        event: SearchEvent,
+        data: &Collections,
+        options: typing::Options,
+    ) {
+        let tab = self.tab;
+        if self.search_mut().update(event, options, || {
+            let mut names = Vec::new();
+            for item in Self::all(tab, data) {
+                names.push(item.name().to_owned());
+                if let Item::Pet(pet) = item
+                    && let Some(species) = &pet.species
+                {
+                    names.push(species.clone());
+                }
+            }
+            names
+        }) {
+            self.select(self.items(data).first().map(Item::key));
+        }
+    }
+
+    fn items<'a>(&self, data: &'a Collections) -> Vec<Item<'a>> {
+        let mut items = Self::all(self.tab, data);
+        let q = self.search().query().trim().to_lowercase();
         let favorites = self.favorites[self.tab as usize];
         items.retain(|item| {
             if favorites && !item.favorite() {
@@ -303,14 +334,10 @@ impl State {
     }
 
     pub(crate) fn back(&mut self) -> bool {
-        if self.dismiss_keyboard() {
+        if self.search_mut().dismiss() {
             return true;
         }
         std::mem::take(&mut self.focus) != Focus::List
-    }
-
-    fn dismiss_keyboard(&mut self) -> bool {
-        self.keyboard.take().is_some()
     }
 
     pub(crate) fn update(
@@ -322,11 +349,10 @@ impl State {
         let tab = self.tab as usize;
         match event {
             Event::Tab(page) => {
+                self.search_mut().dismiss();
                 self.tab = page;
-                self.keyboard = None;
                 self.focus = Focus::List;
             }
-            Event::Query(q) => self.queries[tab] = q,
             Event::Favorites => self.favorites[tab] = !self.favorites[tab],
             Event::Select(key) => {
                 if self.items(data).iter().any(|item| item.key() == key) {
@@ -335,23 +361,6 @@ impl State {
                 }
                 return;
             }
-            Event::Keyboard => {
-                if !self.dismiss_keyboard() {
-                    self.keyboard = Some(Board::chat());
-                }
-                return;
-            }
-            Event::Key(keyboard::Message::Close) => {
-                self.dismiss_keyboard();
-                return;
-            }
-            Event::Key(key) => match self.keyboard.as_mut().and_then(|board| board.key(key)) {
-                Some(TouchKey::Character(ch)) => self.queries[tab].push(ch),
-                Some(TouchKey::Backspace) => {
-                    self.queries[tab].pop();
-                }
-                _ => return,
-            },
             Event::Run {
                 action,
                 capture,
@@ -403,16 +412,6 @@ impl State {
     ) {
         use PadButton::*;
         use PadPress::*;
-        if let Some(board) = &mut self.keyboard {
-            if press == Start {
-                self.dismiss_keyboard();
-            } else if let Navigate(key) = press
-                && let Some(message) = board.navigate(key)
-            {
-                self.update(Event::Key(message), data, None);
-            }
-            return;
-        }
         let items = self.items(data);
         let i = self.index(&items);
         let buttons = self.buttons(data, i.map(|i| items[i]));
@@ -471,7 +470,9 @@ impl State {
                 });
                 return;
             }
-            (Navigate(Accept), Focus::Search) => return self.update(Event::Keyboard, data, None),
+            (Navigate(Accept), Focus::Search) => {
+                return self.update_search(SearchEvent::Toggle, data, typing::Options::default());
+            }
             (Navigate(Accept), Focus::Favorites) => {
                 return self.update(Event::Favorites, data, None);
             }
@@ -531,39 +532,11 @@ pub(super) fn view<'a>(
         ));
     }
     if state.tab != Tab::Appearances {
-        let query = &state.queries[state.tab as usize];
-        let focused = state.focus == Focus::Search;
-        tools = tools
-            .push(
-                text_input("Search", query)
-                    .on_input(|q| message(Event::Query(q)))
-                    .padding(7)
-                    .size(16)
-                    .style(move |theme, status| {
-                        let mut style = text_input::default(theme, status);
-                        let colors = skin::colors(theme);
-                        style.background = colors.panel.into();
-                        style.value = colors.text;
-                        style.placeholder = colors.muted;
-                        style.border.color =
-                            if focused || matches!(status, text_input::Status::Focused) {
-                                colors.accent
-                            } else {
-                                colors.edge
-                            };
-                        style
-                    }),
-            )
-            .push(press(
-                action(text("Keyboard").size(15), state.keyboard.is_some()),
-                message(Event::Keyboard),
-            ))
-            .push_maybe((!query.is_empty()).then(|| {
-                press(
-                    action(text("Clear").size(15), false),
-                    message(Event::Query(String::new())),
-                )
-            }));
+        tools = tools.push(
+            state
+                .search()
+                .tools(tr("Search"), state.focus == Focus::Search),
+        );
     }
     let status = match controls {
         _ if data.version.is_none() => "Waiting for Collections data from WoW.",
@@ -673,13 +646,6 @@ pub(super) fn view<'a>(
         .spacing(8)
         .height(Fill),
     );
-    if let Some(board) = &state.keyboard {
-        page = page.push(
-            board.view("Search collections", "", keyboard::Layout::Chat, |key| {
-                message(Event::Key(key))
-            }),
-        );
-    }
     page.into()
 }
 
@@ -702,7 +668,12 @@ mod tests {
         state.sync(data, None);
         assert_eq!(state.cursor, Some(Key::Item(Target::Mount(1))));
         state.navigate(PadPress::PageRight, data, None);
-        state.update(Event::Query(" DrAGon ".into()), data, None);
+        state.update_search(SearchEvent::Toggle, data, typing::Options::default());
+        state.update_search(
+            SearchEvent::Pick(typing::Pick::Phrase(" DrAGon ".into())),
+            data,
+            typing::Options::default(),
+        );
         let pet = Some(Key::Item(Target::Pet("pet-2".into())));
         assert_eq!(state.cursor, pet);
         state.update(Event::Favorites, data, None);
@@ -724,7 +695,7 @@ mod tests {
         assert!(state.back(), "dismiss the keyboard");
         assert!(state.back(), "return from Search to the list");
         assert!(!state.back(), "return Home from the list");
-        state.update(Event::Query(String::new()), data, None);
+        state.update_search(SearchEvent::Clear, data, typing::Options::default());
         assert!(state.cursor.is_none());
         state.update(Event::Favorites, data, None);
         assert_eq!(state.cursor, Some(Key::Item(Target::Pet("pet-1".into()))));

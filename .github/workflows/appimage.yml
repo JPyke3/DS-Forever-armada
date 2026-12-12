@@ -21,6 +21,7 @@ jobs:
           luajit armada/tests/spellbook-gesture.lua
           luajit armada/tests/macros.lua
           luajit armada/tests/character-portrait.lua
+          luajit armada/tests/chat.lua
           luajit armada/tests/dungeon-journal.lua
           luajit armada/tests/controller-gesture.lua
           luajit armada/tests/context-wheel.lua

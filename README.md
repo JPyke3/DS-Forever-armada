@@ -55,6 +55,10 @@ In Thor Gaming Mode, the upper display shows setup, Battle.net entry, and the la
 
 In Desktop Mode or Gaming Mode, press **Start** while WoW has focus and you're out of combat to open the companion's pause wheel. Use the D-pad to move the selection, the bumpers to change wheel pages, and **A** to open the selected room. The D-pad and **A** also navigate room controls. Press **B** or **Start** to give the controller back to WoW. Entering combat returns it automatically.
 
+In **Chat**, check the channel before you select **Send**. Joining a party or raid changes the destination for chat and **Hold to Talk**. Leaving returns both to Say. Standalone mode keeps the draft local and offers **Copy draft**.
+
+For optional offline dictation, install PipeWire’s `pw-record` and whisper.cpp’s `whisper-cli` on your path. Set `DSF_WHISPER_MODEL` to the absolute path of a local multilingual Whisper model. Hold **Hold to Talk** while speaking, then release it to transcribe. Review the draft before sending. Escape cancels recording. Armada removes the temporary audio and transcript when dictation finishes or you cancel.
+
 Use Steam’s **Performance Overlay Level** to show MangoHud. For Armada’s per-game tweaks, including Auto HDR, set the shortcut’s **Launch Options** to `/usr/libexec/armada/armada-game-launch %command%` and choose the HDR mode in Armada Control.
 
 When you update the AppImage, replace it at the same path to keep using the same Steam shortcut and controller layout. You can use the project icon as the shortcut icon. [DS Forever Armada icon](armada/io.github.JPyke3.DSForeverArmada.png)

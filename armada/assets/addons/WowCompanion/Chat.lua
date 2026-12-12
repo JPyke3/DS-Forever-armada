@@ -1662,6 +1662,7 @@ end
 local LETTER_REST = 1.5
 local letterGen = 0
 local field = nil          -- chat22: a typed field another add-on borrows (WC.chatField below)
+local armadaChecked
 -- chat32 (the user, 2026-11-07: "why on EARTH does our chat not let me send /commands ... just let it send"): ANY /command typed in the
 -- composer runs as the game's own chat box would run it - a secure cell ("chcmd") whose macrotext is the typed line, armed at the
 -- send's check (out of combat only: a secure attribute cannot change in a fight) and pressed by the app instead of Send
@@ -1704,6 +1705,7 @@ local function fieldHolds() return field ~= nil and type(field.holds) == "functi
 WC.chatField = {
     open = function(spec)
         if type(spec) ~= "table" or type(spec.done) ~= "function" then return false end
+        armadaChecked = nil
         if not field then field = { saved = { body = typed.body, tgt = typed.tgt, into = typed.into } } end
         field.name, field.holds, field.done = spec.name or "field", spec.holds, spec.done
         field.max = math.min(tonumber(spec.max) or TYPED_MAX, TYPED_MAX)
@@ -1761,6 +1763,7 @@ end
 local hiByte = nil
 
 local function typeChar(row, col)
+    armadaChecked = nil
     local ch = charOf(row, col)
     if not ch then return tack("key", row, col, false, "not a letter cell") end
     if hiByte then
@@ -1790,6 +1793,7 @@ end
 WC.chatDropLast = dropLast
 
 local function typedPick(op, col)
+    armadaChecked = nil
     hiByte = nil
     if op == "back" then
         local cur = typed[typed.into]
@@ -1870,6 +1874,7 @@ local function onQuick(_, col)
         return qack("send", col, false, notOpen())
     end
     if QTYPES[col] then
+        armadaChecked = nil
         qtype = QTYPES[col]
         return qack("type", col, true)
     end
@@ -1900,11 +1905,48 @@ local function onLetters(row)
     end
 end
 
+local function armadaGroup()
+    return yes(IsInRaid) and "RAID" or yes(IsInGroup) and "PARTY" or "SAY"
+end
+
+local ARMADA_CHANNEL = { [5] = "SAY", [6] = "PARTY", [7] = "RAID" }
+
+local function armadaChat(col)
+    local checked = armadaChecked
+    armadaChecked = nil
+    hiByte = nil
+    local check = col == 4
+    local op = check and "body" or "send"
+    if field or not chatHolds() or typed.into ~= "body" then
+        return tack(op, "chcmd", col, false, "chat input changed", true)
+    end
+    local group = armadaGroup()
+    if check then
+        if not typed.body:find("%S") or typed.body:find("^%s*/") or typed.body:find("[|%c]")
+            or (qtype ~= "SAY" and qtype ~= group) then
+            return tack(op, "chcmd", col, false, "check the chat text and channel", true)
+        end
+        armadaChecked = { body = typed.body, channel = qtype, group = group, expires = GetTime() + 3 }
+        return tack(op, "chcmd", col, true, nil, true)
+    end
+    local channel = ARMADA_CHANNEL[col]
+    if not checked or GetTime() >= checked.expires or checked.channel ~= channel
+        or qtype ~= channel or checked.group ~= group or checked.body ~= typed.body then
+        return tack(op, "chcmd", col, false, "chat text or channel changed", true)
+    end
+    local ok, why = sendLine(checked.body, channel)
+    if ok then typed.body = "" end
+    tack(op, "chcmd", col, ok, why, true)
+end
+
 local padRows = {}
 local capHooked = false
 local function joinPad()
     if not capHooked and type(WC.capture) == "table" and type(WC.capture.onChange) == "function" then
-        local ok, r = pcall(WC.capture.onChange, function() topCheck() end)
+        local ok, r = pcall(WC.capture.onChange, function()
+            armadaChecked = nil
+            topCheck()
+        end)
         capHooked = ok and r == true
     end
     if type(WC.pad) ~= "table" or type(WC.pad.op) ~= "function" then return end
@@ -1920,14 +1962,16 @@ local function joinPad()
     -- keeps its macro on the release (hasAction)
     if not padRows.chcmd and type(WC.pad.secureRow) == "function" then
         -- chat43 (#477): columns 2 / 3 = the UTF-8 byte prefixes (plain press cells like 1): the next letter types 0x80 / 0xC0 + code - 32
-        local ok, row = pcall(WC.pad.secureRow, "chcmd", 4,
+        local ok, row = pcall(WC.pad.secureRow, "chcmd", 8,
             function(btn, col)
                 if col >= 1 then btn:SetAttribute("type", nil) return end
                 cmdBtn = btn; btn:SetAttribute("type", "macro"); btn:SetAttribute("macrotext", nil)
             end,
             function(col)
                 if col == 1 then return WC.shardConfirm() end
+                if col >= 4 then return armadaChat(col) end
                 if col == 2 or col == 3 then
+                    armadaChecked = nil
                     if field then
                         if not fieldHolds() then return tack("key", "chcmd", col, false, "the field is not open", true) end
                     elseif not chatHolds() then return tack("key", "chcmd", col, false, notOpen(), true) end
