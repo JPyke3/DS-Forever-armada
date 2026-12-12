@@ -28,6 +28,7 @@ pub(crate) mod collections;
 mod inventory;
 mod journal;
 pub(crate) mod legacy;
+pub(crate) mod npc;
 pub(crate) mod portrait;
 pub(crate) mod professions;
 mod quests;
@@ -43,6 +44,7 @@ pub enum Message {
     Aura(auras::Event),
     Profession(professions::Event),
     OpenTracked(String, professions::Target),
+    Npc(npc::Event),
     OpenLegacy,
     Legacy(legacy::Event),
     Collections(collections::Event),
@@ -70,6 +72,7 @@ pub struct RoomState {
     pub(crate) atlas: crate::art::dungeons::Atlas,
     pub(crate) auras: auras::State,
     pub(crate) legacy: legacy::State,
+    pub(crate) npc: npc::State,
     pub(crate) collections: collections::State,
     pub(crate) chat: chat::State,
     pub(crate) professions: professions::State,
@@ -97,6 +100,7 @@ impl RoomState {
             atlas,
             auras: auras::State::default(),
             legacy: Default::default(),
+            npc: Default::default(),
             collections: Default::default(),
             chat: chat::State::default(),
             professions: Default::default(),
@@ -164,6 +168,7 @@ impl RoomState {
             Message::Record(message) => self.records.update(message),
             Message::Profession(_)
             | Message::OpenTracked(..)
+            | Message::Npc(_)
             | Message::OpenLegacy
             | Message::Legacy(_)
             | Message::Collections(_)
@@ -182,7 +187,9 @@ impl RoomState {
     }
 
     pub(crate) fn back_label(&self, room: &str) -> Option<&'static str> {
-        if room == "legacy" {
+        if room == "npc" {
+            Some("Back")
+        } else if room == "legacy" {
             Some(if self.legacy.from_talents {
                 "Back to Talents"
             } else {
@@ -322,6 +329,7 @@ pub fn view<'a>(
             controls,
             controller.glyphs,
         ),
+        "npc" => npc::view(world, &state.npc, controls),
         "character" => inventory::character(fields, &art, state),
         "bags" => inventory::bags(
             fields,

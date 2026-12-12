@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use regex::bytes::Regex;
 pub(crate) mod holds;
 mod log_padding;
+pub(crate) mod npc;
 use serde_json::{Map, Value};
 
 pub(crate) use log_padding::open_session_log;
@@ -485,6 +486,7 @@ impl World {
             changed |= self.clear_live_controls();
             changed |= self.docs.pad_tabs.take().is_some();
             changed |= self.docs.alerts.take().is_some();
+            changed |= self.docs.interact.take().is_some();
         }
         if matches!(
             doc.get("type").and_then(Value::as_str),
@@ -1551,6 +1553,7 @@ pub struct CraftSpace {
 #[derive(Debug, PartialEq)]
 pub struct Interact {
     pub craft: Option<CraftSpace>,
+    pub(crate) window: Option<std::sync::Arc<npc::Window>>,
     pub version: Option<String>,
     pub open: bool,
     pub count: i64,
@@ -1592,8 +1595,12 @@ impl Interact {
                         && doc.get("holder").is_some_and(|v| v == "npc")
                         && !doc_flag(doc, "combat"),
                 }),
+            window: npc::Window::parse(doc),
             version: doc_text(doc, "iv", 8),
-            open: doc_flag(doc, "on"),
+            open: doc_flag(doc, "on")
+                || doc.get("nav").is_some_and(|n| n["on"] == true)
+                || doc.contains_key("auction")
+                || doc.contains_key("bank"),
             count: doc_whole(doc, "n").unwrap_or(0),
             last: doc_text(doc, "last", 40),
             via: doc_text(doc, "via", 16),

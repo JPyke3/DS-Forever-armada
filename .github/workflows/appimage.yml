@@ -28,6 +28,7 @@ jobs:
           luajit armada/tests/home-bags.lua
           luajit armada/tests/top-cast.lua
           luajit armada/tests/quest-navigation.lua
+          luajit armada/tests/auction.lua
           clang -std=c11 -Wall -Wextra -Werror armada/touch/test_post.c -o "$RUNNER_TEMP/test-post"
           "$RUNNER_TEMP/test-post"
       - name: Test and build Armada

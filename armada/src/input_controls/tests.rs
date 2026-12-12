@@ -3512,3 +3512,159 @@ fn context_rejects_unadvertised_conflicting_or_reserved_actions() {
         assert!(f.taps.try_recv().is_err());
     }
 }
+
+fn window_hub() -> Value {
+    let mut h = armada_pad_hub();
+    for (name, row, size) in [
+        ("iact", 8, 40),
+        ("iqty", 29, 40),
+        ("ibuy", 27, 40),
+        ("ipick", 7, 40),
+        ("chq", 23, 40),
+        ("chr", 24, 40),
+        ("chs", 25, 40),
+        ("chcmd", 26, 4),
+    ] {
+        h["hub"]["pad"]["rows"][name] = json!(row);
+        h["hub"]["pad"]["sizes"][name] = json!(size);
+    }
+    h
+}
+
+fn auction_doc() -> Value {
+    json!({"type":"interact","iv":"i193","holder":"npc","nav":{"on":true,"cur":"ahrow 3"},"pad":window_hub()["hub"]["pad"],
+        "auction":{"tab":"browse","ready":true,"money":80000,"qty":1,"act":{"list":7,"review":19,"back":4,"search":24,"buy":9},
+        "item":{"name":"Pauldrons","id":20,"commodity":false,"rows":[{"i":3,"auction":80001,"price":14500,"count":1,"mine":false}]}}})
+}
+
+fn npc_window(doc: &Value) -> std::sync::Arc<crate::world::npc::Window> {
+    crate::world::npc::Window::parse(doc.as_object().unwrap()).unwrap()
+}
+
+impl Fixture {
+    fn expect_cell(&mut self, row: u32, col: u32) {
+        let x = 360. + f64::from(col) * 6.;
+        let y = 12. + f64::from(row) * 2.;
+        assert_eq!(coordinates(&self.receive()), (x, y, x + 6., y + 2.));
+    }
+}
+
+#[test]
+fn auction_review_and_confirmation_are_separate_current_user_presses() {
+    use npc::Action::*;
+    let mut f = Fixture::new();
+    let mut doc = auction_doc();
+    f.observe(window_hub());
+    f.observe(doc.clone());
+    let before = npc_window(&doc);
+    assert!(f.controls.npc_at(&before, Confirm, f.now).is_err());
+    f.controls.npc_at(&before, Review(Some(3)), f.now).unwrap();
+    f.expect_cell(29, 2);
+    f.expect_cell(8, 19);
+    f.advance(seconds(1));
+    assert!(f.controls.npc_at(&before, Review(Some(3)), f.now).is_err());
+    doc["auction"]["buy"] =
+        json!({"kind":"item","auction":80001,"row":3,"qty":1,"armed":true,"total":14500});
+    let armed = npc_window(&doc);
+    f.observe(doc.clone());
+    assert!(f.controls.npc_at(&before, Review(Some(3)), f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+    f.controls.npc_at(&armed, Confirm, f.now).unwrap();
+    f.expect_cell(29, 2);
+    f.expect_cell(8, 7);
+    f.advance(seconds(1));
+    f.observe(doc.clone());
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    doc["auction"]["placing"] = json!(3);
+    f.observe(doc.clone());
+    assert!(
+        f.controls
+            .npc_at(&npc_window(&doc), Confirm, f.now)
+            .is_err()
+    );
+    doc["auction"]["buy"] = Value::Null;
+    doc["auction"]["placing"] = Value::Null;
+    doc["auction"]["buyMsg"] = json!({"ok":false,"words":"Already sold"});
+    doc["auction"]["item"]["rows"] = json!([]);
+    f.observe(doc);
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn auction_rejects_changed_identity_price_combat_pad_and_session() {
+    use npc::Action::*;
+    let mut doc = auction_doc();
+    doc["auction"]["buy"] =
+        json!({"kind":"item","auction":80001,"row":3,"qty":1,"armed":true,"total":14500});
+    let armed = npc_window(&doc);
+    let mut f = Fixture::new();
+    f.observe(window_hub());
+    for (field, v) in [
+        ("price", json!(5000)),
+        ("auction", json!(80002)),
+        ("mine", json!(true)),
+        ("count", json!(2)),
+    ] {
+        let mut changed = doc.clone();
+        changed["auction"]["item"]["rows"][0][field] = v;
+        f.observe(changed.clone());
+        assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+        assert!(
+            f.controls
+                .npc_at(&npc_window(&changed), Confirm, f.now)
+                .is_err()
+        );
+    }
+    let mut bad = doc.clone();
+    bad["pad"]["x"] = json!(16);
+    f.observe(bad);
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    f.observe(doc.clone());
+    let mut h = window_hub();
+    h["hub"]["combat"] = json!(true);
+    f.observe(h);
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    f.advance(FRESH_TIME);
+    f.observe(window_hub());
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    f.observe(doc);
+    f.observe(json!({"type":"bye"}));
+    f.observe(window_hub());
+    assert!(f.controls.npc_at(&armed, Confirm, f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn auction_search_checks_the_borrowed_field_and_never_taps_chat_send() {
+    let mut f = Fixture::new();
+    let mut doc = auction_doc();
+    doc["auction"]["item"] = Value::Null;
+    doc["kbd"] = json!({"name":"ahtext","text":"","max":64,"off":6});
+    f.observe(window_hub());
+    f.observe(doc.clone());
+    f.controls
+        .npc_at(&npc_window(&doc), npc::Action::Search("aa".into()), f.now)
+        .unwrap();
+    f.expect_cell(23, 13);
+    f.expect_cell(25, 9);
+    f.advance(COOLDOWN);
+    f.controls.advance_search(f.now);
+    f.expect_cell(25, 9);
+    f.advance(COOLDOWN);
+    f.observe_at(
+        json!({"type":"chatt","ok":true,"field":"ahtext","len":2,"h":0}),
+        f.now.wall,
+    );
+    f.controls.advance_search(f.now);
+    assert!(f.taps.try_recv().is_err());
+    f.observe_at(
+        json!({"type":"chatt","ok":true,"field":"ahtext","len":2,"h":3104}),
+        f.now.wall,
+    );
+    f.controls.advance_search(f.now);
+    f.expect_cell(8, 24);
+    f.advance(seconds(1));
+    f.controls.advance_search(f.now);
+    assert!(f.taps.try_recv().is_err());
+}

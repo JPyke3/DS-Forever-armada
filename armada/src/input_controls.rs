@@ -16,6 +16,7 @@ mod bars;
 pub(crate) use bars::CombatBars;
 pub(crate) mod book;
 pub(crate) mod context;
+pub(crate) mod npc;
 mod pad;
 mod placement;
 pub(crate) mod polestar;
@@ -120,6 +121,7 @@ enum PostOrigin {
     Polestar,
     Book,
     Quest,
+    Npc,
 }
 
 pub(crate) struct InputControls {
@@ -517,6 +519,7 @@ impl InputControls {
             self.service_armada_pad(false, now);
             return;
         }
+        self.advance_search(now);
         self.advance_spell(now);
         self.advance_book(now);
         if let Some(mut attempt) = self.state.setting.take() {
@@ -721,6 +724,10 @@ impl InputControls {
                 }
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
+                PostOrigin::Npc => {
+                    self.leave_npc();
+                    self.state.npc.status = error.to_string();
+                }
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Quest => self.state.quests.failed(error),
                 PostOrigin::Context => eprintln!("DS Forever context menu: {error}"),
@@ -791,6 +798,7 @@ struct ControlState {
     spells: spellbook::SpellFeed,
     book: book::Book,
     quests: quests::QuestFeed,
+    npc: npc::Feed,
     bags: bags::BagFeed,
     professions: professions::Feed,
     auras: auras::AuraFeed,
@@ -822,6 +830,7 @@ impl ControlState {
             spells: Default::default(),
             book: Default::default(),
             quests: Default::default(),
+            npc: Default::default(),
             bags: Default::default(),
             professions: Default::default(),
             auras: Default::default(),
@@ -864,6 +873,7 @@ impl ControlState {
         self.placement.cancel();
         self.quests = Default::default();
         self.professions = Default::default();
+        self.npc = Default::default();
         self.auras = Default::default();
         self.book.invalidate();
         self.setting = None;
@@ -881,6 +891,14 @@ impl ControlState {
             && let Some(at) = bags::live_publication(line, started, now.wall)
         {
             self.bags.observe(doc, at);
+        }
+        if self.phase == WorldPhase::Ready
+            && matches!(
+                doc.get("type").and_then(Value::as_str),
+                Some("interact" | "interactack" | "chatt")
+            )
+        {
+            self.npc.observe(doc, stamp());
         }
         match doc.get("type").and_then(Value::as_str) {
             Some("quests" | "questack") if self.phase == WorldPhase::Ready && stamp().is_some() => {
