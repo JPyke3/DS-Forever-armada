@@ -19,6 +19,7 @@ jobs:
         run: |
           /usr/bin/python3 -m unittest discover -s armada/harvest -p 'test_*.py' -v
           luajit armada/tests/spellbook-gesture.lua
+          luajit armada/tests/macros.lua
           luajit armada/tests/character-portrait.lua
           luajit armada/tests/chat.lua
           luajit armada/tests/dungeon-journal.lua
