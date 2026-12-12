@@ -1,4 +1,7 @@
-use crate::input_controls::{InputControls, bags::Action};
+use crate::input_controls::{
+    InputControls,
+    bags::{Action, Item},
+};
 use crate::localization::{tr, tr_format};
 
 use super::{
@@ -88,13 +91,25 @@ pub(super) fn quest_lines(item: &Value, doc: &Value) -> Vec<(String, Color)> {
 }
 
 #[derive(Default)]
-struct Bag<'a> {
+pub(crate) struct Bag<'a> {
     slots: usize,
-    info: Option<&'a Value>,
+    pub(crate) info: Option<&'a Value>,
     items: BTreeMap<usize, &'a Value>,
+    duplicates: BTreeSet<usize>,
 }
 
-fn inventory(doc: &Value) -> BTreeMap<u64, Bag<'_>> {
+impl<'a> Bag<'a> {
+    pub(crate) fn contents(&self) -> impl Iterator<Item = (Item, &'a Value)> + '_ {
+        self.items.iter().filter_map(|(slot, &row)| {
+            if self.duplicates.contains(slot) {
+                return None;
+            }
+            Some((Item::parse(row)?, row))
+        })
+    }
+}
+
+pub(crate) fn inventory(doc: &Value) -> BTreeMap<u64, Bag<'_>> {
     let mut bags = BTreeMap::<u64, Bag<'_>>::new();
     for info in rows(&doc["bags"], MAX_SLOTS as usize) {
         if let (Some(id), Some(slots)) = (
@@ -125,7 +140,9 @@ fn inventory(doc: &Value) -> BTreeMap<u64, Bag<'_>> {
             };
             if let Some(bag) = bag {
                 if !explicit || slot as usize <= bag.slots {
-                    bag.items.insert(slot as usize, item);
+                    if bag.items.insert(slot as usize, item).is_some() {
+                        bag.duplicates.insert(slot as usize);
+                    }
                     if !explicit {
                         bag.slots = bag.slots.max(slot as usize);
                     }

@@ -714,10 +714,12 @@ impl World {
             }
         }
         if bags.get("items").is_some_and(Value::is_array) {
-            if !bags.contains_key("bags")
-                && let Some(current) = self.fields["bags"].as_object_mut()
-            {
-                changed |= current.remove("bags").is_some();
+            if let Some(current) = self.fields["bags"].as_object_mut() {
+                for key in ["bags", "htip", "mv"] {
+                    if !bags.contains_key(key) {
+                        changed |= current.remove(key).is_some();
+                    }
+                }
             }
         } else {
             bags.remove("items");
@@ -4501,6 +4503,23 @@ mod tests {
         send(5, now, json!({"type":"load"}));
         reader.poll();
         assert_eq!(reader.world.docs.holds, holds::Holds::default());
+    }
+
+    #[test]
+    fn home_bag_tip_expires_with_the_inventory_but_survives_a_money_update() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        log.send(
+            1,
+            json!({"type":"full","bags":{"items":[],"htip":{"id":101},"mv":{"b":10}}}),
+        );
+        log.send(2, json!({"type":"pos","bags":{"money":2}}));
+        assert!(reader.poll());
+        assert_eq!(reader.world.fields["bags"]["htip"]["id"], 101);
+        log.send(3, json!({"type":"pos","bags":{"items":[]}}));
+        assert!(reader.poll());
+        assert!(reader.world.fields["bags"]["htip"].is_null());
+        assert!(reader.world.fields["bags"]["mv"].is_null());
     }
 
     #[test]

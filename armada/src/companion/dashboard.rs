@@ -24,6 +24,7 @@ use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
 use crate::world::{Docs, SkillAlerts, SkillLook, holds::Charge};
 
+pub(super) mod bags;
 pub(super) mod belt;
 mod clock;
 mod hold;
@@ -177,6 +178,7 @@ pub(super) enum Mode {
 }
 
 pub(super) struct Dashboard {
+    pub(super) bags: bags::Cursor,
     pub live_hud: bool,
     controller_live: bool,
     previous: [Value; 7],
@@ -250,6 +252,7 @@ impl Dashboard {
             art_handle(assets, &name)
         });
         Self {
+            bags: Default::default(),
             live_hud: false,
             controller_live: false,
             previous: Default::default(),
@@ -684,6 +687,7 @@ impl Dashboard {
         controller: controller::Display,
         layout: Layout,
         prefs: Preferences,
+        fields: &'a Value,
         buffs: Option<Element<'a, Message>>,
         mode: Mode,
     ) -> Element<'a, Message> {
@@ -726,6 +730,11 @@ impl Dashboard {
             height
                 - controller_height
                 - 24.0
+                - if docks.bag_dock == Some(pane) {
+                    bags::HEIGHT + 8.
+                } else {
+                    0.
+                }
                 - if has_belt && belt.is_some() {
                     140.0
                 } else {
@@ -875,6 +884,11 @@ impl Dashboard {
                     Part::Quest => panel.push_maybe(quest.take()),
                 };
             }
+            if docks.bag_dock == Some(pane) {
+                let strip =
+                    self.bag_strip(&fields["bags"], scale, controller.glyphs, preview.is_some());
+                panel = panel.push(self.widget(strip, Widget::Bags, mode, scale));
+            }
             panel
                 .push_maybe(belt_at(placement, Edge::Below))
                 .push_maybe(
@@ -897,7 +911,7 @@ impl Dashboard {
             prefs,
             touch_cast,
         };
-        column![
+        let home = column![
             stack![canvas(band).width(Fill).height(controller_height * scale)].push_maybe(
                 (preview.is_none() && !combat).then(|| hold::watch_if(
                     None,
@@ -915,8 +929,24 @@ impl Dashboard {
         .push_maybe(belt_at(Belt::Across, Edge::Below))
         .spacing(8.0 * scale)
         .padding(8.0 * scale)
-        .height(Fill)
-        .into()
+        .height(Fill);
+        let mut layers = stack![home];
+        if preview.is_none()
+            && let Some(pane) = docks.bag_dock
+            && let Some(item) = self.bags.tooltip()
+        {
+            let belt_below = belt.is_some()
+                && (layout.belt == Belt::Split
+                    || layout.belt_edge == Edge::Below
+                        && (layout.belt == Belt::Across
+                            || matches!(
+                                (pane, layout.belt),
+                                (Pane::Chat, Belt::Chat) | (Pane::Map, Belt::Map)
+                            )));
+            let bottom = bags::HEIGHT + 16. + if belt_below { 140. } else { 0. };
+            layers = layers.push(bags::tooltip(fields, item, scale, height, bottom));
+        }
+        layers.into()
     }
 
     fn belt_view<'a>(

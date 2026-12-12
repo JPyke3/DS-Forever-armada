@@ -59,6 +59,17 @@ impl Item {
         let row = self.slot.item(bags)?;
         (Self::parse(row) == Some(self)).then_some(row)
     }
+
+    pub(crate) fn home_tip(self, bags: &Value) -> Option<&Value> {
+        let answer = &bags["htip"];
+        (Slot::parse(answer) == Some(self.slot) && answer["id"] == self.id)
+            .then_some(&answer["tip"])
+            .filter(|tip| tip.is_object() && (tip["key"].is_null() || self.matches_tip(tip)))
+    }
+
+    pub(crate) fn matches_tip(self, tip: &Value) -> bool {
+        tip["key"] == format!("bag {} {} {}", self.slot.bag, self.slot.slot, self.id)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,6 +289,7 @@ pub(crate) enum Direction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    HomeTip(Item),
     Select(Slot),
     Use(Item, RightClick),
     More(Item),
@@ -528,6 +540,24 @@ fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<
     let accept = || enhanced.then(|| vec![Cell::new("bagsort", 7)]);
     let utility = || (enhanced && ctl["utilityCol"] == 16).then(|| vec![Cell::new("bagsort", 16)]);
     match intent.action {
+        Action::HomeTip(item)
+            if ctl["on"] == false
+                && ctl["resume"] != true
+                && ctl["pick"].is_null()
+                && bags["mv"]["r"] == "bmv"
+                && bags["mv"]["n"] == "bagsort"
+                && bags["mv"]["b"] == 10
+                && item.home_tip(bags).is_none() =>
+        {
+            item.find(bags)?;
+            // bags-htip1 uses the shared row's bag name, not Armada's cursor columns.
+            Some(vec![
+                Cell::new("bmvq", 27),
+                Cell::new("bmvq", 14),
+                Cell::new("bagsort", 10 + item.slot.bag),
+                Cell::new("bmv", item.slot.slot - 1),
+            ])
+        }
         Action::Select(slot)
             if slot.is_in(bags)
                 && matches!(mode, Some(Mode::Grid | Mode::Trash | Mode::DestroyPicker)) =>
@@ -827,7 +857,9 @@ impl InputControls {
             .iter()
             .map(|cell| {
                 let mut tap = hub.tap(cell.aim(&hub.data["pad"])?, now);
-                if matches!(intent.action, Action::Use(..)) || intent.offer.is_some() {
+                if matches!(intent.action, Action::Use(..) | Action::HomeTip(_))
+                    || intent.offer.is_some()
+                {
                     tap.expires = tap.expires.min(now.wall + USE_WINDOW);
                 }
                 Ok(tap)

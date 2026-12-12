@@ -30,6 +30,7 @@ pub(in crate::companion) enum Picture {
     Clock,
     Xp,
     ResetHome,
+    Bags,
     Quest(Docks),
     Map,
     Hud,
@@ -70,6 +71,12 @@ impl Picture {
             Self::Theme => preview!("theme"),
             Self::Display => preview!("display"),
             Self::Home | Self::ResetHome => preview!("home"),
+            Self::Bags => {
+                return container(crate::companion::navigation::room_glyph("bags", 74., true))
+                    .center_x(width)
+                    .center_y(height)
+                    .into();
+            }
             Self::Rest => preview!("rest"),
             Self::Swing => preview!("swing"),
             Self::Clock => preview!("clock"),

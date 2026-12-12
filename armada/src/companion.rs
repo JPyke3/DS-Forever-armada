@@ -227,6 +227,7 @@ enum Message {
     Tool(PauseTool),
     Settings(settings::Event),
     Bottom(bottom::Event),
+    HomeBags(dashboard::bags::Event),
     TouchCast(TouchCast),
     Belt(dashboard::belt::Event),
     Room(rooms::Message),
@@ -543,6 +544,9 @@ impl Companion {
             Message::Focused(focused) => {
                 let changed = self.focused != focused;
                 self.focused = focused;
+                if !focused {
+                    self.leave_home_bags();
+                }
                 if changed && self.relayed_pad && (focused || self.power == Power::Idle) {
                     self.release_relayed_pad();
                     if self.page == Page::HomeMenu && self.power == Power::Idle {
@@ -598,6 +602,9 @@ impl Companion {
             Message::FaceTop if self.page == Page::HomeMenu => {
                 self.select_pause(WheelControl::Screens)
             }
+            Message::FaceTop if self.dashboard.bags.active() => {
+                self.navigate_pad(PadPress::FaceTop)
+            }
             Message::FaceTop => self.update_bottom(bottom::Event::CycleSize),
             Message::Pause(_) => Task::none(),
             Message::Power(action) => self.update_power(action),
@@ -651,6 +658,7 @@ impl Companion {
             Message::Settings(event) => self.update_settings(event),
             Message::Bottom(event) => self.update_bottom(event),
             Message::Belt(event) => self.belt_event(event),
+            Message::HomeBags(event) => self.home_bags(event),
             Message::TouchCast(cell) => {
                 if self.page == Page::Home
                     && self.wheel.is_none()
@@ -781,7 +789,11 @@ impl Companion {
                 self.rooms.portrait.finish(requested, image);
                 Task::none()
             }
-            Message::DashboardMap(_) if self.page != Page::Home => Task::none(),
+            Message::DashboardMap(_)
+                if self.page != Page::Home || self.dashboard.bags.tooltip().is_some() =>
+            {
+                Task::none()
+            }
             Message::DashboardMap(message) => {
                 let step = match message {
                     terrain_view::Message::ZoomIn => -1,
@@ -917,13 +929,17 @@ impl Companion {
         self.keyboard.refresh();
         self.trackpad.refresh();
         let in_world = self.log.world.in_world;
-        let editor_closed = (changed || was_in_world != in_world)
+        let character_changed = (changed || was_in_world != in_world)
             && self
                 .settings
                 .bottom
                 .character_changed(&self.log.world.fields);
+        if character_changed || !in_world {
+            self.leave_home_bags();
+            self.dashboard.editor.dismiss();
+        }
         let page_focus = if let Page::EditHome(origin) = self.page
-            && (editor_closed || !in_world)
+            && (character_changed || !in_world)
         {
             self.show(origin.return_page())
         } else if was_in_world != in_world && self.power != Power::Waiting {
@@ -999,24 +1015,20 @@ impl Companion {
                     &Value::Null
                 }),
         );
-        if !in_world || editor_closed {
-            self.dashboard.editor.dismiss();
-        }
         if was_in_world != in_world || (in_world && changed) {
             self.dashboard
                 .update(&self.log.world.fields, &self.log.world.docs);
         }
         if in_world {
             self.dashboard.tick();
+            self.sync_belt_edit();
+            self.sync_home_bags();
             if let Some(terrain) = &self.terrain {
                 self.icons.poll(terrain);
             }
         }
 
         if let Some(controls) = &mut self.controls {
-            if self.dashboard.editor.editing() {
-                controls.clear_touch_placement();
-            }
             let arranging = controls.arranging_bar();
             controls.tick(in_world);
             if arranging && !controls.arranging_bar() && !controls.spell_status().is_empty() {
@@ -1134,6 +1146,7 @@ impl Companion {
             self.dungeon_visit.moved();
         }
         let blocked = self.wheel.is_some()
+            || self.dashboard.bags.active()
             || self.dashboard.editor.editing()
             || self.keyboard.is_open()
             || self.trackpad.is_open()
@@ -1191,6 +1204,24 @@ impl Companion {
 
     fn handle_relayed_pad(&mut self, event: PadEvent) -> Task<Message> {
         match event {
+            PadEvent::HomeBags => {
+                if self.dashboard.bags.active() {
+                    self.relayed_pad = true;
+                    self.sync_local_pad();
+                } else if let Some(controls) = &mut self.controls {
+                    controls.close_armada_pad();
+                }
+                Task::none()
+            }
+            PadEvent::TipScroll { down }
+                if self.relayed_pad && self.dashboard.bags.tooltip().is_some() =>
+            {
+                self.home_bags(dashboard::bags::Event::Scroll(if down {
+                    48.
+                } else {
+                    -48.
+                }))
+            }
             PadEvent::Acquired | PadEvent::Touch => {
                 if !self.log.world.in_world
                     || self.controller_room()
@@ -1212,6 +1243,10 @@ impl Companion {
             PadEvent::Released if self.relayed_pad => {
                 self.relayed_pad = false;
                 self.sync_local_pad();
+                if self.dashboard.bags.active() {
+                    self.dashboard.bags = Default::default();
+                    return self.focus_page();
+                }
                 if self.close_tools() {
                     return self.focus_page();
                 }
@@ -1294,6 +1329,9 @@ impl Companion {
         }
         if let Some(tool) = self.pause_tool() {
             return self.navigate_tool(tool, press);
+        }
+        if self.dashboard.bags.active() {
+            return self.home_bags(dashboard::bags::Event::Press(press));
         }
         if matches!(self.page, Page::EditHome(_))
             && let Some(task) = self.edit_pad(press)
@@ -1443,6 +1481,7 @@ impl Companion {
         if self.page == page {
             return Task::none();
         }
+        self.leave_home_bags();
         if self.page == Page::Home
             && let Some(controls) = &mut self.controls
         {
@@ -1686,6 +1725,7 @@ impl Companion {
     }
 
     fn move_focus(&mut self, backwards: bool) -> Task<Message> {
+        self.leave_home_bags();
         if backwards {
             focus_previous()
         } else {
@@ -1957,6 +1997,7 @@ impl Companion {
                 self.controller.display(),
                 layout,
                 self.settings.bottom.preferences(),
+                &self.log.world.fields,
                 self.rooms
                     .aura_widget(&self.log.world, &self.assets)
                     .map(|widget| widget.map(Message::Room)),

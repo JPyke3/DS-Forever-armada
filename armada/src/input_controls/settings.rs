@@ -289,7 +289,7 @@ impl Cell {
         const PAUSE_COLUMNS: u32 = 60;
         let geometry = TapRow::parse(pad, row).ok()?;
         if pad["rows"][row].as_u64() != Some(index.into())
-            || matches!(self.0, Lane::Window) && geometry.columns != 40
+            || matches!(self.0, Lane::Window) && !matches!(geometry.columns, 40 | 42)
             || matches!(self.0, Lane::Pause) && geometry.columns != PAUSE_COLUMNS
         {
             return None;

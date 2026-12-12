@@ -15,6 +15,8 @@ const ROOM: u32 = 42;
 const TOOL: u32 = 43;
 const WHEEL: u32 = 44;
 const CLOSE: u32 = 45;
+const HOME_BAGS: u32 = 40;
+const HOME_TIP: u32 = 41;
 const COLUMNS: u32 = 60;
 const EVENT_AGE: Duration = Duration::from_secs(2);
 const RENEW_EVERY: Duration = Duration::from_secs(2);
@@ -60,6 +62,8 @@ pub(crate) enum WheelShortcut {
 pub(crate) enum PadEvent {
     Acquired,
     Touch,
+    HomeBags,
+    TipScroll { down: bool },
     Released,
     OpenerUp,
     Press(PadPress),
@@ -79,6 +83,9 @@ impl PadEvent {
         ) {
             ("acquired", None, None) => Self::Acquired,
             ("touch", None, None) => Self::Touch,
+            ("homebags", None, None) => Self::HomeBags,
+            ("tipup", None, None) => Self::TipScroll { down: false },
+            ("tipdown", None, None) => Self::TipScroll { down: true },
             ("released", None, None) => Self::Released,
             ("openerup", None, None) => Self::OpenerUp,
             ("neutral", None, None) => Self::StickNeutral,
@@ -142,6 +149,8 @@ pub(crate) enum PadPhase {
     Room,
     Tool,
     Wheel,
+    HomeBags,
+    HomeTip,
 }
 
 #[derive(Clone, Copy)]
@@ -162,12 +171,17 @@ impl PadTap {
             Self::Phase(PadPhase::Room) => ROOM,
             Self::Phase(PadPhase::Tool) => TOOL,
             Self::Phase(PadPhase::Wheel) => WHEEL,
+            Self::Phase(PadPhase::HomeBags) => HOME_BAGS,
+            Self::Phase(PadPhase::HomeTip) => HOME_TIP,
             Self::Action(action) => action.column(),
         }
     }
 }
 
-pub(super) struct PadLayout(TapRow);
+pub(super) struct PadLayout {
+    row: TapRow,
+    home: Option<TapRow>,
+}
 
 impl PadLayout {
     pub(super) fn parse(hub: &Value) -> Option<Self> {
@@ -193,11 +207,27 @@ impl PadLayout {
         if row.columns != COLUMNS || row.aim(CLOSE).is_err() {
             return None;
         }
-        Some(Self(row))
+        let home = &marker["home"];
+        let home = match home["row"].as_str() {
+            Some("bagsort") if pad["rows"]["bagsort"] == 36 => TapRow::parse(pad, "bagsort").ok(),
+            Some("bmvq") if pad["rows"]["bmvq"] == 37 => TapRow::parse(pad, "bmvq").ok(),
+            _ => None,
+        }
+        .filter(|r| {
+            home["bags"] == HOME_BAGS
+                && home["tip"] == HOME_TIP
+                && r.columns == 42
+                && r.aim(HOME_TIP).is_ok()
+        });
+        Some(Self { row, home })
     }
 
-    pub(super) fn aim(&self, tap: PadTap) -> TouchAim {
-        self.0.aim(tap.column()).expect("validated pause row")
+    pub(super) fn aim(&self, tap: PadTap) -> Option<TouchAim> {
+        let row = match tap {
+            PadTap::Phase(PadPhase::HomeBags | PadPhase::HomeTip) => self.home.as_ref()?,
+            _ => &self.row,
+        };
+        row.aim(tap.column()).ok()
     }
 }
 
@@ -242,7 +272,9 @@ impl PadRelay {
         }
         self.seen = n;
         match event {
-            PadEvent::Acquired | PadEvent::Touch if !self.held && !self.releasing(now.steady) => {
+            PadEvent::Acquired | PadEvent::Touch | PadEvent::HomeBags
+                if !self.held && !self.releasing(now.steady) =>
+            {
                 self.held = true;
                 self.events.push_back(event);
             }
@@ -251,7 +283,7 @@ impl PadRelay {
                 self.tool = false;
                 self.intent = None;
             }
-            PadEvent::Acquired | PadEvent::Touch => {}
+            PadEvent::Acquired | PadEvent::Touch | PadEvent::HomeBags => {}
             _ if self.held && self.events.len() < MAX_EVENTS => self.events.push_back(event),
             _ if self.held => self.request_release(now.steady),
             _ => {}
@@ -326,10 +358,19 @@ impl PadRelay {
     pub(super) fn next_tap(&mut self, renew: bool, now: Instant) -> Option<PadTap> {
         if let Some((tap, deadline)) = self.intent.take() {
             if now >= deadline {
-                if matches!(tap, PadTap::Phase(PadPhase::Room | PadPhase::Tool)) {
+                if matches!(
+                    tap,
+                    PadTap::Phase(
+                        PadPhase::Room | PadPhase::Tool | PadPhase::HomeTip | PadPhase::HomeBags
+                    )
+                ) {
                     self.request_release(now);
                 }
-            } else if matches!(tap, PadTap::Phase(PadPhase::Wheel)) && !self.renewed {
+            } else if matches!(
+                tap,
+                PadTap::Phase(PadPhase::Wheel | PadPhase::HomeBags | PadPhase::HomeTip)
+            ) && (!self.renewed || self.releasing(now))
+            {
                 self.intent = Some((tap, deadline));
             } else {
                 return Some(tap);

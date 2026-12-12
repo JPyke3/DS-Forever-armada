@@ -32,6 +32,9 @@ pub(crate) mod portrait;
 mod quests;
 mod records;
 
+pub(crate) use bag_actions::tooltip_line;
+pub(crate) use inventory::inventory;
+
 type Pane<'a> = Element<'a, Message>;
 
 #[derive(Clone, Debug)]
@@ -340,7 +343,7 @@ pub fn view<'a>(
         .into()
 }
 
-const ITEM_QUALITY: [&str; 9] = [
+pub(crate) const ITEM_QUALITY: [&str; 9] = [
     "#9d9d9d", "#ffffff", "#1eff00", "#0070dd", "#a335ee", "#ff8000", "#e6cc80", "#00ccff",
     "#00ccff",
 ];
@@ -443,7 +446,7 @@ fn ratio(current: &Value, max: &Value) -> Option<f64> {
 
 const PAPER_INK: Color = Color::from_rgb(0.20, 0.11, 0.05);
 
-fn color(hex: &str) -> Color {
+pub(crate) fn color(hex: &str) -> Color {
     let rgb = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0xeee5cf);
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
