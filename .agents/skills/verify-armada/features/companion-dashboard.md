@@ -40,6 +40,33 @@ The companion shows a waiting screen before game data arrives. The dashboard and
 
 To check other rooms, replay records for the room and capture the populated rows. Use **Back to Home** after each room.
 
+## Replay building interiors
+
+Build the companion and native helper, then run the synthetic geometry check.
+
+```bash
+cargo build --locked --manifest-path armada/Cargo.toml
+armada/build-interiors.sh "$PWD/armada/target/dsf-interiors"
+python3 armada/tests/interiors_fixture.py --verify "$PWD/armada/target/dsf-interiors"
+ARMADA_TEST_INTERIORS_HELPER="$PWD/armada/target/dsf-interiors" \
+    cargo test --locked --manifest-path armada/Cargo.toml \
+    -- terrain::interiors::tests::native_worker_serves_both_views_and_restores_terrain_on_exit --ignored --exact
+```
+
+Start a disposable windowed companion. This replay pairs the real helper with a
+CASC fixture that supplies a rotated building, two connected storeys, and sample
+minimap tiles.
+
+```bash
+ICED_BACKEND=tiny-skia .agents/skills/verify-armada/scripts/interiors \
+    "$PWD/armada/target/debug/ds-forever-armada" "$PWD/armada/target/dsf-interiors"
+```
+
+The script captures Home outdoors and indoors, Map downstairs and upstairs, and
+the terrain map after exit. It saves the replay log and generated cache listing
+beside the screenshots. Check for the blue game-art tile and the generated plan
+around it downstairs. The upper floor has a smaller walkable footprint.
+
 ## Replay a dungeon
 
 Use the synthetic CASC reader in a disposable copy of the release build. The wrapper writes a build marker inside the session so Armada can resolve the fixture maps.

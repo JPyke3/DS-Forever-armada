@@ -11,6 +11,9 @@ fi
 if [[ -n ${APPIMAGE_CASC_HELPER:-} ]]; then
     APPIMAGE_CASC_HELPER=$(realpath -e -- "$APPIMAGE_CASC_HELPER")
 fi
+if [[ -n ${APPIMAGE_INTERIORS_HELPER:-} ]]; then
+    APPIMAGE_INTERIORS_HELPER=$(realpath -e -- "$APPIMAGE_INTERIORS_HELPER")
+fi
 if [[ -n ${APPIMAGE_TOUCH_HELPER:-} ]]; then
     APPIMAGE_TOUCH_HELPER=$(realpath -e -- "$APPIMAGE_TOUCH_HELPER")
 fi
@@ -101,6 +104,19 @@ if [[ -n ${APPIMAGE_CASC_HELPER:-} ]]; then
         exit 2
     }
     install -m755 "$APPIMAGE_CASC_HELPER" "$app/armada/harvest/dsf-casc-read"
+fi
+if [[ -n ${APPIMAGE_CASC_HELPER:-} || -n ${APPIMAGE_INTERIORS_HELPER:-} ]]; then
+    interiors=${APPIMAGE_INTERIORS_HELPER:-"$work/dsf-interiors"}
+    if [[ -z ${APPIMAGE_INTERIORS_HELPER:-} ]]; then
+        armada/build-interiors.sh "$interiors"
+    fi
+    LC_ALL=C readelf -h "$interiors" | grep -qE 'Machine:[[:space:]]+AArch64' || {
+        printf 'APPIMAGE_INTERIORS_HELPER must be a native AArch64 executable.\n' >&2
+        exit 2
+    }
+    install -m755 "$interiors" "$app/armada/harvest/dsf-interiors"
+    install -m644 armada/interiors/recast/License.txt "$app/notices/LICENSE.Recast"
+    install -m644 armada/interiors/SOURCES.md "$app/notices/INTERIORS-SOURCES.md"
 fi
 if [[ -n ${APPIMAGE_RUNTIME_AARCH64:-} ]]; then
     runtime=$APPIMAGE_RUNTIME_AARCH64

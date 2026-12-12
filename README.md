@@ -85,6 +85,24 @@ APPIMAGE_EXTRACT_AND_RUN=1 %command%
 
 To open setup directly from Steam, use `%command% --choose`. Put any ARM64 Proton or graphics environment variables before `%command%`. This AppImage requires AArch64 Armada Linux. [Tested compatibility stack](docs/ui-parity.md#current-thor-checkpoint)
 
+## Building interiors
+
+The Home minimap and Map room draw building interiors from your game install.
+Armada looks up nearby buildings as you walk indoors. It uses the game's
+minimap textures wherever they are available and draws a floor plan from
+the building's geometry elsewhere. The terrain map stays visible while
+the first floor plan loads and where Armada has no interior map.
+
+Armada follows walkable levels across stairs using your movement. If you
+start where floors overlap, the map dims the candidate floors until your
+path identifies a level. The Map room starts at a building-scale view and
+uses the same world coordinates as the Home minimap.
+
+Armada stores generated plans under
+`$XDG_CACHE_HOME/ds-forever-armada/interiors-v1` or the corresponding
+`~/.cache` directory. Plans are scoped to the installed game build.
+[Companion interior replay](.agents/skills/verify-armada/features/companion-dashboard.md#replay-building-interiors)
+
 ## Build the AppImage
 
 Iced uses wgpu for the launcher and companion, preferring a hardware Vulkan adapter on Thor. If wgpu cannot initialize, Iced falls back to tiny-skia. On a Wayland desktop, the compositor chooses the companion's fullscreen output. In Gaming Mode on Thor, the companion uses the dedicated Gamescope bottom-screen socket.
@@ -106,7 +124,11 @@ APPIMAGE_CASC_HELPER=dist/dsf-casc-read APPIMAGE_TOUCH_HELPER=dist/post.exe \
 
 Build release AppImages with the tag that will publish them on GitHub, such as `APPIMAGE_RELEASE_TAG=v0.1.0-preview.6`. The AppImage workflow sets this from the Git tag. The packaged launcher reports that version with `--version` and uses it to compare releases.
 
-The AppImage needs Wayland or X11, GLib, GdkPixbuf, and curl at runtime. For game launch it also needs ARM64 Proton. Saving a login requires libsecret and a Secret Service wallet such as KDE Wallet. Use a disposable profile for [fixture verification](.agents/skills/verify-armada/SKILL.md).
+When you supply `APPIMAGE_CASC_HELPER`, the package build also compiles
+`dsf-interiors` with `armada/build-interiors.sh`. Set
+`APPIMAGE_INTERIORS_HELPER` to package a previously built helper.
+
+The AppImage needs Wayland or X11, GLib, GdkPixbuf, zlib, the C++ runtime, and curl at runtime. For game launch it also needs ARM64 Proton. Saving a login requires libsecret and a Secret Service wallet such as KDE Wallet. Use a disposable profile for [fixture verification](.agents/skills/verify-armada/SKILL.md).
 
 ## Licenses
 

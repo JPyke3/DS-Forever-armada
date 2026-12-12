@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 2 ]]; then
+    printf 'Usage: %s ARMADA_BINARY INTERIORS_HELPER\n' "$0" >&2
+    exit 2
+fi
+
+binary=$(realpath -e -- "$1")
+helper=$(realpath -e -- "$2")
+scripts=$(cd -- "$(dirname -- "$0")" && pwd)
+repo=$(cd -- "$scripts/../../../.." && pwd)
+app=$(mktemp -d "${TMPDIR:-/tmp}/verify-interiors.XXXXXXXX")
+trap 'rm -rf -- "$app"' EXIT
+cp -- "$binary" "$app/ds-forever-armada"
+ln -s -- "$repo"/armada/{art,assets,thirdparty} "$app/"
+mkdir "$app/harvest"
+ln -s -- "$repo/armada/harvest/kit.json" "$app/harvest/"
+ln -s -- "$repo/armada/tests/interiors_fixture.py" "$app/harvest/dsf-casc-read"
+ln -s -- "$helper" "$app/harvest/dsf-interiors"
+cat > "$app/launch" <<'LAUNCH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'synthetic interiors v1\n' > "$ARMADA_GAME_FLAVOR/../.build.info"
+exec "$(dirname "$0")/ds-forever-armada" "$@"
+LAUNCH
+chmod 700 "$app/launch"
+ARMADA_BINARY="$app/launch" "$scripts/session" companion bash -euo pipefail -s -- "$repo" <<'REPLAY'
+repo=$1
+armada-ui doctor
+window=$(armada-ui window)
+log="$ARMADA_GAME_FLAVOR/Logs/General.log"
+cache="$XDG_CACHE_HOME/ds-forever-armada/interiors-v1"
+pose() {
+    python3 "$repo/armada/tests/interiors_fixture.py" --pose "$@" >> "$log"
+}
+take() {
+    local name=$1 crop=$2 required=$3 forbidden=${4:-} colors
+    for ((i=0; i<50; i++)); do
+        import -window "$window" "$ARMADA_EVIDENCE/$name.png"
+        colors=$(convert "$ARMADA_EVIDENCE/$name.png" -crop "$crop" -format %c histogram:info:- 2>/dev/null)
+        if [[ $colors == *"#$required "* && ( -z $forbidden || $colors != *"#$forbidden "* ) ]]; then
+            printf 'Verified %s.png\n' "$name" | tee -a "$ARMADA_EVIDENCE/actions.log"
+            return
+        fi
+        sleep 0.2
+    done
+    printf 'Timed out checking %s.png for #%s\n' "$name" "$required" >&2
+    return 1
+}
+
+pose 1 24 7 outside
+take 01-home-terrain 250x260+400+210 204834
+pose 2 21 7 inside
+take 02-home-interior 250x260+400+210 286E96
+compgen -G "$cache/[a-f0-9]*" > "$ARMADA_EVIDENCE/interior-cache.txt"
+xdotool windowfocus "$window" key alt+Right
+take 03-map-ground 320x360+60+120 286E96
+sequence=3
+for coordinate in '22 10' '23 13' '22 15' '21 15' '20 15' '19 15' '18 15' '17 15' \
+                  '16 15' '15 15' '14 15' '13 15' '12 15' '11 15' '10 15' '9 15' '8 15' \
+                  '7 15'; do
+    read -r x y <<< "$coordinate"
+    pose "$sequence" "$x" "$y" inside
+    sleep 0.2
+    ((sequence+=1))
+done
+take 04-map-upper 570x430+45+92 CCBD9C 286E96
+pose "$sequence" 24 7 outside
+take 05-map-terrain 550x395+45+90 204834
+cp -- "$log" "$ARMADA_EVIDENCE/General.log"
+REPLAY
