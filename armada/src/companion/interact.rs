@@ -27,6 +27,37 @@ struct Charge {
     target: Target,
     source: Source,
     start: Instant,
+    visit: Option<i64>,
+    token: Option<i64>,
+}
+
+impl Charge {
+    fn new(space: &SpaceWindow, target: Target, source: Source, start: Instant) -> Self {
+        Self {
+            target,
+            source,
+            start,
+            visit: space.visit,
+            token: space.token,
+        }
+    }
+
+    fn matches(self, cmd: &str) -> bool {
+        match self.target {
+            Target::Quest(id) => {
+                cmd == format!("qfdel {id}")
+                    || self
+                        .visit
+                        .is_some_and(|visit| cmd == format!("qfdel {id} {visit}"))
+            }
+            Target::Item { bag, slot, id } => {
+                cmd == format!("lootdel {bag} {slot} {id}")
+                    || self
+                        .token
+                        .is_some_and(|token| cmd == format!("msdel {token}"))
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -35,7 +66,8 @@ pub(super) struct State {
     space_revision: u64,
     pub(super) down: Option<Named>,
     charge: Option<Charge>,
-    sent: Option<(Target, Instant)>,
+    sent: Option<Charge>,
+    acknowledged: bool,
 }
 
 impl State {
@@ -43,6 +75,13 @@ impl State {
         match event {
             LogObservation::Document(doc, _) => match doc.get("type").and_then(Value::as_str) {
                 Some("dialogs" | "bye" | "hello" | "load") => self.interrupt(),
+                Some("interactack") => {
+                    if let Some(cmd) = doc.get("cmd").and_then(Value::as_str)
+                        && let Some(ok) = doc.get("ok").and_then(Value::as_bool)
+                    {
+                        self.acknowledge(cmd, ok, Instant::now());
+                    }
+                }
                 _ => {}
             },
             LogObservation::Restart | LogObservation::Invalidated => self.interrupt(),
@@ -53,13 +92,51 @@ impl State {
         self.revision = self.revision.wrapping_add(1);
         self.charge = None;
         self.sent = None;
+        self.acknowledged = false;
+    }
+
+    fn acknowledge(&mut self, cmd: &str, ok: bool, now: Instant) {
+        // A gamepad hold runs in Lua. Its acknowledgement starts the same
+        // feedback as a local release, without dispatching a second action.
+        let Some(c) = self
+            .sent
+            .or(self.charge.filter(|c| c.source == Source::Game))
+        else {
+            return;
+        };
+        if c.matches(cmd) {
+            self.charge = None;
+            self.acknowledged = ok;
+            self.sent = ok.then_some(Charge {
+                start: self.sent.map_or(now, |s| s.start),
+                ..c
+            });
+        }
+    }
+
+    fn changed_window(&mut self, next: Option<&SpaceWindow>) {
+        self.revision = self.revision.wrapping_add(1);
+        self.charge = None;
+        if self.sent.is_some_and(|c| {
+            !self.acknowledged
+                || next.is_some_and(|w| {
+                    w.visit != c.visit
+                        || w.token != c.token
+                        || w.rare
+                        || w.holding.is_some()
+                        || w.entry(c.target).is_none()
+                })
+        }) {
+            self.sent = None;
+            self.acknowledged = false;
+        }
     }
 
     pub(super) fn charging(&self) -> bool {
         self.charge.is_some()
             || self
                 .sent
-                .is_some_and(|(_, at)| at.elapsed().as_millis() < 500)
+                .is_some_and(|c| c.start.elapsed().as_millis() < 800)
     }
 
     fn advance(
@@ -71,11 +148,12 @@ impl State {
     ) -> Option<Action> {
         if self
             .sent
-            .is_some_and(|(_, at)| now.duration_since(at) >= Duration::from_secs(3))
+            .is_some_and(|c| now.duration_since(c.start) >= Duration::from_secs(3))
         {
             self.sent = None;
+            self.acknowledged = false;
         }
-        if space.blocked || space.rare || self.sent.is_some() {
+        if space.blocked || self.sent.is_some() {
             self.charge = None;
             return None;
         }
@@ -84,11 +162,7 @@ impl State {
                 .charge
                 .is_none_or(|c| c.source != Source::Game || c.target != target)
             {
-                self.charge = Some(Charge {
-                    target,
-                    source: Source::Game,
-                    start: now,
-                });
+                self.charge = Some(Charge::new(space, target, Source::Game, now));
             }
             return None;
         }
@@ -99,11 +173,7 @@ impl State {
                     .is_some_and(|entry| entry.cell.is_some())
                 && (space.quest_log || space.current == Some(target))
             {
-                self.charge = Some(Charge {
-                    target,
-                    source,
-                    start: now,
-                });
+                self.charge = Some(Charge::new(space, target, source, now));
             }
             return None;
         }
@@ -118,7 +188,7 @@ impl State {
         if edge.is_some() {
             self.charge = None;
         }
-        if now.duration_since(c.start) < HOLD
+        if (!space.rare && now.duration_since(c.start) < HOLD)
             || (edge.is_some() && edge != Some(Edge::Release(c.target)))
         {
             return None;
@@ -127,7 +197,8 @@ impl State {
             return None;
         }
         self.charge = None;
-        self.sent = Some((c.target, now));
+        self.acknowledged = false;
+        self.sent = Some(Charge { start: now, ..c });
         Some(Action::Finish(c.target))
     }
 }
@@ -166,11 +237,7 @@ impl Companion {
             if key_name == "PAD2" {
                 self.modal_action(self.interact.revision, Action::Back);
             } else if let Some(target) = space.current {
-                if space.rare {
-                    self.modal_action(self.interact.revision, Action::Finish(target));
-                } else {
-                    self.advance_hold(Source::Keyboard, Some(Edge::Press(target)));
-                }
+                self.advance_hold(Source::Keyboard, Some(Edge::Press(target)));
             } else if self
                 .log
                 .world
@@ -213,9 +280,13 @@ impl Companion {
         let changed = revision != self.interact.space_revision;
         if changed {
             self.interact.space_revision = revision;
-            self.interact.interrupt();
+            self.interact.changed_window(self.log.world.docs.space());
         }
         if !self.covered() {
+            if !self.interact.charging() {
+                self.interact.sent = None;
+                self.interact.acknowledged = false;
+            }
             return Task::none();
         }
         self.advance_hold(Source::Game, None);
@@ -239,7 +310,31 @@ impl Companion {
 
     pub(super) fn modal_view(&self) -> Option<Element<'_, Message>> {
         if !self.covered() {
-            return None;
+            let sent = self.interact.sent?;
+            if !self.interact.acknowledged
+                || !self.interact.charging()
+                || !self.log.world.in_world
+                || self.power != Power::Idle
+                || self.wheel.is_some()
+            {
+                return None;
+            }
+            let label = match sent.target {
+                Target::Quest(_) => "Abandoning quest…",
+                Target::Item { .. } => "Deleting item…",
+            };
+            let remaining = (1. - sent.start.elapsed().as_secs_f32() / 0.8).max(0.);
+            let notice = column![
+                skin::heading(label, 17),
+                progress_bar(0.0..=1., remaining).height(6)
+            ]
+            .spacing(6);
+            return Some(
+                container(container(notice).width(260).padding(12).style(skin::panel))
+                    .center_x(Fill)
+                    .padding(12)
+                    .into(),
+            );
         }
         let docs = &self.log.world.docs;
         let card = if let Some(dialog) = docs.dialog() {
@@ -306,10 +401,21 @@ impl Companion {
             for entry in &space.entries {
                 let target = entry.target;
                 let selected = space.current == Some(target);
+                let pending = self.interact.acknowledged
+                    && self.interact.sent.is_some_and(|c| c.target == target);
+                let detail = if pending {
+                    if space.quest_log {
+                        "Abandon requested"
+                    } else {
+                        "Deletion requested"
+                    }
+                } else {
+                    &entry.detail
+                };
                 let face = button(
                     column![
                         text(&entry.name).size(17),
-                        text(&entry.detail).size(14).style(skin::muted_text)
+                        text(detail).size(14).style(skin::muted_text)
                     ]
                     .spacing(3),
                 )
@@ -361,13 +467,16 @@ impl Companion {
             let fraction = self
                 .interact
                 .sent
-                .map(|(_, at)| (1. - at.elapsed().as_secs_f32() * 2.).max(0.))
+                .map(|sent| (1. - sent.start.elapsed().as_secs_f32() / 0.8).max(0.))
                 .unwrap_or_else(|| {
                     self.interact
                         .charge
                         .map_or(0., |c| c.start.elapsed().as_secs_f32().min(1.))
                 });
-            let hint = if self.interact.sent.is_some() && self.controls.is_none() {
+            let hint = if self.interact.sent.is_some()
+                && !self.interact.acknowledged
+                && self.controls.is_none()
+            {
                 "Hold complete · Preview only"
             } else if self.interact.sent.is_some() {
                 if space.quest_log {
@@ -527,6 +636,67 @@ mod tests {
             );
             assert_eq!(step(Source::Keyboard, Some(Edge::Release(t)), 2500), None);
         }
+    }
+
+    #[test]
+    fn confirmed_game_hold_finishes_once_and_cannot_follow_a_replacement() {
+        let start = Instant::now();
+        for quest in [true, false] {
+            let mut space = example(quest);
+            let target = space.current.unwrap();
+            let mut state = State::default();
+            space.holding = Some(target);
+            state.advance(&space, Source::Game, None, start);
+            state.acknowledge("lootdel 0 1 102", true, start + HOLD);
+            assert!(state.sent.is_none());
+            let cmd = if quest { "qfdel 12" } else { "lootdel 0 1 101" };
+            state.acknowledge(cmd, true, start + HOLD);
+            space.holding = None;
+            state.changed_window(Some(&space));
+            assert_eq!(state.sent.map(|c| c.target), Some(target));
+            assert_eq!(
+                state.advance(&space, Source::Game, None, start + HOLD),
+                None
+            );
+            state.acknowledge(cmd, false, start + HOLD);
+            assert!(state.sent.is_none());
+
+            space.holding = Some(target);
+            state.advance(&space, Source::Game, None, start);
+            state.acknowledge(cmd, true, start + HOLD);
+            space.holding = None;
+            if quest {
+                space.visit = Some(2);
+            } else {
+                space.token = Some(5);
+            }
+            state.changed_window(Some(&space));
+            assert!(state.sent.is_none());
+        }
+    }
+
+    #[test]
+    fn rare_confirmation_needs_a_fresh_matching_key_up() {
+        let mut space = example(false);
+        space.rare = true;
+        let t = space.current.unwrap();
+        let mut state = State::default();
+        let now = Instant::now();
+        let press = Some(Edge::Press(t));
+        let release = Some(Edge::Release(t));
+        assert_eq!(state.advance(&space, Source::Keyboard, release, now), None);
+        assert_eq!(state.advance(&space, Source::Keyboard, press, now), None);
+        assert_eq!(state.advance(&space, Source::Game, None, now + HOLD), None);
+        state.interrupt();
+        assert_eq!(
+            state.advance(&space, Source::Keyboard, release, now + HOLD),
+            None
+        );
+        assert_eq!(state.advance(&space, Source::Keyboard, press, now), None);
+        assert_eq!(
+            state.advance(&space, Source::Keyboard, release, now),
+            Some(Action::Finish(t))
+        );
     }
 
     #[test]

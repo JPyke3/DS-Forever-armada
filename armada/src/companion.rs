@@ -502,7 +502,11 @@ impl Companion {
                     || self.interact.charging()
                     || self.dashboard.editor.animating()
                     || self.dashboard.top.moving()
-                    || self.tips.clipped.is_some()
+                    || (self.tips.clipped.is_some()
+                        && self
+                            .controls
+                            .as_ref()
+                            .is_some_and(|c| c.tip_axis(Instant::now()).abs() > 0.25))
                 {
                     33
                 } else if self.relayed_pad {
