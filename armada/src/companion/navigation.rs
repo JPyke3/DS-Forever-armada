@@ -56,7 +56,7 @@ impl Navigation {
         dashboard: &'a Dashboard,
         page: Page,
         scale: f32,
-        (badge, badge_art): (Badge, Option<image::Handle>),
+        back: Option<(Badge, Option<image::Handle>)>,
         show_home_xp: bool,
     ) -> Element<'a, Message> {
         let show_track = page != Page::Home || show_home_xp;
@@ -75,7 +75,9 @@ impl Navigation {
             .width(Fill)
         };
         let mut home_face = stack![self.home_art.swirl(page != Page::Home, swirl)];
-        if page != Page::Home {
+        if page != Page::Home
+            && let Some((badge, badge_art)) = back
+        {
             let glyph: Element<'_, Message> = match badge_art {
                 Some(art) => image(art).width(32.0 * scale).height(32.0 * scale).into(),
                 None => container(

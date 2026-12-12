@@ -21,6 +21,7 @@ pub(crate) enum Message {
     ZoomOut,
     Center,
     Pan(f64, f64),
+    QuestMarker(u64),
 }
 
 struct Viewport {
@@ -50,6 +51,18 @@ impl Viewport {
         let margin = (self.zoom - 1.0) / 2.0;
         self.offset = (x.clamp(-margin, margin), y.clamp(-margin, margin));
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Navigation<'a> {
+    pub docs: &'a crate::world::Docs,
+    pub quest_id: Option<u64>,
+    pub target: Option<(f64, f64)>,
+}
+
+struct MapCanvas<'a> {
+    view: &'a TerrainView,
+    navigation: Option<Navigation<'a>>,
 }
 
 pub(crate) struct TerrainView {
@@ -172,6 +185,18 @@ impl TerrainView {
     }
 
     pub(crate) fn view(&self, scale: f32) -> Element<'_, Message> {
+        self.render(scale, None)
+    }
+
+    pub(crate) fn room_view<'a>(&'a self, navigation: Navigation<'a>) -> Element<'a, Message> {
+        self.render(1.0, Some(navigation))
+    }
+
+    fn render<'a>(
+        &'a self,
+        scale: f32,
+        navigation: Option<Navigation<'a>>,
+    ) -> Element<'a, Message> {
         let room = self.mode == Some(MapView::Room);
         let has_position = self.has_position();
         if room && !has_position {
@@ -198,7 +223,14 @@ impl TerrainView {
         });
         let mut map = Stack::new()
             .push(background)
-            .push(canvas(self).width(Fill).height(Fill))
+            .push(
+                canvas(MapCanvas {
+                    view: self,
+                    navigation,
+                })
+                .width(Fill)
+                .height(Fill),
+            )
             .width(Fill)
             .height(Fill);
         if has_position {
@@ -268,6 +300,7 @@ impl TerrainView {
             }
             Message::Center => self.viewport.offset = (0.0, 0.0),
             Message::Pan(x, y) => self.viewport.pan(x, y),
+            Message::QuestMarker(_) => {}
         }
     }
 }
@@ -313,10 +346,11 @@ enum Contact {
 pub(crate) struct Drag {
     contact: Contact,
     start: Point,
+    marker: Option<u64>,
     offset: (f64, f64),
 }
 
-impl canvas::Program<Message> for TerrainView {
+impl canvas::Program<Message> for MapCanvas<'_> {
     type State = Option<Drag>;
 
     fn update(
@@ -331,7 +365,7 @@ impl canvas::Program<Message> for TerrainView {
         use mouse::{Button::Left, Event::*};
         use touch::Event::*;
 
-        if !self.has_position() {
+        if !self.view.has_position() {
             *drag = None;
             return (Ignored, None);
         }
@@ -349,7 +383,7 @@ impl canvas::Program<Message> for TerrainView {
                 return (Captured, Some(Message::ZoomOut));
             }
         }
-        if self.mode != Some(MapView::Room) || self.viewport.zoom <= 1.0 {
+        if self.navigation.is_none() {
             *drag = None;
             return (Ignored, None);
         }
@@ -364,10 +398,17 @@ impl canvas::Program<Message> for TerrainView {
         if drag.is_none()
             && let Some((contact, start)) = press
         {
+            let marker = self
+                .view
+                .quest_at(start - Vector::new(bounds.x, bounds.y), bounds.size());
+            if marker.is_none() && self.view.viewport.zoom <= 1.0 {
+                return (Ignored, None);
+            }
             *drag = Some(Drag {
                 contact,
                 start,
-                offset: self.viewport.offset,
+                marker,
+                offset: self.view.viewport.offset,
             });
             return (Captured, None);
         }
@@ -381,8 +422,17 @@ impl canvas::Program<Message> for TerrainView {
             _ => None,
         };
         if release == Some(active.contact) {
+            let end = match event {
+                Mouse(ButtonReleased(Left)) => cursor.position_over(bounds),
+                Touch(FingerLifted { position, .. }) if bounds.contains(position) => Some(position),
+                _ => None,
+            };
+            let message = active
+                .marker
+                .filter(|_| end.is_some_and(|pt| pt.distance(active.start) < 8.))
+                .map(Message::QuestMarker);
             *drag = None;
-            return (Captured, None);
+            return (Captured, message);
         }
 
         let motion = match event {
@@ -393,6 +443,12 @@ impl canvas::Program<Message> for TerrainView {
         if let Some((contact, position)) = motion
             && contact == active.contact
         {
+            if position.distance(active.start) >= 8. {
+                active.marker = None;
+            }
+            if active.marker.is_some() || self.view.viewport.zoom <= 1.0 {
+                return (Captured, None);
+            }
             let delta = position - active.start;
             let (x, y) = active.offset;
             return (
@@ -415,7 +471,7 @@ impl canvas::Program<Message> for TerrainView {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         // Canvas events omit window resizes. The next refresh uses the last drawn size.
-        self.canvas_size.set(bounds.size());
+        self.view.canvas_size.set(bounds.size());
         // Tiny Skia reads the frame clip in window coordinates even after Canvas
         // translates its paths. Let the surrounding Stack clip to the map.
         let mut layer = canvas::Frame::new(
@@ -425,23 +481,52 @@ impl canvas::Program<Message> for TerrainView {
                 bounds.y.max(0.0) + bounds.height,
             ),
         );
-        self.draw_overlays(&mut layer, bounds.size());
+        self.view
+            .draw_overlays(&mut layer, bounds.size(), self.navigation);
         vec![layer.into_geometry()]
     }
 }
 
 impl TerrainView {
-    fn draw_overlays(&self, layer: &mut canvas::Frame, size: Size) {
+    fn projection(&self, size: Size) -> Option<crate::terrain::MapProjection> {
+        self.current
+            .as_ref()
+            .map(|f| f.projection)
+            .or_else(|| self.request(size)?.projection().ok().flatten())
+    }
+
+    fn quest_at(&self, tap: Point, size: Size) -> Option<u64> {
+        let projection = self.projection(size);
+        self.place["quests"]
+            .as_array()?
+            .iter()
+            .take(120)
+            .filter_map(|m| {
+                let (x, y) = quest_position(m)?;
+                let (x, y) = if let Some(projection) = projection {
+                    projection.marker(x, y)?
+                } else {
+                    self.viewport.project(x, y)
+                };
+                let point = Point::new(size.width * x as f32, size.height * y as f32);
+                let distance = point.distance(tap);
+                (distance <= 16.).then_some((distance, m["questID"].as_u64()?))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+
+    fn draw_overlays(
+        &self,
+        layer: &mut canvas::Frame,
+        size: Size,
+        navigation: Option<Navigation<'_>>,
+    ) {
         let room = self.mode == Some(MapView::Room);
         let center = Point::new(size.width / 2.0, size.height / 2.0);
         let radius = size.width.min(size.height) * 0.35;
         let position = self.position();
-        let projection = if let Some(frame) = &self.current {
-            Some(frame.projection)
-        } else {
-            self.request(size)
-                .and_then(|request| request.projection().ok().flatten())
-        };
+        let projection = self.projection(size);
         let pixel = |(x, y): (f64, f64)| Point::new(size.width * x as f32, size.height * y as f32);
         let player = projection
             .map(|projection| pixel(projection.player()))
@@ -517,11 +602,99 @@ impl TerrainView {
                 Color::from_rgb(0.19, 0.27, 0.51),
             );
         }
+        if let Some(nav) = navigation {
+            let zone = self.place["mapID"].as_i64();
+            let gold = Color::from_rgb(1., 0.8, 0.2);
+            let ice = Color::from_rgb(0.35, 0.87, 1.);
+            let ring = |layer: &mut canvas::Frame, point, color| {
+                layer.stroke(
+                    &canvas::Path::circle(point, 10.),
+                    canvas::Stroke::default().with_width(2.5).with_color(color),
+                );
+            };
+            let dead = nav.docs.corpse_run();
+            if !dead {
+                let book = &nav.docs.questie;
+                if let Some(areas) = book.areas.as_ref().filter(|a| a.map == zone) {
+                    for area in &areas.areas {
+                        if Some(area.quest as u64) == nav.quest_id {
+                            for pt in area.points.iter().copied().filter_map(marker_point) {
+                                layer.fill(&canvas::Path::circle(pt, 3.), gold.scale_alpha(0.55));
+                            }
+                        }
+                    }
+                }
+                if let Some(available) = book.available.as_ref().filter(|a| a.map == zone) {
+                    for quest in &available.quests {
+                        if let Some(pt) = quest.x.zip(quest.y).and_then(marker_point) {
+                            layer.fill_text(canvas::Text {
+                                content: "!".into(),
+                                position: pt + Vector::new(-2., -9.),
+                                color: gold,
+                                size: 17.0.into(),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+                if let Some(point) = nav.target.and_then(marker_point) {
+                    ring(layer, point, gold);
+                }
+                if let Some(step) = nav
+                    .docs
+                    .polestar
+                    .step
+                    .as_ref()
+                    .filter(|s| Some(s.map) == zone)
+                    && let Some(point) = step.x.zip(step.y).and_then(marker_point)
+                {
+                    ring(layer, point, ice);
+                }
+            }
+            if let Some(projection) = projection {
+                let world = |c, x, y| projection.world_marker(c, x, y).map(pixel);
+                if let Some(path) = nav.docs.polestar.path.as_ref().filter(|p| p.death == dead) {
+                    for leg in &path.legs {
+                        let mut points = leg
+                            .points
+                            .iter()
+                            .filter_map(|&(x, y)| world(leg.continent, x, y));
+                        let Some(first) = points.next() else {
+                            continue;
+                        };
+                        let line = canvas::Path::new(|p| {
+                            p.move_to(first);
+                            for pt in points {
+                                p.line_to(pt);
+                            }
+                        });
+                        layer.stroke(
+                            &line,
+                            canvas::Stroke::default()
+                                .with_width(5.)
+                                .with_color(Color::BLACK.scale_alpha(0.75)),
+                        );
+                        layer.stroke(
+                            &line,
+                            canvas::Stroke::default()
+                                .with_width(2.5)
+                                .with_color(if dead { Color::WHITE } else { ice }),
+                        );
+                    }
+                }
+                if let Some(death) = &nav.docs.death
+                    && let (Some(c), Some(x), Some(y)) = (death.continent, death.x, death.y)
+                    && let Some(point) = world(c, x, y)
+                {
+                    ring(layer, point, Color::WHITE);
+                }
+            }
+        }
         for (quest, key) in [(false, "pois"), (true, "quests")] {
             for marker in self.place[key].as_array().into_iter().flatten().take(120) {
                 let ready = quest && marker["done"].as_bool() == Some(true);
-                let position = if ready {
-                    coordinates(&marker["tx"], &marker["ty"]).or_else(|| point(marker))
+                let position = if quest {
+                    quest_position(marker)
                 } else {
                     point(marker)
                 };
@@ -589,6 +762,15 @@ impl TerrainView {
     }
 }
 
+pub(crate) fn quest_position(marker: &Value) -> Option<(f64, f64)> {
+    if marker["done"] == true
+        && let Some(turn_in) = coordinates(&marker["tx"], &marker["ty"])
+    {
+        return Some(turn_in);
+    }
+    point(marker)
+}
+
 fn point(value: &Value) -> Option<(f64, f64)> {
     coordinates(&value["x"], &value["y"])
 }
@@ -652,5 +834,26 @@ fn draw_range(layer: &mut canvas::Frame, center: Point, radii: Point, size: Size
                 .with_width(1.5)
                 .with_color(Color::from_rgba(0.94, 0.83, 0.47, opacity)),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn turn_in_taps_and_world_route_endpoints_share_the_terrain_projection() {
+        let mut view = TerrainView::new(1.);
+        let place = json!({"mapID":47,"x":0.25,"y":0.6,
+            "rect":{"c":0,"t":1000,"b":0,"l":1000,"r":0},
+            "quests":[{"questID":101,"done":true,"x":0.15,"y":0.6,"tx":0.35,"ty":0.55}]});
+        view.refresh(None, MapView::Room, &place);
+        let size = Size::new(400., 400.);
+        let projection = view.projection(size).unwrap();
+        assert_eq!(projection.world_marker(0, 450., 650.), Some((0.75, 0.375)));
+        assert_eq!(projection.world_marker(1, 450., 650.), None);
+        assert_eq!(view.quest_at(Point::new(300., 150.), size), Some(101));
+        assert_eq!(view.quest_at(Point::new(100., 200.), size), None);
     }
 }

@@ -209,6 +209,7 @@ enum Message {
     Tick,
     Pick(Page),
     Show(Page),
+    Back,
     KeyboardToggle,
     Keyboard(game_keyboard::Message),
     TrackPad(trackpad::Message),
@@ -571,6 +572,7 @@ impl Companion {
             }
             Message::Show(Page::Room(_)) if matches!(self.page, Page::EditHome(_)) => Task::none(),
             Message::Show(page) => self.show(page),
+            Message::Back => self.back(),
             Message::KeyboardToggle => {
                 if !self.log.world.in_world {
                     self.page = Page::Home;
@@ -680,6 +682,13 @@ impl Companion {
                             return self.open_wheel(WheelKind::Spell, false);
                         }
                         rooms::Message::Chat(_) if room != CHAT || !self.log.world.in_world => {}
+                        rooms::Message::Quest(action) if self.rooms.quest_room(room.key) => {
+                            return self
+                                .rooms
+                                .quests
+                                .update(room.key, action, &self.log.world, self.controls.as_mut())
+                                .map(Message::Room);
+                        }
                         rooms::Message::Map(message) if room == MAP => {
                             self.room_map.update(message)
                         }
@@ -797,6 +806,9 @@ impl Companion {
         let was_trashing = previous_bags["trash"] == true;
         let previous_bag_cursor = crate::input_controls::bags::Slot::parse(&previous_bags["cur"]);
         let changed = self.poll_log();
+        if changed || was_in_world != self.log.world.in_world {
+            self.rooms.quests.sync(&self.log.world);
+        }
         let current_bags = &self.log.world.fields["bagsctl"];
         let bags_opened = !bags_were_open && current_bags["on"] == true;
         let bags_closed = bags_were_open && current_bags["note"] == "left-B";
@@ -904,6 +916,9 @@ impl Companion {
             if self.page == Page::Room(BUFFS) {
                 controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
             }
+            if in_world && room_open {
+                self.rooms.quests.keep_route(&self.log.world.docs, controls);
+            }
             if in_world {
                 controls.advance_bags(
                     &self.log.world.fields["bags"],
@@ -948,7 +963,10 @@ impl Companion {
             && !(matches!(self.page, Page::Room(room) if room.key == "bags")
                 && self.log.world.fields["bagsctl"]["on"] == true
                 && self.controls.is_some())
-            && let Some(button) = self.pad.as_ref().and_then(PadInput::take)
+            && let Some(button) = self.pad.as_ref().and_then(|pad| {
+                pad.take()
+                    .or_else(|| self.quest_repeat().then(|| pad.held_direction()).flatten())
+            })
         {
             let preview_open = self
                 .wheel
@@ -1026,6 +1044,9 @@ impl Companion {
                 self.return_from_relayed_pad()
             }
             PadEvent::Press(press) if self.relayed_pad => self.navigate_pad(press),
+            PadEvent::Repeat(button) if self.relayed_pad && self.quest_repeat() => {
+                self.navigate_pad(PadPress::Navigate(button))
+            }
             PadEvent::OpenerUp if self.relayed_pad && self.page == Page::HomeMenu => {
                 if self.controller.rules(WheelKind::Pause).open == controller::Open::Hold {
                     self.close_wheel()
@@ -1078,6 +1099,12 @@ impl Companion {
         }
     }
 
+    fn quest_repeat(&self) -> bool {
+        self.wheel.is_none()
+            && self.power == Power::Idle
+            && matches!(self.page, Page::Room(room) if self.rooms.quest_room(room.key))
+    }
+
     fn navigate_pad(&mut self, press: PadPress) -> Task<Message> {
         use PadPress::Navigate;
 
@@ -1125,6 +1152,17 @@ impl Companion {
                 .auras
                 .navigate(&self.log.world, self.viewport, button)
                 .map(Message::Room);
+        }
+        if let Page::Room(room) = self.page
+            && matches!(room.key, "map" | "quests")
+        {
+            if self.rooms.quest_room(room.key) {
+                if let Some(message) = self.rooms.quests.press(room.key, &self.log.world, press) {
+                    return self.update(Message::Room(message));
+                }
+            } else if press == Navigate(PadButton::Back) {
+                return self.back();
+            }
         }
         match press {
             Navigate(PadButton::Back) if self.relayed_pad => {
@@ -1305,6 +1343,9 @@ impl Companion {
             Page::Settings => return self.settings.focus(),
             Page::EditHome(_) => "edit-home-cancel",
             Page::HomeMenu => return Task::none(),
+            Page::Room(room) if matches!(room.key, "map" | "quests") => {
+                return Task::none();
+            }
             Page::Room(_) => "room-back",
         };
         focus::set(id)
@@ -1374,6 +1415,11 @@ impl Companion {
         if let Page::Room(room) = self.page {
             if let Some(task) = self.rooms.back_journal(room.key, &self.log.world.docs) {
                 return task.map(Message::Room);
+            }
+            if self.rooms.quest_room(room.key)
+                && let Some(message) = self.rooms.quests.back_action(room.key)
+            {
+                return self.update(Message::Room(message));
             }
             if self.rooms.dismiss_detail(room.key) {
                 return Task::none();
@@ -1597,14 +1643,22 @@ impl Companion {
             return self.edit_home_view(scale);
         }
         let layout = self.settings.bottom.layout();
+        let back = match self.page {
+            Page::Room(room) => self.rooms.back_label(room.key),
+            _ => None,
+        };
         let main = match self.page {
             Page::Settings => self.settings_view(),
             Page::Room(room) => container(
                 column![]
                     .push_maybe((room != BUFFS).then(|| {
                         self.red_action(
-                            "Back to Home",
-                            Message::Show(Page::Home),
+                            back.unwrap_or("Back to Home"),
+                            if back.is_some() {
+                                Message::Back
+                            } else {
+                                Message::Show(Page::Home)
+                            },
                             Some("room-back"),
                             142.0 * scale,
                             46.0 * scale,
@@ -1666,7 +1720,7 @@ impl Companion {
                     &self.dashboard,
                     self.page,
                     scale,
-                    self.pause.back_badge(),
+                    back.is_none().then(|| self.pause.back_badge()),
                     layout.xp_bar,
                 )
             }))
@@ -1749,10 +1803,20 @@ impl Companion {
         height: f32,
         size: f32,
     ) -> Element<'static, Message> {
+        let label = if matches!(message, Message::Back) {
+            format!("{}  {}", self.pause.back_badge().0.symbol, tr(label))
+        } else {
+            tr(label).into()
+        };
         focus::button_with_id(
             self.button_art
                 .button(
-                    text(tr(label)).size(size).center().width(Fill).height(Fill),
+                    text(label)
+                        .shaping(text::Shaping::Advanced)
+                        .size(size)
+                        .center()
+                        .width(Fill)
+                        .height(Fill),
                     1,
                     |theme, status| skin::button_style(theme, skin::Button::Red, status),
                 )

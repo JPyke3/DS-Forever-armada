@@ -3085,10 +3085,6 @@ do
         local okG, raw = false, nil
         if P.active or P.psOn() or gh then okG, raw = pcall(P.geom) end
         pcall(P.diag, okG, raw)
-        if not P.active and not P.psOn() and not gh then
-            if P.legs then P.legs, P.legSig, P.legsAt = nil, nil, nil end
-            return
-        end
         local okR, legs, sig = false, nil, nil
         if okG and raw then okR, legs, sig = pcall(P.route, false, raw) end
         -- pn3 (the user, 2026-11-11: "The polestar doted line needs its own kind of marker to point on the compass to keep players on
@@ -3097,10 +3093,16 @@ do
         local okF, full, fsig = false, nil, nil
         if okR and legs then okF, full, fsig = pcall(P.route, true, raw) end
         if okF and full then P.legs, P.legSig, P.legsAt = full, fsig, GetTime() else P.legs, P.legSig, P.legsAt = nil, nil, nil end
-        if not okR or not legs then return end
-        if sig ~= P.sig or GetTime() - P.sentAt > 10 then
-            P.sig, P.sentAt = sig, GetTime()
-            pcall(function() WC.send(WC.encode({ type = "pnavroute", v = "pn9", legs = legs })); WC.push() end)
+        if not okR or not legs or #legs == 0 then
+            if P.published then
+                P.published, P.sig = nil, nil
+                pcall(function() WC.send(WC.encode({ type = "pnavroute", v = "pn9", none = true })); WC.push() end)
+            end
+            return
+        end
+        if sig ~= P.sig or gh ~= P.wasGhost or GetTime() - P.sentAt > 10 then
+            P.sig, P.sentAt, P.published, P.wasGhost = sig, GetTime(), true, gh
+            pcall(function() WC.send(WC.encode({ type = "pnavroute", v = "pn9", death = gh, legs = legs })); WC.push() end)
         end
     end)
 end
@@ -3835,8 +3837,9 @@ function WC.pg.summary()
     end
     d.cp = (d.s == nil and d.l == nil) or nil                          -- the guide is done (no current step)
     -- the path choice: waiting (Home's "Choose your path" row) always; which one the tab would show only while it is open
+    local from, waiting
     if open then
-        local from, waiting = WC.pg.routeFrom(E, G, id, g, level)
+        from, waiting = WC.pg.routeFrom(E, G, id, g, level)
         if waiting then d.rw = true end
         if from ~= nil then d.rc = true; d.fs = WC.pg.hash(from) end
     elseif d.cp and type(E.PendingRouteChoice) == "function" then
@@ -3881,7 +3884,7 @@ function WC.pg.summary()
             end
         end
     end
-    return d
+    return d, from
 end
 
 -- ---- one step's details (pgstep): its title, note and goals (status box, words, cur / max when plain)
@@ -4013,12 +4016,17 @@ function WC.pg.flush(force)
             if lsig ~= WC.pg.listSig then WC.pg.listSig = lsig; WC.pg.send(ld) end
         end
     end
-    local okS, d = pcall(WC.pg.summary)
+    local okS, d, from = pcall(WC.pg.summary)
     if not okS or type(d) ~= "table" then return end
     local sig = WC.encode(d)
     if force or sig ~= WC.pg.sig or GetTime() - WC.pg.sentAt > WC.pg.EVERY_S then
         WC.pg.sig, WC.pg.sentAt = sig, GetTime()
         WC.pg.send(d)
+    end
+    if open then
+        local route = WC.pg.routeDoc(E, from)
+        local rsig = WC.encode(route)
+        if rsig ~= WC.pg.routeSig then WC.pg.routeSig = rsig; WC.pg.send(route) end
     end
     -- the shown step's goals (the details beside the list): when they changed
     if open and d.have and not d.none and d.s then
@@ -4034,11 +4042,21 @@ end
 -- (stamp 469, pg1 review) only keeps the open going, so the step pass runs on Polestar's own changes (the design: the Thor's CPU)
 function WC.pg.opened()
     WC.pg.openAt = GetTime()
-    WC.pg.listSig, WC.pg.stepSig, WC.pg.titlesSig = nil, nil, nil
+    WC.pg.listSig, WC.pg.stepSig, WC.pg.titlesSig, WC.pg.routeSig = nil, nil, nil, nil
     WC.pg.stepsDirty = false
     pcall(WC.pg.listen)
     pcall(WC.pg.pass)
     WC.pg.flush(true)
+end
+
+-- Armada has no Android tab lease. Refresh on a fresh snapshot and keep the sliced pass on changes.
+if WC.onSnapshot then
+    WC.onSnapshot("polestar", function(reason)
+        if not WC.pg.api() then return end
+        if reason == "login" or reason == "manual" or (reason == "heartbeat" and not WC.pg.isOpen()) then
+            WC.pg.opened()
+        end
+    end)
 end
 
 -- ---- one framed command: run it when whole, right and still meant for what Polestar shows

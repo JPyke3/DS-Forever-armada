@@ -63,6 +63,7 @@ pub(crate) enum PadEvent {
     Released,
     OpenerUp,
     Press(PadPress),
+    Repeat(PadButton),
     Shortcut(WheelShortcut),
     Aim(Sector),
     Center(Sector),
@@ -90,6 +91,8 @@ impl PadEvent {
                 "PADDRIGHT" => WheelShortcut::Keyboard,
                 _ => return None,
             }),
+            ("repeat", Some(key), None) if key == "PADDUP" => Self::Repeat(PadButton::Up),
+            ("repeat", Some(key), None) if key == "PADDDOWN" => Self::Repeat(PadButton::Down),
             ("press", Some(key), None) => Self::Press(match key.as_str()? {
                 "PAD1" => PadPress::Navigate(PadButton::Accept),
                 "PAD2" => PadPress::Navigate(PadButton::Back),

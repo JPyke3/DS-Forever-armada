@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     thread,
+    time::{Duration, Instant},
 };
 
 use unicode_casefold::UnicodeCaseFold;
@@ -28,17 +29,17 @@ pub(crate) enum PadButton {
     Right,
 }
 
-fn button_event(path: &str, payload: &glib::Variant) -> Option<PadButton> {
+fn button_event(path: &str, payload: &glib::Variant) -> Option<(PadButton, bool)> {
     let target = path.strip_prefix(TARGET_PATH)?;
     if target.is_empty() || !target.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
 
     let (name, value) = payload.get::<(String, f64)>()?;
-    if value != 1.0 {
+    if !matches!(value, 0.0 | 1.0) {
         return None;
     }
-    match name.strip_prefix("DBus:").unwrap_or(&name) {
+    let button = match name.strip_prefix("DBus:").unwrap_or(&name) {
         "ui_accept" => Some(PadButton::Accept),
         "ui_back" => Some(PadButton::Back),
         "ui_up" => Some(PadButton::Up),
@@ -46,7 +47,8 @@ fn button_event(path: &str, payload: &glib::Variant) -> Option<PadButton> {
         "ui_left" => Some(PadButton::Left),
         "ui_right" => Some(PadButton::Right),
         _ => None,
-    }
+    }?;
+    Some((button, value == 1.0))
 }
 
 /// InputPlumber's system-bus receiver for an Iced window.
@@ -82,6 +84,10 @@ impl PadInput {
         self.queue.lock().unwrap().set_active(active);
     }
 
+    pub(crate) fn held_direction(&self) -> Option<PadButton> {
+        self.queue.lock().unwrap().repeat(Instant::now())
+    }
+
     pub(crate) fn take(&self) -> Option<PadButton> {
         self.queue.lock().unwrap().buttons.pop_front()
     }
@@ -99,8 +105,8 @@ async fn receive_buttons(queue: Arc<Mutex<PadQueue>>) {
         None,
         gio::DBusSignalFlags::NONE,
         move |signal| {
-            if let Some(button) = button_event(signal.object_path, signal.parameters) {
-                queue.lock().unwrap().push(button);
+            if let Some((button, down)) = button_event(signal.object_path, signal.parameters) {
+                queue.lock().unwrap().edge(button, down, Instant::now());
             }
         },
     );
@@ -113,6 +119,7 @@ const MAX_PENDING_BUTTONS: usize = 32;
 struct PadQueue {
     active: bool,
     buttons: VecDeque<PadButton>,
+    held: Option<(PadButton, Instant)>,
 }
 
 impl PadQueue {
@@ -120,7 +127,27 @@ impl PadQueue {
         self.active = active;
         if !active {
             self.buttons.clear();
+            self.held = None;
         }
+    }
+
+    fn edge(&mut self, button: PadButton, down: bool, now: Instant) {
+        if down && self.active {
+            self.held = matches!(button, PadButton::Up | PadButton::Down)
+                .then_some((button, now + Duration::from_millis(400)));
+            self.push(button);
+        } else if self.held.is_some_and(|(key, _)| key == button) {
+            self.held = None;
+        }
+    }
+
+    fn repeat(&mut self, now: Instant) -> Option<PadButton> {
+        let (button, due) = self.held.as_mut()?;
+        if now < *due {
+            return None;
+        }
+        *due = now + Duration::from_millis(150);
+        Some(*button)
     }
 
     fn push(&mut self, button: PadButton) {
@@ -352,19 +379,19 @@ mod tests {
     use glib::variant::ObjectPath;
 
     #[test]
-    fn input_plumber_dispatches_only_navigation_button_presses() {
+    fn input_plumber_dispatches_only_navigation_button_edges() {
         let path = format!("{TARGET_PATH}12");
         assert_eq!(
             button_event(&path, &("DBus:ui_down", 1.0_f64).to_variant()),
-            Some(PadButton::Down)
+            Some((PadButton::Down, true))
         );
         assert_eq!(
             button_event(&path, &("ui_accept", 1.0_f64).to_variant()),
-            Some(PadButton::Accept)
+            Some((PadButton::Accept, true))
         );
         assert_eq!(
             button_event(&path, &("ui_accept", 0.0_f64).to_variant()),
-            None
+            Some((PadButton::Accept, false))
         );
         assert_eq!(button_event(&path, &("ui_accept", true).to_variant()), None);
         assert_eq!(
@@ -375,6 +402,26 @@ mod tests {
             button_event(TARGET_PATH, &("ui_accept", 1.0_f64).to_variant()),
             None
         );
+    }
+
+    #[test]
+    fn quest_list_repeats_only_held_vertical_directions() {
+        let mut queue = PadQueue::default();
+        let start = Instant::now();
+        queue.set_active(true);
+        queue.edge(PadButton::Right, true, start);
+        assert_eq!(queue.repeat(start + Duration::from_secs(1)), None);
+        queue.edge(PadButton::Down, true, start);
+        assert_eq!(queue.repeat(start), None);
+        assert_eq!(
+            queue.repeat(start + Duration::from_millis(410)),
+            Some(PadButton::Down)
+        );
+        queue.edge(PadButton::Down, false, start + Duration::from_millis(420));
+        assert_eq!(queue.repeat(start + Duration::from_secs(1)), None);
+        queue.edge(PadButton::Up, true, start);
+        queue.set_active(false);
+        assert_eq!(queue.repeat(start + Duration::from_secs(1)), None);
     }
 
     #[test]

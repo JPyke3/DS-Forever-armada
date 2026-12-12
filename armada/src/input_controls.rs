@@ -16,6 +16,7 @@ use crate::platform::touch::{TouchAim, TouchKey, bind_selected_game};
 mod auras;
 pub(crate) mod bags;
 mod pad;
+pub(crate) mod polestar;
 mod quit;
 use quit::Quit;
 mod settings;
@@ -84,6 +85,7 @@ enum Request {
 enum Dispatch {
     One(Request),
     TapBatch(Vec<Tap>),
+    Polestar(Vec<(u32, Tap)>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -115,6 +117,7 @@ enum PostOrigin {
     Spell,
     Bag,
     Aura,
+    Polestar,
 }
 
 pub(crate) struct InputControls {
@@ -167,9 +170,18 @@ impl InputControls {
         thread::Builder::new()
             .name("dsf-touch-controls".into())
             .spawn(move || {
+                let mut pnav_ready = [Instant::now(); 40];
                 for dispatch in dispatches {
                     let result = match dispatch {
                         Dispatch::One(request) => post(request),
+                        Dispatch::Polestar(taps) => taps.into_iter().try_for_each(|(col, tap)| {
+                            // TapPad ignores a second press on the same cell within 250 ms.
+                            let ready = &mut pnav_ready[col as usize];
+                            thread::sleep(ready.saturating_duration_since(Instant::now()));
+                            post(Request::Tap(tap))?;
+                            *ready = Instant::now() + COOLDOWN;
+                            Ok(())
+                        }),
                         Dispatch::TapBatch(taps) => {
                             taps.into_iter().try_for_each(|tap| post(Request::Tap(tap)))
                         }
@@ -655,6 +667,7 @@ impl InputControls {
                     self.state.spells.status = error.to_string();
                 }
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
+                PostOrigin::Polestar => eprintln!("DS Forever Polestar: {error}"),
                 PostOrigin::Bag => self.state.bags.status = error.to_string(),
                 PostOrigin::Cast => eprintln!("DS Forever touch cast: {error}"),
                 PostOrigin::Portrait(requested) => {
