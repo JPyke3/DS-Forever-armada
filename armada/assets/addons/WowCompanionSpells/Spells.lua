@@ -2035,7 +2035,7 @@ function MR.openDraft(idx, at)
     local name, _, body = MR.info(i)
     local lines = MR.lines(body)
     local d = st.draft
-    local same = d and d.mac == name and d.idx == idx and (idx == nil and d.at == at or (idx and d.orig == lines[idx]))
+    local same = d and d.mac == name and d.i == i and d.body == body and d.idx == idx and (idx ~= nil or d.at == at)
     if not same then
         if idx then
             local L = MR.parse(lines[idx])
@@ -2044,6 +2044,7 @@ function MR.openDraft(idx, at)
         else
             d = { mac = name, i = i, idx = nil, at = at, L = MR.newLine() }
         end
+        d.body = body
         st.draft = d
     end
     st.mode, st.pop, st.remAt = "build", nil, nil
@@ -2525,7 +2526,7 @@ function MR.doc()
     local c = MR.counts()
     local d = { v = SV, ready = MR.ready() or nil, off = MR.off() or nil, win = MR.winShown() or nil, cb = combat() or nil,
                 norow = st.norow or nil, sh = MR.shared() or nil, tab = st.tab, cnt = c, me = TSs(function() return UnitName("player") end),
-                mode = st.mode, note = st.note,
+                mode = st.mode, note = st.note, armada = "mac1", ack = st.ackN,
                 ctl = { held = ctlr.held or nil, want = ctlr.want and true or false, why = ctlr.why, cap = capture() ~= nil } }
     local keys = MR.keys()
     if keys then
@@ -2554,8 +2555,8 @@ function MR.doc()
             if it.plus then cells[k] = { plus = true }
             else
                 local n, ic, b = MR.info(it.abs)
-                -- s20: this macro has an edit not saved (the draft's macro, by name: a draft follows its macro's name)
-                local wsd = st.draft and MR.dirty(st.draft) and n ~= nil and st.draft.mac == n
+                -- A duplicate name does not share this draft.
+                local wsd = st.draft and st.draft.i == it.abs and MR.dirty(st.draft) and n ~= nil and st.draft.mac == n
                 cells[k] = { n = n or "", i = ic, lk = MR.isDS(n, b) or nil, ws = wsd or nil }
             end
         end
@@ -2571,7 +2572,7 @@ function MR.doc()
         d.mac = { n = n, i = ic, lines = lines, len = #(b or ""), lock = (#lock > 0) and lock or nil, more = (#lines > MR.LINE_ROWS) or nil,
                   lk = MR.isDS(n, b) or nil }
         -- s20: just saved (SAVED_S); other macros with this name (the bar's by-name reads, ours and the router's, find the FIRST)
-        if st.svAt and n and st.svName == n and GetTime() - st.svAt <= MR.SAVED_S then d.sv = true end
+        if st.svAt and st.svIndex == i and st.svName == n and st.svBody == b and GetTime() - st.svAt <= MR.SAVED_S then d.sv = true end
         local tw = n and (MR.named(n) - 1) or 0
         if tw > 0 then d.tw = tw end
     end
@@ -2600,7 +2601,7 @@ function MR.doc()
             d.tiles = tiles
         end
         local dr = st.draft
-        if dr and dr.mac == (d.mac and d.mac.n) then d.dr = { n = dr.idx, at = dr.at } end
+        if dr and dr.i == i and dr.mac == (d.mac and d.mac.n) then d.dr = { n = dr.idx, at = dr.at } end
         if st.pop then d.pop = MR.popDoc(st.pop) end
         -- s15: Y opens More now (the app's More button carries the Y glyph only then): not on a line (its Move), not in Move
         local yl = tonumber((st.efk or ""):match("^l(%d+)$") or "")
@@ -2629,7 +2630,7 @@ function MR.doc()
     elseif view == "build" and st.draft then
         d.b = MR.buildDoc(st.draft, lines)
     end
-    if st.kbd then d.kbd = { name = st.kbd.name, text = st.kbd.text, max = st.kbd.max, line = st.kbd.line } end
+    if st.kbd then d.kbd = { name = st.kbd.name, text = st.kbd.text, max = st.kbd.max, line = st.kbd.line }; d.kid = st.kbd.id end
     return d
 end
 -- a press / tap's answer goes at once; an event's (soon) only when the document changed
@@ -2776,6 +2777,12 @@ end
 function MR.kbdOpen(name, text, max, line, at)
     if type(WC.chatField) ~= "table" or type(WC.chatField.open) ~= "function" then MR.ack(name, false, "no keyboard") return false end
     st.kbd = { name = name, text = text or "", max = max, line = line, at = at, back = st.mode }
+    st.kbd.id = st.n + 1
+    if name == "macline" then
+        st.kbd.i = MR.selIndex()
+        st.kbd.body = select(3, MR.info(st.kbd.i or 0))
+        if st.mode == "build" and st.draft then st.kbd.i, st.kbd.body = st.draft.i, st.draft.body end
+    end
     local ok = pcall(WC.chatField.open, { name = name, text = text or "", max = max,
         holds = function() return ctlr.held == true end,
         done = function(typed) return MR.kbdDone(typed) end })
@@ -2811,6 +2818,7 @@ function MR.kbdDone(typed)
     local ok, err
     if k.name == "macnew" then ok, err = MR.create(typed)
     elseif k.name == "macname" then ok, err = MR.rename(typed)
+    elseif k.i ~= MR.selIndex() or select(3, MR.info(k.i or 0)) ~= k.body then err = "changed"
     else ok, err = MR.setLine(k.line, k.at, typed) end
     if not ok then MR.ack(k.name, false, err); MR.emit() return false, err end
     MR.ack(k.name, true)
@@ -2862,8 +2870,10 @@ function MR.writeBody(i, name, nb, icon)                                -- s17: 
     local why = MR.canWrite()
     if why then return false, why end
     if type(nb) ~= "string" or #nb > MR.BODY_MAX then return false, "long" end
+    if MR.locked(i) then return false, "locked" end
     local ok = CALL(function() return EditMacro(i, nil, icon, nb) end)
-    if not ok or not MR.findAndFocus(name, i) then return false, "refused" end
+    local actual, _, body = MR.info(i)
+    if not ok or actual ~= name or body ~= nb or not MR.findAndFocus(name, i) then return false, "refused" end
     MR.written(i, name, nb)
     return true
 end
@@ -2874,6 +2884,7 @@ end
 -- by-name reads find the FIRST) }. Nothing else is written
 function MR.written(i, name, nb)
     st.svAt, st.svName = GetTime(), name
+    st.svIndex, st.svBody = i, nb
     local w = { i = i, tab = (i > (MR.maxes())) and "c" or "g", len = #nb }
     local pm = WC.padMap
     if type(pm) == "table" and type(pm.macroEdited) == "function" then
@@ -2958,7 +2969,7 @@ function MR.bDone(op)
     if h then st.bc = hc or st.bc; MR.ack(op, false, h) return end
     local why = MR.canWrite()
     if why then MR.ack(op, false, why) return end
-    if d.idx and lines[d.idx] ~= d.orig then MR.ack(op, false, "changed") return end   -- the macro changed elsewhere meanwhile
+    if d.i ~= i or d.mac ~= name or d.body ~= body then MR.ack(op, false, "changed") return end
     if not MR.dirty(d) then
         st.draft, st.pop, st.mode = nil, nil, "edit"
         st.efk = "l" .. d.idx
@@ -3360,7 +3371,8 @@ function MR.eRemove()
     MR.ack("remove", ok, err)
     if not ok then return end
     local d = st.draft                                                   -- a draft held for this macro follows its line
-    if d and d.mac == name then
+    if d and d.i == i and d.mac == name and d.body == body then
+        d.body = MR.join(lines)
         if d.idx == l then st.draft = nil
         elseif d.idx and d.idx > l then d.idx = d.idx - 1
         elseif not d.idx and d.at and d.at > l then d.at = d.at - 1 end
@@ -3812,7 +3824,8 @@ MR.hookWindow()
 if type(WC.pad) == "table" and type(WC.pad.onLayout) == "function" then pcall(WC.pad.onLayout, function() if WC.pad.rows[MR.ROW] then MR.soon() end end) end
 if type(WC.snapshot) == "function" then
     pcall(WC.onSnapshot or function(_, fn) hooksecurefunc(WC, "snapshot", fn) end, "macros", function(reason)
-        if reason == "heartbeat" or reason == "login" then MR.soon() end
+        if reason == "heartbeat" and ctlr.want then MR.emit()
+        elseif reason == "heartbeat" or reason == "login" then MR.soon() end
         MR.retake()
     end)
 end
