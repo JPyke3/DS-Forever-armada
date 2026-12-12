@@ -1,4 +1,9 @@
 use super::*;
+use crate::companion::focus::confirm_button;
+use crate::input_controls::{
+    InputControls, PadPress,
+    professions::{Action, Intent},
+};
 use iced::widget::column;
 
 fn profession_overview<'a>(message: String, art: &Art) -> Pane<'a> {
@@ -41,6 +46,8 @@ fn profession_overview<'a>(message: String, art: &Art) -> Pane<'a> {
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
     Page(Option<u32>),
+    Count(u32),
+    Send(Intent),
     Recipe(u32, u32),
 }
 
@@ -48,6 +55,7 @@ pub(crate) enum Event {
 pub(crate) struct State {
     page: Option<u32>,
     recipe: Option<u32>,
+    count: u32,
 }
 
 fn line(world: &World, id: u32) -> Option<&Value> {
@@ -97,12 +105,18 @@ fn recipe(book: &Value, id: u32) -> Option<&Value> {
 
 impl State {
     pub(crate) fn enter(&mut self, world: &World) {
-        self.update(Event::Page(active(world)), world);
+        self.update(Event::Page(active(world)), world, None);
     }
 
-    pub(crate) fn update(&mut self, event: Event, world: &World) {
+    pub(crate) fn update(
+        &mut self,
+        event: Event,
+        world: &World,
+        controls: Option<&mut InputControls>,
+    ) {
         match event {
             Event::Page(page) => {
+                self.count = 1;
                 self.page = page.filter(|&id| line(world, id).is_some());
                 self.recipe = (self.page == active(world))
                     .then(|| icon_id(&world.fields["professions"]["sel"]))
@@ -112,12 +126,60 @@ impl State {
                 if self.page == Some(id) && recipe(book(world, id).0, rid).is_some() =>
             {
                 self.recipe = Some(rid);
+                self.count = 1;
+                if let Some(controls) = controls
+                    && let Some(intent) = Intent::new(world, id, rid, Action::Select)
+                {
+                    controls.profession_action(world, &intent);
+                }
+            }
+            Event::Count(n) => self.count = n.clamp(1, 26),
+            Event::Send(intent) if intent.matches(self.page, self.recipe, self.count) => {
+                if let Some(controls) = controls {
+                    controls.profession_action(world, &intent);
+                }
             }
             _ => {}
         }
     }
 
-    pub(super) fn view(&self, world: &World, art: &Art) -> Pane<'static> {
+    pub(crate) fn shortcut(&self, press: PadPress, world: &World) -> Option<Event> {
+        match press {
+            PadPress::PageLeft | PadPress::PageRight => {
+                let pages: Vec<_> = std::iter::once(None)
+                    .chain(
+                        rows(&world.fields["professions"]["list"], 7)
+                            .filter(|p| p["craft"] == true)
+                            .filter_map(|p| icon_id(&p["id"]).map(Some)),
+                    )
+                    .collect();
+                let from = pages.iter().position(|&id| id == self.page).unwrap_or(0);
+                let step = if press == PadPress::PageRight {
+                    1
+                } else {
+                    pages.len() - 1
+                };
+                Some(Event::Page(pages[(from + step) % pages.len()]))
+            }
+            PadPress::FaceLeft => {
+                let id = self.page?;
+                let intent = if active(world) == Some(id) {
+                    Intent::new(world, id, self.recipe?, Action::Create(self.count))?
+                } else {
+                    Intent::new(world, id, 0, Action::Open)?
+                };
+                Some(Event::Send(intent))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn view(
+        &self,
+        world: &World,
+        art: &Art,
+        controls: Option<&InputControls>,
+    ) -> Pane<'static> {
         let overview = &world.fields["professions"];
         if !overview["list"].is_array() {
             return note(tr("Waiting for this room's data from WoW.")).into();
@@ -166,14 +228,21 @@ impl State {
             }
         }
         let body = if let Some((id, profession)) = page {
-            self.page_view(world, art, id, profession)
+            self.page_view(world, art, id, profession, controls)
         } else {
             pane_scroll(cards).into()
         };
         column![tabs(buttons), body].spacing(8).into()
     }
 
-    fn page_view(&self, world: &World, art: &Art, id: u32, profession: &Value) -> Pane<'static> {
+    fn page_view(
+        &self,
+        world: &World,
+        art: &Art,
+        id: u32,
+        profession: &Value,
+        controls: Option<&InputControls>,
+    ) -> Pane<'static> {
         let (book, live) = book(world, id);
         let mut page = column![
             row![
@@ -183,6 +252,40 @@ impl State {
             .spacing(12)
         ]
         .spacing(6);
+        if active(world) != Some(id) {
+            page = page.push(game_button(
+                "Open in WoW",
+                world,
+                controls,
+                Intent::new(world, id, 0, Action::Open),
+            ));
+        }
+        if let Some(controls) = controls {
+            add_text(&mut page, controls.profession_status(), GOLD);
+        } else {
+            page = page.push(note("Inspect only. Start WoW with Armada to craft."));
+        }
+        let busy = &world.fields["professions"]["busy"];
+        if let Some(n) = count(&busy["n"]).filter(|&n| n > 0) {
+            let made = count(&busy["made"]).unwrap_or(0);
+            let cast = &busy["cast"];
+            let part = match (count(&cast["el"]), count(&cast["d"])) {
+                (Some(el), Some(d)) if d > 0 => ((el as f32
+                    + world
+                        .profession_at
+                        .map_or(0., |at| at.elapsed().as_secs_f32() * 1000.))
+                    / d as f32)
+                    .min(1.),
+                _ => 0.,
+            };
+            page = page.push(
+                row![
+                    text(format!("Crafting {made} / {n}")),
+                    progress_bar(0.0..=n as f32, made as f32 + part)
+                ]
+                .spacing(8),
+            );
+        }
         if !book["r"].is_array() {
             let reason = if active(world) == Some(id) {
                 "Waiting for WoW to send the open recipe book."
@@ -225,7 +328,43 @@ impl State {
             entries = entries.push(note("No learned recipes reported."));
         }
         let details = if let Some(r) = self.recipe.and_then(|rid| recipe(book, rid)) {
-            recipe_details(r)
+            let rid = self.recipe.unwrap();
+            let mut details = recipe_details(r, world, self.count);
+            if live {
+                if world.fields["professions"]["sel"] != rid {
+                    details = details.push(note(if r["slot"].is_number() {
+                        "Select this recipe in WoW before creating."
+                    } else {
+                        "No selection cell for this recipe."
+                    }));
+                }
+                let max = count(&r["n"]).unwrap_or_default().min(26) as u32;
+                let change = |label: &str, n: u32| {
+                    press(
+                        action(text(label.to_owned()), false),
+                        Message::Profession(Event::Count(n)),
+                    )
+                };
+                let amount = row![
+                    change("−", self.count.saturating_sub(1)),
+                    text(self.count.to_string()),
+                    change("+", (self.count + 1).min(max))
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center);
+                let create = |label: &str, a| {
+                    game_button(label, world, controls, Intent::new(world, id, rid, a))
+                };
+                details = details.push(amount).push(
+                    row![
+                        create("Create", Action::Create(self.count)),
+                        create("Create All", Action::All)
+                    ]
+                    .spacing(4)
+                    .wrap(),
+                );
+            }
+            details
         } else {
             column![note(tr("Select a recipe"))]
         };
@@ -241,7 +380,30 @@ impl State {
     }
 }
 
-fn recipe_details(r: &Value) -> Column<'static, Message> {
+fn game_button(
+    label: &str,
+    world: &World,
+    controls: Option<&InputControls>,
+    intent: Option<Intent>,
+) -> Pane<'static> {
+    let button = action(text(label.to_owned()).size(16), false);
+    if let Some(intent) = intent.filter(|i| controls.is_some_and(|c| c.can_profession(world, i))) {
+        confirm_button(button, Message::Profession(Event::Send(intent)))
+    } else {
+        button.into()
+    }
+}
+
+fn have(world: &World, item: &Value) -> u64 {
+    rows(&world.fields["bags"]["items"], 512)
+        .filter(|it| {
+            it["id"] == item["item"] && it["id"].is_number() && it["bag"].as_u64().unwrap_or(0) <= 4
+        })
+        .map(|it| count(&it["count"]).unwrap_or(1))
+        .fold(0, u64::saturating_add)
+}
+
+fn recipe_details(r: &Value, world: &World, amount: u32) -> Column<'static, Message> {
     let mut details = column![heading(word(&r["name"])).size(21)].spacing(5);
     add_text(&mut details, clean(&r["desc"], 1000, false), INK);
     add_text(&mut details, word(&r["why"]), GOLD);
@@ -261,10 +423,17 @@ fn recipe_details(r: &Value) -> Column<'static, Message> {
                     .unwrap_or_default()
             )
         });
-        details = details.push(text(format!(
-            "{} × {name}",
-            count(&item["need"]).unwrap_or(1)
-        )));
+        let need = count(&item["need"])
+            .unwrap_or(1)
+            .saturating_mul(u64::from(amount));
+        let have = have(world, item);
+        details = details.push(
+            text(format!("{have} / {need}  {name}")).color(if have < need {
+                Color::from_rgb8(250, 131, 110)
+            } else {
+                INK
+            }),
+        );
     }
     for tip in rows(&r["tip"], 16) {
         add_text(

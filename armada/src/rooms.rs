@@ -268,7 +268,7 @@ pub fn view<'a>(
         "quests" => state
             .quests
             .view(world, &art, controller.glyphs.badge(controller::Face::A)),
-        "professions" => state.professions.view(world, &art),
+        "professions" => state.professions.view(world, &art, controls),
         "collections" => {
             collections::view(&world.docs.collections, &state.collections, &art, controls)
         }

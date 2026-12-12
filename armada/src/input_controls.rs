@@ -18,6 +18,7 @@ pub(crate) mod bags;
 pub(crate) mod book;
 mod pad;
 pub(crate) mod polestar;
+pub(crate) mod professions;
 mod quit;
 use quit::Quit;
 mod settings;
@@ -118,6 +119,7 @@ enum PostOrigin {
     Spell,
     Bag,
     Aura,
+    Profession,
     Polestar,
     Book,
 }
@@ -675,6 +677,7 @@ impl InputControls {
                     self.state.spells.status = error.to_string();
                 }
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
+                PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Polestar => eprintln!("DS Forever Polestar: {error}"),
                 PostOrigin::Bag => self.state.bags.status = error.to_string(),
@@ -736,6 +739,7 @@ struct ControlState {
     spells: spellbook::SpellFeed,
     book: book::Book,
     bags: bags::BagFeed,
+    professions: professions::Feed,
     auras: auras::AuraFeed,
     portrait_cell: Option<(SystemTime, u32)>,
     setting: Option<Attempt>,
@@ -763,6 +767,7 @@ impl ControlState {
             spells: Default::default(),
             book: Default::default(),
             bags: Default::default(),
+            professions: Default::default(),
             auras: Default::default(),
             portrait_cell: None,
             setting: None,
@@ -798,6 +803,7 @@ impl ControlState {
     }
 
     fn clear_requests(&mut self) {
+        self.professions = Default::default();
         self.auras = Default::default();
         self.book.invalidate();
         self.setting = None;
@@ -912,6 +918,11 @@ impl ControlState {
             }
             Some("gamemenu" | "gmack") if let Some(stamp) = stamp() => {
                 self.observe_game_menu(doc, stamp, now);
+            }
+            Some(kind @ ("prof" | "profrec" | "profpad" | "profack"))
+                if self.phase == WorldPhase::Ready =>
+            {
+                self.professions.observe(kind, doc, stamp(), now);
             }
             Some("auras") if self.phase == WorldPhase::Ready => {
                 self.auras.observe(doc, stamp());

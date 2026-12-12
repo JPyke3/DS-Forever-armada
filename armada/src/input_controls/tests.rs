@@ -2557,3 +2557,63 @@ fn disenchant_rare_prompt_and_secure_cell_require_the_same_live_item() {
         );
     }
 }
+
+fn profession_fixture() -> (Fixture, crate::world::World) {
+    let mut f = Fixture::new();
+    let mut report = hub();
+    let pad = &mut report["hub"]["pad"];
+    pad["popupTop"] = json!(126);
+    pad["rows"] = json!({"prof":47,"profsel":48,"profopen":49,"iact":8,"pause":10});
+    pad["sizes"] = json!({"prof":40,"profsel":40,"profopen":4,"iact":40,"pause":60});
+    let mut w = crate::world::World::default();
+    w.in_world = true;
+    w.fields = json!({
+        "professions":{"v":"p30","cb":false,"held":true,"who":"Test-Realm","open":165,"list":[{"id":165,"craft":true,"oslot":2}],
+            "ctl":{"make:1":0,"make:2":1,"all":26,"page":30,"free":31,"space":38,"fav":39},"pad":pad},
+        "recipes":{"v":"p30","who":"Test-Realm","id":165,"r":[{"id":10,"n":3,"slot":2}]}
+    });
+    f.observe(report);
+    f.observe(json!({"type":"prof","p":w.fields["professions"]}));
+    f.observe(json!({"type":"profrec","p":w.fields["recipes"]}));
+    (f, w)
+}
+
+#[test]
+fn professions_select_then_create_only_the_confirmed_recipe_on_a_new_press() {
+    use professions::{Action, Intent};
+    let (mut f, mut w) = profession_fixture();
+    let select = Intent::new(&w, 165, 10, Action::Select).unwrap();
+    f.controls.profession_action_at(&w, &select, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (372., 108., 378., 110.));
+    f.advance(seconds(1));
+    f.observe(json!({"type":"profack","v":"p30","op":"select","id":10,"ok":true}));
+    assert!(Intent::new(&w, 165, 10, Action::Create(1)).is_none());
+    w.fields["professions"]["sel"] = json!(10);
+    f.observe(json!({"type":"prof","p":w.fields["professions"]}));
+    assert!(f.taps.try_recv().is_err());
+    let create = Intent::new(&w, 165, 10, Action::Create(2)).unwrap();
+    assert!(Intent::new(&w, 165, 10, Action::Create(4)).is_none());
+    for (key, bad) in [
+        ("sel", json!(11)),
+        ("busy", json!({"id":10})),
+        ("foreign", json!(true)),
+        ("cb", json!(true)),
+        ("held", json!(false)),
+        ("who", json!("Other-Realm")),
+    ] {
+        let p = &mut w.fields["professions"];
+        let old = p[key].take();
+        p[key] = bad;
+        assert!(f.controls.profession_action_at(&w, &create, f.now).is_err());
+        w.fields["professions"][key] = old;
+    }
+    f.controls.profession_action_at(&w, &create, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (366., 106., 372., 108.));
+    f.advance(seconds(1));
+    assert!(f.controls.profession_action_at(&w, &create, f.now).is_err());
+    f.observe(json!({"type":"profack","v":"p30","op":"make","id":10,"ok":false,"why":"bags full"}));
+    assert_eq!(f.controls.profession_status(), "bags full");
+    assert!(f.taps.try_recv().is_err());
+    f.controls.invalidate_log();
+    assert!(f.controls.profession_action_at(&w, &create, f.now).is_err());
+}

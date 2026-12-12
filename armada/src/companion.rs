@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::input_controls::book::Page as BookPage;
+use crate::input_controls::professions::Action as ProfessionAction;
 use crate::input_controls::{
     HUD_CLOSE_TIME, HudPlacement, InputControls, PadEvent, PadPhase, PadPress, PauseAction,
     TouchCast, WheelShortcut,
@@ -634,7 +635,11 @@ impl Companion {
                         rooms::Message::Profession(event)
                             if room == PROFESSIONS && self.log.world.in_world =>
                         {
-                            self.rooms.professions.update(event, &self.log.world);
+                            self.rooms.professions.update(
+                                event,
+                                &self.log.world,
+                                self.controls.as_mut(),
+                            );
                         }
                         rooms::Message::Collections(event)
                             if room == COLLECTIONS && self.log.world.in_world =>
@@ -977,6 +982,7 @@ impl Companion {
 
         if let Some(controls) = &mut self.controls {
             controls.tick(in_world);
+            controls.advance_professions(&self.log.world);
             if self.page == Page::Room(BUFFS) {
                 controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
             }
@@ -1013,6 +1019,14 @@ impl Companion {
         };
         let mut navigation = Task::none();
         let mut relayed = false;
+        if let Some(controls) = &mut self.controls {
+            for press in controls.profession_presses() {
+                if self.page != Page::Room(PROFESSIONS) {
+                    break;
+                }
+                navigation = navigation.chain(self.navigate_pad(press));
+            }
+        }
         if self.page == Page::Room(COLLECTIONS) {
             self.rooms
                 .collections
@@ -1037,7 +1051,8 @@ impl Companion {
         if !relayed
             && !self.relayed_pad
             && !self.game_has_spellbook_pad()
-            && !(matches!(self.page, Page::Room(LEGACY | COLLECTIONS)) && self.controls.is_some())
+            && !(matches!(self.page, Page::Room(LEGACY | COLLECTIONS | PROFESSIONS))
+                && self.controls.is_some())
             && !(matches!(self.page, Page::Room(room) if room.key == "bags")
                 && self.log.world.fields["bagsctl"]["on"] == true
                 && self.controls.is_some())
@@ -1210,6 +1225,11 @@ impl Companion {
         {
             return task;
         }
+        if self.page == Page::Room(PROFESSIONS)
+            && let Some(event) = self.rooms.professions.shortcut(press, &self.log.world)
+        {
+            return self.update(Message::Room(rooms::Message::Profession(event)));
+        }
         if self.page == Page::Room(COLLECTIONS) {
             if press == Navigate(PadButton::Back) {
                 return self.back();
@@ -1371,8 +1391,23 @@ impl Companion {
         {
             controls.leave_auras();
         }
+        if self.page == Page::Room(PROFESSIONS)
+            && let Some(controls) = &mut self.controls
+        {
+            controls.profession_visit(ProfessionAction::Close);
+        }
         if page == Page::Room(PROFESSIONS) {
+            self.release_relayed_pad();
             self.rooms.professions.enter(&self.log.world);
+            if let Some(controls) = &mut self.controls {
+                controls.profession_visit(
+                    if rooms::professions::active(&self.log.world).is_some() {
+                        ProfessionAction::Page
+                    } else {
+                        ProfessionAction::Book
+                    },
+                );
+            }
         }
         if page == Page::Room(BUFFS) {
             self.rooms.auras = Default::default();
