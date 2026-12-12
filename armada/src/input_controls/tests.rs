@@ -3514,7 +3514,7 @@ fn context_rejects_unadvertised_conflicting_or_reserved_actions() {
 }
 
 fn window_hub() -> Value {
-    let mut h = armada_pad_hub();
+    let mut h = hub();
     for (name, row, size) in [
         ("iact", 8, 40),
         ("iqty", 29, 40),
@@ -3524,6 +3524,8 @@ fn window_hub() -> Value {
         ("chr", 24, 40),
         ("chs", 25, 40),
         ("chcmd", 26, 4),
+        ("idlg", 9, 40),
+        ("itrain", 30, 3),
     ] {
         h["hub"]["pad"]["rows"][name] = json!(row);
         h["hub"]["pad"]["sizes"][name] = json!(size);
@@ -3666,5 +3668,108 @@ fn auction_search_checks_the_borrowed_field_and_never_taps_chat_send() {
     f.expect_cell(8, 24);
     f.advance(seconds(1));
     f.controls.advance_search(f.now);
+    assert!(f.taps.try_recv().is_err());
+}
+
+fn bank_doc() -> Value {
+    json!({"type":"interact","iv":"i193","pad":window_hub()["hub"]["pad"],
+    "bank":{"money":90000,"cost":50000,"buy":true,"tabs":[{"id":6,"name":"Tab 1"}],"maxTabs":6,"page":1,"bag":6,
+    "act":{"buy":8,"box":4},"slots":[{"id":107,"bag":6,"slot":3,"count":1}],"cells":{"6":{"go":36}}}})
+}
+
+fn bank_dialog() -> Value {
+    json!({"type":"dialogs","dv":"d37","touch":true,"pad":window_hub()["hub"]["pad"],
+        "list":[{"i":2,"which":"CONFIRM_BUY_BANK_TAB","text":"Buy a bank tab for 5 gold?",
+        "buttons":[{"k":1,"on":true,"label":"Yes"},{"k":2,"on":true,"label":"No"}],"cells":{"b1":6,"b2":7}}]})
+}
+
+fn bank_answer(doc: &Value, k: i64) -> npc::Action {
+    let d = crate::world::Dialogs::parse(doc.as_object().unwrap()).unwrap();
+    npc::Action::Answer(Box::new(d.list.into_iter().next().unwrap()), k)
+}
+
+#[test]
+fn bank_purchase_and_native_yes_require_separate_current_presses() {
+    use npc::Action::*;
+    let mut f = Fixture::new();
+    f.observe(window_hub());
+    f.observe(bank_doc());
+    let w = npc_window(&bank_doc());
+    let d = bank_dialog();
+    f.controls.npc_at(&w, PurchaseTab, f.now).unwrap();
+    f.expect_cell(30, 2);
+    f.advance(seconds(1));
+    f.observe(bank_doc());
+    assert!(f.controls.npc_at(&w, PurchaseTab, f.now).is_err());
+    assert!(f.controls.npc_at(&w, bank_answer(&d, 1), f.now).is_err());
+    f.observe_at(d.clone(), f.now.wall);
+    f.controls.tick_at(true, f.now);
+    assert!(f.taps.try_recv().is_err());
+    f.controls.npc_at(&w, bank_answer(&d, 1), f.now).unwrap();
+    f.expect_cell(9, 6);
+    f.advance(seconds(1));
+    f.observe(d.clone());
+    assert!(f.controls.npc_at(&w, bank_answer(&d, 1), f.now).is_err());
+    assert!(f.controls.npc_at(&w, PurchaseTab, f.now).is_err());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn bank_blocks_unarmed_unaffordable_stale_or_replaced_dialogs_and_allows_cancel() {
+    use npc::Action::*;
+    let mut f = Fixture::new();
+    f.observe(window_hub());
+    for (key, bad) in [
+        ("buy", json!(false)),
+        ("money", json!(49999)),
+        ("acct", json!(true)),
+        ("bag", json!(9)),
+    ] {
+        let mut doc = bank_doc();
+        doc["bank"][key] = bad;
+        f.observe(doc.clone());
+        assert!(
+            f.controls
+                .npc_at(&npc_window(&doc), PurchaseTab, f.now)
+                .is_err()
+        );
+    }
+    let w = npc_window(&bank_doc());
+    f.observe(bank_doc());
+    f.controls.npc_at(&w, Withdraw(0), f.now).unwrap();
+    f.expect_cell(29, 2);
+    f.expect_cell(27, 36);
+    f.advance(seconds(1));
+    f.controls.npc_at(&w, PurchaseTab, f.now).unwrap();
+    f.expect_cell(30, 2);
+    let original = bank_dialog();
+    f.advance(seconds(1));
+    f.observe_at(original.clone(), f.now.wall - seconds(2));
+    assert!(
+        f.controls
+            .npc_at(&w, bank_answer(&original, 1), f.now)
+            .is_err()
+    );
+    for (key, bad) in [
+        ("which", json!("QUIT")),
+        ("guard", json!(true)),
+        ("cells", json!({"b1":2})),
+        ("delay", json!(1)),
+    ] {
+        let mut d = original.clone();
+        d["list"][0][key] = bad;
+        f.observe_at(d.clone(), f.now.wall);
+        assert!(
+            f.controls
+                .npc_at(&w, bank_answer(&original, 1), f.now)
+                .is_err()
+        );
+        assert!(f.controls.npc_at(&w, bank_answer(&d, 1), f.now).is_err());
+    }
+    f.observe_at(original.clone(), f.now.wall);
+    f.controls
+        .npc_at(&w, bank_answer(&original, 2), f.now)
+        .unwrap();
+    f.expect_cell(9, 7);
     assert!(f.taps.try_recv().is_err());
 }

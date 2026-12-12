@@ -30,7 +30,10 @@ pub(crate) fn window(world: &World) -> Option<&Arc<Window>> {
 
 impl State {
     pub(crate) fn sync(&mut self, w: &Window) -> Task<Message> {
-        let Contents::Auction(a) = &w.contents;
+        let Contents::Auction(a) = &w.contents else {
+            *self = Self::default();
+            return Task::none();
+        };
         if let Some(value) = &a.editing {
             if self.keyboard.is_none() {
                 self.keyboard = Some(Board::chat());
@@ -149,6 +152,7 @@ pub(super) fn view<'a>(
     world: &'a World,
     state: &'a State,
     controls: Option<&'a InputControls>,
+    art: &Art,
 ) -> Pane<'a> {
     let Some(w) = window(world) else {
         return note("Waiting for WoW.").into();
@@ -165,7 +169,12 @@ pub(super) fn view<'a>(
             InputControls::npc_status,
         )
     };
-    let Contents::Auction(a) = &w.contents;
+    let a = match &w.contents {
+        Contents::Bank(bank) => {
+            return bank_view(&view, bank, world.docs.dialogs.as_ref(), art, status);
+        }
+        Contents::Auction(a) => a,
+    };
     let mut page = column![
         row![heading("Auction House"), note(status)]
             .spacing(18)
@@ -369,4 +378,128 @@ mod tests {
         assert_eq!(refresh(&[], ""), Some((2, 0)));
         assert_eq!(refresh(&[1, 3], ""), Some((3, 0)));
     }
+}
+
+fn bank_view(
+    view: &View,
+    bank: &crate::world::npc::Bank,
+    dialogs: Option<&crate::world::Dialogs>,
+    art: &Art,
+    status: &str,
+) -> Pane<'static> {
+    let mut page = column![
+        row![
+            heading(if bank.account { "Account Bank" } else { "Bank" }),
+            note(status.to_string())
+        ]
+        .align_y(iced::Alignment::Center)
+        .spacing(20)
+    ]
+    .spacing(8);
+    if let Some(dialogs) = dialogs.filter(|d| !d.list.is_empty()) {
+        if let [d] = dialogs.list.as_slice()
+            && d.which.as_deref() == Some("CONFIRM_BUY_BANK_TAB")
+        {
+            let mut question = column![
+                text(d.text.clone().unwrap_or_default())
+                    .size(22)
+                    .color(GOLD)
+            ]
+            .spacing(12);
+            if let Some(sub) = &d.sub {
+                question = question.push(note(sub.clone()));
+            }
+            let buttons = d
+                .buttons
+                .iter()
+                .filter(|b| matches!(b.slot, 1 | 2))
+                .filter_map(|b| {
+                    Some(view.button(
+                        b.label.clone()?,
+                        Action::Answer(Box::new(d.clone()), b.slot),
+                        false,
+                    ))
+                });
+            page = page.push(panel(question.push(tabs(buttons))));
+        }
+        return page
+            .push(note(
+                "Use WoW’s dialog if the controls are unavailable here.",
+            ))
+            .into();
+    }
+    let mut tabs_row = row![view.button("Bank", Action::Account(false), !bank.account)].spacing(6);
+    if bank.account_cell.is_some() || bank.account {
+        tabs_row = tabs_row.push(view.button("Account Bank", Action::Account(true), bank.account));
+    }
+    if let Some(money) = bank.money {
+        tabs_row = tabs_row.push(note(format!("Balance · {}", coin_text(money))));
+    }
+    page = page.push(tabs_row.align_y(iced::Alignment::Center));
+    page = page.push(tabs(bank.tabs.iter().enumerate().map(
+        |(i, (_, name, _))| {
+            view.button(
+                or(name.clone(), || format!("Tab {}", i + 1)),
+                Action::Page(i),
+                i + 1 == bank.page,
+            )
+        },
+    )));
+    if let Some(cost) = bank.cost {
+        page = page.push(
+            row![
+                view.button(
+                    format!("Purchase tab · {}", coin_text(cost)),
+                    Action::PurchaseTab,
+                    false
+                ),
+                note(if bank.purchase {
+                    "WoW will ask you to confirm."
+                } else if bank.money.is_some_and(|m| m < cost) {
+                    "Not enough money."
+                } else {
+                    "Purchase unavailable in WoW."
+                })
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    let inventory = |title: &str, slots: &[crate::world::npc::BankSlot], deposit: bool| {
+        let mut items = column![text(title.to_owned()).size(18).color(GOLD)].spacing(6);
+        for (i, s) in slots.iter().enumerate() {
+            let name = format!(
+                "{} × {}",
+                or(s.name.clone(), || format!("Item {}", s.id)),
+                s.count
+            );
+            let (verb, op) = if deposit {
+                ("Deposit", Action::Deposit(i))
+            } else {
+                ("Withdraw", Action::Withdraw(i))
+            };
+            let on = view.window.cursor == format!("bkslot {} {}", s.bag, s.slot);
+            items = items.push(
+                row![]
+                    .push_maybe(art.icon(s.icon).map(|h| image_at(h, 26)))
+                    .push(text(name).size(14).width(Fill))
+                    .push(view.button(verb, op, on))
+                    .spacing(5)
+                    .align_y(iced::Alignment::Center),
+            );
+        }
+        if slots.is_empty() {
+            items = items.push(note("Empty"));
+        }
+        panel(pane_scroll(items)).height(Fill)
+    };
+    page.push(
+        row![
+            inventory("Bank items", &bank.slots, false),
+            inventory("Bags", &bank.bags, true)
+        ]
+        .spacing(8)
+        .height(Fill),
+    )
+    .into()
 }

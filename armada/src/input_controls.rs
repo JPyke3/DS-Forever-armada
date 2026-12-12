@@ -895,7 +895,7 @@ impl ControlState {
         if self.phase == WorldPhase::Ready
             && matches!(
                 doc.get("type").and_then(Value::as_str),
-                Some("interact" | "interactack" | "chatt")
+                Some("interact" | "interactack" | "chatt" | "dialogs")
             )
         {
             self.npc.observe(doc, stamp());

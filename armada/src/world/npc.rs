@@ -13,6 +13,7 @@ pub(crate) struct Window {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Contents {
     Auction(Auction),
+    Bank(Bank),
 }
 
 #[derive(Debug, PartialEq)]
@@ -112,10 +113,16 @@ impl Window {
     pub(crate) fn parse(doc: &Map<String, Value>) -> Option<Arc<Self>> {
         let nav = doc.get("nav").unwrap_or(&Value::Null);
         let held = nav["on"] == true && doc.get("holder").is_some_and(|v| v == "npc");
-        if !held && (doc.contains_key("holder") || doc.get("mode").is_some_and(|v| v == true)) {
+        let bank_dialog =
+            doc.contains_key("bank") && doc.get("holder").is_some_and(|v| v == "dialogs");
+        if !held
+            && !bank_dialog
+            && (doc.contains_key("holder") || doc.get("mode").is_some_and(|v| v == true))
+        {
             return None;
         }
         let contents = match (doc.get("auction"), doc.get("bank")) {
+            (None, Some(b)) if b.is_object() => Contents::Bank(Bank::parse(b)),
             (Some(au), None) if au.is_object() => Contents::Auction(Auction::parse(au, doc)),
             _ => return None,
         };
@@ -256,6 +263,96 @@ impl Auction {
                         .collect(),
                 )
             }),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Bank {
+    pub money: Option<u64>,
+    pub cost: Option<u64>,
+    pub purchase: bool,
+    pub account: bool,
+    pub character_cell: Option<u32>,
+    pub account_cell: Option<u32>,
+    pub page: usize,
+    pub tabs: Vec<(u64, String, Option<u32>)>,
+    pub slots: Vec<BankSlot>,
+    pub bags: Vec<BankSlot>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct BankSlot {
+    pub name: String,
+    pub bag: u64,
+    pub slot: u32,
+    pub id: u64,
+    pub icon: Option<u32>,
+    pub count: u64,
+    pub cell: Option<u32>,
+}
+
+impl Bank {
+    fn parse(b: &Value) -> Self {
+        let money = b["money"].as_u64();
+        let cost = b["cost"].as_u64();
+        let page = b["page"].as_u64().unwrap_or_default() as usize;
+        let account = b["acct"] == true;
+        let tabs: Vec<_> = rows(&b["tabs"], 16)
+            .enumerate()
+            .filter_map(|(i, tab)| {
+                Some((
+                    positive(&tab["id"])?,
+                    label(&tab["name"]),
+                    column(&b["pageCells"][i]),
+                ))
+            })
+            .collect();
+        let current = page.checked_sub(1).and_then(|i| tabs.get(i)).map(|t| t.0);
+        let active = current == b["bag"].as_u64() && (!account || b["account"] == true);
+        let slot = |r: &Value| {
+            let bag = r["bag"].as_u64()?;
+            Some(BankSlot {
+                name: label(&r["name"]),
+                bag,
+                slot: positive(&r["slot"]).filter(|n| *n <= 40)? as u32,
+                id: positive(&r["id"])?,
+                icon: r["icon"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                count: positive(&r["count"]).unwrap_or(1),
+                cell: if !active || r["locked"] == true || b["hand"].is_object() {
+                    None
+                } else {
+                    column(&b["cells"][bag.to_string()]["go"])
+                },
+            })
+        };
+        Self {
+            money,
+            cost,
+            account,
+            page,
+            purchase: active
+                && b["buy"] == true
+                && money.zip(cost).is_some_and(|(m, c)| m >= c)
+                && b["maxTabs"]
+                    .as_u64()
+                    .is_none_or(|max| tabs.len() < max as usize),
+            character_cell: column(&b["act"]["char"]),
+            account_cell: if b["account"] == true {
+                column(&b["act"]["acct"])
+            } else {
+                None
+            },
+            tabs,
+            slots: rows(&b["slots"], 40)
+                .filter_map(slot)
+                .filter(|r| Some(r.bag) == current)
+                .collect(),
+            bags: rows(&b["bags"], 6)
+                .flat_map(|bag| rows(&bag["items"], 40))
+                .filter_map(slot)
+                .filter(|r| r.bag <= 5)
+                .collect(),
         }
     }
 }

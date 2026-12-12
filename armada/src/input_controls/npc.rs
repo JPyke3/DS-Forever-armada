@@ -1,5 +1,6 @@
 use super::*;
 use crate::world::npc::{Auction, Contents, Purchase, Window};
+use crate::world::{Dialog, Dialogs};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -21,6 +22,12 @@ pub(crate) enum Action {
     Quantity(bool),
     Review(Option<u32>),
     Confirm,
+    Account(bool),
+    Page(usize),
+    Deposit(usize),
+    Withdraw(usize),
+    PurchaseTab,
+    Answer(Box<Dialog>, i64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,6 +39,8 @@ impl Cell {
         let (index, size) = match name {
             "ipick" => (7, 40),
             "iact" => (8, 40),
+            "idlg" => (9, 40),
+            "itrain" => (30, 3),
             "chq" => (23, 40),
             "chr" => (24, 40),
             "chs" => (25, 40),
@@ -125,6 +134,8 @@ impl Search {
 pub(super) struct Feed {
     report: Option<Report<Arc<Window>>>,
     search: Option<Search>,
+    bank_request: Option<SystemTime>,
+    dialog: Option<Report<Option<Dialog>>>,
     sent: Option<Action>,
     pub status: String,
 }
@@ -140,14 +151,56 @@ impl Feed {
             return;
         }
         match doc["type"].as_str() {
+            Some("dialogs") => {
+                let Some(popups) = Dialogs::parse(doc) else {
+                    return;
+                };
+                if popups.list.is_empty() && popups.rolls.is_empty() {
+                    if self.dialog.take().is_some() {
+                        self.bank_request = None;
+                        self.sent = None;
+                        self.status.clear();
+                    }
+                    return;
+                }
+                let data = match popups.list.as_slice() {
+                    [d] if popups.version.as_deref() == Some("d37")
+                        && popups.touch
+                        && popups.rolls.is_empty()
+                        && d.which.as_deref() == Some("CONFIRM_BUY_BANK_TAB")
+                        && (1..=4).contains(&d.id)
+                        && d.on_top.is_none()
+                        && d.text.is_some()
+                        && d.never.is_none()
+                        && !d.guarded
+                        && d.delay.is_none()
+                        && doc["list"].as_array().is_some_and(|rows| rows.len() == 1) =>
+                    {
+                        Some(d.clone())
+                    }
+                    _ => None,
+                };
+                self.dialog = Some(Report {
+                    stamp,
+                    data,
+                    pad: doc.get("pad").cloned().unwrap_or_default(),
+                });
+            }
             Some("interact") => {
                 let Some(data) = Window::parse(doc) else {
                     *self = Self::default();
                     return;
                 };
                 if self.report.as_ref().is_none_or(|r| r.data != data) {
-                    let keep = matches!(self.sent, Some(Action::Confirm))
-                        && matches!(&data.contents,Contents::Auction(a) if matches!(a.purchase,Purchase::Review{..}));
+                    let same_bank = matches!((&data.contents,self.report.as_ref().map(|r|&r.data.contents)),
+                        (Contents::Bank(new),Some(Contents::Bank(old))) if new.account==old.account && new.cost==old.cost && new.tabs==old.tabs && new.page==old.page);
+                    if !same_bank || data.blocked {
+                        self.bank_request = None;
+                    }
+                    let keep = (same_bank
+                        && matches!(self.sent, Some(Action::PurchaseTab | Action::Answer(..))))
+                        || matches!(self.sent, Some(Action::Confirm))
+                            && matches!(&data.contents,Contents::Auction(a) if matches!(a.purchase,Purchase::Review{..}));
                     if !keep {
                         self.sent = None;
                         self.status.clear();
@@ -199,7 +252,24 @@ impl Feed {
 
 fn cells(window: &Window, action: &Action) -> Option<Vec<Cell>> {
     let direct = |slot: Option<u32>| Some(vec![Cell("iact", slot?)]);
-    let Contents::Auction(a) = &window.contents;
+    let a = match &window.contents {
+        Contents::Auction(a) => a,
+        Contents::Bank(b) => {
+            let transfer = |r: &crate::world::npc::BankSlot| {
+                Some(vec![Cell("iqty", r.slot - 1), Cell("ibuy", r.cell?)])
+            };
+            return match action {
+                Action::Back => direct(window.close),
+                Action::Account(true) if !b.account => direct(b.account_cell),
+                Action::Account(false) if b.account => direct(b.character_cell),
+                Action::Page(n) if n + 1 != b.page => direct(b.tabs.get(*n)?.2),
+                Action::Deposit(n) => transfer(b.bags.get(*n)?),
+                Action::Withdraw(n) => transfer(b.slots.get(*n)?),
+                Action::PurchaseTab if b.purchase => Some(vec![Cell("itrain", 2)]),
+                _ => None,
+            };
+        }
+    };
     let slot = |name: &str| a.cells.get(name).copied();
     let row = |i: Option<u32>, name: &str| {
         let mut v = vec![];
@@ -297,7 +367,36 @@ impl InputControls {
         if report.data.as_ref() != window || window.blocked {
             return Err(CHANGED);
         }
-        if feed.sent.as_ref() == Some(action) || feed.search.is_some() {
+        if let Action::Answer(shown, k) = action {
+            let dialog = feed.dialog.as_ref().ok_or(CHANGED)?;
+            let sent = feed.bank_request.ok_or(CHANGED)?;
+            let Contents::Bank(bank) = &window.contents else {
+                return Err(CHANGED);
+            };
+            if dialog.stamp < sent
+                || now.wall >= sent + FRESH_TIME
+                || dialog.data.as_ref() != Some(shown)
+                || !matches!(k, 1 | 2)
+                || (*k == 1 && !bank.purchase)
+            {
+                return Err(CHANGED);
+            }
+            let col = shown
+                .buttons
+                .iter()
+                .find(|b| b.slot == *k && b.enabled && b.label.is_some())
+                .and_then(|b| b.column)
+                .filter(|col| i64::from(*col) == (shown.id - 1) * 6 + k - 1)
+                .ok_or(CHANGED)?;
+            let hub = self.window_ready(now)?;
+            report.taps(hub, now, &[])?;
+            return dialog.taps(hub, now, &[Cell("idlg", col)]);
+        }
+        if feed.dialog.is_some()
+            || feed.bank_request.is_some() && action != &Action::Back
+            || feed.sent.as_ref() == Some(action)
+            || feed.search.is_some()
+        {
             return Err(WAIT);
         }
         report.taps(
@@ -336,14 +435,22 @@ impl InputControls {
         } else {
             self.post_batch(taps, PostOrigin::Npc, now.steady)?;
             let feed = &mut self.state.npc;
+            feed.bank_request = matches!(action, Action::PurchaseTab).then_some(now.wall);
+            feed.status = if feed.bank_request.is_some() {
+                "Check WoW’s confirmation before buying."
+            } else {
+                WAIT
+            }
+            .into();
             feed.sent = Some(action);
-            feed.status = WAIT.into();
         }
         Ok(())
     }
 
     pub(crate) fn leave_npc(&mut self) {
         self.state.npc.search = None;
+        self.state.npc.bank_request = None;
+        self.state.npc.sent = None;
     }
 
     pub(super) fn advance_search(&mut self, now: Clock) {
@@ -367,7 +474,9 @@ impl InputControls {
         let mut batch = Vec::new();
         if search.verified {
             // Submit only to the auction field, never to Chat's Send cell.
-            let Contents::Auction(a) = &report.data.contents;
+            let Contents::Auction(a) = &report.data.contents else {
+                return;
+            };
             let Some(&col) = a.cells.get("search") else {
                 return;
             };

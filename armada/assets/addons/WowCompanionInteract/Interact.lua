@@ -991,6 +991,7 @@ local function bankItem(bag, slot)
     local id = TN(function() return it.itemID end)
     if not id then return nil end
     return { bag = bag, slot = slot, id = id, icon = TN(function() return it.iconFileID end),
+             name = TS(function() return C_Item.GetItemNameByID(id) end),
              count = TN(function() return it.stackCount end), quality = TN(function() return it.quality end),
              locked = TB(function() return it.isLocked end) or nil }
 end
@@ -6857,6 +6858,7 @@ function ACT.bkdep(a, b)
 end
 -- /wci bkdo <bag>   a finger's Deposit / Withdraw: the slot is the count cell's number
 function ACT.bkdo(a)
+    if not wanted or GetTime() - wanted.at > QTY_SECONDS then return false, "choose a bank slot first" end
     local bag = tonumber(a)
     if not bag then return false, "no slot" end
     if isBankBag(bag) then return ACT.bkwd(a) end

@@ -329,7 +329,7 @@ pub fn view<'a>(
             controls,
             controller.glyphs,
         ),
-        "npc" => npc::view(world, &state.npc, controls),
+        "npc" => npc::view(world, &state.npc, controls, &art),
         "character" => inventory::character(fields, &art, state),
         "bags" => inventory::bags(
             fields,

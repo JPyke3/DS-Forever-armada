@@ -487,6 +487,7 @@ impl World {
             changed |= self.docs.pad_tabs.take().is_some();
             changed |= self.docs.alerts.take().is_some();
             changed |= self.docs.interact.take().is_some();
+            changed |= self.docs.dialogs.take().is_some();
         }
         if matches!(
             doc.get("type").and_then(Value::as_str),
@@ -1419,15 +1420,16 @@ impl DamageMeter {
 
 // ------------------------------------------------------------- Interact: dialogs
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DialogButton {
+    pub column: Option<u32>,
     pub slot: i64,
     pub label: Option<String>,
     pub enabled: bool,
     pub key: Option<String>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dialog {
     pub id: i64,
     pub which: Option<String>,
@@ -1456,8 +1458,14 @@ impl Dialog {
             buttons: doc_rows(row, "buttons", MAX_DIALOG_BUTTONS)
                 .into_iter()
                 .filter_map(|button| {
+                    let slot = doc_whole(button, "k").filter(|&slot| (1..=6).contains(&slot))?;
                     Some(DialogButton {
-                        slot: doc_whole(button, "k").filter(|&slot| (1..=6).contains(&slot))?,
+                        slot,
+                        column: row
+                            .get("cells")
+                            .and_then(|cells| cells[format!("b{slot}")].as_u64())
+                            .filter(|&col| col < 40 && button.get("on").is_some_and(|v| v == true))
+                            .map(|n| n as u32),
                         label: doc_text(button, "label", 120),
                         enabled: button.get("on").and_then(Value::as_bool) != Some(false),
                         key: doc_text(button, "key", 24),
@@ -1506,7 +1514,7 @@ pub struct Dialogs {
 }
 
 impl Dialogs {
-    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+    pub(crate) fn parse(doc: &Map<String, Value>) -> Option<Self> {
         Some(Self {
             version: doc_text(doc, "dv", 8),
             mode: doc_text(doc, "mode", 24),
