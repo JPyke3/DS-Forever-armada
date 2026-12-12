@@ -22,7 +22,7 @@ use crate::input_controls::{
 use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
-use crate::platform::{self, PadButton, PadInput};
+use crate::platform::{self, PadButton, PadInput, TriggerLayer};
 use crate::rooms::auras::{Event as AuraEvent, Key as AuraKey};
 use crate::terrain::{MapView, TerrainWorker};
 use crate::terrain_view::{self, TerrainView};
@@ -247,6 +247,7 @@ enum Message {
     Animate,
     Frame,
     Tick,
+    TriggerLayer(Option<TriggerLayer>),
     CheckNavigationArt,
     Pick(Page),
     Show(Page),
@@ -281,6 +282,7 @@ impl Message {
                 | Self::Focused(_)
                 | Self::Frame
                 | Self::Tick
+                | Self::TriggerLayer(_)
                 | Self::CheckNavigationArt
                 | Self::Close
                 | Self::GameExited
@@ -648,6 +650,9 @@ impl Companion {
         if self.managed {
             subscriptions.push(platform::game_exit_signal().map(|()| Message::GameExited));
         }
+        if self.closing_at.is_none() {
+            subscriptions.push(platform::trigger_layers().map(Message::TriggerLayer));
+        }
         if self.pending_navigation_art.is_some() && self.closing_at.is_none() {
             subscriptions.push(
                 iced::time::every(Duration::from_secs(1)).map(|_| Message::CheckNavigationArt),
@@ -780,10 +785,10 @@ impl Companion {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let opened = matches!(message, Message::Opened(id) if self.window == id);
-        let frame = matches!(message, Message::Frame);
+        let presentation = matches!(message, Message::Frame | Message::TriggerLayer(_));
         let covered = self.covered();
         let mut task = self.handle(message);
-        if frame {
+        if presentation {
             return task;
         }
         self.sync_combat_overlay();
@@ -1034,6 +1039,14 @@ impl Companion {
                 Task::none()
             }
             Message::Tick => self.refresh(),
+            Message::TriggerLayer(layer) => {
+                self.dashboard.set_trigger_layer(
+                    layer,
+                    &self.log.world.fields,
+                    &self.log.world.docs,
+                );
+                Task::none()
+            }
             Message::CheckNavigationArt => {
                 if let Some(pack) = self
                     .pending_navigation_art

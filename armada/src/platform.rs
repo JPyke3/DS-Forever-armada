@@ -9,7 +9,9 @@ pub(crate) use display::{
     UpperOutput, WingsSurface, can_split_setup, gamescope_bottom_window, lower_fullscreen,
     monitor_count, place, place_lower_setup, wayland_output_size, wings_handle,
 };
-pub(crate) use gamepad::{PadButton, PadInput, desktop_gamepad, steam_face_swap};
+pub(crate) use gamepad::{
+    PadButton, PadInput, TriggerLayer, desktop_gamepad, steam_face_swap, trigger_layers,
+};
 
 use iced::{Subscription, futures::stream};
 use std::{
