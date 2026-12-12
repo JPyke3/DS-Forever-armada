@@ -111,6 +111,7 @@ impl Companion {
         let docs = &self.log.world.docs;
         if self.power != Power::Idle
             || !self.log.world.in_world
+            || self.page == Page::Room(NPC)
             || self.wheel.is_some()
             || self.context.is_some()
             || docs.dialog().is_some()

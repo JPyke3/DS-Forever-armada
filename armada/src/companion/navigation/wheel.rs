@@ -138,6 +138,7 @@ enum StickAim {
 
 pub(in crate::companion) struct PauseWheel {
     pub(in crate::companion) legacy_lock: Option<String>,
+    pub(in crate::companion) shop_lock: Option<String>,
     page: WheelPage,
     stick: StickAim,
     pub(in crate::companion) focus: WheelControl,
@@ -153,6 +154,7 @@ impl PauseWheel {
         let badge = glyphs.badge(Face::B);
         Self {
             legacy_lock: None,
+            shop_lock: Some("Waiting for WoW.".into()),
             page: WheelPage::Main(DEFAULT_PAGE),
             stick: StickAim::Idle,
             focus: WheelControl::Resume,
@@ -168,7 +170,8 @@ impl PauseWheel {
                     } else {
                         entry.key
                     };
-                    let disabled = entry.destination().is_none()
+                    let disabled = entry.key != "shop"
+                        && entry.destination().is_none()
                         && !EMOTES.iter().flatten().any(|emote| emote.key == entry.key);
                     let handle = disabled
                         .then(|| kit_art(assets, &format!("ricon_{key}_off")))
@@ -270,8 +273,21 @@ impl PauseWheel {
             .and_then(WheelEntry::destination)
     }
 
+    pub(in crate::companion) fn shop_page(&self) -> bool {
+        matches!(self.page, WheelPage::Main(0))
+    }
+    pub(in crate::companion) fn shop(&self, index: usize) -> bool {
+        self.shop_lock.is_none()
+            && self
+                .entries()
+                .get(index)
+                .copied()
+                .flatten()
+                .is_some_and(|entry| entry.key == "shop")
+    }
+
     fn selectable(&self, index: usize) -> bool {
-        self.action(index).is_some() || self.destination(index).is_some()
+        self.shop(index) || self.action(index).is_some() || self.destination(index).is_some()
     }
 
     fn entries(&self) -> &[Option<WheelEntry>; 8] {
@@ -777,17 +793,21 @@ impl canvas::Program<Message> for PauseWheel {
             colors.text,
             SERIF,
         );
-        if matches!(self.page, WheelPage::Main(0))
-            && let Some(line) = &self.legacy_lock
-        {
-            label(
-                &mut frame,
-                line,
-                Point::new(center.x, 93.0 * scale),
-                22.0 * scale,
-                colors.muted,
-                SERIF,
-            );
+        if self.shop_page() {
+            for (index, line) in [self.legacy_lock.as_ref(), self.shop_lock.as_ref()]
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                label(
+                    &mut frame,
+                    line,
+                    Point::new(center.x, (89.0 + index as f32 * 23.0) * scale),
+                    22.0 * scale,
+                    colors.muted,
+                    SERIF,
+                );
+            }
         }
         if let WheelPage::Main(page) = self.page {
             for (control, arrow) in [(WheelControl::Previous, "‹"), (WheelControl::Next, "›")] {
@@ -835,6 +855,17 @@ impl canvas::Program<Message> for PauseWheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shop_wheel_follows_the_game_lock() {
+        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        wheel.turn(-1);
+        assert!(!wheel.selectable(0));
+        wheel.shop_lock = None;
+        assert!(wheel.selectable(0));
+        wheel.turn(1);
+        assert!(!wheel.shop(0));
+    }
 
     #[test]
     fn legacy_wheel_follows_the_game_lock() {

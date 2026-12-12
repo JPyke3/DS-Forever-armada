@@ -81,6 +81,22 @@ impl InputControls {
         action: Action,
         now: Clock,
     ) -> io::Result<()> {
+        if let Action::Answer(slot) = action
+            && let Some(dialog) = docs.dialog().filter(|d| d.is_bank_purchase())
+        {
+            let window = docs
+                .interact
+                .as_ref()
+                .and_then(|i| i.window.as_ref())
+                .ok_or_else(|| io::Error::other("Waiting for current bank controls."))?;
+            self.npc_at(
+                window,
+                super::npc::Action::Answer(Box::new(dialog.clone()), slot),
+                now,
+            )?;
+            self.state.interact.error = None;
+            return Ok(());
+        }
         self.collect_reply();
         if self.pending.is_some() || self.state.setting.is_some() || self.spell_request_pending() {
             return Err(io::Error::other("Waiting for the previous game request."));

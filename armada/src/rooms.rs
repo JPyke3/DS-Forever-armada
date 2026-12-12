@@ -25,11 +25,13 @@ pub(crate) use bag_actions::follow_disenchant;
 mod calendar;
 pub(crate) mod chat;
 pub(crate) mod collections;
+mod finder;
 mod inventory;
 pub(crate) mod item_tip;
 mod journal;
 pub(crate) mod legacy;
 pub(crate) mod macros;
+pub(crate) mod npc;
 pub(crate) mod portrait;
 pub(crate) mod professions;
 mod quests;
@@ -48,6 +50,8 @@ pub enum Message {
     Profession(professions::Event),
     OpenTracked(String, professions::Target),
     Macro(macros::Event),
+    Npc(npc::Event),
+    Finder(crate::input_controls::finder::Intent),
     OpenLegacy,
     Legacy(legacy::Event),
     Collections(collections::Event),
@@ -76,6 +80,7 @@ pub struct RoomState {
     pub(crate) auras: auras::State,
     pub(crate) macros: macros::State,
     pub(crate) legacy: legacy::State,
+    pub(crate) npc: npc::State,
     pub(crate) collections: collections::State,
     pub(crate) chat: chat::State,
     pub(crate) professions: professions::State,
@@ -104,6 +109,7 @@ impl RoomState {
             auras: auras::State::default(),
             macros: Default::default(),
             legacy: Default::default(),
+            npc: Default::default(),
             collections: Default::default(),
             chat: chat::State::default(),
             professions: Default::default(),
@@ -168,6 +174,8 @@ impl RoomState {
             Message::Record(message) => self.records.update(message),
             Message::Profession(_)
             | Message::OpenTracked(..)
+            | Message::Npc(_)
+            | Message::Finder(_)
             | Message::OpenLegacy
             | Message::Macro(_)
             | Message::Legacy(_)
@@ -187,7 +195,9 @@ impl RoomState {
     }
 
     pub(crate) fn back_label(&self, room: &str) -> Option<&'static str> {
-        if room == "legacy" {
+        if room == "npc" {
+            Some("Back")
+        } else if room == "legacy" {
             Some(if self.legacy.from_talents {
                 "Back to Talents"
             } else {
@@ -272,6 +282,7 @@ impl RoomState {
         event: search::Event,
         world: &World,
         options: typing::Options,
+        controls: Option<&mut crate::input_controls::InputControls>,
     ) {
         match room {
             "collections" => {
@@ -288,6 +299,7 @@ impl RoomState {
                 }
             }
             "professions" => self.professions.update_search(event, world, options),
+            "npc" => self.npc.update_search(event, world, controls, options),
             _ => {}
         }
     }
@@ -309,6 +321,7 @@ impl RoomState {
             "collections" => self.collections.search_mut(),
             "bags" => &mut self.bags.search,
             "professions" => &mut self.professions.search,
+            "npc" => &mut self.npc.search,
             _ => return None,
         };
         search.is_open().then(|| {
@@ -385,6 +398,7 @@ pub fn view<'a>(
             controls,
             controller.glyphs,
         ),
+        "npc" => npc::view(world, &state.npc, controls, &art, typing),
         "character" => inventory::character(fields, &art, state),
         "bags" => inventory::bags(
             fields,
@@ -409,14 +423,28 @@ pub fn view<'a>(
         "legacy" => legacy::view(&world.docs.legacy, &state.legacy, &art, controls),
         "talents" => column![
             legacy::entrance(&world.docs.legacy),
-            records::view(room, fields, &art, &state.records, &state.spell_status)
+            records::view(
+                room,
+                fields,
+                &art,
+                &state.records,
+                &state.spell_status,
+                controls
+            )
         ]
         .spacing(5)
         .into(),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
         "chat" => state.chat.view(&fields["chat"], ui_scale, controls, typing),
         "controller" => records::controller(world, &art, state, controller, controls),
-        name => records::view(name, fields, &art, &state.records, &state.spell_status),
+        name => records::view(
+            name,
+            fields,
+            &art,
+            &state.records,
+            &state.spell_status,
+            controls,
+        ),
     };
     let search = match room {
         "bags" => Some(&state.bags.search),
