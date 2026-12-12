@@ -1,6 +1,7 @@
 use iced::{Rectangle, Size, Task, window};
 use x11rb::{
     connection::Connection,
+    errors::ReplyError,
     protocol::{
         shape::{ConnectionExt as _, SK, SO},
         xproto::{self, AtomEnum, ClipOrdering, ConnectionExt as _, PropMode},
@@ -9,6 +10,24 @@ use x11rb::{
 };
 
 use super::display::x11_window;
+
+pub(super) fn is_gamescope_root(display: &str) -> bool {
+    let Ok((conn, screen)) = x11rb::connect(Some(&format!("unix/{display}"))) else {
+        return false;
+    };
+    gamescope_server_id(&conn, conn.setup().roots[screen].root).ok() == Some(Some(0))
+}
+
+fn gamescope_server_id(conn: &impl Connection, root: u32) -> Result<Option<u32>, ReplyError> {
+    let server = conn
+        .intern_atom(false, b"GAMESCOPE_XWAYLAND_SERVER_ID")?
+        .reply()?
+        .atom;
+    let id = conn
+        .get_property(false, root, server, AtomEnum::CARDINAL, 0, 1)?
+        .reply()?;
+    Ok(id.value32().and_then(|mut words| words.next()))
+}
 
 pub(crate) fn size() -> Result<Size, String> {
     let (conn, screen) =
@@ -60,14 +79,7 @@ impl Regions {
         set(SO::SET, SK::INPUT, &self.input)?;
         if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
             // Only server zero contributes Gamescope's external overlay plane.
-            let server = conn
-                .intern_atom(false, b"GAMESCOPE_XWAYLAND_SERVER_ID")?
-                .reply()?
-                .atom;
-            let id = conn
-                .get_property(false, geometry.root, server, AtomEnum::CARDINAL, 0, 1)?
-                .reply()?;
-            let id = id.value32().and_then(|mut words| words.next());
+            let id = gamescope_server_id(&conn, geometry.root)?;
             if id.is_some_and(|id| id != 0) {
                 return Err("The Gamescope overlay requires its root XWayland server.".into());
             }

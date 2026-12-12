@@ -15,8 +15,12 @@ use iced::{Subscription, futures::stream};
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fs, io,
-    os::unix::{ffi::OsStrExt, fs::FileTypeExt},
+    fs,
+    io::{self, Read},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
@@ -25,6 +29,7 @@ use std::{
 
 const BOTTOM_SHELL: &str = "armada-bottom-screen.service";
 const PLASMA_SESSION: &str = "/usr/libexec/armada/armada-plasma-session";
+const GAME_X11_DISPLAY: &str = "DSF_GAME_X11_DISPLAY";
 
 /// Find the Gamescope secondary socket when Armada's Plasma helper is installed.
 pub(crate) fn bottom_display() -> Option<PathBuf> {
@@ -68,13 +73,78 @@ pub(crate) fn bottom_environment(command: &mut Command, socket: &Path) {
 
 /// X Shape and Gamescope's external overlay belong to the root XWayland server.
 pub(crate) fn single_environment(command: &mut Command) {
+    single_environment_with(command, |key| env::var_os(key), overlay::is_gamescope_root);
+}
+
+fn single_environment_with(
+    command: &mut Command,
+    variable: impl Fn(&str) -> Option<OsString>,
+    is_root_display: impl FnOnce(&str) -> bool,
+) {
     command.env_remove("WAYLAND_DISPLAY");
-    if env::var_os("DISPLAY").is_none_or(|name| name.is_empty())
-        && let Some(display) = env::var_os("STEAM_GAME_DISPLAY_0")
+    let inherited = variable("DISPLAY").filter(|display| !display.is_empty());
+    let steam_display = || variable("STEAM_GAME_DISPLAY_0");
+    let root = advertised_gamescope_display(&variable)
+        .filter(|display| inherited.as_deref() != Some(OsStr::new(display)))
+        .filter(|display| is_root_display(display));
+    if let Some(root) = root {
+        command.env("DISPLAY", root).env(
+            GAME_X11_DISPLAY,
+            inherited.or_else(steam_display).unwrap_or_default(),
+        );
+    } else if inherited.is_none()
+        && let Some(display) = steam_display()
     {
         command.env("DISPLAY", display);
     }
     companion_environment(command);
+}
+
+fn advertised_gamescope_display(variable: impl Fn(&str) -> Option<OsString>) -> Option<String> {
+    let gamescope = variable("GAMESCOPE_WAYLAND_DISPLAY").filter(|name| !name.is_empty())?;
+    let runtime = PathBuf::from(variable("XDG_RUNTIME_DIR")?);
+    if !runtime.is_absolute() {
+        return None;
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(runtime.join("gamescope-environment"))
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    const MAX_BYTES: usize = 64 * 1024;
+    let mut environment = String::new();
+    file.take((MAX_BYTES + 1) as u64)
+        .read_to_string(&mut environment)
+        .ok()?;
+    if environment.len() > MAX_BYTES {
+        return None;
+    }
+
+    let mut display = None;
+    let mut session = None;
+    for (key, value) in environment.lines().filter_map(|line| line.split_once('=')) {
+        let field = match key {
+            "DISPLAY" => &mut display,
+            "GAMESCOPE_WAYLAND_DISPLAY" => &mut session,
+            _ => continue,
+        };
+        if field.replace(value).is_some() {
+            return None;
+        }
+    }
+    let display = display?;
+    let number = display.strip_prefix(':')?;
+    let number = number.strip_suffix(".0").unwrap_or(number);
+    if gamescope != OsStr::new(session?)
+        || !number.bytes().all(|byte| byte.is_ascii_digit())
+        || number.parse::<u16>().is_err()
+    {
+        return None;
+    }
+    Some(display.to_owned())
 }
 
 fn companion_environment(command: &mut Command) {
@@ -250,6 +320,88 @@ mod tests {
         assert_eq!(discover(""), None);
         fs::remove_file(&helper).unwrap();
         assert_eq!(discover("gamescope-0"), None);
+    }
+
+    #[test]
+    fn single_companion_uses_gamescopes_root_display() {
+        let runtime = tempfile::tempdir().unwrap();
+        fs::write(
+            runtime.path().join("gamescope-environment"),
+            "DISPLAY=:49\nGAMESCOPE_WAYLAND_DISPLAY=gamescope-0\n",
+        )
+        .unwrap();
+        let mut command = Command::new("companion");
+        single_environment_with(
+            &mut command,
+            |key| match key {
+                "XDG_RUNTIME_DIR" => Some(runtime.path().as_os_str().to_owned()),
+                "GAMESCOPE_WAYLAND_DISPLAY" => Some("gamescope-0".into()),
+                "DISPLAY" => Some(":50".into()),
+                _ => None,
+            },
+            |display| display == ":49",
+        );
+        let env: BTreeMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            env.get(OsStr::new("DISPLAY")),
+            Some(&Some(OsStr::new(":49")))
+        );
+        assert_eq!(env[OsStr::new(GAME_X11_DISPLAY)], Some(OsStr::new(":50")));
+    }
+
+    #[test]
+    fn unusable_gamescope_metadata_keeps_the_existing_display_fallback() {
+        let runtime = tempfile::tempdir().unwrap();
+        let file = runtime.path().join("gamescope-environment");
+        let command_env =
+            |session: Option<&str>, display: Option<&str>, is_root_display: fn(&str) -> bool| {
+                let mut command = Command::new("companion");
+                single_environment_with(
+                    &mut command,
+                    |key| match key {
+                        "XDG_RUNTIME_DIR" => Some(runtime.path().as_os_str().to_owned()),
+                        "GAMESCOPE_WAYLAND_DISPLAY" => session.map(OsString::from),
+                        "DISPLAY" => display.map(OsString::from),
+                        "STEAM_GAME_DISPLAY_0" => Some(":51".into()),
+                        _ => None,
+                    },
+                    is_root_display,
+                );
+                command
+                    .get_envs()
+                    .map(|(key, value)| (key.to_owned(), value.map(OsStr::to_owned)))
+                    .collect::<BTreeMap<_, _>>()
+            };
+        let unexpected_probe = |_: &str| panic!("invalid metadata reached X11");
+        let display_key = OsStr::new("DISPLAY");
+        assert_eq!(
+            command_env(Some("gamescope-0"), None, unexpected_probe)[display_key],
+            Some(":51".into())
+        );
+
+        for contents in [
+            "DISPLAY=:49\nGAMESCOPE_WAYLAND_DISPLAY=older-session\n",
+            "DISPLAY=remote:49\nGAMESCOPE_WAYLAND_DISPLAY=gamescope-0\n",
+            "DISPLAY=:49; touch marker\nGAMESCOPE_WAYLAND_DISPLAY=gamescope-0\n",
+            "DISPLAY=:49\nDISPLAY=:50\nGAMESCOPE_WAYLAND_DISPLAY=gamescope-0\n",
+        ] {
+            fs::write(&file, contents).unwrap();
+            let env = command_env(Some("gamescope-0"), Some(":50"), unexpected_probe);
+            assert!(!env.contains_key(display_key));
+        }
+
+        fs::write(
+            &file,
+            "DISPLAY=:49\nGAMESCOPE_WAYLAND_DISPLAY=gamescope-0\n",
+        )
+        .unwrap();
+        let desktop = command_env(None, Some(":50"), unexpected_probe);
+        assert!(!desktop.contains_key(display_key));
+        let unavailable = command_env(Some("gamescope-0"), Some(":50"), |display| {
+            assert_eq!(display, ":49");
+            false
+        });
+        assert!(!unavailable.contains_key(display_key));
     }
 
     #[test]
