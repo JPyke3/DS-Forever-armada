@@ -5,8 +5,8 @@ mod gamepad;
 pub(crate) mod touch;
 
 pub(crate) use display::{
-    can_split_setup, gamescope_bottom_window, lower_fullscreen, monitor_count, place,
-    place_lower_setup, wayland_output_size,
+    UpperOutput, WingsSurface, can_split_setup, gamescope_bottom_window, lower_fullscreen,
+    monitor_count, place, place_lower_setup, wayland_output_size, wings_handle,
 };
 pub(crate) use gamepad::{PadButton, PadInput, desktop_gamepad, steam_face_swap};
 

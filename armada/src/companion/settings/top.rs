@@ -124,6 +124,17 @@ impl Companion {
         if layout.combat != Combat::Top {
             return content;
         }
+        let app = self.settings.bottom.preferences().app_wings;
+        content = content.push(cards::line(
+            "Top bar drawn by",
+            column![choices([("App", true), ("Game add-on", false)].map(
+                |(name, value)| (
+                    name,
+                    app == value,
+                    bottom::Event::Setting(bottom::Setting::AppWings(value))
+                )
+            ))],
+        ));
         content = content.push(cards::line(
             "Cast bar in fights",
             column![choices(

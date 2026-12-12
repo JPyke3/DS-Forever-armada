@@ -25,6 +25,7 @@ pub(super) struct ControllerBand<'a> {
     pub(super) thin: bool,
     pub(super) prefs: Preferences,
     pub(super) touch_cast: bool,
+    pub(super) slide: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +65,7 @@ impl ControllerBand<'_> {
     }
 
     pub(super) fn slot_at(&self, point: Point, bounds: Rectangle) -> Option<usize> {
-        if !bounds.contains(point) {
+        if self.slide > 0. || !bounds.contains(point) {
             return None;
         }
         let local = Point::new(
@@ -181,266 +182,98 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 ),
             );
         }
-        let (shoulders, triggers) = self.controller.glyphs.shoulders();
-        for (side, color) in [
-            (0, Color::from_rgb8(91, 212, 83)),
-            (1, Color::from_rgb8(239, 73, 62)),
-        ] {
-            let right = side == 1;
-            let x = |px| if right { width - px } else { px };
-            let depth = if thin { 85.0 } else { 99.0 };
-            let plate = polygon(
-                [
-                    (x(4.0), 36.0),
-                    (x(37.0), 3.0),
-                    (x(126.0), 3.0),
-                    (x(126.0), depth),
-                    (x(4.0), depth),
-                ]
-                .map(|(x, y)| Point::new(x, y)),
-            );
-            frame.fill(
-                &plate,
-                if skin::is_classic(theme) {
-                    Color::from_rgb8(32, 25, 17)
-                } else {
-                    colors.panel
-                },
-            );
-            outline(&mut frame, &plate, edge, 3.0);
-            let center = Point::new(x(65.0), 48.0);
-            if dashboard.controller_live {
-                outline(&mut frame, &canvas::Path::circle(center, 20.0), color, 4.0);
-                for (dx, dy) in [(22.0, 0.0), (-22.0, 0.0), (0.0, 22.0), (0.0, -22.0)] {
-                    frame.fill(
-                        &canvas::Path::circle(center + Vector::new(dx, dy), 3.8),
-                        color,
-                    );
-                }
-            }
-            let badge = Point::new(x(114.0), depth - 7.0);
-            metal(
-                &mut frame,
-                Rectangle::new(badge - Vector::new(21.0, 8.0), Size::new(42.0, 16.0)),
-                false,
-                false,
-                false,
-                theme,
-            );
-            label(
-                &mut frame,
-                shoulders[side],
-                badge,
-                14.0,
-                colors.text,
-                Font::DEFAULT,
-            );
-            if !thin {
-                let center = Point::new(x(65.0), 133.0);
-                let cap = canvas::Path::new(|path| {
-                    path.arc(canvas::path::Arc {
-                        center,
-                        radius: 24.0,
-                        start_angle: std::f32::consts::PI.into(),
-                        end_angle: std::f32::consts::TAU.into(),
-                    });
-                    path.close();
-                });
-                frame.fill(&cap, colors.ink);
-                outline(&mut frame, &cap, edge, 2.0);
-                label(
-                    &mut frame,
-                    triggers[side],
-                    center - Vector::new(0.0, 10.0),
-                    15.0,
-                    colors.muted,
-                    Font::DEFAULT,
-                );
-            }
-        }
-
-        for index in 0..dashboard.actions.len() {
-            let action_slot = self.controller.at_position(index);
-            let slot = &dashboard.actions[action_slot];
-            let left = index < 4;
-            let part = index % 4;
-            let square = self.slot_bounds(index, width);
-            let center = square.center();
-            let size = square.width;
-            if let Some(plate) = dashboard.plates[action_slot]
-                .as_ref()
-                .filter(|_| dashboard.controller_live)
-            {
-                frame.draw_image(square, plate);
-                if slot.checked {
-                    outline(
-                        &mut frame,
-                        &canvas::Path::circle(center, size / 2.0),
-                        colors.accent,
-                        3.0,
-                    );
-                }
-            } else {
-                metal(
-                    &mut frame,
-                    square,
-                    !left,
-                    dashboard.controller_live,
-                    slot.checked,
+        if self.slide < 1. {
+            frame.with_save(|frame| {
+                frame.translate(Vector::new(
+                    0.,
+                    -self.slide * if thin { 156. } else { 226. },
+                ));
+                let painter = BandArt {
+                    dashboard,
+                    controller: self.controller,
                     theme,
-                );
-                metal(
-                    &mut frame,
-                    at(center, size * 0.79),
-                    !left,
-                    false,
-                    false,
-                    theme,
-                );
-            }
-            if let Some(art) = dashboard.slot_art(slot) {
-                frame.draw_image(at(center, size * 0.57), &art);
-            } else {
-                slot_label(&mut frame, &slot.label, center, size * 0.17, colors.text);
-            }
-            if self.controller.cooldown_numbers {
-                countdown(&mut frame, slot.cooldown, center, size);
-            }
-            if let Some(look) = slot.alert {
-                skills::alert(&mut frame, center, size * 0.44, look, false);
-            }
-            if let Some(alt) = &slot.alternate {
-                let badge = center + Vector::new(-size * 0.29, size * 0.29);
-                let radius = size * 0.19;
-                let ring = canvas::Path::circle(badge, radius);
-                frame.fill(&ring, colors.ink);
-                outline(&mut frame, &ring, edge, 2.);
-                if let Some(icon) = alt.icon.and_then(|id| dashboard.icons.get(id)) {
-                    frame.draw_image(at(badge, radius * 1.35), &icon);
-                } else {
-                    let initial = alt.label.chars().next().unwrap_or('·');
-                    label(
-                        &mut frame,
-                        &initial.to_string(),
-                        badge,
-                        radius,
-                        colors.text,
-                        Font::DEFAULT,
-                    );
-                }
-                if self.controller.cooldown_numbers {
-                    countdown(&mut frame, alt.cooldown, badge, radius * 2.);
-                }
-                if let Some(look) = alt.alert {
-                    skills::alert(&mut frame, badge, radius, look, true);
-                }
-            }
-            let badge = center + Vector::new(size * 0.31, size * -0.28);
-            if left {
-                let angle = part as f32 * std::f32::consts::FRAC_PI_2;
-                let triangle = [(-1.0, 0.0), (0.66, -0.85), (0.66, 0.85)].map(|(x, y)| {
-                    badge
-                        + Vector::new(
-                            x * angle.cos() - y * angle.sin(),
-                            x * angle.sin() + y * angle.cos(),
-                        ) * (size * 0.085)
-                });
-                frame.fill(
-                    &polygon(triangle),
-                    if dashboard.controller_live {
-                        Color::from_rgb8(200, 170, 110)
-                    } else {
-                        colors.muted
-                    },
-                );
-            } else if let Some(face) = Face::for_slot(action_slot) {
-                let glyph = self.controller.glyphs.badge(face);
-                if let Some(art) = dashboard.art.get(glyph.art) {
-                    frame.draw_image(at(badge, size * 0.44), art);
-                } else {
-                    metal(&mut frame, at(badge, size * 0.34), true, true, false, theme);
-                    label(
-                        &mut frame,
-                        glyph.symbol,
-                        badge,
-                        size * 0.23,
-                        glyph.ink,
-                        Font::DEFAULT,
-                    );
-                }
-            }
-            if let Some(fill) = slot.charge.and_then(|c| c.progress(Instant::now())) {
-                let radius = size * 0.48;
-                let ring = if fill >= 1. {
-                    canvas::Path::circle(center, radius)
-                } else {
-                    canvas::Path::new(|path| {
-                        let start = -std::f32::consts::FRAC_PI_2;
-                        path.arc(canvas::path::Arc {
-                            center,
-                            radius,
-                            start_angle: start.into(),
-                            end_angle: (start + fill * std::f32::consts::TAU).into(),
-                        });
-                    })
                 };
-                outline(&mut frame, &ring, skin::GOLD, size * 0.055);
-            }
-        }
-
-        if !self.grows {
-            let x = width / 2.0;
-            if dashboard.controller_live {
-                label(
-                    &mut frame,
-                    &dashboard.clock.time,
-                    Point::new(x, if thin { 40.0 } else { 42.0 }),
-                    if thin { 23.0 } else { 31.0 },
-                    colors.text,
-                    Font {
-                        weight: iced::font::Weight::Bold,
-                        ..Font::DEFAULT
-                    },
-                );
-                let badges = dashboard.clock.badges(self.prefs);
-                let columns = if thin { 6 } else { 3 };
-                let pitch = if thin { 120.0 } else { 110.0 };
-                let top = if thin { 115.0 } else { 96.0 };
-                for (index, cells) in badges.chunks(columns).enumerate() {
-                    let y = top + index as f32 * 47.0;
-                    for (column, (caption, value)) in cells.iter().enumerate() {
-                        let x = x + (column as f32 - (cells.len() - 1) as f32 * 0.5) * pitch;
-                        let caption: String = caption.chars().take(15).collect();
-                        label(
-                            &mut frame,
-                            &caption,
-                            Point::new(x, y),
-                            14.0,
-                            colors.accent,
-                            Font::DEFAULT,
+                for side in 0..2 {
+                    let x = if side == 0 { 65. } else { width - 65. };
+                    painter.shoulder(
+                        frame,
+                        side,
+                        Rectangle::new(
+                            Point::new(x - 61., 3.),
+                            Size::new(122., if thin { 82. } else { 96. }),
+                        ),
+                    );
+                    if !thin {
+                        painter.trigger(
+                            frame,
+                            side,
+                            Rectangle::new(Point::new(x - 24., 109.), Size::new(48., 24.)),
                         );
+                    }
+                }
+                for index in 0..dashboard.actions.len() {
+                    painter.slot(frame, index, self.slot_bounds(index, width));
+                }
+                if !self.grows {
+                    let x = width / 2.0;
+                    if dashboard.controller_live {
                         label(
-                            &mut frame,
-                            value,
-                            Point::new(x, y + 17.0),
-                            15.0,
+                            frame,
+                            &dashboard.clock.time,
+                            Point::new(x, if thin { 40.0 } else { 42.0 }),
+                            if thin { 23.0 } else { 31.0 },
                             colors.text,
+                            Font {
+                                weight: iced::font::Weight::Bold,
+                                ..Font::DEFAULT
+                            },
+                        );
+                        let badges = dashboard.clock.badges(self.prefs);
+                        let columns = if thin { 6 } else { 3 };
+                        let pitch = if thin { 120.0 } else { 110.0 };
+                        let top = if thin { 115.0 } else { 96.0 };
+                        for (index, cells) in badges.chunks(columns).enumerate() {
+                            let y = top + index as f32 * 47.0;
+                            for (column, (caption, value)) in cells.iter().enumerate() {
+                                let x =
+                                    x + (column as f32 - (cells.len() - 1) as f32 * 0.5) * pitch;
+                                let caption: String = caption.chars().take(15).collect();
+                                label(
+                                    frame,
+                                    &caption,
+                                    Point::new(x, y),
+                                    14.0,
+                                    colors.accent,
+                                    Font::DEFAULT,
+                                );
+                                label(
+                                    frame,
+                                    value,
+                                    Point::new(x, y + 17.0),
+                                    15.0,
+                                    colors.text,
+                                    Font::DEFAULT,
+                                );
+                            }
+                        }
+                    } else if !thin {
+                        label(
+                            frame,
+                            tr("Waiting for controller"),
+                            Point::new(x, 82.0),
+                            18.0,
+                            colors.muted,
                             Font::DEFAULT,
                         );
                     }
                 }
-            } else if !thin {
-                label(
-                    &mut frame,
-                    tr("Waiting for controller"),
-                    Point::new(x, 82.0),
-                    18.0,
-                    colors.muted,
-                    Font::DEFAULT,
-                );
-            }
+            });
         }
-        if self.combat && dashboard.fight && self.prefs.swing_timer {
+        if self.combat
+            && (dashboard.fight || dashboard.top.away)
+            && !dashboard.top.cast
+            && self.prefs.swing_timer
+        {
             let y = if self.grows {
                 height - 19.0
             } else {
@@ -474,6 +307,269 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                 colors,
                 edge,
             );
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+struct BandArt<'a> {
+    dashboard: &'a Dashboard,
+    controller: controller::Display,
+    theme: &'a Theme,
+}
+
+impl BandArt<'_> {
+    fn edge(&self) -> Color {
+        if skin::is_classic(self.theme) {
+            FRAME_EDGE
+        } else {
+            skin::colors(self.theme).edge
+        }
+    }
+
+    fn shoulder(&self, frame: &mut canvas::Frame, side: usize, rect: Rectangle) {
+        let colors = skin::colors(self.theme);
+        let x = |u: f32| rect.x + rect.width * if side == 0 { u } else { 1. - u };
+        let y = |v: f32| rect.y + rect.height * v;
+        let plate = polygon(
+            [(0., 0.34), (0.27, 0.), (1., 0.), (1., 1.), (0., 1.)]
+                .map(|(u, v)| Point::new(x(u), y(v))),
+        );
+        frame.fill(
+            &plate,
+            if skin::is_classic(self.theme) {
+                Color::from_rgb8(32, 25, 17)
+            } else {
+                colors.panel
+            },
+        );
+        outline(frame, &plate, self.edge(), 3.);
+        let center = Point::new(x(0.5), y(0.45));
+        let k = rect.width / 122.;
+        if self.dashboard.controller_live {
+            let color = [Color::from_rgb8(91, 212, 83), Color::from_rgb8(239, 73, 62)][side];
+            outline(frame, &canvas::Path::circle(center, 20. * k), color, 4. * k);
+            for (dx, dy) in [(22., 0.), (-22., 0.), (0., 22.), (0., -22.)] {
+                frame.fill(
+                    &canvas::Path::circle(center + Vector::new(dx * k, dy * k), 3.8 * k),
+                    color,
+                );
+            }
+        }
+        let badge = Point::new(x(0.81), y(0.87));
+        metal(
+            frame,
+            Rectangle::new(
+                badge - Vector::new(21. * k, 8. * k),
+                Size::new(42. * k, 16. * k),
+            ),
+            false,
+            false,
+            false,
+            self.theme,
+        );
+        let (shoulders, _) = self.controller.glyphs.shoulders();
+        label(
+            frame,
+            shoulders[side],
+            badge,
+            14. * k,
+            colors.text,
+            Font::DEFAULT,
+        );
+    }
+
+    fn trigger(&self, frame: &mut canvas::Frame, side: usize, rect: Rectangle) {
+        let center = Point::new(rect.center_x(), rect.y + rect.height);
+        let radius = rect.width * 0.5;
+        let cap = canvas::Path::new(|path| {
+            path.arc(canvas::path::Arc {
+                center,
+                radius,
+                start_angle: std::f32::consts::PI.into(),
+                end_angle: std::f32::consts::TAU.into(),
+            });
+            path.close();
+        });
+        let colors = skin::colors(self.theme);
+        frame.fill(&cap, colors.ink);
+        outline(frame, &cap, self.edge(), 2.);
+        let (_, triggers) = self.controller.glyphs.shoulders();
+        label(
+            frame,
+            triggers[side],
+            center - Vector::new(0., radius * 0.42),
+            radius * 0.625,
+            colors.muted,
+            Font::DEFAULT,
+        );
+    }
+
+    fn slot(&self, frame: &mut canvas::Frame, index: usize, square: Rectangle) {
+        let theme = self.theme;
+        let colors = skin::colors(theme);
+        let edge = self.edge();
+        let dashboard = self.dashboard;
+        let controller = self.controller;
+
+        let action_slot = controller.at_position(index);
+        let slot = &dashboard.actions[action_slot];
+        let left = index < 4;
+        let part = index % 4;
+
+        let center = square.center();
+        let size = square.width;
+        if let Some(plate) = dashboard.plates[action_slot]
+            .as_ref()
+            .filter(|_| dashboard.controller_live)
+        {
+            frame.draw_image(square, plate);
+            if slot.checked {
+                outline(
+                    frame,
+                    &canvas::Path::circle(center, size / 2.0),
+                    colors.accent,
+                    3.0,
+                );
+            }
+        } else {
+            metal(
+                frame,
+                square,
+                !left,
+                dashboard.controller_live,
+                slot.checked,
+                theme,
+            );
+            metal(frame, at(center, size * 0.79), !left, false, false, theme);
+        }
+        if let Some(art) = dashboard.slot_art(slot) {
+            frame.draw_image(at(center, size * 0.57), &art);
+        } else {
+            slot_label(frame, &slot.label, center, size * 0.17, colors.text);
+        }
+        if controller.cooldown_numbers {
+            countdown(frame, dashboard.now, slot.cooldown, center, size);
+        }
+        if let Some(look) = slot.alert {
+            skills::alert(frame, center, size * 0.44, look, false);
+        }
+        if let Some(alt) = &slot.alternate {
+            let badge = center + Vector::new(-size * 0.29, size * 0.29);
+            let radius = size * 0.19;
+            let ring = canvas::Path::circle(badge, radius);
+            frame.fill(&ring, colors.ink);
+            outline(frame, &ring, edge, 2.);
+            if let Some(icon) = alt.icon.and_then(|id| dashboard.icons.get(id)) {
+                frame.draw_image(at(badge, radius * 1.35), &icon);
+            } else {
+                let initial = alt.label.chars().next().unwrap_or('·');
+                label(
+                    frame,
+                    &initial.to_string(),
+                    badge,
+                    radius,
+                    colors.text,
+                    Font::DEFAULT,
+                );
+            }
+            if controller.cooldown_numbers {
+                countdown(frame, dashboard.now, alt.cooldown, badge, radius * 2.);
+            }
+            if let Some(look) = alt.alert {
+                skills::alert(frame, badge, radius, look, true);
+            }
+        }
+        let badge = center + Vector::new(size * 0.31, size * -0.28);
+        if left {
+            let angle = part as f32 * std::f32::consts::FRAC_PI_2;
+            let triangle = [(-1.0, 0.0), (0.66, -0.85), (0.66, 0.85)].map(|(x, y)| {
+                badge
+                    + Vector::new(
+                        x * angle.cos() - y * angle.sin(),
+                        x * angle.sin() + y * angle.cos(),
+                    ) * (size * 0.085)
+            });
+            frame.fill(
+                &polygon(triangle),
+                if dashboard.controller_live {
+                    Color::from_rgb8(200, 170, 110)
+                } else {
+                    colors.muted
+                },
+            );
+        } else if let Some(face) = Face::for_slot(action_slot) {
+            let glyph = controller.glyphs.badge(face);
+            if let Some(art) = dashboard.art.get(glyph.art) {
+                frame.draw_image(at(badge, size * 0.44), art);
+            } else {
+                metal(frame, at(badge, size * 0.34), true, true, false, theme);
+                label(
+                    frame,
+                    glyph.symbol,
+                    badge,
+                    size * 0.23,
+                    glyph.ink,
+                    Font::DEFAULT,
+                );
+            }
+        }
+        if let Some(fill) = slot.charge.and_then(|c| c.progress(dashboard.now)) {
+            let radius = size * 0.48;
+            let ring = if fill >= 1. {
+                canvas::Path::circle(center, radius)
+            } else {
+                canvas::Path::new(|path| {
+                    let start = -std::f32::consts::FRAC_PI_2;
+                    path.arc(canvas::path::Arc {
+                        center,
+                        radius,
+                        start_angle: start.into(),
+                        end_angle: (start + fill * std::f32::consts::TAU).into(),
+                    });
+                })
+            };
+            outline(frame, &ring, skin::GOLD, size * 0.055);
+        }
+    }
+}
+
+pub(in crate::companion) struct UpperBand<'a> {
+    pub dashboard: &'a Dashboard,
+    pub controller: controller::Display,
+    pub pieces: Option<super::Pieces>,
+}
+
+impl canvas::Program<Message> for UpperBand<'_> {
+    type State = ();
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let Some(pieces) = self.pieces else {
+            return vec![];
+        };
+        let mut frame = paint::frame(renderer, bounds);
+        frame.scale_nonuniform(Vector::new(
+            bounds.width / pieces.screen.width,
+            bounds.height / pieces.screen.height,
+        ));
+        let painter = BandArt {
+            dashboard: self.dashboard,
+            controller: self.controller,
+            theme,
+        };
+        for (i, rect) in pieces.boxes.iter().enumerate() {
+            let Some(rect) = *rect else { continue };
+            match i {
+                0..8 => painter.slot(&mut frame, i, rect),
+                8 | 9 => painter.shoulder(&mut frame, i - 8, rect),
+                _ => painter.trigger(&mut frame, i - 10, rect),
+            }
         }
         vec![frame.into_geometry()]
     }
@@ -549,11 +645,12 @@ fn draw_cast(
 
 pub(super) fn countdown(
     frame: &mut canvas::Frame,
+    now: Instant,
     cooldown: Option<Cooldown>,
     center: Point,
     size: f32,
 ) {
-    let Some(words) = cooldown.and_then(|cd| cd.label(Instant::now())) else {
+    let Some(words) = cooldown.and_then(|cd| cd.label(now)) else {
         return;
     };
     let font = Font {
@@ -780,6 +877,7 @@ mod tests {
             thin: false,
             prefs: Preferences::default(),
             touch_cast: true,
+            slide: 0.,
         };
         let bounds = Rectangle::new(Point::new(20.0, 10.0), Size::new(620.0, 113.0));
         let position = Point::new(138.5, 63.0);

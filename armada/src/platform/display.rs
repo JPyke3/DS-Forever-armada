@@ -86,11 +86,9 @@ pub(crate) fn gamescope_bottom_window(id: window::Id) -> Task<bool> {
 }
 
 /// The companion can hide WoW's HUD only when its lower desktop output is confirmed.
-pub(crate) fn lower_fullscreen(id: window::Id) -> Task<bool> {
+pub(crate) fn lower_fullscreen(id: window::Id) -> Task<Option<UpperOutput>> {
     window::run_with_handle(id, |handle| {
-        x11_window(handle.as_raw())
-            .and_then(x11_lower_fullscreen)
-            .unwrap_or(false)
+        x11_window(handle.as_raw()).and_then(x11_lower_fullscreen)
     })
 }
 
@@ -102,7 +100,7 @@ fn x11_window(handle: RawWindowHandle) -> Option<Window> {
     }
 }
 
-fn x11_lower_fullscreen(window: Window) -> Option<bool> {
+fn x11_lower_fullscreen(window: Window) -> Option<UpperOutput> {
     let (connection, _) = x11rb::connect(None).ok()?;
     let state = connection.intern_atom(true, b"_NET_WM_STATE").ok()?;
     let fullscreen = connection
@@ -125,17 +123,128 @@ fn x11_lower_fullscreen(window: Window) -> Option<bool> {
     if !reply.value32()?.any(|atom| atom == fullscreen)
         || reply.value32()?.any(|atom| atom == hidden)
     {
-        return Some(false);
+        return None;
     }
     let root = connection.get_geometry(window).ok()?.reply().ok()?.root;
-    let positions = x11_positions(&connection, root).ok()?;
+    let monitors = connection
+        .randr_get_monitors(root, true)
+        .ok()?
+        .reply()
+        .ok()?
+        .monitors;
+    let positions: Vec<_> = monitors.iter().map(|m| (m.x, m.y)).collect();
     let expected = positions[monitor_index(&positions, OutputEdge::Lower)?];
+    let upper = &monitors[monitor_index(&positions, OutputEdge::Upper)?];
     let origin = connection
         .translate_coordinates(window, root, 0, 0)
         .ok()?
         .reply()
         .ok()?;
-    Some((origin.dst_x, origin.dst_y) == expected)
+    ((origin.dst_x, origin.dst_y) == expected).then_some(UpperOutput {
+        x: upper.x,
+        y: upper.y,
+        width: upper.width,
+        height: upper.height,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UpperOutput {
+    x: i16,
+    y: i16,
+    pub width: u16,
+    pub height: u16,
+}
+
+pub(crate) fn wings_handle(id: window::Id) -> Task<Option<Window>> {
+    window::run_with_handle(id, |handle| x11_window(handle.as_raw()))
+}
+
+/// Shape both the input and visible regions before mapping. This also works
+/// without a compositing manager, where alpha alone would cover the game.
+pub(crate) struct WingsSurface {
+    connection: RustConnection,
+    window: Window,
+    pub output: UpperOutput,
+    shape: Vec<iced::Rectangle>,
+}
+
+impl WingsSurface {
+    pub fn new(window: Window, output: UpperOutput) -> Result<Self, Box<dyn std::error::Error>> {
+        use x11rb::protocol::{
+            shape::{ConnectionExt as _, SK, SO},
+            xproto::{ClipOrdering, StackMode},
+        };
+        let (connection, _) = x11rb::connect(None)?;
+        for kind in [SK::INPUT, SK::BOUNDING] {
+            connection
+                .shape_rectangles(SO::SET, kind, ClipOrdering::UNSORTED, window, 0, 0, &[])?
+                .check()?;
+        }
+        connection
+            .configure_window(
+                window,
+                &ConfigureWindowAux::new()
+                    .x(i32::from(output.x))
+                    .y(i32::from(output.y))
+                    .width(u32::from(output.width))
+                    .height(u32::from(output.height))
+                    .stack_mode(StackMode::ABOVE),
+            )?
+            .check()?;
+        Ok(Self {
+            connection,
+            window,
+            output,
+            shape: Vec::new(),
+        })
+    }
+
+    pub fn show(&mut self, pieces: &[iced::Rectangle]) -> Result<(), Box<dyn std::error::Error>> {
+        use x11rb::protocol::{
+            shape::{ConnectionExt as _, SK, SO},
+            xproto::{ClipOrdering, Rectangle, StackMode},
+        };
+        if self.shape == pieces {
+            return Ok(());
+        }
+        let screen = iced::Rectangle::with_size(Size::new(
+            self.output.width.into(),
+            self.output.height.into(),
+        ));
+        let shape: Vec<_> = pieces
+            .iter()
+            .filter_map(|piece| screen.intersection(piece))
+            .map(|r| Rectangle {
+                x: r.x.floor() as i16,
+                y: r.y.floor() as i16,
+                width: (r.x + r.width).ceil() as u16 - r.x.floor() as u16,
+                height: (r.y + r.height).ceil() as u16 - r.y.floor() as u16,
+            })
+            .collect();
+        if self.shape.is_empty() {
+            self.connection
+                .configure_window(
+                    self.window,
+                    &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+                )?
+                .check()?;
+        }
+        self.connection
+            .shape_rectangles(
+                SO::SET,
+                SK::BOUNDING,
+                ClipOrdering::UNSORTED,
+                self.window,
+                0,
+                0,
+                &shape,
+            )?
+            .check()?;
+        self.shape.clear();
+        self.shape.extend_from_slice(pieces);
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]

@@ -29,7 +29,7 @@ impl Mirror {
             self.tries = 0;
         }
         self.sent = Some((want, now));
-        self.tries += 1;
+        self.tries = self.tries.saturating_add(1);
     }
 }
 
@@ -38,6 +38,7 @@ pub(crate) struct CombatBars {
     pub top: bool,
     pub cast: bool,
     pub swing: bool,
+    pub app: bool,
 }
 
 #[derive(Default)]
@@ -46,6 +47,7 @@ pub(super) struct Bars {
     top: Mirror,
     cast: Mirror,
     swing: Mirror,
+    wings: Mirror,
 }
 
 impl Bars {
@@ -54,6 +56,25 @@ impl Bars {
         self.top.observe(&dpad["ct"]);
         self.cast.observe(&dpad["cc"]);
         self.swing.observe(&dpad["cs"]);
+        self.wings.observe(&dpad["aw"]);
+    }
+}
+
+enum Flag {
+    Numbers,
+    Top,
+    Cast,
+    Swing,
+}
+
+impl Flag {
+    fn setting<'a>(&self, bars: &'a mut Bars) -> (&'a mut Mirror, u32, u32) {
+        match self {
+            Self::Numbers => (&mut bars.numbers, 0, 35),
+            Self::Top => (&mut bars.top, 37, 22),
+            Self::Cast => (&mut bars.cast, 37, 24),
+            Self::Swing => (&mut bars.swing, 37, 26),
+        }
     }
 }
 
@@ -73,39 +94,90 @@ impl InputControls {
             return;
         }
         let b = &self.state.bars;
-        let (page, base, on) = if b.numbers.due(numbers, now.steady) {
-            (0, 35, numbers)
-        } else {
-            let Some(CombatBars { top, cast, swing }) = combat else {
+        let app = combat.is_some_and(|c| c.top && c.app) && b.top.reported == Some(true);
+        if b.wings.due(app, now.steady)
+            || app
+                && b.wings.reported == Some(true)
+                && b.wings.sent.is_none_or(|(on, at)| {
+                    !on || now.steady.duration_since(at) >= Duration::from_secs(600)
+                })
+        {
+            self.send_wings(app, now);
+            return;
+        }
+        let combat = combat.filter(|_| hub.data["combat"] == false);
+        let options = [
+            (Flag::Numbers, Some(numbers)),
+            (Flag::Top, combat.map(|c| c.top)),
+            (Flag::Cast, combat.map(|c| c.top && c.cast)),
+            (
+                Flag::Swing,
+                combat.filter(|c| c.top && c.cast).map(|c| c.swing),
+            ),
+        ];
+        for (flag, on) in options {
+            let Some(on) = on else { continue };
+            let (mirror, page, base) = flag.setting(&mut self.state.bars);
+            if !mirror.due(on, now.steady) {
+                continue;
+            }
+            let columns = [39, 38, page, base + u32::from(on)];
+            let Ok(hub) = self.state.fresh_hub(now) else {
                 return;
             };
-            if hub.data["combat"] != false {
+            let Ok(taps) = book::taps(hub, now, "padtab", &columns) else {
                 return;
+            };
+            if self.post_batch(taps, PostOrigin::Hud, now.steady).is_ok() {
+                flag.setting(&mut self.state.bars).0.posted(on, now.steady);
             }
-            if b.top.due(top, now.steady) {
-                (37, 22, top)
-            } else if b.cast.due(top && cast, now.steady) {
-                (37, 24, top && cast)
-            } else if top && cast && b.swing.due(swing, now.steady) {
-                (37, 26, swing)
-            } else {
-                return;
-            }
-        };
-        let columns = [39, 38, page, base + u32::from(on)];
-        let Ok(taps) = book::taps(hub, now, "padtab", &columns) else {
+            return;
+        }
+    }
+
+    fn send_wings(&mut self, on: bool, now: Clock) {
+        let Ok(hub) = self.state.fresh_hub(now) else {
             return;
         };
-        if self.post_batch(taps, PostOrigin::Hud, now.steady).is_ok() {
-            let b = &mut self.state.bars;
-            let mirror = match base {
-                35 => &mut b.numbers,
-                22 => &mut b.top,
-                24 => &mut b.cast,
-                _ => &mut b.swing,
-            };
-            mirror.posted(on, now.steady);
+        if hub.data["typing"] != false {
+            return;
         }
+        let Ok(taps) = book::taps(hub, now, "padtab", &[39, 38, 0, 33, u32::from(on)]) else {
+            return;
+        };
+        // Returning the lease visits column 0 twice, with column 33 between.
+        // Like the Legacy door, leave >250 ms between visits to the same cell.
+        let gap = if on {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(150)
+        };
+        if self
+            .send(Dispatch::TapBatch(taps, gap), PostOrigin::Hud, now.steady)
+            .is_ok()
+        {
+            self.state.bars.wings.posted(on, now.steady);
+        }
+    }
+
+    pub(crate) fn release_wings(&mut self) -> bool {
+        self.collect_reply();
+        let now = Clock::now();
+        let wings = &self.state.bars.wings;
+        if wings.sent.is_none()
+            || self.state.fresh_hub(now).is_err()
+            || !matches!(self.state.quit, Quit::Idle)
+        {
+            return true;
+        }
+        if !self.book_idle(now) {
+            return false;
+        }
+        if wings.sent.is_some_and(|(on, _)| on) || wings.due(false, now.steady) {
+            self.send_wings(false, now);
+            return false;
+        }
+        wings.reported != Some(true) || wings.tries >= 5
     }
 
     pub(crate) fn save_cast_position(

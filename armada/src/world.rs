@@ -396,7 +396,15 @@ impl World {
 
     fn clear_live_controls(&mut self) -> bool {
         let holds = std::mem::take(&mut self.docs.holds);
-        let changed = std::mem::take(&mut self.live_bags) || holds != holds::Holds::default();
+        let mut changed = std::mem::take(&mut self.live_bags) || holds != holds::Holds::default();
+        changed |= self.docs.cast_layout.take().is_some();
+        changed |= self.docs.wings.take().is_some();
+        // A missing feed or sequence gap can lose the ownership handoff.
+        // Quiet polls leave the last acknowledged state alone.
+        if let Some(map) = self.fields.get_mut("padmap").and_then(Value::as_object_mut) {
+            changed |= map.remove("dpad").is_some();
+            changed |= map.remove("fight").is_some();
+        }
         self.set("bagsctl", None) || changed
     }
 
@@ -427,8 +435,6 @@ impl World {
         let mut changed = live.is_some_and(|at| self.docs.holds.observe(&doc, at));
         if doc.get("type").is_some_and(|kind| kind == "load") {
             changed |= self.clear_live_controls();
-            changed |= self.docs.cast_layout.take().is_some();
-            changed |= self.docs.wings.take().is_some();
             changed |= self.docs.pad_tabs.take().is_some();
             changed |= self.docs.alerts.take().is_some();
         }
@@ -477,7 +483,24 @@ impl World {
                 self.in_world |= has_name(character.get("who").and_then(|who| who.get("name")));
                 self.merge("character", character)
             }),
+            "facewatch" if doc.get("k").is_some_and(Value::is_object) => {
+                let fighting = doc.get("fight") == Some(&Value::Bool(true));
+                self.merge(
+                    "padmap",
+                    Map::from_iter([("fight".into(), Value::Bool(fighting))]),
+                )
+            }
             "padmap" => take_object(&mut doc, "m").is_some_and(|mut padmap| {
+                // The router omits false flags. A release in combat must
+                // replace the preceding true even when other fields merge.
+                if padmap.contains_key("dpad") && !padmap.contains_key("fight") {
+                    let fight = if padmap.get("combat") == Some(&Value::Bool(true)) {
+                        Value::Bool(false)
+                    } else {
+                        Value::Null
+                    };
+                    padmap.insert("fight".into(), fight);
+                }
                 padmap.retain(|key, value| match key.as_str() {
                     "sets" => value.is_array(),
                     "dpad" => value.as_object().is_some_and(|dpad| !dpad.is_empty()),
@@ -4508,6 +4531,36 @@ mod tests {
         let mut docs = Vec::new();
         assembler.feed(data, |doc, _| docs.push(Value::Object(doc)), || {});
         docs
+    }
+
+    #[test]
+    fn wings_follow_router_giveback_rearm_and_loading_without_erasing_bindings() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        let mut report = json!({"type":"padmap","m":{"dpad":{"ct":1,"aw":1},"fight":true,"combat":true,"sets":[]}});
+        log.send(1, report.clone());
+        assert!(reader.poll());
+        assert_eq!(reader.world.fields["padmap"]["fight"], true);
+        report["m"].as_object_mut().unwrap().remove("fight");
+        log.send(2, report);
+        assert!(reader.poll());
+        assert_eq!(reader.world.fields["padmap"]["fight"], false);
+        log.send(3, json!({"type":"facewatch","fight":true,"k":{"1":"ACT"}}));
+        assert!(reader.poll());
+        assert_eq!(reader.world.fields["padmap"]["fight"], true);
+        log.send(4, json!({"type":"load","on":true}));
+        assert!(reader.poll());
+        assert!(reader.world.fields["padmap"]["fight"].is_null());
+        assert!(reader.world.fields["padmap"]["dpad"].is_null());
+        assert!(reader.world.fields["padmap"]["sets"].is_array());
+
+        log.send(5, json!({"type":"padmap","m":{"dpad":{"ct":1,"aw":1}}}));
+        assert!(reader.poll());
+        assert!(!reader.poll());
+        assert_eq!(reader.world.fields["padmap"]["dpad"]["aw"], 1);
+        fs::remove_file(&log.path).unwrap();
+        assert!(reader.poll());
+        assert!(reader.world.fields["padmap"]["dpad"].is_null());
     }
 
     #[test]

@@ -30,6 +30,9 @@ use crate::world::{
 pub(super) mod bags;
 pub(super) mod belt;
 mod clock;
+mod wings;
+pub(super) use hud::UpperBand;
+pub(super) use wings::Pieces;
 mod hold;
 mod hud;
 mod tracking;
@@ -190,6 +193,8 @@ pub(super) enum Mode {
 pub(super) struct Dashboard {
     pub(super) bags: bags::Cursor,
     pub live_hud: bool,
+    pub top: wings::TopBar,
+    now: Instant,
     controller_live: bool,
     previous: [Value; 7],
     art: HashMap<String, image::Handle>,
@@ -264,6 +269,8 @@ impl Dashboard {
         Self {
             bags: Default::default(),
             live_hud: false,
+            top: Default::default(),
+            now: Instant::now(),
             controller_live: false,
             previous: Default::default(),
             art,
@@ -320,6 +327,7 @@ impl Dashboard {
             }
             self.previous[index].clone_from(current);
         }
+        self.top.observe(fields, Instant::now());
         self.update_hud(fields, docs);
         self.editor
             .sync(&fields["castbar"], self.combat, self.party_mode);
@@ -387,10 +395,12 @@ impl Dashboard {
                     .any(|layer| layer.as_array().is_some_and(|actions| !actions.is_empty()))
             });
 
+        // A harmful press can arm the upper bar before combat starts.
+        let fight_slots = combat || self.top.away;
         let toolbar = &fields["padmap"]["dpad"];
         let show_toolbar = hud["ok"] == true
             && active == "n"
-            && !combat
+            && !fight_slots
             && !party_mode
             && (toolbar["on"] == true
                 || (toolbar["want"] == true && (!bars_usable || toolbar["aside"] == "room")));
@@ -445,7 +455,7 @@ impl Dashboard {
             }
             let pos = slot as u8 + 1;
             let mapping = skills::assignment(&fields["padmap"], set, pos);
-            let overlay = if combat && !party_mode {
+            let overlay = if fight_slots && !party_mode {
                 match mapping["kind"].as_str() {
                     Some("fixed") => &mapping["cf"],
                     Some("combat") => &mapping["c"],
@@ -477,7 +487,7 @@ impl Dashboard {
             };
             let cooldown = docs
                 .holds
-                .action_cd(layer, slot, item, combat)
+                .action_cd(layer, slot, item, fight_slots)
                 .filter(|_| live && item.is_object() && item["k"] != "" && usable(status));
             let checked = status.is_some_and(|s| s["chk"] == 1);
             let place = alerts
@@ -485,7 +495,7 @@ impl Dashboard {
                 .and_then(|a| Some((a, a.place(set, pos)?)));
             let alert =
                 place.and_then(|(a, p)| skill_alert(a, p.press, p.id, spell, status, cooldown));
-            let alt = &mapping[if combat { "hc" } else { "h" }];
+            let alt = &mapping[if fight_slots { "hc" } else { "h" }];
             let alternate = (live && !party_mode && alt.is_object()).then(|| {
                 let id = spell_id(alt);
                 Alternate {
@@ -545,7 +555,9 @@ impl Dashboard {
     }
 
     pub fn tick(&mut self) {
-        self.editor.tick(Instant::now());
+        self.now = Instant::now();
+        self.top.tick(self.now);
+        self.editor.tick(self.now);
         if self.controller_live
             && let Ok(time) = glib::DateTime::now_local().and_then(|time| time.format("%-I:%M %p"))
         {
@@ -717,15 +729,24 @@ impl Dashboard {
                 (scene != Scene::Rest, scene != Scene::Rest, scene.party())
             });
         let mut docks = layout.docks(preview.unwrap_or_else(|| self.scene()));
-        let grows = layout.controller_grows(fight, party_mode);
+        let slide = if preview.is_some() {
+            0.
+        } else {
+            self.top.slide()
+        };
+        let grows =
+            (!self.top.live || preview.is_some()) && layout.controller_grows(fight, party_mode);
         let thin = !grows && layout.rest == Rest::Thin;
-        let controller_height = if grows {
+        let band_height = if grows {
             416.0
         } else if thin {
             156.0
         } else {
             226.0
         };
+        let strip = if self.top.cast { 0. } else { 42. };
+        let controller_height =
+            (band_height * (1. - slide)).max(if slide > 0. { strip } else { 0. });
         let belt = if layout.belt != Belt::Off && (!combat || layout.belt_combat) {
             self.belt
                 .as_ref()
@@ -924,6 +945,7 @@ impl Dashboard {
             thin,
             prefs,
             touch_cast,
+            slide,
         };
         let home = column![
             stack![canvas(band).width(Fill).height(controller_height * scale)].push_maybe(
@@ -1016,6 +1038,9 @@ impl Dashboard {
     }
 
     fn cast_progress(&self) -> Option<(&Cast, f32)> {
+        if self.top.cast {
+            return None;
+        }
         let cast = self.cast.as_ref()?;
         let left = cast.ends.checked_duration_since(Instant::now())?;
         let remaining = (left.as_secs_f32() / cast.duration).clamp(0.0, 1.0);

@@ -146,6 +146,7 @@ record!(Docks {
 
 record!(Preferences {
     swing_timer: bool = true,
+    app_wings: bool = true,
     hearthstone: bool = true,
     teleport: bool = true,
     gold: bool = true,
@@ -191,7 +192,7 @@ impl Layout {
     }
 
     pub(super) fn controller_grows(self, fight: bool, party_mode: bool) -> bool {
-        fight && !party_mode && self.combat == Combat::Grow
+        fight && !party_mode && self.combat != Combat::SameSize
     }
 
     pub(super) fn party_height(self, fight: bool, party_mode: bool) -> f32 {
@@ -239,6 +240,7 @@ changes!(LayoutChange for Layout {
 
 changes!(Setting for Preferences {
     Swing(bool) => swing_timer,
+    AppWings(bool) => app_wings,
     Hearthstone(bool) => hearthstone,
     Teleport(bool) => teleport,
     Gold(bool) => gold,
@@ -253,6 +255,7 @@ impl Setting {
     fn key(self) -> &'static str {
         match self {
             Self::Swing(_) => "swing_timer",
+            Self::AppWings(_) => "app_wings",
             Self::Hearthstone(_) => "hearthstone",
             Self::Teleport(_) => "teleport",
             Self::Gold(_) => "gold",

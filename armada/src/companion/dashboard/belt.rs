@@ -449,7 +449,7 @@ impl CastBelt<'_> {
                 frame.fill(&recess, Color::from_rgba(0.0, 0.0, 0.0, 0.55));
             }
             if self.numbers {
-                countdown(frame, slot.cooldown, center, size);
+                countdown(frame, self.dashboard.now, slot.cooldown, center, size);
             }
             if let Some(count) = slot.count {
                 let position = center + Vector::new(size * 0.30, size * 0.31);
