@@ -62,6 +62,22 @@ pub(crate) fn require_bottom_display() -> io::Result<PathBuf> {
 
 /// Route a companion command to Gamescope's secondary display and leave the overlay with WoW.
 pub(crate) fn bottom_environment(command: &mut Command, socket: &Path) {
+    command.env("WAYLAND_DISPLAY", socket);
+    companion_environment(command);
+}
+
+/// X Shape and Gamescope's external overlay belong to the root XWayland server.
+pub(crate) fn single_environment(command: &mut Command) {
+    command.env_remove("WAYLAND_DISPLAY");
+    if env::var_os("DISPLAY").is_none_or(|name| name.is_empty())
+        && let Some(display) = env::var_os("STEAM_GAME_DISPLAY_0")
+    {
+        command.env("DISPLAY", display);
+    }
+    companion_environment(command);
+}
+
+fn companion_environment(command: &mut Command) {
     let preload = command
         .get_envs()
         .find(|(key, _)| *key == "LD_PRELOAD")
@@ -70,7 +86,6 @@ pub(crate) fn bottom_environment(command: &mut Command, socket: &Path) {
             |(_, value)| value.map(OsStr::to_os_string),
         );
     command
-        .env("WAYLAND_DISPLAY", socket)
         .env("DISABLE_GAMESCOPE_WSI", "1")
         .env_remove("WAYLAND_SOCKET")
         .env_remove("SteamOverlayGameId");

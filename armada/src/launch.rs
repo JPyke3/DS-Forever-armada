@@ -583,12 +583,55 @@ fn spawn_proton(
 
 pub(crate) const COMPANION_POWER_EXIT: i32 = 42;
 
-fn companion_command(game: &Game, art: Option<&Path>) -> io::Result<Command> {
+pub(crate) enum PlayDisplay {
+    SteamLower(PathBuf),
+    Companion,
+    SteamSingle,
+    GamescopeSingle,
+}
+
+impl PlayDisplay {
+    pub(crate) fn detect(monitor_count: u32) -> Self {
+        if !launched_by_steam() {
+            Self::Companion
+        } else if let Some(bottom) = crate::platform::bottom_display() {
+            Self::SteamLower(bottom)
+        } else if monitor_count > 1 {
+            Self::Companion
+        } else if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty())
+        {
+            Self::GamescopeSingle
+        } else {
+            Self::SteamSingle
+        }
+    }
+
+    pub(crate) fn waits_for_gamescope(&self) -> bool {
+        matches!(self, Self::SteamLower(_) | Self::GamescopeSingle)
+    }
+}
+
+fn companion_command(
+    game: &Game,
+    display: &PlayDisplay,
+    art: Option<&Path>,
+) -> io::Result<Command> {
     let mut command = Command::new(env::current_exe()?);
     command
         .args(["--companion-only", "--game-root"])
         .arg(&game.root)
         .arg("--game-controls");
+    match display {
+        PlayDisplay::SteamLower(bottom) => {
+            command.args(["--display", "gaming-mode"]);
+            crate::platform::bottom_environment(&mut command, bottom);
+        }
+        PlayDisplay::SteamSingle | PlayDisplay::GamescopeSingle => {
+            command.args(["--display", "single"]);
+            crate::platform::single_environment(&mut command);
+        }
+        PlayDisplay::Companion => {}
+    }
     if let Some(art) = art {
         command.env("DSF_ART_DIR", art);
     }
@@ -597,16 +640,12 @@ fn companion_command(game: &Game, art: Option<&Path>) -> io::Result<Command> {
 
 pub fn launch_session_companion(
     game: &Game,
-    bottom: Option<&Path>,
+    display: &PlayDisplay,
     art: Option<&Path>,
     log: &Path,
 ) -> Result<Child, String> {
     let launch = || -> io::Result<Child> {
-        let mut command = companion_command(game, art)?;
-        if let Some(bottom) = bottom {
-            command.args(["--display", "gaming-mode"]);
-            crate::platform::bottom_environment(&mut command, bottom);
-        }
+        let mut command = companion_command(game, display, art)?;
         let output = OpenOptions::new().append(true).open(log)?;
         command.stdout(output.try_clone()?).stderr(output).spawn()
     };
