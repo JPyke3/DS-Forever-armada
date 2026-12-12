@@ -7,7 +7,11 @@ use std::sync::LazyLock;
 
 use regex::bytes::Regex;
 pub(crate) mod holds;
+mod log_padding;
 use serde_json::{Map, Value};
+
+pub(crate) use log_padding::open_session_log;
+use log_padding::{PaddingReclaim, punch_hole};
 
 const READ_BYTES: usize = 256 * 1024;
 const BACKLOG_BYTES: u64 = 8 * 1024 * 1024;
@@ -20,6 +24,12 @@ const MAX_PENDING: usize = 8;
 const MAGIC: &[u8] = b"WCB1|";
 static HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([0-9]{1,10})\|([0-9]{1,4})/([0-9]{1,4})\|").unwrap());
+pub(crate) static LOG_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^([0-9]{1,2})/([0-9]{1,2}) +([0-9]{2}):([0-9]{2}):([0-9]{2})\.([0-9]{3}) +\[N\]\[Lua\] +WCB1\|",
+    )
+    .unwrap()
+});
 
 #[derive(Default)]
 struct LogRead {
@@ -48,6 +58,7 @@ struct LogTail {
     identity: Option<(u64, u64)>,
     offset: u64,
     anchor: Vec<u8>,
+    padding: Option<PaddingReclaim>,
 }
 
 impl LogTail {
@@ -57,6 +68,7 @@ impl LogTail {
             identity: None,
             offset: 0,
             anchor: Vec::new(),
+            padding: None,
         }
     }
 
@@ -73,6 +85,7 @@ impl LogTail {
         {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => {
+                self.padding = None;
                 let restarted = self.identity.take().is_some();
                 self.offset = 0;
                 self.anchor.clear();
@@ -83,6 +96,7 @@ impl LogTail {
                 };
             }
             Err(error) => {
+                self.padding = None;
                 return LogRead {
                     status: Some(format!("Cannot open General.log: {error}")),
                     ..LogRead::default()
@@ -90,15 +104,19 @@ impl LogTail {
             }
         };
 
-        self.read_file(&file).unwrap_or_else(|error| LogRead {
-            status: Some(format!("Cannot read General.log: {error}")),
-            ..LogRead::default()
+        self.read_file(&file).unwrap_or_else(|error| {
+            self.padding = None;
+            LogRead {
+                status: Some(format!("Cannot read General.log: {error}")),
+                ..LogRead::default()
+            }
         })
     }
 
     fn read_file(&mut self, file: &File) -> io::Result<LogRead> {
         let info = file.metadata()?;
         if !info.is_file() {
+            self.padding = None;
             return Ok(LogRead {
                 status: Some("General.log is not a regular file".into()),
                 ..LogRead::default()
@@ -124,6 +142,13 @@ impl LogTail {
         let size = file.read_at(&mut chunk, offset)?;
         chunk.truncate(size);
 
+        if restarted && self.identity.is_some() {
+            self.padding = None;
+        } else if restarted && let Some(padding) = &mut self.padding {
+            padding.begin_at(offset);
+        }
+        self.reclaim_padding(&info, punch_hole);
+
         if restarted {
             self.anchor.clear();
         }
@@ -148,6 +173,20 @@ impl LogTail {
             self.offset - self.anchor.len() as u64,
         )?;
         Ok(bytes[..count] == self.anchor)
+    }
+
+    fn reclaim_padding(
+        &mut self,
+        info: &Metadata,
+        punch: impl FnMut(&File, u64, u64) -> io::Result<()>,
+    ) {
+        // The old cursor contains only bytes delivered by previous polls.
+        let limit = self.offset.saturating_sub(BACKLOG_BYTES + 1);
+        if let Some(padding) = &mut self.padding
+            && padding.scan(&self.path, info, limit, punch).is_err()
+        {
+            self.padding = None;
+        }
     }
 }
 
@@ -4348,6 +4387,10 @@ impl WorldLog {
         }
     }
 
+    pub(crate) fn reclaim_session_padding(&mut self, file: File) {
+        self.tail.padding = PaddingReclaim::new(file).ok();
+    }
+
     /// Returns whether the world or its status needs a view refresh.
     pub fn poll(&mut self) -> bool {
         self.poll_with(|_| {})
@@ -4860,6 +4903,130 @@ mod tests {
         assert!(reader.world.fields["quests"].is_null());
         assert!(reader.poll());
         assert_eq!(reader.world.fields["quests"]["list"], json!([]));
+    }
+
+    fn padding_batch(bytes: usize) -> Vec<u8> {
+        let mut line = PREFIX.to_vec();
+        line.extend_from_slice(b"WCB1|pad|");
+        line.extend_from_slice(&[b'x'; 500]);
+        line.extend_from_slice(b"\r\n");
+        line.repeat(bytes.div_ceil(line.len()))
+    }
+
+    fn poll_through(reader: &mut WorldLog, bytes: usize) {
+        for _ in 0..bytes.div_ceil(READ_BYTES) + 2 {
+            reader.poll();
+        }
+    }
+
+    #[test]
+    fn session_reclaims_only_consumed_padding_and_keeps_fragmented_records() {
+        let log = TestLog::new();
+        let previous = padding_batch(64 * 1024);
+        log.append(&previous);
+        let mut reader = log.reader();
+        reader.reclaim_session_padding(open_session_log(&log.path).unwrap());
+        reader.poll();
+
+        let mut records = frame(1, 1, 2, b"{\"type\":\"full\",\"player\":");
+        let mut fake_pad = PREFIX.to_vec();
+        fake_pad.extend_from_slice(b"engine WCB1|pad|");
+        fake_pad.extend_from_slice(&[b'x'; 500]);
+        fake_pad.extend_from_slice(b"\r\n");
+        records.extend_from_slice(&fake_pad.repeat(32));
+        log.append(&records);
+        let pad = padding_batch(768 * 1024);
+        log.append(&pad);
+        let engine = b"engine record after a pad burst\r\n";
+        log.append(engine);
+        let suffix = padding_batch(BACKLOG_BYTES as usize + READ_BYTES);
+        log.append(&suffix);
+        let finish = frame(2, 2, 2, b"{\"name\":\"After punch\"}}");
+        log.append(&finish[..finish.len() / 2]);
+        let original = fs::read(&log.path).unwrap();
+        let file = File::open(&log.path).unwrap();
+        file.sync_all().unwrap();
+        let before = file.metadata().unwrap().blocks();
+
+        let mut standalone = log.reader();
+        poll_through(&mut standalone, original.len());
+        assert_eq!(fs::read(&log.path).unwrap(), original);
+        poll_through(&mut reader, original.len());
+
+        let after = fs::read(&log.path).unwrap();
+        let pad_start = previous.len() + records.len();
+        let pad_end = pad_start + pad.len();
+        assert_eq!(after.len(), original.len());
+        assert_eq!(&after[..pad_start], &original[..pad_start]);
+        assert_eq!(&after[pad_end..pad_end + engine.len()], engine);
+        assert_eq!(
+            &after[after.len() - BACKLOG_BYTES as usize - 1..],
+            &original[original.len() - BACKLOG_BYTES as usize - 1..]
+        );
+        assert!(after[pad_start..pad_end].contains(&0));
+        assert_eq!(after[pad_end - 1], b'\n');
+        file.sync_all().unwrap();
+        let remaining = file.metadata().unwrap().blocks();
+        eprintln!("Allocated 512-byte blocks: {before} before, {remaining} after");
+        assert!(before > remaining);
+
+        log.append(&finish[finish.len() / 2..]);
+        assert!(reader.poll());
+        assert_eq!(reader.world.fields["player"]["name"], "After punch");
+        assert!(!reader.status.contains("Sequence gaps"));
+    }
+
+    #[test]
+    fn padding_reclaim_retires_on_rotation_or_same_inode_rewrite() {
+        let payload = padding_batch(BACKLOG_BYTES as usize + READ_BYTES * 2);
+        for rotate in [false, true] {
+            let log = TestLog::new();
+            log.append(b"session start\n");
+            let mut reader = log.reader();
+            reader.reclaim_session_padding(open_session_log(&log.path).unwrap());
+            reader.poll();
+            log.append(&payload[..READ_BYTES]);
+            reader.poll();
+
+            let old = log.path.with_extension("old");
+            let before = fs::read(&log.path).unwrap();
+            if rotate {
+                fs::rename(&log.path, &old).unwrap();
+            }
+            let mut replacement = vec![b'!'; READ_BYTES * 2];
+            replacement.push(b'\n');
+            replacement.extend_from_slice(&payload);
+            fs::write(&log.path, &replacement).unwrap();
+            poll_through(&mut reader, replacement.len());
+            assert_eq!(fs::read(&log.path).unwrap(), replacement);
+            if rotate {
+                assert_eq!(fs::read(old).unwrap(), before);
+            }
+        }
+    }
+
+    #[test]
+    fn refused_hole_punch_leaves_the_log_intact_and_disables_reclaim() {
+        let log = TestLog::new();
+        log.append(b"session start\n");
+        let mut reader = log.reader();
+        reader.reclaim_session_padding(open_session_log(&log.path).unwrap());
+        reader.poll();
+        log.append(&padding_batch(BACKLOG_BYTES as usize + READ_BYTES * 4));
+        let original = fs::read(&log.path).unwrap();
+        while reader.tail.offset < BACKLOG_BYTES + 1 + (READ_BYTES as u64 * 2) {
+            reader.poll();
+        }
+        let mut calls = 0;
+        reader
+            .tail
+            .reclaim_padding(&fs::metadata(&log.path).unwrap(), |_, _, _| {
+                calls += 1;
+                Err(io::Error::from_raw_os_error(libc::EOPNOTSUPP))
+            });
+        assert_eq!(calls, 1);
+        poll_through(&mut reader, original.len());
+        assert_eq!(fs::read(&log.path).unwrap(), original);
     }
 
     #[test]

@@ -87,6 +87,9 @@ struct Options {
     /// Enable game controls for a launcher-owned companion.
     #[arg(long, requires = "companion_only")]
     game_controls: bool,
+
+    #[arg(long, hide = true, requires_all = ["game_controls", "game_root"])]
+    session_padding_fd: Option<std::os::fd::RawFd>,
 }
 
 fn main() {
@@ -128,7 +131,10 @@ fn run(options: Options) -> Result<(), String> {
             _ => return Err("Choose a single game folder for the companion".into()),
         };
         let display = options.display.map(|display| display.name().to_owned());
-        if companion::run(flavor, display, assets, options.game_controls)? {
+        let padding_log = options
+            .session_padding_fd
+            .and_then(launch::take_session_padding_log);
+        if companion::run(flavor, display, assets, options.game_controls, padding_log)? {
             std::process::exit(launch::COMPANION_POWER_EXIT);
         }
         return Ok(());

@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::fs::File;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -242,6 +243,7 @@ pub fn run(
     display: Option<String>,
     assets: PathBuf,
     game_controls: bool,
+    padding_log: Option<File>,
 ) -> Result<bool, String> {
     let settings = settings::State::new();
     let initial_display = match display.as_deref() {
@@ -278,6 +280,7 @@ pub fn run(
             initial_display,
             assets,
             game_controls,
+            padding_log,
             settings,
         );
         companion.quit_launcher = exit;
@@ -364,6 +367,7 @@ impl Companion {
         initial_display: Display,
         assets: PathBuf,
         game_controls: bool,
+        padding_log: Option<File>,
         mut settings: settings::State,
     ) -> (Self, Task<Message>) {
         let size = if display == Display::GamingMode {
@@ -380,6 +384,10 @@ impl Companion {
             ..window::Settings::default()
         });
         let log_path = flavor.join("Logs/General.log");
+        let mut log = WorldLog::new(log_path.clone());
+        if let Some(padding_log) = padding_log {
+            log.reclaim_session_padding(padding_log);
+        }
         let screenshots = flavor.join("Screenshots");
         let addons = flavor.join("Interface/AddOns");
         let mut loading = LoadingScene::new(&assets);
@@ -429,7 +437,7 @@ impl Companion {
                 viewport: size * ui_scale.recip(),
                 ui_scale,
                 assets,
-                log: WorldLog::new(log_path.clone()),
+                log,
                 log_path,
                 screenshots,
                 loading,
