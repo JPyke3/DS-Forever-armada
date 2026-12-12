@@ -32,7 +32,8 @@ impl Navigation {
         Self::BAR + if show_track { Self::TRACK } else { 0.0 }
     }
 
-    pub(super) fn new(assets: &Path) -> Self {
+    pub(super) fn new(assets: &Path, pack: Option<PathBuf>) -> Self {
+        let art = Art { assets, pack };
         let icons = LEFT_ROOMS
             .iter()
             .map(room_icon)
@@ -42,12 +43,22 @@ impl Navigation {
                 page,
                 title,
                 key,
-                art: icon_art(assets, key),
+                art: art.icon(key),
             })
             .collect();
         Self {
             icons,
             home_art: HomeArt::new(),
+        }
+    }
+
+    pub(super) fn set_pack(&mut self, assets: &Path, pack: PathBuf) {
+        let art = Art {
+            assets,
+            pack: Some(pack),
+        };
+        for icon in &mut self.icons {
+            icon.art = art.icon(icon.key);
         }
     }
 
@@ -158,25 +169,51 @@ fn room_icon(room: &Room) -> (Page, &'static str, &'static str) {
 }
 
 pub(in crate::companion) fn art_handle(assets: &Path, relative: &str) -> Option<image::Handle> {
-    let pack = std::env::var_os("DSF_ART_DIR").map(PathBuf::from);
-    pack.as_deref()
-        .into_iter()
-        .chain([assets])
-        .map(|root| root.join(relative))
-        .find(|file| file.is_file())
-        .map(image::Handle::from_path)
+    Art::from_env(assets).handle(relative)
 }
 
 pub(in crate::companion) fn kit_art(assets: &Path, key: &str) -> Option<image::Handle> {
-    art_handle(assets, &format!("ui/kit/{key}.png"))
+    Art::from_env(assets).kit(key)
 }
 
 pub(in crate::companion) fn icon_art(assets: &Path, key: &str) -> Option<image::Handle> {
-    kit_art(assets, &format!("ricon_{key}"))
-        .or_else(|| kit_art(assets, &format!("icon_{key}")))
-        .or_else(|| {
-            (key == "home").then(|| bundled_image(include_bytes!("../../art/home_swirl.png")))
-        })
+    Art::from_env(assets).icon(key)
+}
+
+struct Art<'a> {
+    assets: &'a Path,
+    pack: Option<PathBuf>,
+}
+
+impl<'a> Art<'a> {
+    fn from_env(assets: &'a Path) -> Self {
+        Self {
+            assets,
+            pack: std::env::var_os("DSF_ART_DIR").map(PathBuf::from),
+        }
+    }
+
+    fn handle(&self, relative: &str) -> Option<image::Handle> {
+        self.pack
+            .as_deref()
+            .into_iter()
+            .chain([self.assets])
+            .map(|root| root.join(relative))
+            .find(|file| file.is_file())
+            .map(image::Handle::from_path)
+    }
+
+    fn kit(&self, key: &str) -> Option<image::Handle> {
+        self.handle(&format!("ui/kit/{key}.png"))
+    }
+
+    fn icon(&self, key: &str) -> Option<image::Handle> {
+        self.kit(&format!("ricon_{key}"))
+            .or_else(|| self.kit(&format!("icon_{key}")))
+            .or_else(|| {
+                (key == "home").then(|| bundled_image(include_bytes!("../../art/home_swirl.png")))
+            })
+    }
 }
 
 fn bundled_image(bytes: &'static [u8]) -> image::Handle {
