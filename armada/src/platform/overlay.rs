@@ -59,6 +59,18 @@ impl Regions {
         };
         set(SO::SET, SK::INPUT, &self.input)?;
         if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()) {
+            // Only server zero contributes Gamescope's external overlay plane.
+            let server = conn
+                .intern_atom(false, b"GAMESCOPE_XWAYLAND_SERVER_ID")?
+                .reply()?
+                .atom;
+            let id = conn
+                .get_property(false, geometry.root, server, AtomEnum::CARDINAL, 0, 1)?
+                .reply()?;
+            let id = id.value32().and_then(|mut words| words.next());
+            if id.is_some_and(|id| id != 0) {
+                return Err("The Gamescope overlay requires its root XWayland server.".into());
+            }
             // External overlays leave the Steam shortcut and keyboard focus on WoW.
             let atom = conn
                 .intern_atom(false, b"GAMESCOPE_EXTERNAL_OVERLAY")?
@@ -66,16 +78,18 @@ impl Regions {
                 .atom;
             conn.change_property32(PropMode::REPLACE, window, atom, AtomEnum::CARDINAL, &[1])?
                 .check()?;
-        } else {
-            let manager = conn
-                .intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes())?
-                .reply()?
-                .atom;
-            if conn.get_selection_owner(manager)?.reply()?.owner == x11rb::NONE {
-                // Non-compositing desktops ignore alpha, so cut real holes for the game.
-                set(SO::SET, SK::BOUNDING, &self.paint)?;
-                set(SO::SUBTRACT, SK::BOUNDING, &self.bars)?;
+            if id == Some(0) {
+                return Ok(());
             }
+        }
+        let manager = conn
+            .intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes())?
+            .reply()?
+            .atom;
+        if conn.get_selection_owner(manager)?.reply()?.owner == x11rb::NONE {
+            // Non-compositing desktops ignore alpha, so cut real holes for the game.
+            set(SO::SET, SK::BOUNDING, &self.paint)?;
+            set(SO::SUBTRACT, SK::BOUNDING, &self.bars)?;
         }
         Ok(())
     }
