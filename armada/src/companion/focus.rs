@@ -32,7 +32,20 @@ pub(crate) fn hold_button<M: Clone + 'static>(
     Element::new(FocusControl {
         content: button.on_press(press.clone()).into(),
         action: press,
-        hold: Some((threshold, hold)),
+        gesture: Gesture::Hold(threshold, hold),
+        id: None,
+    })
+}
+
+/// A pointer release must confirm the action shown on press, even if the view refreshes.
+pub(crate) fn confirm_button<M: Clone + 'static>(
+    button: Button<'_, M>,
+    action: M,
+) -> Element<'_, M> {
+    Element::new(FocusControl {
+        content: button.on_press(action.clone()).into(),
+        action,
+        gesture: Gesture::Confirm,
         id: None,
     })
 }
@@ -57,7 +70,7 @@ pub(super) fn control<'a, M: Clone + 'static>(
     Element::new(FocusControl {
         content: content.into(),
         action,
-        hold: None,
+        gesture: Gesture::Click,
         id: id.map(Id::new),
     })
 }
@@ -65,8 +78,14 @@ pub(super) fn control<'a, M: Clone + 'static>(
 struct FocusControl<'a, M> {
     content: Element<'a, M>,
     action: M,
-    hold: Option<(Duration, M)>,
+    gesture: Gesture<M>,
     id: Option<Id>,
+}
+
+enum Gesture<M> {
+    Click,
+    Hold(Duration, M),
+    Confirm,
 }
 
 struct Activation<M>(Option<M>);
@@ -77,13 +96,21 @@ enum Pointer {
     Touch(touch::Finger),
 }
 
-#[derive(Default)]
-struct Focus {
+struct Focus<P = (Pointer, Instant)> {
     focused: bool,
-    pressed: Option<(Pointer, Instant)>,
+    pressed: Option<P>,
 }
 
-impl operation::Focusable for Focus {
+impl<M> Default for Focus<M> {
+    fn default() -> Self {
+        Self {
+            focused: false,
+            pressed: None,
+        }
+    }
+}
+
+impl<M> operation::Focusable for Focus<M> {
     fn is_focused(&self) -> bool {
         self.focused
     }
@@ -97,13 +124,84 @@ impl operation::Focusable for Focus {
     }
 }
 
+type ButtonFocus<M> = Focus<Box<(Pointer, Instant, M)>>;
+
+impl<M: Clone> FocusControl<'_, M> {
+    fn pointer_event(
+        &self,
+        state: &mut ButtonFocus<M>,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) -> Option<event::Status> {
+        let pointer_event = match *event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                Some((Pointer::Mouse, true, cursor.position()))
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                Some((Pointer::Mouse, false, cursor.position()))
+            }
+            Event::Touch(touch::Event::FingerPressed { id, .. }) => {
+                Some((Pointer::Touch(id), true, cursor.position()))
+            }
+            Event::Touch(touch::Event::FingerLifted { id, .. }) => {
+                Some((Pointer::Touch(id), false, cursor.position()))
+            }
+            Event::Touch(touch::Event::FingerLost { id, .. }) => {
+                Some((Pointer::Touch(id), false, None))
+            }
+            Event::Window(window::Event::Unfocused) => {
+                state.pressed = None;
+                None
+            }
+            _ => None,
+        };
+        if let Some((pointer, down, position)) = pointer_event {
+            let inside =
+                position.is_some_and(|point| bounds.contains(point) && viewport.contains(point));
+            if down && inside && state.pressed.is_none() {
+                state.pressed = Some(Box::new((pointer, Instant::now(), self.action.clone())));
+                return Some(event::Status::Captured);
+            }
+            if !down
+                && state
+                    .pressed
+                    .as_deref()
+                    .is_some_and(|(held, ..)| *held == pointer)
+            {
+                let (_, started, original) =
+                    *state.pressed.take().expect("pressed pointer matched");
+                if inside {
+                    let action = match &self.gesture {
+                        Gesture::Hold(threshold, hold) if started.elapsed() >= *threshold => {
+                            hold.clone()
+                        }
+                        Gesture::Confirm => original,
+                        _ => self.action.clone(),
+                    };
+                    shell.publish(action);
+                }
+                return Some(event::Status::Captured);
+            }
+            return Some(event::Status::Ignored);
+        }
+        None
+    }
+}
+
 impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Focus>()
+        if matches!(self.gesture, Gesture::Confirm) {
+            tree::Tag::of::<Gesture<M>>()
+        } else {
+            tree::Tag::of::<ButtonFocus<M>>()
+        }
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(Focus::default())
+        tree::State::new(ButtonFocus::<M>::default())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -131,7 +229,7 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
         _renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        let focus = tree.state.downcast_mut::<Focus>();
+        let focus = tree.state.downcast_mut::<ButtonFocus<M>>();
         operation.focusable(focus, self.id.as_ref());
         if focus.focused {
             operation.custom(&mut Activation(Some(self.action.clone())), self.id.as_ref());
@@ -149,52 +247,12 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) -> event::Status {
-        let state = tree.state.downcast_mut::<Focus>();
-        if let Some((threshold, hold)) = &self.hold {
-            let bounds = layout.bounds();
-            let pointer_event = match event {
-                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                    Some((Pointer::Mouse, true, cursor.position()))
-                }
-                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                    Some((Pointer::Mouse, false, cursor.position()))
-                }
-                Event::Touch(touch::Event::FingerPressed { id, .. }) => {
-                    Some((Pointer::Touch(id), true, cursor.position()))
-                }
-                Event::Touch(touch::Event::FingerLifted { id, .. }) => {
-                    Some((Pointer::Touch(id), false, cursor.position()))
-                }
-                Event::Touch(touch::Event::FingerLost { id, .. }) => {
-                    Some((Pointer::Touch(id), false, None))
-                }
-                Event::Window(window::Event::Unfocused) => {
-                    state.pressed = None;
-                    None
-                }
-                _ => None,
-            };
-            if let Some((pointer, down, position)) = pointer_event {
-                let inside = position
-                    .is_some_and(|point| bounds.contains(point) && viewport.contains(point));
-                if down && inside && state.pressed.is_none() {
-                    state.pressed = Some((pointer, Instant::now()));
-                    return event::Status::Captured;
-                }
-                if !down && state.pressed.is_some_and(|(held, _)| held == pointer) {
-                    let (_, started) = state.pressed.take().expect("pressed pointer matched");
-                    if inside {
-                        let action = if started.elapsed() >= *threshold {
-                            hold
-                        } else {
-                            &self.action
-                        };
-                        shell.publish(action.clone());
-                    }
-                    return event::Status::Captured;
-                }
-                return event::Status::Ignored;
-            }
+        let state = tree.state.downcast_mut::<ButtonFocus<M>>();
+        if !matches!(self.gesture, Gesture::Click)
+            && let Some(status) =
+                self.pointer_event(state, &event, layout.bounds(), cursor, shell, viewport)
+        {
+            return status;
         }
         self.content.as_widget_mut().on_event(
             &mut tree.children[0],
@@ -229,7 +287,7 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
             cursor,
             viewport,
         );
-        if tree.state.downcast_ref::<Focus>().focused {
+        if tree.state.downcast_ref::<ButtonFocus<M>>().focused {
             renderer.fill_quad(
                 Quad {
                     bounds: layout.bounds(),
@@ -282,7 +340,7 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for PressControl<'_, M> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(Focus::default())
+        tree::State::new(<Focus>::default())
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -467,4 +525,65 @@ pub(crate) fn activate<M: Clone + Send + 'static>() -> Task<M> {
 
 pub(crate) fn set<M: Send + 'static>(id: &'static str) -> Task<M> {
     iced::advanced::widget::operate(operation::focusable::focus(Id::new(id)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::Point;
+
+    #[test]
+    fn confirmation_requires_the_same_pointer_and_keeps_the_pressed_action() {
+        let mut state = Focus::default();
+        let mut button = FocusControl {
+            content: iced::widget::Space::new(24, 24).into(),
+            action: 101,
+            gesture: Gesture::Confirm,
+            id: None,
+        };
+        let point = Point::new(12., 12.);
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(24., 24.));
+        let mut send = |event, action, cursor| {
+            button.action = action;
+            let mut messages = Vec::new();
+            button.pointer_event(
+                &mut state,
+                &event,
+                bounds,
+                mouse::Cursor::Available(cursor),
+                &mut Shell::new(&mut messages),
+                &bounds,
+            );
+            messages
+        };
+        let down = || {
+            Event::Touch(touch::Event::FingerPressed {
+                id: touch::Finger(1),
+                position: point,
+            })
+        };
+        let up = |id| {
+            Event::Touch(touch::Event::FingerLifted {
+                id: touch::Finger(id),
+                position: point,
+            })
+        };
+        assert!(send(down(), 101, point).is_empty());
+        assert!(send(down(), 102, point).is_empty());
+        assert!(send(up(2), 102, point).is_empty());
+        assert_eq!(send(up(1), 102, point), [101]);
+        assert!(send(up(1), 102, point).is_empty());
+        for cancel in [
+            Event::Touch(touch::Event::FingerLost {
+                id: touch::Finger(1),
+                position: point,
+            }),
+            Event::Window(window::Event::Unfocused),
+            up(1),
+        ] {
+            assert!(send(down(), 101, point).is_empty());
+            assert!(send(cancel, 101, Point::new(32., 32.)).is_empty());
+            assert!(send(up(1), 101, point).is_empty());
+        }
+    }
 }

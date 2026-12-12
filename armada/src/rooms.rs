@@ -676,20 +676,25 @@ fn entry_detail<'a>(entry: &Entry, art: &Art, code: bool) -> Column<'a, Message>
     detail
 }
 
+const QUEST_GREY: &str = "#a5a29b";
+
 fn quest_color(quest: &Value, doc: &Value) -> &'static str {
-    if flag(&quest["trivial"]) {
-        return "#a5a29b";
+    if flag(&quest["trivial"]) || flag(&quest["tv"]) {
+        return QUEST_GREY;
     }
     let level = |value: &Value| number(value, 1, 10_000).map(|n| n as i64);
     let (Some(quest), Some(player)) = (level(&quest["lv"]), level(&doc["plv"])) else {
         return "#f3cf83";
     };
+    let range = count(&doc["trivRange"])
+        .or_else(|| count(&doc["qtr"]))
+        .unwrap_or(5);
     match quest - player {
         5.. => "#ff6d62",
         3..=4 => "#ff9859",
         -2..=2 => "#ffdc6a",
-        diff if diff >= -(count(&doc["trivRange"]).unwrap_or(5) as i64) => "#8bd278",
-        _ => "#a5a29b",
+        diff if diff >= -(range as i64) => "#8bd278",
+        _ => QUEST_GREY,
     }
 }
 

@@ -2061,7 +2061,7 @@ local function syncPass()
         elseif BINDWAIT.on and bindAsking() then want = "PAD1 PAD2"
         -- bags-kit2 (issue #89): the game's own question about the pick (Replace enchant?) is answered by the game's own A / B
         elseif (ctl.mode == "target" or ctl.mode == "bulk") and WC._kit and WC._kit.asking() then want = "PAD1 PAD2"   -- bags-de1: bulk too
-        elseif ctl.open and ctl.mode == "grid" and ctl.pick == nil then want = "PAD2" end
+        elseif ctl.open and ctl.mode == "grid" and not ctl.trash and ctl.pick == nil then want = "PAD2" end
     end
     if want == (ctl.passing or false) or not (cap and cap.pass) then return end
     local keys = {}
@@ -3426,10 +3426,15 @@ function DE.edge(down)
             if ctl.on and ctl.mode == "bulk" then DE.say("refused-edge", "aDown"); report(nil) end    -- bags-de6: said (WCDE)
             return false
         end
-        DE.aDown = GetTime()
+        -- Each confirmation owns a new dest table, even when the same stack is selected again.
+        DE.aDown = ctl.mode == "destroy" and ctl.dest or true
         return ctl.on and ctl.mode == "bulk"
     end
+    local pressed = DE.aDown
     DE.aDown = nil
+    if ctl.mode == "destroy" or type(pressed) == "table" then
+        return ctl.mode == "destroy" and pressed ~= nil and pressed == ctl.dest
+    end
     return not (ctl.on and ctl.mode == "bulk")
 end
 -- bags-de3: X's edges (capture `both` for PAD3): true = act now (onPress). In the grid X is the compare's HOLD and acts on nothing: its

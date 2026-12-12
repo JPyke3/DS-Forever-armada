@@ -1,16 +1,19 @@
-use iced::widget::{Column, Row, column, row, text};
+use iced::widget::{Column, Row, Space, column, container, row, text};
 use iced::{Color, Fill};
 use serde_json::Value;
 
 use crate::input_controls::{
     InputControls,
-    bags::{Action, Direction, Intent, Item, Menu, Mode, RightClick, Slot, destroy_item},
+    bags::{
+        Action, Direction, Intent, Item, Menu, Mode, RightClick, Slot, destroy_item,
+        selected_suggestion,
+    },
 };
 use crate::localization::{tr, tr_format};
 
 use super::{
-    GOLD, INK, Message, Pane, action, add_text, clean, heading, list, note, number, or, press,
-    rows, word,
+    GOLD, INK, Message, Pane, action, add_text, clean, coin_text, count, heading, joined, list,
+    note, number, or, press, rows, skin, word,
 };
 
 pub(super) struct BagActions<'a> {
@@ -34,11 +37,66 @@ impl<'a> BagActions<'a> {
     }
 
     pub fn cursor(&self) -> Option<Slot> {
-        Slot::parse(&self.ctl["cur"])
+        match self.mode {
+            Some(Mode::Destroy) => Slot::parse(&self.ctl["dest"]),
+            Some(Mode::DestroyPicker) => {
+                selected_suggestion(self.ctl, self.doc).map(|item| item.slot)
+            }
+            _ if self.ctl["bar"].is_object() => None,
+            _ => Slot::parse(&self.ctl["cur"]),
+        }
     }
 
     pub fn modal(&self) -> bool {
-        self.mode.is_some_and(|mode| mode != Mode::Grid)
+        !matches!(self.mode, None | Some(Mode::Grid | Mode::Trash))
+    }
+
+    pub fn trash_active(&self) -> bool {
+        self.mode.is_some() && self.ctl["trash"] == true
+    }
+
+    pub fn trash_button(&self) -> Pane<'a> {
+        let active = self.trash_active();
+        let (label, command) = if active && !self.modal() {
+            ("B  Done", Action::Back(Mode::Trash))
+        } else {
+            ("Trash", Action::EnterTrash)
+        };
+        let focused = self.ctl["bar"]["k"] == "trash";
+        let bar = |width, height| {
+            container(Space::new(width, height)).style(move |_| {
+                container::Style::default().background(if active {
+                    Color::from_rgb8(255, 116, 83)
+                } else {
+                    GOLD
+                })
+            })
+        };
+        let can = column![bar(6, 2), bar(16, 2), bar(12, 10)]
+            .spacing(1)
+            .align_x(iced::Alignment::Center);
+        let face = action(row![can, text(tr(label)).size(14)].spacing(6), false).style(
+            move |theme, status| {
+                let mut style = skin::button_style(
+                    theme,
+                    if active {
+                        skin::Button::Red
+                    } else {
+                        skin::Button::Bronze
+                    },
+                    status,
+                );
+                if focused {
+                    style.border.color = GOLD;
+                    style.border.width = 2.0;
+                }
+                style
+            },
+        );
+        match self.command(command) {
+            Some(message) => press(face, message),
+            None => face.into(),
+        }
     }
 
     pub fn carrying(&self) -> bool {
@@ -58,6 +116,16 @@ impl<'a> BagActions<'a> {
             slot: slot.try_into().ok()?,
         };
         self.command(Action::Select(slot))
+    }
+
+    pub fn select_item(&self, row: &Value, bag: u64, slot: usize) -> Option<Message> {
+        if self.mode == Some(Mode::Trash)
+            && let Some(item) = Item::parse(row)
+            && let Some(request) = self.command(Action::RequestDestroy(item))
+        {
+            return Some(request);
+        }
+        self.select(bag, slot)
     }
 
     pub fn button(&self, label: &'static str, command: Action) -> Pane<'a> {
@@ -87,6 +155,7 @@ impl<'a> BagActions<'a> {
             Some("destroy-combat") => "You cannot destroy an item in combat.",
             Some("destroy-refused") => "WoW refused to destroy the item.",
             Some("destroy-rare") if self.mode != Some(Mode::Destroy) => "Destroy this item in WoW.",
+            Some("dpick-none" | "dpick-empty") => "No items suggested for destruction.",
             Some("moved" | "empty") => "The item is no longer in that slot.",
             Some("cursor") => "Put down the item on the WoW cursor first.",
             Some("placed") => "Item moved.",
@@ -107,10 +176,7 @@ impl<'a> BagActions<'a> {
     }
 
     fn item(&self, slot: Slot) -> Option<&'a Value> {
-        self.doc["items"]
-            .as_array()?
-            .iter()
-            .find(|item| Slot::parse(item) == Some(slot))
+        slot.item(self.doc)
     }
 
     fn cursor_item(&self) -> Option<&'a Value> {
@@ -136,6 +202,9 @@ impl<'a> BagActions<'a> {
         let Some(item) = Item::parse(row) else {
             return card;
         };
+        if self.mode == Some(Mode::Trash) {
+            return card.push(self.button("A  Destroy", Action::RequestDestroy(item)));
+        }
         let mut buttons = Row::new().spacing(7);
         if let Some(right) = RightClick::of(row, &self.doc["ctx"]) {
             buttons = buttons.push(self.button(right.word(), Action::Use(item, right)));
@@ -195,7 +264,7 @@ impl<'a> BagActions<'a> {
             .spacing(8)
         };
         Some(match mode {
-            Mode::Grid => return None,
+            Mode::Grid | Mode::Trash => return None,
             Mode::Menu => {
                 let mut menu = column![heading(tr("Item actions")), note(name())].spacing(8);
                 for value in list(&self.ctl["menus"], 4) {
@@ -207,23 +276,33 @@ impl<'a> BagActions<'a> {
             }
             Mode::DestroyPicker => {
                 let picker = &self.ctl["dpick"];
-                self.choices("Destroy", picker, "sel", |entry| {
+                let choose = selected_suggestion(self.ctl, self.doc)
+                    .and_then(|item| self.command(Action::RequestDestroy(item)));
+                self.choices("Suggested", picker, "sel", |entry| {
                     let slot = Slot::parse(entry);
-                    let name = slot
+                    let Some(item) = slot
                         .and_then(|slot| self.item(slot))
-                        .map(item_name)
-                        .unwrap_or_else(|| item_name(entry));
+                        .filter(|item| item["id"] == entry["id"])
+                    else {
+                        return (tr("Item details unavailable").into(), None);
+                    };
+                    let mut name = stack_name(item);
+                    if entry["sec"] == "i" {
+                        name = joined([tr("This item").to_owned(), name]);
+                    }
+                    if let Some(value) = count(&entry["v"]) {
+                        name = joined([name, coin_text(value)]);
+                    }
                     (name, slot)
                 })
-                .push(row![accept("Choose"), back()].spacing(8))
+                .push(row![self.control("Choose", choose), back()].spacing(8))
             }
             Mode::Destroy => {
-                let item = Slot::parse(&self.ctl["dest"]).and_then(|slot| self.item(slot));
+                let item = self.cursor_item();
                 let key = item.and_then(Item::parse);
-                let name = key
+                let verified = key
                     .filter(|key| self.ctl["itemId"].is_null() || destroy_item(self.ctl, *key))
-                    .and(item)
-                    .map(item_name);
+                    .and(item);
                 let rare = self.ctl["rare"] == true;
                 let mut card = column![
                     heading(tr(if rare {
@@ -232,16 +311,31 @@ impl<'a> BagActions<'a> {
                         "Destroy item?"
                     })),
                     note(
-                        name.clone()
+                        verified
+                            .map(stack_name)
                             .unwrap_or_else(|| tr("Item details unavailable").into())
                     ),
                 ]
                 .spacing(10);
+                if let Some(item) = verified {
+                    for (line, tint) in super::inventory::quest_lines(item, self.doc) {
+                        add_text(&mut card, line, tint);
+                    }
+                }
                 if rare {
                     card = card
                         .push(note(tr("Rare or better items must be deleted in WoW.")))
                         .push(self.button("Okay", Action::Back(mode)));
                 } else {
+                    let yes =
+                        action(text(tr("Yes, destroy")).size(14), false).style(|theme, status| {
+                            skin::button_style(theme, skin::Button::Red, status)
+                        });
+                    let confirm =
+                        match key.and_then(|item| self.command(Action::ConfirmDestroy(item))) {
+                            Some(message) => crate::companion::focus::confirm_button(yes, message),
+                            None => yes.into(),
+                        };
                     card = card
                         .push(note(tr(
                             "This permanently deletes the selected item or stack.",
@@ -251,16 +345,7 @@ impl<'a> BagActions<'a> {
                                 "WoW could not verify this stack. Cancel or destroy it in WoW.",
                             ))
                         }))
-                        .push(
-                            row![
-                                self.control(
-                                    "Yes, destroy",
-                                    key.and_then(|item| self.command(Action::ConfirmDestroy(item)))
-                                ),
-                                self.button("No", Action::Back(mode)),
-                            ]
-                            .spacing(8),
-                        );
+                        .push(row![confirm, self.button("No", Action::Back(mode))].spacing(8));
                 }
                 card
             }
@@ -453,6 +538,14 @@ fn item_name(item: &Value) -> String {
     or(word(&item["name"]), || {
         or(word(&item["n"]), || tr("Unknown item").into())
     })
+}
+
+fn stack_name(item: &Value) -> String {
+    let name = item_name(item);
+    match count(&item["count"]) {
+        Some(count) if count > 1 => format!("{name} × {count}"),
+        _ => name,
+    }
 }
 
 fn tooltip<'a>(mut card: Column<'a, Message>, lines: &Value) -> Column<'a, Message> {
