@@ -1,3 +1,5 @@
+mod rail;
+use rail::{Category, Filter};
 mod space;
 use super::*;
 use crate::companion::focus::confirm_button;
@@ -47,6 +49,10 @@ fn profession_overview<'a>(message: String, art: &Art) -> Pane<'a> {
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
     Page(Option<u32>),
+    Category(Category),
+    Search(String),
+    Makeable,
+    SkillUp,
     Count(u32),
     Send(Intent),
     Recipe(u32, u32),
@@ -54,6 +60,8 @@ pub(crate) enum Event {
 
 #[derive(Default)]
 pub(crate) struct State {
+    category: Option<Category>,
+    filter: Filter,
     trip: Option<space::Trip>,
     page: Option<u32>,
     recipe: Option<u32>,
@@ -119,6 +127,8 @@ impl State {
         match event {
             Event::Page(page) => {
                 self.count = 1;
+                self.category = None;
+                self.filter = Filter::default();
                 self.page = page.filter(|&id| line(world, id).is_some());
                 self.recipe = (self.page == active(world))
                     .then(|| icon_id(&world.fields["professions"]["sel"]))
@@ -134,6 +144,22 @@ impl State {
                 {
                     controls.profession_action(world, &intent);
                 }
+            }
+            Event::Category(key) => {
+                self.category = Some(key);
+                self.recipe = None;
+            }
+            Event::Search(query) => {
+                self.filter.query = query;
+                self.recipe = None;
+            }
+            Event::Makeable => {
+                self.filter.makeable = !self.filter.makeable;
+                self.recipe = None;
+            }
+            Event::SkillUp => {
+                self.filter.skill_up = !self.filter.skill_up;
+                self.recipe = None;
             }
             Event::Count(n) => self.count = n.clamp(1, 26),
             Event::Send(intent) if intent.matches(self.page, self.recipe, self.count) => {
@@ -307,8 +333,39 @@ impl State {
         if !live {
             page = page.push(note("Last seen. Open this profession in WoW to craft."));
         }
+        let query = iced::widget::text_input("Search recipes or materials", &self.filter.query)
+            .on_input(|q| Message::Profession(Event::Search(q)))
+            .size(15);
+        page = page.push(
+            row![
+                query,
+                tab(
+                    "Can make",
+                    self.filter.makeable,
+                    Message::Profession(Event::Makeable)
+                ),
+                tab(
+                    "Skill up",
+                    self.filter.skill_up,
+                    Message::Profession(Event::SkillUp)
+                )
+            ]
+            .spacing(5),
+        );
+        let groups = rail::groups(world, book, live, &self.filter);
+        let Some(group) = rail::shown(&groups, self.category, self.recipe) else {
+            return page.push(note("No matching recipes.")).into();
+        };
+        let mut rail = column![].spacing(3);
+        for entry in &groups {
+            let label = format!("{}  {}", entry.name, entry.items.len());
+            rail = rail.push(press(
+                action(text(label).size(15), entry.category == group.category).width(Fill),
+                Message::Profession(Event::Category(entry.category)),
+            ));
+        }
         let mut entries = column![].spacing(3);
-        for r in rows(&book["r"], 2000) {
+        for &(r, can) in &group.items {
             let Some(rid) = icon_id(&r["id"]) else {
                 continue;
             };
@@ -324,21 +381,19 @@ impl State {
                         .size(16)
                         .width(Fill),
                 )
-                .push_maybe(
-                    live.then(|| count(&r["n"]))
-                        .flatten()
-                        .map(|n| text(n.to_string()).color(GOLD)),
-                );
+                .push(text(can.to_string()).color(GOLD));
             entries = entries.push(press(
                 action(face, self.recipe == Some(rid)).width(Fill),
                 Message::Profession(Event::Recipe(id, rid)),
             ));
         }
-        if rows(&book["r"], 2000).next().is_none() {
-            entries = entries.push(note("No learned recipes reported."));
-        }
-        let details = if let Some(r) = self.recipe.and_then(|rid| recipe(book, rid)) {
-            let rid = self.recipe.unwrap();
+        let details = if let Some((rid, r)) = self.recipe.and_then(|rid| {
+            group
+                .items
+                .iter()
+                .find(|(r, _)| r["id"] == rid)
+                .map(|(r, _)| (rid, *r))
+        }) {
             let mut details = recipe_details(r, world, self.count);
             if live {
                 if world.fields["professions"]["sel"] != rid {
@@ -380,8 +435,9 @@ impl State {
         };
         page.push(
             row![
-                surface(pane_scroll(entries), Surface::List),
-                surface(pane_scroll(details), Surface::Detail)
+                container(pane_scroll(rail)).width(Length::FillPortion(3)),
+                surface(pane_scroll(entries), Surface::List).width(Length::FillPortion(5)),
+                surface(pane_scroll(details), Surface::Detail).width(Length::FillPortion(6))
             ]
             .spacing(5)
             .height(Fill),
