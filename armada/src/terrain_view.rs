@@ -54,10 +54,13 @@ impl Viewport {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Navigation<'a> {
-    pub docs: &'a crate::world::Docs,
-    pub quest_id: Option<u64>,
-    pub target: Option<(f64, f64)>,
+pub(crate) enum Navigation<'a> {
+    Journal,
+    Room {
+        docs: &'a crate::world::Docs,
+        quest_id: Option<u64>,
+        target: Option<(f64, f64)>,
+    },
 }
 
 struct MapCanvas<'a> {
@@ -612,12 +615,24 @@ impl TerrainView {
                     canvas::Stroke::default().with_width(2.5).with_color(color),
                 );
             };
-            let dead = nav.docs.corpse_run();
+            let Navigation::Room {
+                docs,
+                quest_id,
+                target,
+            } = nav
+            else {
+                if let Some(pt) = player {
+                    ring(layer, pt, gold);
+                    layer.fill(&canvas::Path::circle(pt, 4.), gold);
+                }
+                return;
+            };
+            let dead = docs.corpse_run();
             if !dead {
-                let book = &nav.docs.questie;
+                let book = &docs.questie;
                 if let Some(areas) = book.areas.as_ref().filter(|a| a.map == zone) {
                     for area in &areas.areas {
-                        if Some(area.quest as u64) == nav.quest_id {
+                        if Some(area.quest as u64) == quest_id {
                             for pt in area.points.iter().copied().filter_map(marker_point) {
                                 layer.fill(&canvas::Path::circle(pt, 3.), gold.scale_alpha(0.55));
                             }
@@ -637,15 +652,10 @@ impl TerrainView {
                         }
                     }
                 }
-                if let Some(point) = nav.target.and_then(marker_point) {
+                if let Some(point) = target.and_then(marker_point) {
                     ring(layer, point, gold);
                 }
-                if let Some(step) = nav
-                    .docs
-                    .polestar
-                    .step
-                    .as_ref()
-                    .filter(|s| Some(s.map) == zone)
+                if let Some(step) = docs.polestar.step.as_ref().filter(|s| Some(s.map) == zone)
                     && let Some(point) = step.x.zip(step.y).and_then(marker_point)
                 {
                     ring(layer, point, ice);
@@ -653,7 +663,7 @@ impl TerrainView {
             }
             if let Some(projection) = projection {
                 let world = |c, x, y| projection.world_marker(c, x, y).map(pixel);
-                if let Some(path) = nav.docs.polestar.path.as_ref().filter(|p| p.death == dead) {
+                if let Some(path) = docs.polestar.path.as_ref().filter(|p| p.death == dead) {
                     for leg in &path.legs {
                         let mut points = leg
                             .points
@@ -682,7 +692,7 @@ impl TerrainView {
                         );
                     }
                 }
-                if let Some(death) = &nav.docs.death
+                if let Some(death) = &docs.death
                     && let (Some(c), Some(x), Some(y)) = (death.continent, death.x, death.y)
                     && let Some(point) = world(c, x, y)
                 {

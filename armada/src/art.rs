@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) mod casc;
 pub(crate) mod db2;
+pub(crate) mod dungeons;
 mod kit;
 pub(crate) mod pixels;
 pub(crate) mod tga;
@@ -153,18 +154,22 @@ fn read_build_info(root: &Path) -> io::Result<Vec<u8>> {
     Ok(build)
 }
 
-fn cache_location(build: &[u8]) -> Option<PathBuf> {
+pub(crate) fn cache_root() -> Option<PathBuf> {
     let cache = env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|root| root.is_absolute())
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+    Some(cache.join("ds-forever-armada"))
+}
+
+fn cache_location(build: &[u8]) -> Option<PathBuf> {
     let mut recipe = Checksum::new(ChecksumType::Sha256)?;
     recipe.update(RECIPE);
     let mut pack = Checksum::new(ChecksumType::Sha256)?;
     pack.update(build);
     pack.update(&recipe.digest());
     let key = pack.string()?;
-    Some(cache.join("ds-forever-armada/art").join(&key[..24]))
+    Some(cache_root()?.join("art").join(&key[..24]))
 }
 
 fn sha256(data: &[u8]) -> String {

@@ -157,7 +157,7 @@ impl State {
         let selected = log.quests.get(log.index);
         let quest_id = selected.and_then(|q| q.key.id);
         let target = quest_id.and_then(|id| destination(place, id));
-        let navigation = Navigation {
+        let navigation = Navigation::Room {
             docs: &world.docs,
             quest_id,
             target,

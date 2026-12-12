@@ -508,11 +508,7 @@ impl Shared {
 }
 
 fn cache_root() -> Option<PathBuf> {
-    std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|root| root.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .map(|root| root.join("ds-forever-armada/map-objects"))
+    crate::art::cache_root().map(|root| root.join("map-objects"))
 }
 
 fn run(shared: &Shared, helper: &Path, root: &Path, cache: Option<&Path>) {

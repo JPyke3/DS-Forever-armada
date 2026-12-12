@@ -40,6 +40,36 @@ The companion shows a waiting screen before game data arrives. The dashboard and
 
 To check other rooms, replay records for the room and capture the populated rows. Use **Back to Home** after each room.
 
+## Replay a dungeon
+
+Use the synthetic CASC reader in a disposable copy of the release build. The wrapper writes a build marker inside the session so Armada can resolve the fixture maps.
+
+```bash
+(
+    set -eu
+    app=$(mktemp -d)
+    trap 'rm -rf -- "$app"' EXIT
+    cp armada/target/release/ds-forever-armada "$app/"
+    ln -s "$PWD"/armada/{art,assets,thirdparty} "$app/"
+    mkdir "$app/harvest"
+    ln -s "$PWD/armada/harvest/kit.json" "$app/harvest/"
+    ln -s "$PWD/.agents/skills/verify-armada/fixtures/dungeon-casc.py" "$app/harvest/dsf-casc-read"
+    cat > "$app/launch" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+printf 'synthetic\n' > "$ARMADA_GAME_FLAVOR/../.build.info"
+exec "$(dirname "$0")/ds-forever-armada" "$@"
+EOF
+    chmod 700 "$app/launch"
+    ARMADA_BINARY="$app/launch" .agents/skills/verify-armada/scripts/session companion
+)
+```
+
+1. Run `armada-ui doctor`, capture the waiting screen and copy the world fixture as above. Append the dungeon records with `cat .agents/skills/verify-armada/fixtures/dungeon.log >> "$log"`.
+2. Check that **Test Keep** opens automatically. Select the checked pin for Rethilgore and look for **Moonstone Band**. Floor 3 has no tile data. On **Quests**, check that **Find the Silver Key** appears once with **Keeper's Torch**. Open **Quest log** and **Show on map** in turn. Each should return to the same quest list with `Esc`.
+3. Open **All dungeons**. Check the credit and pins on **Old Capital**, **Ancient Hall**, **Marsh Dig** and **Sunken City**. Append `[N][Lua] WCB1|12|1/1|{"type":"dungeon","inst":0,"ev":"leave"}` as a new log line and check that Home returns.
+4. Repeat from **Quests** and **Map** using their Journal buttons. A regular companion session without the synthetic reader can replay the same log to check the Journal and portrait fallback without the atlas.
+
 ## Gotchas
 
 - The fixture has no Blizzard terrain art or spell, talent, profession, group finder, social, or macro records. Those rooms show **Waiting for this room's data from WoW.** A populated room journey needs those input records. A room title or empty state alone does not prove it renders data.

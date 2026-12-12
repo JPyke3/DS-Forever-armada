@@ -19,6 +19,7 @@ pub(crate) mod book;
 mod pad;
 mod placement;
 pub(crate) mod polestar;
+mod quests;
 mod quit;
 use quit::Quit;
 mod settings;
@@ -121,6 +122,7 @@ enum PostOrigin {
     Aura,
     Polestar,
     Book,
+    Quest,
 }
 
 pub(crate) struct InputControls {
@@ -206,6 +208,13 @@ impl InputControls {
             pending: None,
             portrait_error: None,
         })
+    }
+
+    pub(crate) fn busy_in_game(&self) -> bool {
+        self.state
+            .hub
+            .as_ref()
+            .is_some_and(|h| h.data["typing"] == true || h.data["combat"] == true)
     }
 
     /// Observe a decoded WCB document and the log line that completed it.
@@ -700,6 +709,7 @@ impl InputControls {
                 }
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
+                PostOrigin::Quest => self.state.quests.failed(error),
                 PostOrigin::Polestar => eprintln!("DS Forever Polestar: {error}"),
                 PostOrigin::Bag => self.state.bags.status = error.to_string(),
                 PostOrigin::Cast { starts_aim } => {
@@ -765,6 +775,7 @@ struct ControlState {
     feed: Feed,
     spells: spellbook::SpellFeed,
     book: book::Book,
+    quests: quests::QuestFeed,
     bags: bags::BagFeed,
     auras: auras::AuraFeed,
     portrait_cell: Option<(SystemTime, u32)>,
@@ -793,6 +804,7 @@ impl ControlState {
             feed: Feed::default(),
             spells: Default::default(),
             book: Default::default(),
+            quests: Default::default(),
             bags: Default::default(),
             auras: Default::default(),
             portrait_cell: None,
@@ -831,6 +843,7 @@ impl ControlState {
 
     fn clear_requests(&mut self) {
         self.placement.cancel();
+        self.quests = Default::default();
         self.auras = Default::default();
         self.book.invalidate();
         self.setting = None;
@@ -850,6 +863,9 @@ impl ControlState {
             self.bags.observe(doc, at);
         }
         match doc.get("type").and_then(Value::as_str) {
+            Some("quests" | "questack") if self.phase == WorldPhase::Ready && stamp().is_some() => {
+                self.quests.observe(doc);
+            }
             Some("hello") => {
                 self.interrupt_quit();
                 self.reset_log();
