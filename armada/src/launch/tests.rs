@@ -55,7 +55,14 @@ fn reads_python_settings_and_round_trips_flags() {
     let mut settings = Settings::read(&path).unwrap();
     assert_eq!(settings.root, Path::new("/WoW Forever"));
     assert!(!settings.polestar && !settings.smart_graphics);
+    assert!(settings.enhancements);
     settings.smart_graphics = true;
+    settings.polestar = true;
+    settings.write(&path).unwrap();
+    Settings::set_enhancements(&path, false).unwrap();
+    settings = Settings::read(&path).unwrap();
+    assert!(!settings.enhancements);
+    assert!(settings.polestar && settings.smart_graphics);
     settings.write(&path).unwrap();
     assert_eq!(Settings::read(&path), Some(settings));
     let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -97,6 +104,7 @@ fn selects_arm64_executable_and_preserves_steam_runtime_order() {
         root: game.root.clone(),
         region: "us".into(),
         region_selected: false,
+        enhancements: true,
         polestar: false,
         smart_graphics: false,
     }
@@ -170,7 +178,14 @@ fn unsupported_regions_leave_the_game_untouched_until_a_native_region_is_chosen(
     let config = game.flavor().join("WTF/Config.wtf");
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
     let prepare = |code, selected| {
-        addons::prepare(&assets, &game, code, selected, LaunchPreferences::default())
+        addons::prepare(
+            &assets,
+            &game,
+            code,
+            selected,
+            LaunchPreferences::default(),
+            true,
+        )
     };
     for code in ["cn", " CN ", "unknown"] {
         assert!(prepare(code, true).is_err());
@@ -211,7 +226,15 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
     .unwrap();
 
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    addons::prepare(&assets, &game, "tw", false, LaunchPreferences::default()).unwrap();
+    addons::prepare(
+        &assets,
+        &game,
+        "tw",
+        false,
+        LaunchPreferences::default(),
+        true,
+    )
+    .unwrap();
     let prepared = fs::read(&config).unwrap();
     assert!(prepared.starts_with(b"\xef\xbb\xbfSET developerLog \"1\"\r\nSET gxApi \"D3D12\"\r\n"));
     assert!(String::from_utf8_lossy(&prepared).contains("SET portal \"kr\"\r\n"));
@@ -227,9 +250,25 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
         fs::read_to_string(game.flavor().join(".flavor.info")).unwrap(),
         "Product Flavor!STRING:0\nwowf\n"
     );
-    addons::prepare(&assets, &game, "tw", false, LaunchPreferences::default()).unwrap();
+    addons::prepare(
+        &assets,
+        &game,
+        "tw",
+        false,
+        LaunchPreferences::default(),
+        true,
+    )
+    .unwrap();
     assert_eq!(fs::read(&config).unwrap(), prepared);
-    addons::prepare(&assets, &game, "eu", true, LaunchPreferences::default()).unwrap();
+    addons::prepare(
+        &assets,
+        &game,
+        "eu",
+        true,
+        LaunchPreferences::default(),
+        true,
+    )
+    .unwrap();
     assert!(
         fs::read_to_string(config)
             .unwrap()
@@ -251,7 +290,15 @@ fn bundled_assets_keep_existing_ui_scale_settings() {
         "SET useUiScale \"1\"\nSET uiScale \"0.85\"",
     ] {
         fs::write(&config, existing).unwrap();
-        addons::prepare(&assets, &game, "us", false, LaunchPreferences::default()).unwrap();
+        addons::prepare(
+            &assets,
+            &game,
+            "us",
+            false,
+            LaunchPreferences::default(),
+            true,
+        )
+        .unwrap();
         let prepared = fs::read_to_string(&config).unwrap();
         let scale_lines: Vec<_> = prepared
             .lines()
@@ -280,7 +327,7 @@ fn launch_config_preserves_selected_account_identity_and_restores_managed_textur
         low_memory_graphics: true,
         ..LaunchPreferences::default()
     };
-    addons::prepare(&assets, &game, "us", false, launch).unwrap();
+    addons::prepare(&assets, &game, "us", false, launch, true).unwrap();
     let reduced = fs::read_to_string(&config).unwrap();
     assert!(reduced.starts_with("\u{feff}SET accountName \"fixture@example.invalid\"\r\n"));
     assert!(!reduced.contains("accountList"));
@@ -294,7 +341,15 @@ fn launch_config_preserves_selected_account_identity_and_restores_managed_textur
         reduced.replace("SET RAIDworldBaseMip \"2\"", "SET RAIDworldBaseMip \"1\""),
     )
     .unwrap();
-    addons::prepare(&assets, &game, "us", false, LaunchPreferences::default()).unwrap();
+    addons::prepare(
+        &assets,
+        &game,
+        "us",
+        false,
+        LaunchPreferences::default(),
+        true,
+    )
+    .unwrap();
     let restored = fs::read_to_string(&config).unwrap();
     assert!(restored.contains("SET worldBaseMip \"0\"\r\n"));
     assert!(restored.contains("SET RAIDworldBaseMip \"1\""));
@@ -339,6 +394,7 @@ fn smart_mode_sets_the_frame_limit_aside_without_forgetting_it() {
         root: game.root.clone(),
         region: "us".into(),
         region_selected: false,
+        enhancements: true,
         polestar: false,
         smart_graphics: true,
     }
@@ -441,9 +497,9 @@ fn recommended_graphics_keeps_the_cap_with_smart_mode_and_applies_config_once() 
     );
 
     LaunchPreferences::update(&profile, &game.root, LaunchChoice::RecommendedGraphics).unwrap();
-    assert!(prepare_for_launch(fixture.path(), &game, "eu", false, &profile).is_err());
+    assert!(prepare_for_launch(fixture.path(), &game, "eu", false, &profile, true).is_err());
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    let launch = prepare_for_launch(&assets, &game, "eu", false, &profile).unwrap();
+    let launch = prepare_for_launch(&assets, &game, "eu", false, &profile, true).unwrap();
     let mut command = Command::new("true");
     launch.configure(&mut command, &game);
     assert!(
@@ -469,7 +525,7 @@ fn recommended_graphics_keeps_the_cap_with_smart_mode_and_applies_config_once() 
     let manual_resample =
         prepared.replace("SET ResampleQuality \"3\"", "SET ResampleQuality \"2\"");
     fs::write(&config, &manual_resample).unwrap();
-    let next = prepare_for_launch(&assets, &game, "eu", false, &profile).unwrap();
+    let next = prepare_for_launch(&assets, &game, "eu", false, &profile, true).unwrap();
     assert!(next.frame_limit_with_smart);
     assert_eq!(fs::read_to_string(&config).unwrap(), manual_resample);
 
@@ -502,7 +558,7 @@ fn reticle_tooltip_defaults_on_and_tracks_the_saved_choice_at_launch() {
                 .unwrap();
         }
         let on = choice.unwrap_or(true);
-        let launch = prepare_for_launch(&assets, &game, "us", false, &profile).unwrap();
+        let launch = prepare_for_launch(&assets, &game, "us", false, &profile, true).unwrap();
         assert!(launch.selected(LaunchChoice::ReticleTooltip(on)));
         let prepared = fs::read_to_string(&config).unwrap();
         assert!(prepared.contains("SET GamePadCursorCenteredEmulation \"0\"\r\n"));
@@ -518,6 +574,183 @@ fn reticle_tooltip_defaults_on_and_tracks_the_saved_choice_at_launch() {
             on
         );
     }
+}
+
+#[test]
+fn enhancements_park_bundled_and_owned_addons_until_reenabled() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let prepare = |enabled| {
+        addons::prepare(
+            &assets,
+            &game,
+            "us",
+            false,
+            LaunchPreferences::default(),
+            enabled,
+        )
+    };
+    prepare(true).unwrap();
+
+    let interface = game.flavor().join("Interface");
+    let active = interface.join("AddOns");
+    let parked = interface.join(".dsf-disabled-addons");
+    let bundled: Vec<_> = fs::read_dir(&active)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(bundled.iter().any(|name| name == "WowCompanion"));
+    let owned = ["QuestieDB", "ForeverSmartGraphics", "Polestar"];
+    for name in owned {
+        let path = active.join(name);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join(".dsf-addon-owner"), name.to_ascii_lowercase()).unwrap();
+        fs::write(path.join("keep.lua"), name).unwrap();
+    }
+    for (name, owner) in [("Polestar_Nav", None), ("UserAddon", Some("imported"))] {
+        let path = active.join(name);
+        fs::create_dir(&path).unwrap();
+        if let Some(owner) = owner {
+            fs::write(path.join(".dsf-addon-owner"), owner).unwrap();
+        }
+        fs::write(path.join("keep.lua"), name).unwrap();
+    }
+
+    let character = game.flavor().join("WTF/Account/Test/Realm/Character");
+    fs::create_dir_all(character.join("SavedVariables")).unwrap();
+    let saved = character.join("SavedVariables/WowCompanion.lua");
+    fs::write(&saved, "keep history").unwrap();
+    let list = character.join("AddOns.txt");
+    let disabled = "WowCompanion: disabled\nUserAddon: enabled\n";
+    fs::write(&list, disabled).unwrap();
+    let config = game.flavor().join("WTF/Config.wtf");
+    fs::write(
+        &config,
+        "SET developerLog \"0\"\nSET RenderScale \"0.73\"\n",
+    )
+    .unwrap();
+
+    // A previous run stopped after moving only the first folder.
+    fs::create_dir(&parked).unwrap();
+    fs::rename(active.join("WowCompanion"), parked.join("WowCompanion")).unwrap();
+    for _ in 0..2 {
+        prepare(false).unwrap();
+        for name in &bundled {
+            assert!(!active.join(name).exists());
+            assert!(parked.join(name).is_dir());
+        }
+        for name in owned {
+            assert!(!active.join(name).exists());
+            assert_eq!(
+                fs::read_to_string(parked.join(name).join("keep.lua")).unwrap(),
+                name
+            );
+        }
+        assert_eq!(fs::read_to_string(&list).unwrap(), disabled);
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "keep history");
+        let config = fs::read_to_string(&config).unwrap();
+        assert!(config.contains("SET developerLog \"0\""));
+        assert!(config.contains("SET RenderScale \"0.73\""));
+    }
+
+    fs::rename(parked.join("QuestieDB"), active.join("QuestieDB")).unwrap();
+    prepare(true).unwrap();
+    assert!(fs::read_dir(&parked).unwrap().next().is_none());
+    for name in bundled {
+        assert!(active.join(name).is_dir());
+    }
+    for name in owned.into_iter().chain(["Polestar_Nav", "UserAddon"]) {
+        assert_eq!(
+            fs::read_to_string(active.join(name).join("keep.lua")).unwrap(),
+            name
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&list).unwrap(),
+        "WowCompanion: enabled\nUserAddon: enabled\n"
+    );
+    assert_eq!(fs::read_to_string(saved).unwrap(), "keep history");
+}
+
+#[test]
+fn enhancements_keep_conflicting_copies_and_resume_restoration() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let prepare = |enabled| {
+        addons::prepare(
+            &assets,
+            &game,
+            "us",
+            false,
+            LaunchPreferences::default(),
+            enabled,
+        )
+    };
+    prepare(true).unwrap();
+    let active = game.flavor().join("Interface/AddOns");
+    let parked = game.flavor().join("Interface/.dsf-disabled-addons");
+    fs::create_dir(&parked).unwrap();
+    fs::write(parked.join("wowcompanion"), b"user's file").unwrap();
+    assert_eq!(
+        prepare(false).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        fs::read(parked.join("wowcompanion")).unwrap(),
+        b"user's file"
+    );
+    assert!(active.join("WowCompanion/WowCompanion.toc").is_file());
+    fs::rename(
+        parked.join("wowcompanion"),
+        fixture.path().join("first-copy"),
+    )
+    .unwrap();
+
+    prepare(false).unwrap();
+    fs::create_dir(active.join("wowcompanion")).unwrap();
+    fs::write(active.join("wowcompanion/keep.lua"), b"user's copy").unwrap();
+    assert!(prepare(true).is_err());
+    assert_eq!(
+        fs::read(active.join("wowcompanion/keep.lua")).unwrap(),
+        b"user's copy"
+    );
+    assert!(parked.join("WowCompanion/WowCompanion.toc").is_file());
+    fs::rename(
+        active.join("wowcompanion"),
+        fixture.path().join("second-copy"),
+    )
+    .unwrap();
+    fs::rename(parked.join("WowCompanion"), parked.join("wowcompanion")).unwrap();
+    prepare(true).unwrap();
+    assert!(active.join("WowCompanion/WowCompanion.toc").is_file());
+    assert!(!active.join("wowcompanion").exists());
+}
+
+#[test]
+fn enhancements_leave_linked_addon_folders_alone() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let prepare = |enabled| {
+        addons::prepare(
+            &assets,
+            &game,
+            "us",
+            false,
+            LaunchPreferences::default(),
+            enabled,
+        )
+    };
+    prepare(true).unwrap();
+    let active = game.flavor().join("Interface/AddOns/WowCompanion");
+    let external = fixture.path().join("external");
+    fs::rename(&active, &external).unwrap();
+    symlink(&external, &active).unwrap();
+    assert!(prepare(false).is_err());
+    assert_eq!(fs::read_link(active).unwrap(), external);
+    assert!(external.join("WowCompanion.toc").is_file());
 }
 
 #[test]

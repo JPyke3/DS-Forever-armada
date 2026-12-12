@@ -43,10 +43,28 @@ pub(crate) fn prepare_for_launch(
     region: &str,
     region_selected: bool,
     profile_path: &Path,
+    enhancements: bool,
 ) -> Result<LaunchPreferences, String> {
     edit_profile(profile_path, |profile| {
         let preferences = LaunchPreferences::from_profile(profile, &game.root).unwrap_or_default();
-        prepare(assets, game, region, region_selected, preferences)?;
+        prepare(
+            assets,
+            game,
+            region,
+            region_selected,
+            preferences,
+            enhancements,
+        )?;
+        let mut preferences = preferences;
+        preferences.update_smart_frame_limit(
+            game,
+            enhancements
+                && preferences.frame_limit.is_some()
+                && profile
+                    .get("smart_mode")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true),
+        );
         if preferences.apply_fidelityfx {
             profile.remove("apply_fidelityfx");
         }
@@ -61,24 +79,25 @@ pub(super) fn prepare(
     region: &str,
     region_selected: bool,
     preferences: LaunchPreferences,
+    enhancements: bool,
 ) -> io::Result<()> {
     let region = Region::parse(region).map_err(invalid)?;
-    let files = bundled_files(assets)?;
+    let manifest = bundled_manifest(assets)?;
+    let managed = manifest
+        .keys()
+        .filter(|relative| {
+            relative
+                .extension()
+                .is_some_and(|extension| extension == "toc")
+        })
+        .map(|relative| relative.iter().next().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    let files = if enhancements {
+        Some(bundled_files(assets, manifest)?)
+    } else {
+        None
+    };
     let mut changes = Vec::new();
-    let mut managed = BTreeSet::new();
-    for (relative, wanted) in files {
-        if relative
-            .extension()
-            .is_some_and(|extension| extension == "toc")
-        {
-            let folder = relative.iter().next().unwrap().to_str().unwrap();
-            managed.insert(folder.to_string());
-        }
-        let path = Path::new(ADDONS).join(relative);
-        let current = read_existing(game.flavor(), &path)?;
-        push_change(&mut changes, path, current, wanted);
-    }
-
     let config_path = PathBuf::from(CONFIG);
     let current = read_existing(game.flavor(), &config_path)?;
     let updated = configure(
@@ -86,6 +105,7 @@ pub(super) fn prepare(
         game,
         region,
         region_selected,
+        enhancements,
     );
     if game.product == "wowf" && china_portal(&updated) {
         return Err(invalid(CHINA_SIGN_IN));
@@ -112,7 +132,24 @@ pub(super) fn prepare(
         changes.push((flavor_info, wanted.into_bytes(), None));
     }
 
-    if !managed.is_empty() {
+    crate::dependencies::reconcile_launch_addons(game.flavor(), &managed, enhancements).map_err(
+        |error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "Could not prepare add-ons in {}. {error}",
+                    game.flavor().join("Interface").display()
+                ),
+            )
+        },
+    )?;
+
+    if let Some(files) = files {
+        for (relative, wanted) in files {
+            let path = Path::new(ADDONS).join(relative);
+            let current = read_existing(game.flavor(), &path)?;
+            push_change(&mut changes, path, current, wanted);
+        }
         for path in addon_lists(game.flavor())? {
             if path.is_symlink() {
                 continue;
@@ -137,7 +174,7 @@ pub(super) fn prepare(
     Ok(())
 }
 
-fn bundled_files(assets: &Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
+fn bundled_manifest(assets: &Path) -> io::Result<BTreeMap<PathBuf, String>> {
     let manifest = fs::read_to_string(assets.join("manifest.txt"))?;
     if !manifest.is_ascii() {
         return Err(invalid("The bundled add-on manifest must be ASCII."));
@@ -164,24 +201,38 @@ fn bundled_files(assets: &Path) -> io::Result<BTreeMap<PathBuf, Vec<u8>>> {
         {
             return Err(invalid("Invalid bundled add-on entry."));
         }
-        let relative = PathBuf::from(name);
-        if files.contains_key(&relative) {
+        if files
+            .insert(PathBuf::from(name), digest.to_owned())
+            .is_some()
+        {
             return Err(invalid(format!("Duplicate bundled add-on file {name}.")));
         }
-        let data = fs::read(assets.join("addons").join(&relative))?;
-        if !compute_checksum_for_data(ChecksumType::Md5, &data)
-            .is_some_and(|actual| actual.as_str().eq_ignore_ascii_case(digest))
-        {
-            return Err(invalid(format!(
-                "Bundled add-on checksum mismatch for {name}."
-            )));
-        }
-        files.insert(relative, data);
     }
     if files.is_empty() {
         return Err(invalid("The bundled add-on manifest has no files."));
     }
     Ok(files)
+}
+
+fn bundled_files(
+    assets: &Path,
+    manifest: BTreeMap<PathBuf, String>,
+) -> io::Result<Vec<(PathBuf, Vec<u8>)>> {
+    manifest
+        .into_iter()
+        .map(|(relative, digest)| {
+            let data = fs::read(assets.join("addons").join(&relative))?;
+            if !compute_checksum_for_data(ChecksumType::Md5, &data)
+                .is_some_and(|actual| actual.as_str().eq_ignore_ascii_case(&digest))
+            {
+                return Err(invalid(format!(
+                    "Bundled add-on checksum mismatch for {}.",
+                    relative.display()
+                )));
+            }
+            Ok((relative, data))
+        })
+        .collect()
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -298,7 +349,13 @@ fn enable_addons(config: &[u8], managed: &BTreeSet<String>) -> Vec<u8> {
         .into_owned()
 }
 
-fn configure(existing: &[u8], game: &Game, region: Region, region_selected: bool) -> Vec<u8> {
+fn configure(
+    existing: &[u8],
+    game: &Game,
+    region: Region,
+    region_selected: bool,
+    enhancements: bool,
+) -> Vec<u8> {
     static CVAR: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?im-u)^((?:\xEF\xBB\xBF)?[ \t]*SET[ \t]+([A-Za-z0-9_]+)[ \t]+")([^"\r\n]*)""#,
@@ -313,7 +370,11 @@ fn configure(existing: &[u8], game: &Game, region: Region, region_selected: bool
     } else {
         region.portal()
     };
-    let forced = ["developerLog", "GamePadEnable", "InputDeviceInterfaceStyle"];
+    let forced: &[_] = if enhancements {
+        &["developerLog", "GamePadEnable", "InputDeviceInterfaceStyle"]
+    } else {
+        &["GamePadEnable", "InputDeviceInterfaceStyle"]
+    };
     let mut config = CVAR
         .replace_all(existing, |groups: &Captures<'_>| {
             if forced

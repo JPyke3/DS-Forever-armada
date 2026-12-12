@@ -257,10 +257,16 @@ pub struct Settings {
     pub region: String,
     #[serde(default, deserialize_with = "literal_true")]
     pub region_selected: bool,
+    #[serde(default = "enhancements_default")]
+    pub enhancements: bool,
     #[serde(default, deserialize_with = "literal_true")]
     pub polestar: bool,
     #[serde(default, deserialize_with = "literal_true")]
     pub smart_graphics: bool,
+}
+
+pub(crate) fn enhancements_default() -> bool {
+    true
 }
 
 fn literal_true<'de, D: Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
@@ -288,6 +294,19 @@ impl Settings {
 
     pub fn read(path: &Path) -> Option<Self> {
         serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+
+    pub(crate) fn set_enhancements(path: &Path, enabled: bool) -> Result<(), String> {
+        edit_profile(path, |profile| {
+            profile.insert("enhancements".into(), enabled.into());
+            Ok(())
+        })
+        .map_err(|error| {
+            crate::localization::tr_format(
+                "Could not save DS-Armada enhancements. {error}",
+                &[("error", &error)],
+            )
+        })
     }
 
     pub(crate) fn remember_addon(
@@ -502,20 +521,27 @@ impl LaunchPreferences {
         let frame_limit = limit("frame_limit", &FRAME_LIMITS);
         let frame_limit_with_smart = frame_limit == Some(RECOMMENDED_FRAME_LIMIT)
             && flag("frame_limit_with_smart") == Some(true);
-        let frame_limit_aside = !frame_limit_with_smart
-            && game_at(root).ok().flatten().is_some_and(|game| {
-                smart_graphics::frame_limit_aside(game.flavor(), flag("smart_mode") == Some(true))
-            });
-        Some(Self {
+        let mut preferences = Self {
             frame_limit,
             video_memory_limit: limit("video_memory_limit", &VIDEO_MEMORY_LIMITS),
             low_memory_graphics: flag("low_memory_graphics") == Some(true),
             ask_game_account: flag("ask_game_account") == Some(true),
             frame_limit_with_smart,
-            frame_limit_aside,
+            frame_limit_aside: false,
             apply_fidelityfx: flag("apply_fidelityfx") == Some(true),
             reticle_tooltip: flag("reticle_tooltip"),
-        })
+        };
+        if flag("enhancements").unwrap_or_else(enhancements_default)
+            && let Ok(Some(game)) = game_at(root)
+        {
+            preferences.update_smart_frame_limit(&game, flag("smart_mode") == Some(true));
+        }
+        Some(preferences)
+    }
+
+    fn update_smart_frame_limit(&mut self, game: &Game, smart_on: bool) {
+        self.frame_limit_aside = !self.frame_limit_with_smart
+            && smart_graphics::frame_limit_aside(game.flavor(), smart_on);
     }
 
     /// Remember the smart mode the companion last saw. Returns whether the
