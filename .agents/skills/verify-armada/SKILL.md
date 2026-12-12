@@ -49,7 +49,7 @@ Run `armada-ui doctor` inside each session before driving it. It checks for the 
 
 After Doctor, check the first prompt. Use `armada-ui snapshot` to capture it.
 
-- `launcher` runs the startup check and shows **Where is WoW Forever?**
+- `launcher` runs the startup check and shows **Where is WoW Forever?**. A tagged AppImage with no setup flags shows **Checking for an Armada update** first. `--choose` skips that check. The session binary is not an AppImage, so this prompt is the one Doctor expects. See [Set up WoW Forever](features/setup.md).
 - `launcher-ready` runs the startup checks and shows **Play WoW Forever**, with **Play** focused and **Battle.net login** available.
 - `companion` shows **Waiting for the world.**
 

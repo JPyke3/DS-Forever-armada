@@ -118,3 +118,27 @@ Replay the world fixture and append the first seven lines of `fixtures/social.lo
 5. Return to Friends, select Ash and choose **Whisper**. Chat should show the draft hint for Ash. No message is sent.
 
 Standalone sessions can inspect rows. The simulated transport tests cover the pick window, acknowledgements and action cells.
+
+## Buffs and debuffs
+
+Replay the world fixture, then append `fixtures/auras.log` to the same log. The record continues at sequence 7. Open the pause wheel with F6 or **Home**, press PageUp (or the ‹ control) to move one page left, and select **View Buffs**. The heading is **Buffs and debuffs**. The grid groups **Magic**, **Poison**, **Yours**, **From others**, **Weapon enchants**, **Food & flasks**, and **Other buffs**. The open detail shows **Frost Nova**, **Frozen in place.**, and **Inspect only. Start WoW with Armada to remove your buffs.** The poison cell is Crippling Poison and the from-others cell is Power Word: Fortitude; their full names appear when that cell is selected. Standalone mode can inspect the lists. Removing an aura needs the live game.
+
+## Building interiors
+
+After the release build, run the synthetic interior walk. It needs ImageMagick (`magick` or `convert`) and `import`. The script sets `ICED_BACKEND=tiny-skia` and checks home and map colors as the fixture moves inside and outside.
+
+```bash
+.agents/skills/verify-armada/scripts/interiors
+```
+
+The script proves the Rust interior meshes on both companion maps. Art from a real client still needs Thor.
+
+## Navigation art
+
+After the release build, run the navigation-art script. It defaults to `armada/target/release/ds-forever-armada`. Set `ARMADA_BINARY` to check another executable. It needs ImageMagick and `import`.
+
+```bash
+.agents/skills/verify-armada/scripts/navigation-art
+```
+
+The three cases are a pack already in the art cache, a pack that arrives after the dashboard is up, and an override directory. Each case uses a fresh XDG home. A player's cache that survives from one Linux launch to the next is the same directory layout, kept under their real cache home rather than this disposable one.

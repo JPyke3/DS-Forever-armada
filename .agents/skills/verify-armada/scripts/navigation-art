@@ -74,7 +74,7 @@ case ${1:-} in
         ;;
 esac
 
-ARMADA_NAV_BINARY=$(realpath -- "${ARMADA_BINARY:-$repo/armada/target/debug/ds-forever-armada}")
+ARMADA_NAV_BINARY=$(realpath -- "${ARMADA_BINARY:-$repo/armada/target/release/ds-forever-armada}")
 test -x "$ARMADA_NAV_BINARY"
 export ARMADA_NAV_BINARY
 export ARMADA_BINARY=$script ICED_BACKEND=tiny-skia ARMADA_NAV_CASE

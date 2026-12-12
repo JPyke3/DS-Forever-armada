@@ -13,7 +13,7 @@ The launcher starts the game through ARM64 Proton. With one display, a Desktop M
 
 - Open the executable AppImage in Thor Desktop Mode. Choose a game folder on first launch. Once the checks finish, select **Play**. Use **Battle.net login** to change sign-in before playing.
 - Add the AppImage as a non-Steam game, then open it from Gaming Mode. Follow the [Steam shortcut setup](../../../../README.md#play-from-steam-gaming-mode).
-- Open **Menu** before entering the world or **Settings** in-world. Under **Look**, **Companion display** lets you pick **Upper**, **Lower**, or **Windowed** when a second monitor is present (on one monitor it stays **Windowed** and shows **Connect a second display to change placement.**).
+- Open **Menu** before entering the world or **Settings** in-world. Under **Look**, **Companion display** offers **Upper**, **Lower**, and **Windowed** when a second monitor is present. On one monitor those choices are hidden and the card shows **Connect a second display to change placement.** The value is the mode you launched: `--display windowed` reads **Windowed**, and `--display lower` reads **Lower display**. A lost game overlay is the mode that falls back to **Windowed**.
 - Start just the companion with `--companion-only GAME_FLAVOR --display lower`, `--display upper`, `--display windowed`, or `--display single` on X11.
 
 ## Display sizes and dual-screen variants
@@ -48,11 +48,11 @@ On an AArch64 desktop with one display, run the built AppImage with an empty gam
     XDG_DATA_HOME="$scratch/data" XDG_CONFIG_HOME="$scratch/config" \
         XDG_STATE_HOME="$scratch/state" XDG_CACHE_HOME="$scratch/cache" \
         APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" \
-        --companion-only "$scratch/_forever_" --display lower
+        --companion-only "$scratch/_forever_" --display windowed
 )
 ```
 
-Check that **Waiting for the world.** appears in a window and **Settings** shows **Companion display** as **Windowed** with **Connect a second display to change placement.** Choose **Close companion** and check that the command exits successfully.
+Check that **Waiting for the world.** appears in a window and **Settings** shows **Companion display** as **Windowed** with **Connect a second display to change placement.** Choose **Close companion** and check that the command exits successfully. `--display lower` on that same one-monitor desktop still labels the card **Lower display**. It does not retarget itself to **Windowed**. Putting that mode on another output needs two monitors or Thor.
 
 ## Gotchas
 

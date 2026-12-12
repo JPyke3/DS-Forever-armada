@@ -4,11 +4,11 @@ The Armada preview installs and launches the client and shows a read-only compan
 
 | Flow | Required behavior | Upstream reference |
 | --- | --- | --- |
-| First launch | Offer a new download or existing installation. Show progress, failures, and retry. Check and update the game independently of the app. | `WoWForeverScreen.kt`, `SetupFlow.kt`, `WowClientDownloader.kt` |
+| First launch | Offer a new download or existing installation. Show progress, failures, and retry. Check and update the game independently of the app. A tagged AppImage verifies its own update before those WoW checks. A failed game-update check offers **Play anyway**. A mainland China install stops instead of launching. | `WoWForeverScreen.kt`, `SetupFlow.kt`, `WowClientDownloader.kt` |
 | Local play | Put the game on the main display and the companion on the other display. Preserve gamepad inputs, screen switching, and the keyboard flow. Support the single-display layout. | `CompanionHost.kt`, `SinglePlayLayout.kt` |
 | Game dashboard | Match the home and in-game layouts. Show live party, character, spells, bags, and quests. Show maps and cast state using art generated from the player’s own client. | `CompanionHost.kt`, `PartyModel.kt`, `ArtHarvest.kt`, `MapHarvestSteps.kt` |
 | Touch actions | Route companion taps to the correct in-game actions. Test tap targeting, controller focus, and input release when switching screens. | `TapShape.kt`, `TapPad.lua`, `PadMap.lua` |
-| Settings | Expose region, graphics, controller, and add-on choices. Keep the player’s settings on relaunch. Test login recovery and authenticator prompts without collecting credentials in diagnostics. | `GameConfigWtf.kt`, `GameRegion.kt`, `HomeLoginStore.kt`, `ThirdPartyAddons.kt` |
+| Settings | Expose region, graphics, controller, DS-Armada enhancements, and add-on choices. Keep the player’s settings on relaunch. Test login recovery and authenticator prompts without collecting credentials in diagnostics. | `GameConfigWtf.kt`, `GameRegion.kt`, `HomeLoginStore.kt`, `ThirdPartyAddons.kt` |
 
 ## Visual reference
 
@@ -39,7 +39,7 @@ Install the runtime separately using the linked project’s instructions. Apply 
 
 ## Input and layout gates
 
-- **Keyboard.** Port the custom `ChatKeyboard` and `ChatKeys` sign-in layout from Android’s `StreamSignIn.kt`. Linux uses this layout for the companion’s Keyboard button and posts one key message at a time to the selected WoW window. Acceptance by the live game is unverified. Android uses its system keyboard for the separate native authenticator path. Compare letters, symbols, shift, touch, controller navigation and close behavior. Then verify text editing in WoW without recording credentials.
+- **Keyboard.** Port the custom `ChatKeyboard` and `ChatKeys` sign-in layout from Android’s `StreamSignIn.kt`. Linux uses this layout for the companion’s Keyboard button and posts one key message at a time to the selected WoW window. Acceptance by the live game is unverified. Android uses its system keyboard for the separate native authenticator path. Compare letters, symbols, a one-shot Shift and a held Shift, accent holds, the 500 ms one-action lockout, touch, controller navigation and close behavior. Then verify text editing in WoW without recording credentials.
 - **Controller.** The APK and AppImage carry the same `PadMap.lua` and add-on manifest. Android routes hardware through `WinHandler` and `evshim` to a virtual Xbox controller. That transport does not replace the bindings in `PadMap.lua`. On Thor, verify button and axis input reaches WoW, then verify live `padmap`, `barcmd`, `facecast` and `holdcast` events and the matching game or companion response. Controller enumeration alone is not a pass.
 - **Scale.** `RenderSize.kt` defaults to a 1280×720 game render size, independent of `gxWindowedResolution`. Do not substitute a fixed `uiScale` for that behavior. Record the game’s render size and `TapPad` geometry alongside the matched top and bottom screenshots.
 
