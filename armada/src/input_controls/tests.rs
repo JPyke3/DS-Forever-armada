@@ -3773,3 +3773,84 @@ fn bank_blocks_unarmed_unaffordable_stale_or_replaced_dialogs_and_allows_cancel(
     f.expect_cell(9, 7);
     assert!(f.taps.try_recv().is_err());
 }
+
+fn shop_hub() -> Value {
+    let mut h = armada_pad_hub();
+    h["hub"]["pad"]["rows"]["radial"] = json!(32);
+    h["hub"]["pad"]["sizes"]["radial"] = json!(30);
+    h
+}
+
+fn shop_doc(shown: bool) -> Value {
+    json!({"type":"gwin","v":"w2","row":"radial","has":{"store":true},
+        "cols":{"store":28},"shown":{"store":shown},"x":{"store":29}})
+}
+
+#[test]
+fn shop_requests_current_controls_and_closes_only_its_own_visit() {
+    let mut f = Fixture::new();
+    f.observe(shop_hub());
+    f.controls.refresh_shop_at(true, f.now);
+    f.expect_cell(10, 11);
+    f.advance(seconds(1));
+    f.observe(shop_doc(true));
+    assert!(f.controls.shop_at(true, f.now));
+    assert!(!f.controls.shop_at(false, f.now));
+    assert!(f.taps.try_recv().is_err());
+    f.observe(shop_doc(false));
+    assert!(f.controls.shop_at(true, f.now));
+    f.expect_cell(32, 28);
+    f.advance(seconds(1));
+    f.observe(shop_doc(false));
+    assert!(!f.controls.shop_at(true, f.now));
+    f.observe_at(shop_doc(true), f.now.wall);
+    assert!(f.controls.shop_owned());
+    assert!(f.controls.shop_at(false, f.now));
+    f.expect_cell(32, 29);
+    f.advance(seconds(1));
+    f.observe(shop_doc(true));
+    assert!(!f.controls.shop_at(false, f.now));
+    f.observe_at(shop_doc(false), f.now.wall);
+    assert!(!f.controls.shop_owned());
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn shop_honors_refusal_combat_old_versions_wrong_cells_and_stale_reports() {
+    let mut f = Fixture::new();
+    f.observe(shop_hub());
+    let mut off = shop_doc(false);
+    off["off"] = json!({"store":"hidden"});
+    off["offt"] = json!({"store":"Shop closed for maintenance"});
+    assert_eq!(
+        crate::world::Shop::parse(off.as_object().unwrap()),
+        crate::world::Shop::Off("Shop closed for maintenance".into())
+    );
+    f.observe(off);
+    assert!(!f.controls.shop_at(true, f.now));
+    for (k, v) in [
+        ("fight", json!(true)),
+        ("v", json!("w1")),
+        ("row", json!("pause")),
+        ("cols", json!({"store":29})),
+    ] {
+        let mut doc = shop_doc(false);
+        doc[k] = v;
+        f.observe(doc);
+        assert!(!f.controls.shop_at(true, f.now));
+    }
+    f.observe(shop_doc(false));
+    let mut h = shop_hub();
+    h["hub"]["combat"] = json!(true);
+    f.observe(h);
+    assert!(!f.controls.shop_at(true, f.now));
+    f.advance(FRESH_TIME);
+    f.observe(shop_hub());
+    assert!(!f.controls.shop_at(true, f.now));
+    f.observe(shop_doc(false));
+    let mut h = shop_hub();
+    h["hub"]["boot"] = json!(13);
+    f.observe(h);
+    assert!(!f.controls.shop_at(true, f.now));
+    assert!(f.taps.try_recv().is_err());
+}

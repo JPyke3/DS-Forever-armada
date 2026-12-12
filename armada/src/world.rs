@@ -488,6 +488,7 @@ impl World {
             changed |= self.docs.alerts.take().is_some();
             changed |= self.docs.interact.take().is_some();
             changed |= self.docs.dialogs.take().is_some();
+            changed |= self.docs.shop.take().is_some();
         }
         if matches!(
             doc.get("type").and_then(Value::as_str),
@@ -1010,6 +1011,7 @@ pub struct Docs {
     pub damage: Option<DamageMeter>,
     pub dialogs: Option<Dialogs>,
     pub interact: Option<Interact>,
+    pub(crate) shop: Option<Shop>,
     pub polestar: Polestar,
     pub questie: Questie,
     pub journal: Journal,
@@ -1036,6 +1038,7 @@ impl Docs {
         match doc.get("type").and_then(Value::as_str).unwrap_or_default() {
             "dmeter" => keep(&mut self.damage, DamageMeter::parse(&doc)),
             "dialogs" => keep(&mut self.dialogs, Dialogs::parse(&doc)),
+            "gwin" => keep(&mut self.shop, Some(Shop::parse(&doc))),
             "interact" => keep(&mut self.interact, Interact::parse(&doc)),
             "pguide" => self.polestar.guide(&doc),
             "pgsteps" => self.polestar.step_titles(&doc),
@@ -1545,6 +1548,52 @@ impl Dialogs {
                 .collect(),
             rolls_more: doc_bounded(doc, "rollsMore", 0, 1000),
         })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Shop {
+    Available,
+    Shown,
+    Off(String),
+}
+
+impl Shop {
+    pub(crate) fn parse(doc: &Map<String, Value>) -> Self {
+        let store = |key: &str| doc.get(key).and_then(|v| v.get("store"));
+        if doc.get("v").is_none_or(|v| v != "w2") {
+            return Self::Off("Update the game add-on for Shop.".into());
+        }
+        if doc.get("fight").is_some_and(|v| v != false) {
+            return Self::Off("After the fight".into());
+        }
+        let radial = doc.get("row").is_some_and(|v| v == "radial");
+        if radial
+            && store("shown").is_some_and(|v| v == true)
+            && store("x").is_some_and(|v| v == 29)
+        {
+            return Self::Shown;
+        }
+        if radial
+            && store("has").is_some_and(|v| v == true)
+            && store("off").is_none()
+            && store("shown").is_none_or(|v| v == false)
+            && store("cols").is_some_and(|v| v == 28)
+        {
+            return Self::Available;
+        }
+        let reason = store("offt")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| {
+                !t.is_empty() && t.chars().count() <= 48 && !t.chars().any(char::is_control)
+            })
+            .unwrap_or(match store("off").and_then(Value::as_str) {
+                Some("kiosk") => "No Shop in kiosk mode",
+                Some("hidden") => "Shop is hidden by WoW.",
+                _ => "The Shop is unavailable",
+            });
+        Self::Off(reason.into())
     }
 }
 

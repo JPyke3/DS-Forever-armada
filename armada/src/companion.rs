@@ -1249,6 +1249,7 @@ impl Companion {
                 };
             }
             if in_world {
+                controls.refresh_shop(self.page == Page::HomeMenu && self.pause.shop_page());
                 let bottom = &self.settings.bottom;
                 let layout = bottom.layout();
                 controls.sync_bars(
@@ -1288,6 +1289,13 @@ impl Companion {
                 self.rooms.portrait.transport_failed(requested, error);
             }
         }
+        self.pause.shop_lock = match &self.controls {
+            Some(c) => c.shop_lock(),
+            None => Some(match &self.log.world.docs.shop {
+                Some(crate::world::Shop::Off(line)) => line.to_owned(),
+                _ => "Start WoW with Armada to open Shop.".into(),
+            }),
+        };
         let mut transition = Task::none();
         if in_world && let Some(controls) = &mut self.controls {
             if self.page == Page::Room(PROFESSIONS)
@@ -2084,6 +2092,10 @@ impl Companion {
         if self.page == Page::Home
             && let Some(controls) = &mut self.controls
         {
+            if controls.shop_owned() {
+                controls.shop(false);
+                return Task::none();
+            }
             controls.close_collection_window();
         }
         if self.page == Page::Room(COLLECTIONS) && self.rooms.collections.back() {
@@ -2180,6 +2192,12 @@ impl Companion {
             WheelControl::Trackpad => self.open_pause_tool(PauseTool::TrackPad),
             WheelControl::Keyboard => self.open_pause_tool(PauseTool::Keyboard),
             WheelControl::Slice(index) => {
+                if self.pause.shop(index) {
+                    if self.controls.as_mut().is_some_and(|c| c.shop(true)) {
+                        return self.close_wheel();
+                    }
+                    return Task::none();
+                }
                 if let Some(action) = self.pause.action(index) {
                     self.post_pause_action(action)
                 } else {
@@ -2415,6 +2433,23 @@ impl Companion {
             _ => self.waiting(scale),
         };
         let page = column![main]
+            .push_maybe(
+                (self.page == Page::Home
+                    && self
+                        .controls
+                        .as_ref()
+                        .is_some_and(InputControls::shop_owned))
+                .then(|| {
+                    self.red_action(
+                        "Close Shop",
+                        Message::Back,
+                        None,
+                        152. * scale,
+                        46. * scale,
+                        19. * scale,
+                    )
+                }),
+            )
             .push_maybe(self.log.world.in_world.then(|| {
                 self.navigation.view(
                     &self.dashboard,

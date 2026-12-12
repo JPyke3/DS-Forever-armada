@@ -25,6 +25,7 @@ mod quests;
 mod quit;
 use quit::Quit;
 mod settings;
+mod shop;
 pub(crate) mod spellbook;
 pub(crate) use pad::{PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut};
 use pad::{PadLayout, PadRelay, PadTap};
@@ -122,6 +123,7 @@ enum PostOrigin {
     Book,
     Quest,
     Npc,
+    Shop,
 }
 
 pub(crate) struct InputControls {
@@ -724,6 +726,7 @@ impl InputControls {
                 }
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
+                PostOrigin::Shop => self.state.shop.failed(error),
                 PostOrigin::Npc => {
                     self.leave_npc();
                     self.state.npc.status = error.to_string();
@@ -799,6 +802,7 @@ struct ControlState {
     book: book::Book,
     quests: quests::QuestFeed,
     npc: npc::Feed,
+    shop: shop::Feed,
     bags: bags::BagFeed,
     professions: professions::Feed,
     auras: auras::AuraFeed,
@@ -831,6 +835,7 @@ impl ControlState {
             book: Default::default(),
             quests: Default::default(),
             npc: Default::default(),
+            shop: Default::default(),
             bags: Default::default(),
             professions: Default::default(),
             auras: Default::default(),
@@ -874,6 +879,7 @@ impl ControlState {
         self.quests = Default::default();
         self.professions = Default::default();
         self.npc = Default::default();
+        self.shop = Default::default();
         self.auras = Default::default();
         self.book.invalidate();
         self.setting = None;
@@ -899,6 +905,8 @@ impl ControlState {
             )
         {
             self.npc.observe(doc, stamp());
+        } else if self.phase == WorldPhase::Ready && doc.get("type").is_some_and(|t| t == "gwin") {
+            self.shop.observe(doc, stamp());
         }
         match doc.get("type").and_then(Value::as_str) {
             Some("quests" | "questack") if self.phase == WorldPhase::Ready && stamp().is_some() => {
