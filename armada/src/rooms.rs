@@ -122,7 +122,7 @@ impl RoomState {
         controls: Option<&mut crate::input_controls::InputControls>,
     ) -> Task<Message> {
         match message {
-            Message::Chat(message) => return self.chat.update(message),
+            Message::Chat(_) => {}
             Message::Quest(_) => {}
             Message::Journal(message) => {
                 return self.journal.update(
@@ -346,7 +346,7 @@ pub fn view<'a>(
         .spacing(5)
         .into(),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
-        "chat" => state.chat.view(&fields["chat"], ui_scale),
+        "chat" => state.chat.view(&fields["chat"], ui_scale, controls),
         "controller" => records::controller(world, &art, state, controller, controls),
         name => records::view(name, fields, &art, &state.records, &state.spell_status),
     };

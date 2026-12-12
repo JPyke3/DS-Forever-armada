@@ -4,10 +4,15 @@ use iced::widget::{column, container, row, text};
 use iced::{Fill, Length, Task, clipboard};
 use serde_json::Value;
 
-use crate::companion::focus::button as press;
+use crate::companion::focus::{button as press, confirm_button};
+use crate::input_controls::{
+    InputControls,
+    book::chat::{Channel, MAX_BYTES as MAX_DRAFT_BYTES, validate as validate_draft},
+};
 use crate::keyboard::{self, Board};
 use crate::platform::touch::TouchKey;
 use crate::skin::{self, MUTED, SERIF};
+use std::time::SystemTime;
 
 use super::{
     Message as RoomMessage, Pane, Surface, action, clean, color, note, pane_scroll, rows, surface,
@@ -117,11 +122,12 @@ const PRESETS: [&str; 11] = [
     "No",
     "lol",
 ];
-const MAX_DRAFT_BYTES: usize = 255;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
     Filter(usize),
+    Channel(Channel),
+    Send(SystemTime, Channel),
     Edit(Action),
     ToggleKeyboard,
     TogglePhrases,
@@ -142,6 +148,9 @@ enum InputBoard {
 #[derive(Default)]
 pub(crate) struct State {
     filter: usize,
+    session: Option<u64>,
+    group: Channel,
+    channel: Channel,
     draft: Content,
     board: InputBoard,
     phrase_fill: Option<(String, String)>,
@@ -149,13 +158,60 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn sync(&mut self, doc: &Value, controls: Option<&mut InputControls>) {
+        let session = doc["s"].as_u64();
+        if self.session.is_some() && self.session != session {
+            *self = Self::default();
+        }
+        self.session = session;
+        if let Some(group) = Channel::group(doc)
+            && self.group != group
+        {
+            self.group = group;
+            self.channel = group;
+            self.status = "";
+        }
+        if let Some(result) = controls.and_then(InputControls::take_chat_result) {
+            match result {
+                Ok((_, body)) => {
+                    if self.draft() == body {
+                        self.draft = Content::default();
+                        self.phrase_fill = None;
+                    }
+                    self.status = "Sent to WoW.";
+                }
+                Err(reason) => self.status = reason,
+            }
+        }
+    }
+
     pub(crate) fn dismiss_board(&mut self) -> bool {
         !matches!(std::mem::take(&mut self.board), InputBoard::Closed)
     }
 
-    pub(crate) fn update(&mut self, message: Message) -> Task<RoomMessage> {
+    pub(crate) fn update(
+        &mut self,
+        message: Message,
+        controls: Option<&mut InputControls>,
+    ) -> Task<RoomMessage> {
         match message {
             Message::Filter(selected) => self.filter = selected,
+            Message::Channel(channel) => {
+                if channel == Channel::Say || channel == self.group {
+                    self.channel = channel;
+                    self.status = "";
+                }
+            }
+            Message::Send(capture, channel) => {
+                if channel == self.channel
+                    && let Some(controls) = controls
+                {
+                    self.status = match controls.submit_chat(capture, channel, self.draft()) {
+                        Ok(()) => "Waiting for WoW to confirm…",
+                        Err(why) => why,
+                    };
+                }
+            }
             Message::Edit(edit) => {
                 self.status = "";
                 self.draft.perform(edit);
@@ -227,7 +283,12 @@ impl State {
             .join("\n")
     }
 
-    pub(super) fn view<'a>(&'a self, doc: &Value, ui_scale: f32) -> Pane<'a> {
+    pub(super) fn view<'a>(
+        &'a self,
+        doc: &Value,
+        ui_scale: f32,
+        controls: Option<&InputControls>,
+    ) -> Pane<'a> {
         let draft = self.draft();
         let error = (!draft.is_empty())
             .then(|| validate_draft(&draft).err())
@@ -239,11 +300,32 @@ impl State {
         } else {
             copy.into()
         };
-        let status = if self.status.is_empty() {
-            "Copy the draft and paste it into chat in WoW."
-        } else {
+        let capture = controls.and_then(InputControls::chat_capture);
+        let status = if !self.status.is_empty() {
             self.status
+        } else if controls.is_none() {
+            "Copy the draft and paste it into chat in WoW."
+        } else if capture.is_none() {
+            "Waiting for WoW chat…"
+        } else {
+            "Choose Send to post this message in WoW."
         };
+        let send = controls.map(|_| {
+            let button = action(
+                text(format!("Send to {}", self.channel.label()))
+                    .size(16)
+                    .center(),
+                true,
+            );
+            if let Some(capture) = capture.filter(|_| can_copy) {
+                confirm_button(
+                    button,
+                    RoomMessage::Chat(Message::Send(capture, self.channel)),
+                )
+            } else {
+                button.into()
+            }
+        });
         let control = |label, selected, message| {
             press(
                 action(text(label).size(16).center(), selected),
@@ -268,6 +350,7 @@ impl State {
                 .width(Fill),
             copy,
         ]
+        .push_maybe(send)
         .align_y(iced::Alignment::Center)
         .spacing(7);
         let board = match &self.board {
@@ -308,7 +391,19 @@ impl State {
                         .height(DRAFT_HEIGHT_PX / ui_scale)
                         .on_action(|edit| RoomMessage::Chat(Message::Edit(edit))),
                     tools,
-                    text(error.unwrap_or(status)).size(15).color(MUTED),
+                    row![control(
+                        "Say",
+                        self.channel == Channel::Say,
+                        Message::Channel(Channel::Say)
+                    ),]
+                    .push_maybe((self.group != Channel::Say).then(|| control(
+                        self.group.label(),
+                        self.channel == self.group,
+                        Message::Channel(self.group)
+                    )))
+                    .push(text(error.unwrap_or(status)).size(15).color(MUTED))
+                    .align_y(iced::Alignment::Center)
+                    .spacing(7),
                 ]
                 .push_maybe(board)
                 .spacing(7),
@@ -323,26 +418,6 @@ impl State {
     }
 }
 
-fn validate_draft(text: &str) -> Result<(), &'static str> {
-    if text.trim().is_empty() {
-        return Err("Write a message first.");
-    }
-    if text.len() > MAX_DRAFT_BYTES {
-        return Err("WoW chat accepts up to 255 UTF-8 bytes.");
-    }
-    if text.trim_start().starts_with('/') {
-        return Err("Enter slash commands in WoW.");
-    }
-    if text.contains('|')
-        || text
-            .chars()
-            .any(|ch| ch.is_control() || (ch.is_whitespace() && ch != ' '))
-    {
-        return Err("Use one line of plain chat text.");
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -352,25 +427,45 @@ mod tests {
     #[test]
     fn touch_keys_and_quick_phrases_keep_the_local_draft() {
         let mut chat = State::default();
-        let _ = chat.update(Message::Edit(Action::Edit(Edit::Insert('I'))));
-        let _ = chat.update(Message::ToggleKeyboard);
-        let _ = chat.update(Message::Key(keyboard::Message::Character('!')));
-        let _ = chat.update(Message::Key(keyboard::Message::Backspace));
+        let _ = chat.update(Message::Edit(Action::Edit(Edit::Insert('I'))), None);
+        let _ = chat.update(Message::ToggleKeyboard, None);
+        let _ = chat.update(Message::Key(keyboard::Message::Character('!')), None);
+        let _ = chat.update(Message::Key(keyboard::Message::Backspace), None);
         assert!(chat.dismiss_board());
-        let _ = chat.update(Message::TogglePhrases);
-        let _ = chat.update(Message::Phrase("Hello!"));
-        let _ = chat.update(Message::Phrase("Ready"));
-        let _ = chat.update(Message::Filter(3));
+        let _ = chat.update(Message::TogglePhrases, None);
+        let _ = chat.update(Message::Phrase("Hello!"), None);
+        let _ = chat.update(Message::Phrase("Ready"), None);
+        let _ = chat.update(Message::Filter(3), None);
         assert!(chat.dismiss_board());
         assert_eq!(chat.draft(), "I Ready");
     }
 
     #[test]
+    fn group_changes_move_the_destination_without_spending_the_draft() {
+        let mut chat = State::default();
+        let report = |party, raid| serde_json::json!({"s":1,"can":{"party":party,"raid":raid}});
+        chat.sync(&report(true, false), None);
+        assert_eq!(chat.channel, Channel::Party);
+        let _ = chat.update(Message::Phrase("Ready"), None);
+        let _ = chat.update(Message::Channel(Channel::Say), None);
+        chat.sync(&report(true, false), None);
+        assert_eq!(chat.channel, Channel::Say);
+        chat.sync(&report(true, true), None);
+        assert_eq!(chat.channel, Channel::Raid);
+        chat.sync(&report(false, false), None);
+        assert_eq!(chat.channel, Channel::Say);
+        assert_eq!(chat.draft(), "Ready");
+        chat.sync(&Value::Null, None);
+        assert!(chat.draft().is_empty());
+    }
+
+    #[test]
     fn pasted_lines_stay_visible_and_cannot_be_copied_as_a_draft() {
         let mut chat = State::default();
-        let _ = chat.update(Message::Edit(Action::Edit(Edit::Paste(Arc::new(
-            "first\n/dance".into(),
-        )))));
+        let _ = chat.update(
+            Message::Edit(Action::Edit(Edit::Paste(Arc::new("first\n/dance".into())))),
+            None,
+        );
         assert_eq!(chat.draft(), "first\n/dance");
         assert!(validate_draft(&chat.draft()).is_err());
     }

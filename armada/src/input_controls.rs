@@ -79,10 +79,12 @@ enum Request {
     },
 }
 
+type PadCell = (&'static str, u32);
+
 enum Dispatch {
     One(Request),
     TapBatch(Vec<Tap>, Duration),
-    Polestar(Vec<(u32, Tap)>),
+    Spaced(Vec<(PadCell, Tap)>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -170,13 +172,13 @@ impl InputControls {
         thread::Builder::new()
             .name("dsf-touch-controls".into())
             .spawn(move || {
-                let mut pnav_ready = [Instant::now(); 40];
+                let mut ready_at = std::collections::HashMap::new();
                 for dispatch in dispatches {
                     let result = match dispatch {
                         Dispatch::One(request) => post(request),
-                        Dispatch::Polestar(taps) => taps.into_iter().try_for_each(|(col, tap)| {
+                        Dispatch::Spaced(taps) => taps.into_iter().try_for_each(|(cell, tap)| {
                             // TapPad ignores a second press on the same cell within 250 ms.
-                            let ready = &mut pnav_ready[col as usize];
+                            let ready = ready_at.entry(cell).or_insert_with(Instant::now);
                             thread::sleep(ready.saturating_duration_since(Instant::now()));
                             post(Request::Tap(tap))?;
                             *ready = Instant::now() + COOLDOWN;
@@ -517,6 +519,7 @@ impl InputControls {
         }
         self.advance_spell(now);
         self.advance_book(now);
+        self.advance_chat(now);
         if let Some(mut attempt) = self.state.setting.take() {
             let result = self.advance_setting(&mut attempt, now);
             match result {

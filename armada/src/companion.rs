@@ -831,7 +831,15 @@ impl Companion {
                         rooms::Message::OpenSpellWheel if room.key == "controller" => {
                             return self.open_wheel(WheelKind::Spell, false);
                         }
-                        rooms::Message::Chat(_) if room != CHAT || !self.log.world.in_world => {}
+                        rooms::Message::Chat(event) => {
+                            if room == CHAT && self.log.world.in_world {
+                                return self
+                                    .rooms
+                                    .chat
+                                    .update(event, self.controls.as_mut())
+                                    .map(Message::Room);
+                            }
+                        }
                         rooms::Message::Quest(action) if self.rooms.quest_room(room.key) => {
                             if action.takes_focus() {
                                 self.rooms.professions.tracker.release();
@@ -1040,6 +1048,9 @@ impl Companion {
             return Task::none();
         }
 
+        self.rooms
+            .chat
+            .sync(&self.log.world.fields["chat"], self.controls.as_mut());
         self.keyboard.refresh();
         self.trackpad.refresh();
         let in_world = self.log.world.in_world;
@@ -1098,7 +1109,7 @@ impl Companion {
                 .is_some_and(|c| c.controller_released() || c.bar_added())
         {
             self.show(Page::Home)
-        } else if matches!(self.page, Page::Room(LEGACY | COLLECTIONS))
+        } else if matches!(self.page, Page::Room(LEGACY | COLLECTIONS | CHAT))
             && self.controls.as_mut().is_some_and(InputControls::book_back)
         {
             self.show(Page::Home)
@@ -1268,13 +1279,16 @@ impl Companion {
             self.rooms
                 .collections
                 .sync(&self.log.world.docs.collections, self.controls.as_mut());
-            if let Some(controls) = &mut self.controls {
-                for press in controls.collection_presses() {
-                    if self.page != Page::Room(COLLECTIONS) {
-                        break;
-                    }
-                    navigation = navigation.chain(self.navigate_pad(press));
+        }
+        if matches!(self.page, Page::Room(COLLECTIONS | CHAT))
+            && let Some(controls) = &mut self.controls
+        {
+            let page = self.page;
+            for press in controls.book_presses() {
+                if self.page != page {
+                    break;
                 }
+                navigation = navigation.chain(self.navigate_pad(press));
             }
         }
         while let Some(event) = self
@@ -1288,7 +1302,7 @@ impl Companion {
         if !relayed
             && !self.relayed_pad
             && !self.game_has_spellbook_pad()
-            && !(matches!(self.page, Page::Room(LEGACY | COLLECTIONS | PROFESSIONS))
+            && !(matches!(self.page, Page::Room(LEGACY | COLLECTIONS | PROFESSIONS | CHAT))
                 && self.controls.is_some())
             && !(matches!(self.page, Page::Room(room) if room.key == "bags")
                 && self.log.world.fields["bagsctl"]["on"] == true
@@ -1702,6 +1716,7 @@ impl Companion {
             controls.clear_touch_placement();
         }
         let book = match page {
+            Page::Room(CHAT) => Some(BookPage::Chat),
             Page::Room(LEGACY) => {
                 self.rooms.legacy = Default::default();
                 self.rooms.legacy.from_talents = self.page == Page::Room(TALENTS);
@@ -1719,7 +1734,7 @@ impl Companion {
         if book.is_some() {
             self.release_relayed_pad();
         }
-        if (book.is_some() || matches!(self.page, Page::Room(LEGACY | COLLECTIONS)))
+        if (book.is_some() || matches!(self.page, Page::Room(LEGACY | COLLECTIONS | CHAT)))
             && let Some(controls) = &mut self.controls
         {
             controls.book_page(book);

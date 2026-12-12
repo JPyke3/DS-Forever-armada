@@ -1,4 +1,6 @@
 use super::*;
+use std::collections::VecDeque;
+pub(crate) mod chat;
 pub(crate) mod collections;
 use crate::world::{Legacy, LegacySection};
 
@@ -6,6 +8,7 @@ use crate::world::{Legacy, LegacySection};
 pub(crate) enum Page {
     Legacy,
     Collections,
+    Chat,
 }
 
 impl Page {
@@ -13,13 +16,15 @@ impl Page {
         match self {
             Self::Legacy => "spells",
             Self::Collections => "collections",
+            Self::Chat => "pad:chat",
         }
     }
 
-    fn door(self, open: bool) -> Vec<u32> {
+    fn door(self, open: bool) -> (&'static str, Vec<u32>) {
         match self {
-            Self::Legacy => vec![39, 38, 0, 6, u32::from(!open)],
-            Self::Collections => vec![39, 38, 0, if open { 7 } else { 8 }],
+            Self::Legacy => ("padtab", vec![39, 38, 0, 6, u32::from(!open)]),
+            Self::Collections => ("padtab", vec![39, 38, 0, if open { 7 } else { 8 }]),
+            Self::Chat => ("qact", vec![if open { 14 } else { 15 }]),
         }
     }
 }
@@ -140,6 +145,7 @@ impl LegacyAction {
 #[derive(Default)]
 pub(super) struct Book {
     wanted: Option<Page>,
+    chat: chat::Feed,
     window: Option<SystemTime>,
     visit: Option<Visit>,
     back: bool,
@@ -154,6 +160,8 @@ struct Visit {
     controller: bool,
     data: Option<SystemTime>,
     owner: Option<(SystemTime, Owner)>,
+    seen: i64,
+    presses: VecDeque<PadPress>,
     collections: collections::Feed,
     pending: Option<Pending>,
 }
@@ -173,6 +181,23 @@ struct Pending {
 }
 
 impl Visit {
+    fn press(&mut self, count: i64, key: Option<&str>) {
+        if let Some(key) = key.and_then(PadPress::parse)
+            && self.confirmed
+            && self.leaving.is_none()
+            && count > self.seen
+            && self
+                .owner
+                .is_some_and(|(_, owner)| matches!(owner, Owner::Held | Owner::HeldInCombat))
+        {
+            self.controller = true;
+            self.seen = count;
+            if self.presses.len() < 16 {
+                self.presses.push_back(key);
+            }
+        }
+    }
+
     fn held(&self, now: Clock) -> bool {
         self.confirmed
             && self.controller
@@ -192,6 +217,7 @@ fn fresh(at: SystemTime, now: Clock) -> bool {
 
 impl Book {
     pub(super) fn observe(&mut self, doc: &Map<String, Value>, stamp: SystemTime) {
+        self.chat.observe(doc, stamp);
         if doc.get("type").and_then(Value::as_str) == Some("gwin") {
             self.collection_window(doc, stamp);
             return;
@@ -224,9 +250,34 @@ impl Book {
                     Owner::Away
                 };
                 if !matches!(owner, Owner::Held | Owner::HeldInCombat) {
-                    v.collections.presses.clear();
+                    v.presses.clear();
+                    if v.page == Page::Chat {
+                        self.chat.cancel();
+                    }
+                }
+                if v.page == Page::Chat {
+                    v.controller = matches!(owner, Owner::Held | Owner::HeldInCombat);
+                    v.data = Some(stamp);
                 }
                 v.owner = Some((stamp, owner));
+            }
+            Some("guestack")
+                if v.page == Page::Chat
+                    && doc.get("id").is_some_and(|id| id == "chat")
+                    && doc.get("op").is_some_and(|op| op == "hold") =>
+            {
+                v.confirmed = doc.get("ok").is_some_and(|ok| ok == true);
+            }
+            Some("guestpad")
+                if v.page == Page::Chat && doc.get("id").is_some_and(|id| id == "chat") =>
+            {
+                if doc.contains_key("lost") {
+                    v.controller = false;
+                    v.presses.clear();
+                    self.chat.cancel();
+                } else if let Some(count) = doc.get("n").and_then(Value::as_i64) {
+                    v.press(count, doc.get("k").and_then(Value::as_str));
+                }
             }
             Some("spellsctl") if v.page == Page::Legacy => {
                 let Some(ctl) = doc.get("ctl") else { return };
@@ -303,6 +354,7 @@ impl Book {
     }
 
     pub(super) fn failed(&mut self, error: String) {
+        self.chat.cancel();
         self.status = error;
         if let Some(v) = &mut self.visit {
             v.pending = None;
@@ -318,6 +370,11 @@ pub(super) fn taps(
 ) -> Result<Vec<Tap>, &'static str> {
     let (index, size) = match name {
         "padtab" => (2, 40),
+        "qact" => (6, 40),
+        "chq" => (23, 40),
+        "chr" => (24, 40),
+        "chs" => (25, 40),
+        "chcmd" => (26, 4),
         "idlg" => (9, 40),
         "pause" => (10, 60),
         "radial" => (32, 30),
@@ -337,12 +394,29 @@ pub(super) fn taps(
 }
 
 impl InputControls {
+    pub(crate) fn book_presses(&mut self) -> VecDeque<PadPress> {
+        self.book_presses_at(Clock::now())
+    }
+
+    pub(in crate::input_controls) fn book_presses_at(&mut self, now: Clock) -> VecDeque<PadPress> {
+        let Some(v) = &mut self.state.book.visit else {
+            return VecDeque::new();
+        };
+        let presses = std::mem::take(&mut v.presses);
+        if v.held(now) {
+            presses
+        } else {
+            VecDeque::new()
+        }
+    }
+
     pub(crate) fn book_page(&mut self, page: Option<Page>) {
         self.book_page_at(page, Instant::now());
     }
 
     pub(super) fn book_page_at(&mut self, page: Option<Page>, now: Instant) {
         let book = &mut self.state.book;
+        book.chat.cancel();
         book.wanted = page;
         book.back = false;
         book.status.clear();
@@ -413,15 +487,17 @@ impl InputControls {
                 if hub.data["typing"] != false || self.state.armada_pad.releasing(now.steady) {
                     return;
                 }
-                ("padtab", page.door(true), page)
+                let (row, cells) = page.door(true);
+                (row, cells, page)
             }
             Some(v) => {
                 let owner = v.owner.filter(|(at, _)| fresh(*at, now)).map(|(_, o)| o);
                 if v.leaving.is_some() {
-                    if !v.confirmed && owner != Some(Owner::HeldInCombat) {
+                    if v.page != Page::Chat && !v.confirmed && owner != Some(Owner::HeldInCombat) {
                         return;
                     }
-                    let mut cells = taps(hub, now, "padtab", &v.page.door(false));
+                    let (row, columns) = v.page.door(false);
+                    let mut cells = taps(hub, now, row, &columns);
                     if owner == Some(Owner::HeldInCombat) {
                         cells = cells.and_then(|mut cells| {
                             cells.extend(taps(hub, now, "idlg", &[24])?);
@@ -469,6 +545,8 @@ impl InputControls {
                 leaving: None,
                 data: None,
                 owner: None,
+                seen: 0,
+                presses: VecDeque::new(),
                 collections: Default::default(),
                 pending: None,
             });

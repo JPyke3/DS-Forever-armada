@@ -79,11 +79,11 @@ impl InputControls {
             .into_iter()
             .map(|column| {
                 Ok((
-                    column,
+                    ("pnav", column),
                     hub.tap(row.aim(column).map_err(io::Error::other)?, now),
                 ))
             })
             .collect::<io::Result<_>>()?;
-        self.send(Dispatch::Polestar(taps), PostOrigin::Polestar, now.steady)
+        self.send(Dispatch::Spaced(taps), PostOrigin::Polestar, now.steady)
     }
 }
