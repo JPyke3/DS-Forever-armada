@@ -389,15 +389,20 @@ pub(super) fn setup(
     let runtime = launch::runtime_at(&paths.home)?;
     let preferences = if request.play {
         send(Event::Stage(Step::Addons));
-        progress("Installing the DS Forever add-ons…");
+        progress(if settings.enhancements {
+            "Installing the DS Forever add-ons…"
+        } else {
+            "Preparing the game without DS Forever add-ons…"
+        });
         let preferences = launch::prepare_for_launch(
             &paths.assets.join("assets"),
             &game,
             &settings.region,
             settings.region_selected,
             &paths.settings(),
+            settings.enhancements,
         )?;
-        if game.product == "wowf" {
+        if settings.enhancements && game.product == "wowf" {
             if let Err(error) = crate::dependencies::install_dependencies(
                 game.flavor(),
                 settings.polestar,
@@ -467,6 +472,7 @@ pub(super) fn setup(
         credentials,
         display,
         pack.as_deref(),
+        settings.enhancements,
         preferences,
         send,
     )?;
@@ -484,6 +490,7 @@ fn play_game(
     credentials: Option<&LoginCredentials>,
     display: PlayDisplay,
     pack: Option<&Path>,
+    enhancements: bool,
     preferences: LaunchPreferences,
     send: &impl Fn(Event),
 ) -> Result<bool, String> {
@@ -513,9 +520,13 @@ fn play_game(
     };
     let running = matches!(game_process.try_wait(), Ok(None));
     let mut companion = if game_open && running {
-        let child = launch::launch_session_companion(game, &display, pack, &log)
-            .inspect_err(|error| eprintln!("Could not open the companion: {error}"))
-            .ok();
+        let child = if enhancements {
+            launch::launch_session_companion(game, &display, pack, &log)
+                .inspect_err(|error| eprintln!("Could not open the companion: {error}"))
+                .ok()
+        } else {
+            None
+        };
         send(Event::Hide);
         child
     } else {
@@ -621,6 +632,7 @@ mod tests {
                 root: request.root.clone(),
                 region: "us".into(),
                 region_selected: false,
+                enhancements: true,
                 polestar: false,
                 smart_graphics: false,
             },

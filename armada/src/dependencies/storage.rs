@@ -1,16 +1,17 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use tempfile::TempDir;
 use unicode_casefold::UnicodeCaseFold;
 
+const PARKED_ADDONS: &str = ".dsf-disabled-addons";
 const OWNER_FILE: &str = ".dsf-addon-owner";
 /// The newest this many backups stay per add-on; older ones are deleted once they are a day old.
 const BACKUP_KEEP: usize = 2;
@@ -59,6 +60,96 @@ impl Directory {
 
     pub(super) fn lock(&self) -> io::Result<()> {
         self.0.lock()
+    }
+
+    pub(super) fn reconcile_launch_addons(
+        flavor: &Path,
+        bundled: &BTreeMap<String, &str>,
+        owners: &BTreeMap<String, String>,
+        enabled: bool,
+    ) -> io::Result<()> {
+        let flavor_fd = open_directory(flavor)?;
+        let Some(interface) = optional_directory(Self::child(&flavor_fd, "Interface", false))?
+        else {
+            return Ok(());
+        };
+        let mut parked =
+            optional_directory(Self::child(&interface, PARKED_ADDONS, false))?.map(Self);
+        if enabled && parked.is_none() {
+            return Ok(());
+        }
+        let Some(active) = optional_directory(Self::child(&interface, "AddOns", enabled))? else {
+            return Ok(());
+        };
+        let active = Self(active);
+        active.lock()?;
+        let source = if enabled {
+            parked.as_ref().unwrap()
+        } else {
+            &active
+        };
+        let mut names = Vec::new();
+        for (key, entries) in source.index()? {
+            for name in entries {
+                let path = source.path().join(&name);
+                let target_name = if let Some(&canonical) = bundled.get(&key) {
+                    validate_bundled_folder(&path, &name)?;
+                    if enabled {
+                        canonical.to_owned()
+                    } else {
+                        name.clone()
+                    }
+                } else if owners.get(&key).is_some_and(|owner| owns(&path, owner)) {
+                    name.clone()
+                } else {
+                    continue;
+                };
+                names.push((key.clone(), name, target_name));
+            }
+        }
+        if names.is_empty() {
+            return Ok(());
+        }
+        if parked.is_none() {
+            let path = fd_path(&interface).join(PARKED_ADDONS);
+            match DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+            parked = Some(Self(open_directory(&path)?));
+        }
+        let parked = parked.unwrap();
+        let (source, target) = if enabled {
+            (&parked, &active)
+        } else {
+            (&active, &parked)
+        };
+        let destination =
+            flavor
+                .join("Interface")
+                .join(if enabled { "AddOns" } else { PARKED_ADDONS });
+        let mut occupied: BTreeSet<_> = target.index()?.into_keys().collect();
+        for (key, _, name) in &names {
+            if !occupied.insert(key.clone()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "Conflicting add-on folders for {name}. Move the conflicting copy out of {} and try again.",
+                        destination.display()
+                    ),
+                ));
+            }
+        }
+        for (_, source_name, name) in names {
+            rename_new(&source.path().join(source_name), &target.path().join(&name)).map_err(|error| {
+                io::Error::other(format!(
+                    "Could not move {name} to {}. {error}. Check that both add-on directories are on the same filesystem and try again.",
+                    destination.display()
+                ))
+            })?;
+        }
+        Ok(())
     }
 
     /// Keep the newest [BACKUP_KEEP] backups per add-on folder; delete the rest once they are
@@ -237,6 +328,49 @@ pub(super) fn owns(folder: &Path, owner: &str) -> bool {
     file.metadata().is_ok_and(|info| info.is_file())
         && file.take(256).read_to_end(&mut content).is_ok()
         && content == owner.as_bytes()
+}
+
+fn optional_directory(result: io::Result<File>) -> io::Result<Option<File>> {
+    match result {
+        Ok(directory) => Ok(Some(directory)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn validate_bundled_folder(path: &Path, name: &str) -> io::Result<()> {
+    let unknown = || {
+        io::Error::other(format!(
+            "Could not verify the bundled add-on {name}. Move that folder out of Interface/AddOns or Interface/{PARKED_ADDONS} and try again."
+        ))
+    };
+    let directory = open_directory(path).map_err(|_| unknown())?;
+    let toc = format!("{name}.toc");
+    for entry in fd_path(&directory).read_dir()? {
+        let entry = entry?;
+        if !entry.file_name().eq_ignore_ascii_case(&toc) {
+            continue;
+        }
+        if !entry.file_type()?.is_file() {
+            return Err(unknown());
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(entry.path())?;
+        if !file.metadata()?.is_file() {
+            return Err(unknown());
+        }
+        let mut bytes = Vec::new();
+        file.take(64 * 1024).read_to_end(&mut bytes)?;
+        if bytes.split(|&byte| byte == b'\n').any(|line| {
+            line.trim_ascii()
+                .eq_ignore_ascii_case(b"## Author: DS Forever")
+        }) {
+            return Ok(());
+        }
+    }
+    Err(unknown())
 }
 
 struct MoveError {

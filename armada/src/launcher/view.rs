@@ -171,20 +171,28 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
         Page::Folder(_) if launcher.region.is_none() => regions.to_vec(),
         Page::Folder(_) => regions
             .into_iter()
-            .chain([
-                Action::Polestar,
-                Action::SmartGraphics,
-                Action::Install,
-                Action::Choose,
-            ])
+            .chain(
+                launcher
+                    .enhancements
+                    .then_some([Action::Polestar, Action::SmartGraphics])
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain([Action::Install, Action::Choose])
             .collect(),
         Page::Menu => menu_actions(launcher)
             .into_iter()
             .chain(regions)
-            .chain([Action::Polestar, Action::Back])
+            .chain([Action::Enhancements])
+            .chain(launcher.enhancements.then_some(Action::Polestar))
+            .chain([Action::Back])
             .collect(),
         Page::Graphics => {
-            let mut actions = vec![Action::SmartGraphics];
+            let mut actions: Vec<_> = launcher
+                .enhancements
+                .then_some(Action::SmartGraphics)
+                .into_iter()
+                .collect();
             if launcher.launch_preferences.is_some() {
                 actions.push(Action::LaunchChoice(LaunchChoice::RecommendedGraphics));
                 actions.extend(
@@ -338,30 +346,39 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
                 ],
             )
         }
-        Page::Menu => (
-            "Setup options",
-            column![
+        Page::Menu => {
+            let mut content = column![
                 buttons(launcher, &menu_actions(launcher), layout),
                 region_options(launcher, layout),
-                addon_options(launcher, false, layout),
-                control(launcher, Action::Back, Shrink, true, layout),
-            ],
-        ),
+                toggle(
+                    launcher,
+                    "DS-Armada enhancements",
+                    launcher.enhancements,
+                    Action::Enhancements,
+                    layout,
+                ),
+                body_text("Use the companion and DS Forever add-ons.", layout)
+                    .style(skin::muted_text),
+            ];
+            if let Some(error) = &launcher.enhancements_error {
+                content = content.push(body_text(error, layout).style(skin::accent_text));
+            }
+            (
+                "Setup options",
+                content
+                    .push(addon_options(launcher, false, layout))
+                    .push(control(launcher, Action::Back, Shrink, true, layout)),
+            )
+        }
         Page::Graphics => {
             let note = launcher
                 .launch_preferences
                 .and_then(LaunchPreferences::frame_limit_note)
                 .unwrap_or("These settings apply the next time you play.");
-            let mut content = column![
-                body_text(note, layout).style(skin::muted_text),
-                toggle(
-                    launcher,
-                    "Install Forever Smart Graphics",
-                    launcher.smart_graphics,
-                    Action::SmartGraphics,
-                    layout,
-                ),
-            ];
+            let mut content = column![body_text(note, layout).style(skin::muted_text)];
+            if launcher.enhancements {
+                content = content.push(smart_graphics_option(launcher, layout));
+            }
             if launcher.launch_preferences.is_some() {
                 content = content.push(graphics_options(launcher, layout));
             }
@@ -417,23 +434,31 @@ fn addon_options(
     smart_graphics: bool,
     layout: Layout,
 ) -> Element<'static, Message> {
-    let mut options = column![toggle(
+    let mut options = column![].spacing(layout.px(2));
+    if !launcher.enhancements {
+        return options.into();
+    }
+    options = options.push(toggle(
         launcher,
         "Install the Polestar quest guide",
         launcher.polestar,
         Action::Polestar,
         layout,
-    )];
+    ));
     if smart_graphics {
-        options = options.push(toggle(
-            launcher,
-            "Install Forever Smart Graphics",
-            launcher.smart_graphics,
-            Action::SmartGraphics,
-            layout,
-        ));
+        options = options.push(smart_graphics_option(launcher, layout));
     }
-    options.spacing(layout.px(2)).into()
+    options.into()
+}
+
+fn smart_graphics_option(launcher: &Launcher, layout: Layout) -> Element<'static, Message> {
+    toggle(
+        launcher,
+        "Install Forever Smart Graphics",
+        launcher.smart_graphics,
+        Action::SmartGraphics,
+        layout,
+    )
 }
 
 fn graphics_options(launcher: &Launcher, layout: Layout) -> Element<'static, Message> {
@@ -711,7 +736,11 @@ fn control<'a>(
         Action::UseOnce => "Use once",
         Action::SaveLogin => "Save login",
         Action::ForgetLogin => "Forget saved login",
-        Action::Edit(_) | Action::Polestar | Action::SmartGraphics | Action::LaunchChoice(_) => {
+        Action::Edit(_)
+        | Action::Enhancements
+        | Action::Polestar
+        | Action::SmartGraphics
+        | Action::LaunchChoice(_) => {
             unreachable!()
         }
     };

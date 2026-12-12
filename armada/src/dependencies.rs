@@ -164,6 +164,29 @@ fn open_existing(flavor: &Path) -> io::Result<Option<Directory>> {
     }
 }
 
+pub(crate) fn reconcile_launch_addons(
+    flavor: &Path,
+    bundled: &BTreeSet<String>,
+    enabled: bool,
+) -> io::Result<()> {
+    let owners = PACKAGES
+        .into_iter()
+        .chain(SPOKEN_MODULES)
+        .chain([&QUESTIEDB])
+        .flat_map(|package| {
+            package
+                .folders
+                .iter()
+                .map(move |name| (fold(name), package.owner()))
+        })
+        .collect();
+    let bundled = bundled
+        .iter()
+        .map(|name| (fold(name), name.as_str()))
+        .collect();
+    Directory::reconcile_launch_addons(flavor, &bundled, &owners, enabled)
+}
+
 fn protected(key: &str) -> bool {
     if ["wowcompanion", "blizzard_", ".dsf-", "spoken"]
         .iter()

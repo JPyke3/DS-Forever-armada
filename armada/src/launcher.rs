@@ -126,6 +126,7 @@ enum Action {
     Back,
     Graphics,
     Region(Region),
+    Enhancements,
     Polestar,
     SmartGraphics,
     LaunchChoice(LaunchChoice),
@@ -251,6 +252,8 @@ struct Launcher {
     next_dialog: u64,
     region: Option<Region>,
     region_selected: bool,
+    enhancements: bool,
+    enhancements_error: Option<String>,
     polestar: bool,
     smart_graphics: bool,
     launch_preferences: Option<LaunchPreferences>,
@@ -289,8 +292,6 @@ impl Launcher {
         let art = crate::art::cached_art(&paths.expand_root(&root));
         let mut scene = LoadingScene::new(&paths.assets);
         scene.set_art(art.as_deref());
-        let bottom = steam.then(platform::bottom_display).flatten();
-        let lower = bottom.as_deref().and_then(LowerWindow::open);
         let mut launcher = Self {
             paths,
             appearance: Appearance::read().presentation(),
@@ -300,8 +301,8 @@ impl Launcher {
             checks_window: None,
             main_size: WINDOW_SIZE,
             checks_size: WINDOW_SIZE,
-            desktop_split: bottom.is_none() && platform::can_split_setup(),
-            lower,
+            desktop_split: false,
+            lower: None,
             shortcut_epoch: 0,
             monitor_count: platform::monitor_count(),
             quit_after_play: steam
@@ -319,6 +320,12 @@ impl Launcher {
                 || stored
                     .as_ref()
                     .is_some_and(|settings| settings.region_selected),
+            enhancements: stored
+                .as_ref()
+                .map_or_else(launch::enhancements_default, |settings| {
+                    settings.enhancements
+                }),
+            enhancements_error: None,
             polestar: stored.as_ref().is_some_and(|settings| settings.polestar),
             smart_graphics: stored
                 .as_ref()
@@ -344,6 +351,7 @@ impl Launcher {
             restart_notice: RestartNotice::from_env(),
         };
 
+        launcher.configure_lower_display();
         let windows = Task::batch([
             launcher.open_windows(),
             crate::skin::load_fonts(art.as_deref()),
@@ -383,9 +391,21 @@ impl Launcher {
         }
     }
 
-    fn open_windows(&mut self) -> Task<Message> {
-        self.scene.advance();
-        let settings = window::Settings {
+    fn configure_lower_display(&mut self) {
+        if !self.enhancements {
+            self.lower = None;
+            self.desktop_split = false;
+            return;
+        }
+        let bottom = launch::launched_by_steam()
+            .then(platform::bottom_display)
+            .flatten();
+        self.desktop_split = bottom.is_none() && platform::can_split_setup();
+        self.lower = bottom.as_deref().and_then(LowerWindow::open);
+    }
+
+    fn window_settings(&self) -> window::Settings {
+        window::Settings {
             size: WINDOW_SIZE,
             decorations: !self.desktop_split && !launch::launched_by_steam(),
             exit_on_close_request: false,
@@ -394,17 +414,51 @@ impl Launcher {
                 ..Default::default()
             },
             ..window::Settings::default()
-        };
-        let mut tasks = Vec::new();
-        if self.desktop_split {
-            let (id, open) = window::open(settings.clone());
-            self.checks_window = Some(id);
-            tasks.push(open.map(Message::WindowOpened));
         }
-        let (id, open) = window::open(settings);
+    }
+
+    fn open_checks_window(&mut self) -> Task<Message> {
+        if !self.desktop_split {
+            return Task::none();
+        }
+        let (id, open) = window::open(self.window_settings());
+        self.checks_window = Some(id);
+        open.map(Message::WindowOpened)
+    }
+
+    fn open_windows(&mut self) -> Task<Message> {
+        self.scene.advance();
+        let checks = self.open_checks_window();
+        let (id, open) = window::open(self.window_settings());
         self.main_window = Some(id);
-        tasks.push(open.map(Message::WindowOpened));
-        tasks.into_iter().fold(Task::none(), Task::chain)
+        checks.chain(open.map(Message::WindowOpened))
+    }
+
+    fn toggle_enhancements(&mut self) -> Task<Message> {
+        self.focus = Some(Action::Enhancements);
+        let enabled = !self.enhancements;
+        if let Err(error) = Settings::set_enhancements(&self.paths.settings(), enabled) {
+            self.enhancements_error = Some(error);
+            return Task::none();
+        }
+        self.enhancements_error = None;
+        self.enhancements = enabled;
+        self.configure_lower_display();
+        if enabled {
+            let checks = self.open_checks_window();
+            if let Some(id) = self.main_window.filter(|_| self.desktop_split) {
+                return checks.chain(
+                    platform::place(id, "upper")
+                        .discard()
+                        .chain(window::gain_focus(id)),
+                );
+            }
+            checks
+        } else {
+            self.checks_window
+                .take()
+                .map_or_else(Task::none, window::close)
+        }
     }
 
     fn hide_windows(&mut self) -> Task<Message> {
@@ -801,6 +855,7 @@ impl Launcher {
                 self.region_selected = true;
                 Task::none()
             }
+            Action::Enhancements => self.toggle_enhancements(),
             Action::Polestar => {
                 self.focus = Some(action);
                 self.polestar = !self.polestar;
@@ -1097,6 +1152,7 @@ impl Launcher {
             root: request.root.clone(),
             region: region.code().into(),
             region_selected: self.region_selected,
+            enhancements: self.enhancements,
             polestar: self.polestar,
             smart_graphics: self.smart_graphics,
         };
