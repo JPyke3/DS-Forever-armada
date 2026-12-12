@@ -148,13 +148,14 @@ const QUESTS: Room = Room {
     key: "quests",
     title: "Quests",
 };
+const SPELLBOOK: Room = Room {
+    key: "spellbook",
+    title: "Spellbook",
+};
 const LEFT_ROOMS: &[Room] = &[
     MAP,
     QUESTS,
-    Room {
-        key: "spellbook",
-        title: "Spellbook",
-    },
+    SPELLBOOK,
     TALENTS,
     PROFESSIONS,
     Room {
@@ -602,7 +603,13 @@ impl Companion {
                             .is_some_and(|c| c.tip_axis(Instant::now()).abs() > 0.25))
                 {
                     33
-                } else if self.relayed_pad {
+                } else if self.relayed_pad
+                    || (self.page == Page::Room(SPELLBOOK)
+                        && self
+                            .controls
+                            .as_ref()
+                            .is_some_and(InputControls::spell_request_pending))
+                {
                     50
                 } else {
                     150
@@ -713,12 +720,17 @@ impl Companion {
             || (visible && (home || !separate) && self.dashboard_map.minimap_animating())
             || self.interact.charging()
             || self.single.animating()
+            || (visible
+                && self.page == Page::Room(SPELLBOOK)
+                && self.rooms.book.moving()
+                && self.rooms.book.binding(&self.log.world.fields))
     }
 
     fn animate_frame(&mut self) -> Task<Message> {
         let now = Instant::now();
         let moving_wings = self.dashboard.top.moving();
         self.dashboard.frame(now);
+        self.rooms.book.frame(now);
         let paused = self.combat_overlay.blocks_page();
         self.combat_overlay.tick(now);
         if paused && !self.combat_overlay.blocks_page() {
@@ -1005,6 +1017,12 @@ impl Companion {
                 Task::none()
             }
             Message::Context(pick) => self.context_touch(pick),
+            Message::FaceTop if self.page == Page::Room(SPELLBOOK) => {
+                self.navigate_pad(PadPress::FaceTop)
+            }
+            Message::FaceLeft if self.page == Page::Room(SPELLBOOK) => {
+                self.navigate_pad(PadPress::FaceLeft)
+            }
             Message::FaceTop if self.context.is_some() => self.navigate_pad(PadPress::FaceTop),
             Message::Pause(control) if self.page == Page::HomeMenu => self.select_pause(control),
             Message::FaceTop if self.page == Page::HomeMenu => {
@@ -1040,6 +1058,7 @@ impl Companion {
             }
             Message::Tick => self.refresh(),
             Message::TriggerLayer(layer) => {
+                self.rooms.book.trigger(layer);
                 self.dashboard.set_trigger_layer(
                     layer,
                     &self.log.world.fields,
@@ -1590,6 +1609,9 @@ impl Companion {
         let covered = self.covered();
         let npc_open = rooms::npc::window(&self.log.world).is_some();
         let changed = self.poll_log();
+        if changed && self.page == Page::Room(SPELLBOOK) {
+            self.rooms.book.follow(&self.log.world.fields);
+        }
         self.sync_combat_overlay();
         let paused = self.combat_overlay.blocks_page();
         let modal_scroll = self.refresh_modal();
@@ -2414,6 +2436,22 @@ impl Companion {
         {
             return task;
         }
+        if self.page == Page::Room(SPELLBOOK) {
+            if self
+                .controls
+                .as_ref()
+                .is_some_and(InputControls::spell_request_pending)
+            {
+                return Task::none();
+            }
+            if let Some(message) = self.rooms.book.press(&self.log.world.fields, press) {
+                return self.update(Message::Room(message));
+            }
+            if press != Navigate(PadButton::Back) || self.rooms.book.binding(&self.log.world.fields)
+            {
+                return Task::none();
+            }
+        }
         if self.page == Page::Room(COLLECTIONS) {
             if press == Navigate(PadButton::Back) {
                 return self.back();
@@ -2723,7 +2761,8 @@ impl Companion {
                 controls.enter_controller();
             }
         }
-        if matches!(page, Page::Room(room) if room.key == "spellbook") {
+        if page == Page::Room(SPELLBOOK) {
+            self.rooms.book.follow(&self.log.world.fields);
             self.rooms.spell_status.clear();
             if let Some(controls) = &mut self.controls {
                 controls.enter_spellbook();
@@ -2834,6 +2873,9 @@ impl Companion {
             }
             let before = self.before_npc.take().unwrap_or(Page::Home);
             return self.show(before);
+        }
+        if self.page == Page::Room(SPELLBOOK) && self.rooms.book.binding(&self.log.world.fields) {
+            return self.navigate_pad(PadPress::Navigate(PadButton::Back));
         }
         if self.controller_room()
             && let Some(cursor) = self.log.world.docs.pad_tabs.as_ref()
@@ -3224,11 +3266,13 @@ impl Companion {
             Page::Room(room) => self.rooms.back_label(room.key),
             _ => None,
         };
+        let binding =
+            self.page == Page::Room(SPELLBOOK) && self.rooms.book.binding(&self.log.world.fields);
         let main = match self.page {
             Page::Settings => self.settings_view(),
             Page::Room(room) => container(
                 column![]
-                    .push_maybe((room != BUFFS).then(|| {
+                    .push_maybe((room != BUFFS && !binding).then(|| {
                         self.red_action(
                             back.unwrap_or("Back to Home"),
                             if back.is_some() {
@@ -3317,7 +3361,7 @@ impl Companion {
                     )
                 }),
             )
-            .push_maybe(self.log.world.in_world.then(|| {
+            .push_maybe((self.log.world.in_world && !binding).then(|| {
                 self.navigation.view(
                     &self.dashboard,
                     self.page,

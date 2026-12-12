@@ -73,6 +73,7 @@ pub enum Message {
     CapturePortrait,
     Calendar(calendar::Message),
     Record(records::Message),
+    Book(records::spells::Event),
     OpenSpellWheel,
     Spell(crate::input_controls::spellbook::SpellAction),
     Map(crate::terrain_view::Message),
@@ -97,6 +98,7 @@ pub struct RoomState {
     pub(crate) portrait: portrait::Portrait,
     calendar: calendar::State,
     records: records::State,
+    pub(crate) book: records::spells::State,
     pub(crate) spell_status: String,
     art: RefCell<Option<Art>>,
     live_icons: Rc<LiveIcons>,
@@ -127,6 +129,7 @@ impl RoomState {
             portrait: portrait::Portrait::default(),
             calendar: Default::default(),
             records: Default::default(),
+            book: Default::default(),
             spell_status: String::new(),
             art: RefCell::default(),
             live_icons,
@@ -176,6 +179,7 @@ impl RoomState {
             Message::CharacterSection(section) => self.character_section = section,
             Message::Equipment(slot) => self.equipment = slot,
             Message::Calendar(message) => self.calendar.update(message),
+            Message::Book(event) => self.book.update(event),
             Message::Record(message) => self.records.update(message),
             Message::Profession(_)
             | Message::OpenTracked(..)
@@ -452,14 +456,7 @@ pub fn view<'a>(
         "legacy" => legacy::view(&world.docs.legacy, &state.legacy, &art, controls),
         "talents" => column![
             legacy::entrance(&world.docs.legacy),
-            records::view(
-                room,
-                fields,
-                &art,
-                &state.records,
-                &state.spell_status,
-                controls
-            )
+            records::view(room, fields, &art, &state.records, controls)
         ]
         .spacing(5)
         .into(),
@@ -471,15 +468,11 @@ pub fn view<'a>(
             typing,
             chat::Layout::Room,
         ),
+        "spellbook" | "spells" => state
+            .book
+            .view(fields, &art, controller, &state.spell_status),
         "controller" => records::controller(world, &art, state, controller, controls),
-        name => records::view(
-            name,
-            fields,
-            &art,
-            &state.records,
-            &state.spell_status,
-            controls,
-        ),
+        name => records::view(name, fields, &art, &state.records, controls),
     };
     let search = match room {
         "bags" => Some(&state.bags.search),

@@ -365,7 +365,7 @@ impl Glyphs {
         }
     }
 
-    pub(super) fn shoulders(self) -> ([&'static str; 2], [&'static str; 2]) {
+    pub(crate) fn shoulders(self) -> ([&'static str; 2], [&'static str; 2]) {
         match self {
             Self::Auto | Self::Nintendo => (["L", "R"], ["ZL", "ZR"]),
             Self::Xbox => (["LB", "RB"], ["LT", "RT"]),

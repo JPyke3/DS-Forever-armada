@@ -514,7 +514,14 @@ impl Companion {
             };
             return self.wheel_motion(motion);
         }
-        if !pressed {
+        let spellbook = self.page == Page::Room(crate::companion::SPELLBOOK);
+        // Key repeat cannot carry the initiating press into a replacement prompt.
+        let on_release = spellbook
+            && matches!(
+                key,
+                Named::Enter | Named::Space | Named::Escape | Named::Backspace
+            );
+        if pressed == on_release {
             return Task::none();
         }
         if modifiers.is_empty() && (self.rooms.chat.menu_open() || self.page == Page::Room(CHAT)) {
@@ -546,6 +553,7 @@ impl Companion {
         let bags = self.dashboard.bags.active();
         if (buffs && (modifiers.is_empty() || key == Named::Tab))
             || ((quest_room
+                || spellbook
                 || collections
                 || social
                 || bags
@@ -554,7 +562,7 @@ impl Companion {
         {
             use crate::input_controls::PadPress;
             use crate::platform::PadButton;
-            if (quest_room || buffs || collections || social || bags)
+            if (quest_room || spellbook || buffs || collections || social || bags)
                 && matches!(key, Named::PageUp | Named::PageDown)
             {
                 return self.navigate_pad(if key == Named::PageUp {
