@@ -8,7 +8,7 @@ use super::{Cast, Cooldown, Dashboard, FRAME_EDGE, clean_text};
 use crate::companion::bottom::Preferences;
 use crate::companion::{
     Message,
-    controller::{self, Face, skills},
+    controller::{self, skills},
     paint::{self, at, bevel, label, outline, polygon},
 };
 use crate::input_controls::TouchCast;
@@ -412,14 +412,13 @@ impl BandArt<'_> {
         let dashboard = self.dashboard;
         let controller = self.controller;
 
-        let action_slot = controller.at_position(index);
-        let slot = &dashboard.actions[action_slot];
+        let slot = &dashboard.actions[controller.at_position(index)];
         let left = index < 4;
         let part = index % 4;
 
         let center = square.center();
         let size = square.width;
-        if let Some(plate) = dashboard.plates[action_slot]
+        if let Some(plate) = dashboard.plates[controller.artwork_at(index)]
             .as_ref()
             .filter(|_| dashboard.controller_live)
         {
@@ -498,8 +497,7 @@ impl BandArt<'_> {
                     colors.muted
                 },
             );
-        } else if let Some(face) = Face::for_slot(action_slot) {
-            let glyph = controller.glyphs.badge(face);
+        } else if let Some(glyph) = controller.badge_at(index) {
             if let Some(art) = dashboard.art.get(glyph.art) {
                 frame.draw_image(at(badge, size * 0.44), art);
             } else {

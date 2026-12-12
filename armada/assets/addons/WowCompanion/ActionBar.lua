@@ -252,13 +252,6 @@
 -- nbar3 (PadMap m165; the user, 2026-11-16: "when using show tooltip on a macro it doesn't actually show the GCD when using it"): a
 -- player's macro on the In combat layer is drawn as the spell it would cast now (its picture, its cooldown / GCD sweep by that spell's
 -- duration object, its tints; an item's macro its picture): refEntry, from PadMap's look (`ms`, WC.padMap.macLook).
--- nbar2 (review of nbar1, issue #195: "exactly what a press casts"): a form's own In-combat spell first in a fight (PadMap m55 formFight);
--- the fight pictures only while Combat controls are on (WC.padMap.combatOn) and on the ROUTER's own switch (WC.tgGrown: the fight or an
--- attack / auto-repeat armed, not given back by B - PadMap's "sw"); commands and bindings on the bare D-pad drawn; the glyphs by the
--- button's own letter (PadMap m119 / m120, the user: "the inspect glyph is Y not X"; the app's rev_* art) in ONE helper Hub shares
--- (WC.padGlyphAtlas), the faces at the ABXY location (swap: Y left, X top, A right, B bottom, as CastView); an atlas this client refuses
--- falls to the next / the letter (WC.prd.atlasOn); ours follows the stock bar's visibility and scale (UI_SCALE_CHANGED /
--- DISPLAY_SIZE_CHANGED, a window taking the pad) and keeps its last spot when a fight hides the centre.
 -- nbar3 THE NINTENDO BAR IN THE LAYOUT EDITOR (the user, 2026-11-16:
 -- "we need to make a way to basically edit the UI locations on the top screen from our UI menu"): the bar stands at the stock bar's centre and scale as before, PLUS the layout's offset (dx, dy 1080-line
 -- pixels) and size (s %) - TapPad pad22 WC.lay.get("nbar"), per character; no entry = the stock spot. NB.lay is the piece Hub's editor
@@ -3006,8 +2999,7 @@ end
 -- ZL+ZR, switching as the triggers are held, read from the controller's own state as Book.lua's padSet does); each button resolved as
 -- a press resolves it (the stock bar's own layer, so a stance / form bar's override is the picture; PadMap's overlay over it where the
 -- router casts: the D-pad's DS toolbar, the fight layer's In-combat spells, the faces' fight spells, commands and bindings); display
--- only: plain frames, EnableMouse(false), no secure template, nothing of Blizzard's changed. Each button: its icon, its Nintendo glyph
--- (the game's own Gamepad_Rev_* atlas for the swap layout, Ltr_* for the plain one: the layout setting applies, as Hub's party glyphs),
+-- only: plain frames, EnableMouse(false), no secure template, nothing of Blizzard's changed. Each button: its icon, its glyph,
 -- the cooldown and charge sweeps, and the tints of the bars' own state (buttonState / spellState): unusable grey, not enough mana blue
 -- (never red), out of range = the GLYPH red (the user's ruling: red is range only).
 -- COOLDOWNS IN A FIGHT: GetActionCooldown / GetActionCharges are SecretWhenCooldownsRestricted and Cooldown:SetCooldown /
@@ -3045,9 +3037,6 @@ local NB = { V = "nbar53", on = false, built = false, B = 46, BC = 44, INSET = 3
              KEY_OF = { "PADDLEFT", "PADDUP", "PADDRIGHT", "PADDDOWN", "PAD3", "PAD4", "PAD2", "PAD1" },
              -- the place of each position in its diamond (D-pad diamond left, face diamond right)
              AT = { { -1, 0 }, { 0, 1 }, { 1, 0 }, { 0, -1 }, { -1, 0 }, { 0, 1 }, { 1, 0 }, { 0, -1 } },
-             -- nbar2: the ABXY location "swap" (the Nintendo arrangement, CastView's NINTENDO_FACE_SWAP): X (PAD3) on top, Y (PAD4) on
-             -- the left, B (PAD2) at the bottom, A (PAD1) on the right; the D-pad unchanged
-             AT_SWAP = { [5] = { 0, 1 }, [6] = { -1, 0 }, [7] = { 0, -1 }, [8] = { 1, 0 } },
              -- PadMap m29's DS toolbar on the bare D-pad (left chat, up radial, right map, down Home's bar): the commands' own icons
              TOOLBAR = { 134332, 134829, 134269, "tex:Interface\\AddOns\\WowCompanion\\Media\\ds_forever_icon" },
              -- nbar6: the same icons by the router's word (PadMap's `d`)
@@ -3092,8 +3081,8 @@ NB.HOLD_OUT = { [0] = { -1, -1 }, [1] = { -1, 1 }, [2] = { 1, 1 } }          -- 
 NB.HOLD_MORPH_IN, NB.HOLD_MORPH_OUT, NB.HOLD_MORPH_FACE, NB.HOLD_TAP_SHRINK = 0.18, 0.2, 0.6, 0.4
 NB.HOLD_BROWN = { 110 / 255, 89 / 255, 66 / 255 }
 NB.HOLD_RING_FADE = 0.4                                                 -- nbar33: the riding charge ring gone by this much of the morph
-function NB.holdSpot(b, lay)
-    local a = (lay == "swap" and NB.AT_SWAP[b.p]) or NB.AT[b.p]
+function NB.holdSpot(b)
+    local a = NB.AT[b.p]
     local k = (a[2] == 1 and 0) or (a[1] == 1 and 2) or 1                  -- top / up; right; left / bottom / down
     local o = NB.HOLD_OUT[k]
     local d = b.circle and 0.30 or 0.32
@@ -3460,7 +3449,7 @@ function NB.holdShow(b, set, page)
     end
     if not e then if b.hb then b.hb:Hide() end b.hold = nil return end
     local hb = NB.holdBadge(b)
-    local x, y = NB.holdSpot(b, NB.layout())
+    local x, y = NB.holdSpot(b)
     b.hbx, b.hby, b.hbAt = x, y, nil                                    -- nbar31: its corner; the morph places it (NB.hbPlace)
     NB.hbPlace(b, b.hbV or b.hmV or 0)                                  -- (nbar33: the badge's own value)
     b.hold = e
@@ -3876,45 +3865,42 @@ function NB.holdTick(held)
     end
 end
 
--- nbar2 THE ONE GLYPH RULE (NB and Hub share it; PadMap m119 / m120 draw the same): a face button wears ITS OWN letter (PAD1 A, PAD2 B,
--- PAD3 X, PAD4 Y - the user, m119: "the inspect glyph is Y not X"; the app's harvested rev_a / rev_b / rev_x / rev_y art is keyed the
--- same, Back = rev_b); the layout setting picks the set: "plain" the lettered Ltr_*, else the white Nintendo Rev_* (m120). Where the
--- letter is drawn is the ABXY location (NB.AT_SWAP), never a relabel. The D-pad: the generic arrows.
+NB.PHYSICAL_FACE_LETTER = {
+    plain = { PAD1 = "A", PAD2 = "B", PAD3 = "X", PAD4 = "Y" },
+    swap = { PAD1 = "B", PAD2 = "A", PAD3 = "Y", PAD4 = "X" },
+}
 function WC.padGlyphAtlas(key)
     local db = rawget(_G, "WowCompanionSpellsDB")
     local set = (type(db) == "table" and db.padLayout == "plain") and "Ltr_" or "Rev_"
-    local letter = ({ PAD1 = "A", PAD2 = "B", PAD3 = "X", PAD4 = "Y" })[key]
+    local letter = NB.PHYSICAL_FACE_LETTER.plain[key]
     if letter then return { "Gamepad_" .. set .. letter .. "_64" } end
     local d = ({ PADDUP = "Up", PADDDOWN = "Down", PADDLEFT = "Left", PADDRIGHT = "Right" })[key]
     if d then return { "Gamepad_Gen_" .. d .. "_64", "Gamepad_Gen_DPad" .. d .. "_64", "Gamepad_Ltr_" .. d .. "_64" } end
     return {}
 end
--- nbar11 THE RING GLYPHS (the bottom band's: CastView's Nintendo preset wears the Switch face lettering and the xbox CROSS D-pad - the
--- Thor's D-pad is a cross; the plain layout the xbox letters): first, then the one glyph rule's atlases (WC.padGlyphAtlas, Hub's too:
--- unchanged), then the letter. [pressed] the held look (the xbox set's is "-down", the Switch set's "-pressed")
-NB.RING_FACE = { PAD1 = "a", PAD2 = "b", PAD3 = "x", PAD4 = "y" }
 NB.RING_DIR = { PADDLEFT = "left", PADDUP = "up", PADDRIGHT = "right", PADDDOWN = "down" }
-function NB.RING_GLYPH(key, pressed)
-    local db = rawget(_G, "WowCompanionSpellsDB")
-    local plain = type(db) == "table" and db.padLayout == "plain"
-    local l = NB.RING_FACE[key]
-    if l then
-        if plain then return "gamepad-xbox1-button" .. l .. (pressed and "-down" or "-normal") end
-        return "gamepad-switch-128x-face-" .. l .. (pressed and "-pressed" or "-normal")
+NB.DPAD_WORD = { PADDUP = "^", PADDDOWN = "v", PADDLEFT = "<", PADDRIGHT = ">" }
+function NB.glyphAtlas(key, pressed, lay)
+    lay = lay or NB.layout()
+    local face = NB.PHYSICAL_FACE_LETTER[lay][key]
+    local atlases, prefix, heldSuffix
+    if face then
+        local plain = lay == "plain"
+        atlases = { "Gamepad_" .. (plain and "Ltr_" or "Rev_") .. face .. "_64" }
+        prefix = (plain and "gamepad-xbox1-button" or "gamepad-switch-128x-face-") .. face:lower()
+        heldSuffix = plain and "-down" or "-pressed"
+    else
+        atlases = WC.padGlyphAtlas(key)
+        local dir = NB.RING_DIR[key]
+        if dir then prefix = "gamepad-xbox1-dpad" .. dir end
+        heldSuffix = "-down"
     end
-    local d = NB.RING_DIR[key]
-    if d then return "gamepad-xbox1-dpad" .. d .. (pressed and "-down" or "-normal") end
-    return nil
+    if prefix then
+        table.insert(atlases, 1, prefix .. "-normal")
+        if pressed then table.insert(atlases, 1, prefix .. heldSuffix) end
+    end
+    return atlases, face or NB.DPAD_WORD[key] or ""
 end
-function NB.glyphAtlas(key, pressed)
-    local out = {}
-    local r = NB.RING_GLYPH(key, pressed == true)
-    if r then out[1] = r end
-    if pressed == true then local n = NB.RING_GLYPH(key, false); if n then out[#out + 1] = n end end
-    for _, a in ipairs(WC.padGlyphAtlas(key)) do out[#out + 1] = a end
-    return out
-end
-NB.GLYPH_WORD = { PAD1 = "A", PAD2 = "B", PAD3 = "X", PAD4 = "Y", PADDUP = "^", PADDDOWN = "v", PADDLEFT = "<", PADDRIGHT = ">" }
 -- nbar2: an atlas this client really has (Trail's PRD.atlasOn: GetAtlasInfo knows it and SetAtlas did not return false; a pcall alone
 -- counts a refused atlas as drawn)
 function NB.atlasOn(tex, a)
@@ -3935,10 +3921,9 @@ function NB.layout()
     local db = rawget(_G, "WowCompanionSpellsDB")
     return (type(db) == "table" and db.padLayout == "plain") and "plain" or "swap"
 end
--- a button's place in its diamond for the layout (the faces move with the ABXY location)
-function NB.anchor(b, lay)
+function NB.anchor(b)
     local p = b.p
-    local a = (lay == "swap" and NB.AT_SWAP[p]) or NB.AT[p]
+    local a = NB.AT[p]
     local h = (p <= 4) and 1 or 2
     local cx = (NB.hx or { -NB.DX, NB.DX })[h]                       -- nbar7: each half's centre (the Wings move them apart)
     local cy = (NB.hy or { 0, 0 })[h]
@@ -3946,7 +3931,6 @@ function NB.anchor(b, lay)
     -- nbar11: a held button sits 2 units lower (the band's press). nbar14: the diamond's spacing across / up (NB.ox / NB.oy) - the Wings'
     -- flattened diamond (NB.TOP.OFF_X / OFF_Y, the band's shape) while they show, the Nintendo bar's square OFF otherwise
     b:SetPoint("CENTER", b.nbParent, "CENTER", cx + a[1] * (NB.ox or NB.OFF), cy + a[2] * (NB.oy or NB.OFF) - (b.down and 2 or 0))
-    b.alay = lay
 end
 
 -- THE LIVE LAYER: 1 none, 2 ZL, 3 ZR, 4 both, from the controller's own state (addon code reads C_GamePad.GetDeviceMappedState; the
@@ -4037,7 +4021,8 @@ end
 function NB.slotAtlas(p, pressed)
     local sfx = pressed and "-pressed" or "-normal"
     if p <= 4 then return "gamepad-actionbar-squareslot-generic-dpad" .. NB.SLOT_DIR[p] .. sfx end
-    return "gamepad-actionbar-circleslot-xbox-" .. (NB.RING_FACE[NB.KEY_OF[p]] or "a") .. sfx
+    local face = NB.PHYSICAL_FACE_LETTER[NB.layout()][NB.KEY_OF[p]]
+    return "gamepad-actionbar-circleslot-xbox-" .. face:lower() .. sfx
 end
 -- a mask over [t] (the round / rounded-square atlas, else the portrait mask file for a circle); nil = none (the square's crop instead)
 function NB.maskFor(b, t, circle)
@@ -4074,7 +4059,7 @@ function NB.skin(b)
     if b.ringOn then b.ring:Show() else b.ring:Hide() end
     b.focusOn = NB.atlasOn(b.focus, "gamepad-actionbar-focus-bg-" .. (circle and "circ" or "square"))
     if b.focusOn then pcall(b.focus.SetAlpha, b.focus, 0.4); b.focus:Show() else b.focus:Hide() end
-    b.wellKind = nil
+    b.wellAtlas = nil
     NB.well(b, false)
     -- the glyph's backing disc (shown only for the letter fallback)
     b.gmask = NB.maskFor(b, b.gdisc, true)
@@ -4085,10 +4070,10 @@ end
 -- the well: the dark disc under the icon, or an empty slot's own art (the D-pad arrow / the face letter's slot); without the ring art
 -- (a client refusing the atlases) today's plain dark square
 function NB.well(b, empty)
-    local kind = (empty and b.ringOn) and ("slot" .. (b.down and "P" or "")) or "well"
-    if kind == b.wellKind then return end
-    b.wellKind = kind
-    if kind ~= "well" and NB.atlasOn(b.bg, NB.slotAtlas(b.p, b.down)) then
+    local atlas = (empty and b.ringOn) and NB.slotAtlas(b.p, b.down) or false
+    if atlas == b.wellAtlas then return end
+    b.wellAtlas = atlas
+    if atlas and NB.atlasOn(b.bg, atlas) then
         pcall(b.bg.SetVertexColor, b.bg, 1, 1, 1)
         return
     end
@@ -4167,7 +4152,7 @@ NB.B_BACK_TEX = "tex:Interface\\AddOns\\WowCompanion\\Media\\home_red_swirl"
 function NB.bBack(b, on)
     if not on then return end
     local hb = NB.holdBadge(b)
-    local x, y = NB.holdSpot(b, NB.layout())
+    local x, y = NB.holdSpot(b)
     b.hbx, b.hby, b.hbAt = x, y, nil
     NB.hbPlace(b, b.hbV or b.hmV or 0)
     NB.paint(hb.icon, NB.B_BACK_TEX)
@@ -4179,13 +4164,12 @@ end
 function NB.pressLook(mask)
     local f = NB.f
     if not (f and f.btn) then return end
-    local lay = NB.layout()
     for p = 1, 8 do
         local b = f.btn[p]
         local down = (math.floor((mask or 0) / 2 ^ (p - 1)) % 2) == 1
         if b and down ~= (b.down == true) then
             b.down = down
-            NB.anchor(b, lay)
+            NB.anchor(b)
             NB.ring(b)
             NB.well(b, b.kind == "empty")
             NB.glyph(b)
@@ -4211,7 +4195,7 @@ function NB.build()
     f.btn = {}
     for p = 1, 8 do
         local b = NB.button(f, p)
-        NB.anchor(b, NB.layout())                 -- nbar2: the faces at the layout's ABXY location
+        NB.anchor(b)
         f.btn[p] = b
     end
     -- the layer held now, over the bar's middle (none for the bare layer)
@@ -4300,7 +4284,7 @@ function NB.place()
         f:SetPoint("BOTTOM", UIParent, "BOTTOM", ox / (kf * sc), NB.Y_DEF * r / sc - oy / (kf * sc))
         NB.at = "default"
     end
-    if f.btn then local lay = NB.layout(); for p = 1, 8 do if f.btn[p] then NB.anchor(f.btn[p], lay) end end end
+    if f.btn then for p = 1, 8 do if f.btn[p] then NB.anchor(f.btn[p]) end end end
 end
 -- nbar3 THE NINTENDO BAR AS A LAYOUT PIECE (Hub's editor gathers it): its anchor is the bar's centre, 1080-line pixels from the top-left
 local function layK()
@@ -4752,7 +4736,6 @@ end
 function NB.glyph(b)
     local key = NB.KEY_OF[b.p]
     local lay = NB.layout()
-    if b.alay ~= lay then NB.anchor(b, lay) end          -- nbar2: the faces follow the ABXY location
     if b.noBadge then                                    -- nbar12: Party mode's pick arrows wear no badge (the band's noBadge)
         if b.gkey ~= false then b.gkey = false; b.glyph:Hide(); b.word:SetText(""); if b.gdisc then b.gdisc:Hide() end end
         return
@@ -4760,12 +4743,13 @@ function NB.glyph(b)
     local down = b.down == true
     if b.gkey == key and b.glay == lay and b.gdown == down then return end
     b.gkey, b.glay, b.gdown = key, lay, down
-    for _, a in ipairs(NB.glyphAtlas(key, down)) do
+    local atlases, word = NB.glyphAtlas(key, down, lay)
+    for _, a in ipairs(atlases) do
         -- nbar2: only an atlas the client really has (a refused one falls to the next, then the letter)
         if NB.atlasOn(b.glyph, a) then b.glyph:Show(); b.word:SetText(""); b.atlas = a; if b.gdisc then b.gdisc:Hide() end; return end
     end
     b.glyph:Hide(); b.atlas = nil
-    b.word:SetText(NB.GLYPH_WORD[key] or "")
+    b.word:SetText(word)
     if b.gdisc then b.gdisc:Show() end                      -- nbar11: the letter on a dark disc
 end
 
@@ -6632,8 +6616,7 @@ function NB.topPlace(at, sp, m)
     f:SetPoint("CENTER", UIParent, "BOTTOMLEFT", mx / kk / fsc, ((H or 1080) - my) / kk / fsc)
     NB.hx = { (at.l.x - mx) / s, (at.r.x - mx) / s }
     NB.hy = { -(at.l.y - my) / s, -(at.r.y - my) / s }
-    local lay = NB.layout()
-    for p = 1, 8 do if f.btn[p] then NB.anchor(f.btn[p], lay) end end
+    for p = 1, 8 do if f.btn[p] then NB.anchor(f.btn[p]) end end
     NB.topDeco()
     NB.at = "top:" .. tostring(sp.case)
 end
@@ -6655,7 +6638,6 @@ function NB.topHide()
         f.chip[i]:Hide(); f.sw[i]:Hide()
         if f.plate then f.plate[i]:Hide(); for j = 1, 3 do f.chord[i][j]:Hide() end end                 -- nbar12
     end
-    local lay = NB.layout()
     NB.party = nil
     for p = 1, 8 do
         local b = f.btn[p]
@@ -6664,7 +6646,7 @@ function NB.topHide()
             if b.noBadge then b.noBadge = false; b.gkey = nil end
             if b.rot and b.rot ~= 0 then b.rot = 0; pcall(b.icon.SetRotation, b.icon, 0) end
             if b.ia and b.ia ~= 1 then b.ia = 1; pcall(b.icon.SetAlpha, b.icon, NB.iconAlpha(b)) end
-            NB.anchor(b, lay)
+            NB.anchor(b)
         end
     end
     if NB.on or T.edit then
