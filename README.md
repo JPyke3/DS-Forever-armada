@@ -57,7 +57,9 @@ In Thor Gaming Mode, the upper display shows setup, Battle.net entry, and the la
 
 In Desktop Mode or Gaming Mode, press **Start** while WoW has focus and you're out of combat to open the companion's pause wheel. Use the D-pad to move the selection, the bumpers to change wheel pages, and **A** to open the selected room. The D-pad and **A** also navigate room controls. Press **B** or **Start** to give the controller back to WoW. Entering combat returns it automatically.
 
-In **Chat**, check the channel before you select **Send**. Joining a party or raid changes the destination for chat and **Hold to Talk**. Leaving returns both to Say. Standalone mode keeps the draft local and offers **Copy draft**.
+Home and **Chat** share the selected tab. Drafts stay with their destinations. On **All**, use **Send to** to choose a destination. Check the recipient before pressing **Send**. Standalone mode offers **Copy draft**. Whispers opened from a player menu stay copy-only until you explicitly choose a destination.
+
+When you press **Send**, the add-on writes the message text and destination to the local game log (`Logs/General.log`) so Armada can check them before delivery. The record can remain even if sending fails. Review the log before sharing it.
 
 For optional offline dictation, install PipeWire’s `pw-record` and whisper.cpp’s `whisper-cli` on your path. Set `DSF_WHISPER_MODEL` to the absolute path of a local multilingual Whisper model. Hold **Hold to Talk** while speaking, then release it to transcribe. Review the draft before sending. Escape cancels recording. Armada removes the temporary audio and transcript when dictation finishes or you cancel.
 

@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use super::{Defaults, DockEdit, Docks, Layout, LayoutChange, Preferences, Scene, Setting};
 use crate::localization::tr_format;
+use crate::rooms::chat;
 
 type Document = Map<String, Value>;
 
@@ -27,6 +28,7 @@ struct LegacyLayout {
 pub(super) enum Edit<'a> {
     CastHint,
     Setting(Setting),
+    Chat(&'a str, &'a chat::Preferences),
     Layout(Option<&'a str>, LayoutChange),
     Dock(Option<&'a str>, Scene, DockEdit),
     Tap(Option<&'a str>, Scene),
@@ -78,6 +80,10 @@ impl Store {
         Preferences::decode(Preferences::default(), self.document.get("settings"))
     }
 
+    pub(super) fn chat(&self, character: &str) -> chat::Preferences {
+        decode_field(self.document.get("chat"), character).unwrap_or_default()
+    }
+
     pub(super) fn layout(&self, character: Option<&str>) -> Layout {
         layout(&self.document, character)
     }
@@ -97,6 +103,10 @@ impl Store {
         match edit {
             Edit::CastHint => {
                 document.insert("cast_edit_hinted".into(), true.into());
+            }
+            Edit::Chat(character, prefs) => {
+                object(&mut document, "chat")
+                    .insert(character.into(), Value::Object(encode(prefs)));
             }
             Edit::Setting(setting) => {
                 let mut prefs =
@@ -313,6 +323,23 @@ mod tests {
         assert!(saved.layout(Some("one")).cast_top);
         assert_eq!(saved.layout(Some("two")).combat, Combat::Grow);
         assert!(!saved.layout(Some("two")).cast_top);
+    }
+
+    #[test]
+    fn chat_choices_survive_a_restart_only_for_their_character() {
+        use crate::world::chat::Channel;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("companion-settings.json");
+        let (mut store, _) = Store::new(&path);
+        let prefs = chat::Preferences {
+            tab: Some(Channel::Guild),
+            hidden: ["loot".to_owned()].into(),
+            talk: Channel::Named("Trade".into()),
+        };
+        store.update(Edit::Chat("player-realm", &prefs)).unwrap();
+        let (store, _) = Store::new(&path);
+        assert!(store.chat("player-realm") == prefs);
+        assert!(store.chat("player-other") == chat::Preferences::default());
     }
 
     #[test]

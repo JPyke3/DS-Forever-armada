@@ -394,6 +394,7 @@ end
 local STATE_EVENTS = { PLAYER_GUILD_UPDATE = true, GROUP_ROSTER_UPDATE = true, PLAYER_ENTERING_WORLD = true,
                        CHANNEL_UI_UPDATE = true, ZONE_CHANGED_NEW_AREA = true }      -- chat16: a city's channels come and go
 local BLOCKED_EVENTS = { ADDON_ACTION_BLOCKED = true, ADDON_ACTION_FORBIDDEN = true }
+local armadaChecked
 
 -- test60 (the user: "when I log in it's randomly telling me in chat 'no player named <name> is online'"): QuestTrail's Shared Trail
 -- whispers its peers (add-on messages, WHISPER); one gone offline answers with the game's ERR_CHAT_PLAYER_NOT_FOUND_S. QuestTrail keeps
@@ -439,7 +440,12 @@ end
 local function onChatEvent(event, ...)
     if event == "CHAT_MSG_SYSTEM" and WC.notFound.hide((...)) then return end
     if STATE_EVENTS[event] then
-        if talkChanged() then dirty = true end
+        if talkChanged() then
+            dirty = true
+            armadaChecked = nil
+        elseif event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_GUILD_UPDATE" or event == "PLAYER_ENTERING_WORLD" then
+            armadaChecked = nil
+        end
         return
     end
     local a = pack(...)
@@ -496,6 +502,7 @@ local function onChatEvent(event, ...)
         links = links,
         lc = lc,
     }
+    if event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM" then row.bn = true end
     if event == "CHAT_MSG_WHISPER_INFORM" or event == "CHAT_MSG_BN_WHISPER_INFORM" then row.dir = "out" end      -- "who" is the recipient
     if event == "CHAT_MSG_WHISPER" and who then WC.chatLastTell = who end   -- quick chat's Reply goes here
     if event == "CHAT_MSG_BN_WHISPER" and bnChar then WC.chatLastTell = bnChar end   -- chat28: Reply goes to the character they play
@@ -1662,17 +1669,16 @@ end
 local LETTER_REST = 1.5
 local letterGen = 0
 local field = nil          -- chat22: a typed field another add-on borrows (WC.chatField below)
-local armadaChecked
 -- chat32 (the user, 2026-11-07: "why on EARTH does our chat not let me send /commands ... just let it send"): ANY /command typed in the
 -- composer runs as the game's own chat box would run it - a secure cell ("chcmd") whose macrotext is the typed line, armed at the
 -- send's check (out of combat only: a secure attribute cannot change in a fight) and pressed by the app instead of Send
 local cmdBtn, cmdArmed = nil, false
-local function tack(op, row, col, ok, why, now)
+local function tack(op, row, col, ok, why, now, checked)
     tn = tn + 1
     WC.send(WC.encode({ type = "chatt", v = CHATV, op = op, row = row, col = col, ok = ok and true or false, why = why,
                         len = #typed.body, h = hashOf(typed.body), tlen = #typed.tgt, th = hashOf(typed.tgt),
                         into = typed.into, ty = field and "FIELD" or qtype, field = field and field.name or nil, top = topOn(), n = tn,
-                        cmd = (op == "body" and cmdArmed) or nil }))
+                        cmd = (op == "body" and cmdArmed) or nil, checked = checked }))
     letterGen = letterGen + 1
     if now then return WC.push() end
     local g = letterGen
@@ -1912,7 +1918,33 @@ local function armadaGroup()
     return yes(IsInRaid) and "RAID" or yes(IsInGroup) and "PARTY" or "SAY"
 end
 
-local ARMADA_CHANNEL = { [5] = "SAY", [6] = "PARTY", [7] = "RAID" }
+local ARMADA_CHANNEL = { [5] = "SAY", [6] = "PARTY", [7] = "RAID", [8] = "GUILD",
+                         [9] = "YELL", [10] = "WHISPER", [11] = "CHANNEL" }
+
+local function armadaRecipient(channel, group)
+    if channel == "SAY" or channel == "YELL"
+        or (channel == "PARTY" and group ~= "SAY")
+        or (channel == "RAID" and group == "RAID")
+        or (channel == "GUILD" and yes(IsInGuild)) then
+        return ""
+    end
+    if channel == "WHISPER" then
+        local name = typed.tgt
+        if name:match("^[A-Za-z]+$") or name:match("^[A-Za-z]+%-[A-Za-z0-9]+$") then return name end
+    elseif channel == "CHANNEL" then
+        local target = typed.tgt
+        local number = tonumber(target)
+        if not number or number <= 0 or not target:match("^%d+$") or tostring(number) ~= target then return end
+        local name
+        for _, joined in ipairs(chans() or {}) do
+            if joined.i == number then
+                if name then return end
+                name = joined.n
+            end
+        end
+        if name then return target, name end
+    end
+end
 
 local function armadaChat(col)
     local checked = armadaChecked
@@ -1924,20 +1956,23 @@ local function armadaChat(col)
         return tack(op, "chcmd", col, false, "chat input changed", true)
     end
     local group = armadaGroup()
+    local target, channelName = armadaRecipient(qtype, group)
     if check then
-        if not typed.body:find("%S") or typed.body:find("^%s*/") or typed.body:find("[|%c]")
-            or (qtype ~= "SAY" and qtype ~= group) then
+        if target == nil or not typed.body:find("%S") or typed.body:find("^%s*/")
+            or typed.body:find("[|%z\1-\31\127]") then
             return tack(op, "chcmd", col, false, "check the chat text and channel", true)
         end
-        armadaChecked = { body = typed.body, channel = qtype, group = group, expires = GetTime() + 3 }
-        return tack(op, "chcmd", col, true, nil, true)
+        local proof = { body = typed.body, group = group, target = target, channelName = channelName }
+        armadaChecked = { proof = proof, channel = qtype, expires = GetTime() + 3 }
+        return tack(op, "chcmd", col, true, nil, true, proof)
     end
     local channel = ARMADA_CHANNEL[col]
     if not checked or GetTime() >= checked.expires or checked.channel ~= channel
-        or qtype ~= channel or checked.group ~= group or checked.body ~= typed.body then
+        or qtype ~= channel or checked.proof.group ~= group or checked.proof.body ~= typed.body
+        or checked.proof.target ~= target or checked.proof.channelName ~= channelName then
         return tack(op, "chcmd", col, false, "chat text or channel changed", true)
     end
-    local ok, why = sendLine(checked.body, channel)
+    local ok, why = sendLine(checked.proof.body, channel)
     if ok then typed.body = "" end
     tack(op, "chcmd", col, ok, why, true)
 end
@@ -1965,7 +2000,7 @@ local function joinPad()
     -- keeps its macro on the release (hasAction)
     if not padRows.chcmd and type(WC.pad.secureRow) == "function" then
         -- chat43 (#477): columns 2 / 3 = the UTF-8 byte prefixes (plain press cells like 1): the next letter types 0x80 / 0xC0 + code - 32
-        local ok, row = pcall(WC.pad.secureRow, "chcmd", 8,
+        local ok, row = pcall(WC.pad.secureRow, "chcmd", 12,
             function(btn, col)
                 if col >= 1 then btn:SetAttribute("type", nil) return end
                 cmdBtn = btn; btn:SetAttribute("type", "macro"); btn:SetAttribute("macrotext", nil)

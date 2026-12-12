@@ -1,15 +1,25 @@
 local function noop() end
 local ops, last, posts, held, grouped = {}, nil, {}, true, true
-local now, capture_changed = 1, nil
+local now, capture_changed, on_event = 1, nil, nil
+local raided, guilded = false, false
+local channel_number, channel_name = 5, "Trade - City"
 SlashCmdList = {}
 GetTime = function() return now end
 IsInGroup = function() return grouped end
+IsInRaid = function() return raided end
+IsInGuild = function() return guilded end
+GetChannelList = function() return channel_number, channel_name, false end
+GetChannelName = function(n) return n == channel_number and n or 0 end
 InCombatLockdown = function() return false end
-CreateFrame = function() return { RegisterEvent = noop, SetScript = noop } end
+CreateFrame = function()
+    return { RegisterEvent = noop, SetScript = function(_, name, fn)
+        if name == "OnEvent" then on_event = fn end
+    end }
+end
 C_Timer = { After = noop, NewTicker = noop }
 C_ChatInfo = {
-    SendChatMessage = function(body, channel)
-        posts[#posts + 1] = { body, channel }
+    SendChatMessage = function(body, channel, _, target)
+        posts[#posts + 1] = { body, channel, target }
     end,
 }
 
@@ -24,7 +34,12 @@ wc.capture = {
 }
 wc.pad = {
     op = function(name, _, handler) ops[name] = handler end,
-    secureRow = function(name, _, _, after) ops[name] = after end,
+    secureRow = function(name, width, _, after)
+        ops[name] = function(col)
+            assert(col < width, "cell unavailable")
+            after(col)
+        end
+    end,
 }
 dofile("armada/assets/addons/WowCompanion/Chat.lua")
 
@@ -119,4 +134,74 @@ assert(last.row == "chcmd" and last.col == 6 and last.ok and last.len == 0)
 assert(#posts == 3 and posts[3][1] == "Hi" and posts[3][2] == "PARTY")
 ops.chcmd(6)
 assert(not last.ok and #posts == 3)
+
+local function check(column, target)
+    begin(column)
+    if target then
+        ops.chq(nil, 14)
+        ops.chq(nil, 13)
+        for _, key in ipairs(target) do ops[key[1]](nil, key[2]) end
+        ops.chq(nil, 15)
+    end
+    ops.chr(nil, 24)
+    ops.chs(nil, 17)
+    ops.chq(nil, 25)
+    ops.chcmd(4)
+end
+
+local whisper = { {"chr", 18}, {"chs", 23} }  -- Bo
+local trade = { {"chr", 5} }
+local function refuse(column)
+    local before = #posts
+    ops.chcmd(column)
+    assert(last.op == "send" and not last.ok and #posts == before)
+end
+
+check(22, whisper)
+assert(last.checked.body == "Hi!" and last.checked.target == "Bo")
+ops.chq(nil, 14)
+ops.chq(nil, 13)
+ops.chr(nil, 19)
+ops.chr(nil, 32)   -- CP, same length and hash as Bo
+ops.chq(nil, 15)
+assert(last.tlen == 2 and last.th == 2157)
+refuse(10)
+check(22, whisper)
+now = now + 3
+refuse(10)
+check(22, whisper)
+ops.chcmd(10)
+assert(last.ok and #posts == 4 and posts[4][1] == "Hi!" and posts[4][2] == "WHISPER" and posts[4][3] == "Bo")
+
+check(11, trade)
+assert(last.checked.channelName == "Trade - City" and last.checked.target == "5")
+channel_number = 3
+refuse(11)
+channel_number = 5
+check(11, trade)
+channel_name = "Trade - Other City"
+refuse(11)
+channel_name = "Trade - City"
+check(11, trade)
+ops.chcmd(11)
+assert(last.ok and #posts == 5 and posts[5][1] == "Hi!" and posts[5][2] == "CHANNEL" and posts[5][3] == 5)
+
+check(17)
+on_event(nil, "GROUP_ROSTER_UPDATE")
+refuse(6)
+raided = true
+check(18)
+raided = false
+refuse(7)
+guilded = true
+check(19)
+guilded = false
+refuse(8)
+guilded = true
+check(19)
+ops.chcmd(8)
+assert(last.ok and #posts == 6 and posts[6][1] == "Hi!" and posts[6][2] == "GUILD" and posts[6][3] == nil)
+check(20)
+ops.chcmd(9)
+assert(last.ok and #posts == 7 and posts[7][1] == "Hi!" and posts[7][2] == "YELL" and posts[7][3] == nil)
 print("Chat add-on guarded and legacy synthetic sends passed")

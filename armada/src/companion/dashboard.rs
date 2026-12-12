@@ -20,6 +20,7 @@ use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
 use super::{CALENDAR, CHAT, MAP, Message, Navigation, Page, focus};
 use crate::input_controls::{TouchCast, context::Unit};
 use crate::localization::{tr, tr_format};
+use crate::rooms::{self, chat};
 use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::TerrainView;
 use crate::world::{
@@ -174,11 +175,6 @@ struct Quest {
     next: usize,
 }
 
-struct ChatLine {
-    message: String,
-    color: Color,
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
     Play {
@@ -198,7 +194,7 @@ pub(super) struct Dashboard {
     pub top: wings::TopBar,
     now: Instant,
     controller_live: bool,
-    previous: [Value; 7],
+    previous: [Value; 6],
     art: HashMap<String, image::Handle>,
     plates: [Option<image::Handle>; 8],
     calendar: Option<image::Handle>,
@@ -217,7 +213,6 @@ pub(super) struct Dashboard {
     zone_color: Color,
     location: String,
     party: Option<Vec<PartyMember>>,
-    chat: Vec<ChatLine>,
     quest: Option<Quest>,
     task: Option<Quest>,
 }
@@ -294,7 +289,6 @@ impl Dashboard {
             zone_color: GOLD,
             location: String::new(),
             party: None,
-            chat: Vec::new(),
             quest: None,
             task: None,
         }
@@ -313,7 +307,6 @@ impl Dashboard {
         for (index, current) in [
             &fields["map"],
             &fields["party"],
-            &fields["chat"],
             &fields["quests"],
             action_state,
             &fields["castbar"],
@@ -328,13 +321,12 @@ impl Dashboard {
             match index {
                 0 => self.update_map(current),
                 1 => self.party = party_members(current),
-                2 => self.chat = chat_lines(current),
-                3 => self.quest = focused_quest(current),
-                4 => {
+                2 => self.quest = focused_quest(current),
+                3 => {
                     self.cast = active_cast(current);
                     self.swings = ["sw", "so"].map(|key| active_swing(current, key));
                 }
-                5 => self.belt = cast_belt(current),
+                4 => self.belt = cast_belt(current),
                 _ => self.clock.update_items(current),
             }
             self.previous[index].clone_from(current);
@@ -720,6 +712,7 @@ impl Dashboard {
     pub fn view<'a>(
         &'a self,
         map: &'a TerrainView,
+        chat: &'a chat::State,
         scale: f32,
         controller: controller::Display,
         layout: Layout,
@@ -936,9 +929,12 @@ impl Dashboard {
             for part in docks.column(pane, self.has_party()) {
                 panel = match part {
                     Part::Body(Pane::Map) => panel.push_maybe(map_panel.take()),
-                    Part::Body(Pane::Chat) => {
-                        panel.push(self.widget(self.chat_view(scale), Widget::Chat, mode, scale))
-                    }
+                    Part::Body(Pane::Chat) => panel.push(self.widget(
+                        self.chat_view(chat, scale),
+                        Widget::Chat,
+                        mode,
+                        scale,
+                    )),
                     Part::Party => panel.push_maybe(self.party.as_ref().map(|members| {
                         self.widget(
                             self.party_view(members, scale, row_height, party_height, menus),
@@ -1165,26 +1161,58 @@ impl Dashboard {
             .into()
     }
 
-    fn chat_view(&self, scale: f32) -> Element<'_, Message> {
+    fn chat_view<'a>(&self, chat: &'a chat::State, scale: f32) -> Element<'a, Message> {
+        let (label, tint, unread) = chat.band();
+        let header = focus::button(
+            map_button(
+                row![
+                    text(if unread { "●" } else { " " })
+                        .shaping(text::Shaping::Advanced)
+                        .size(21. * scale)
+                        .color(GOLD)
+                        .width(30. * scale),
+                    text(label)
+                        .font(SERIF)
+                        .size(31. * scale)
+                        .color(tint)
+                        .center()
+                        .width(Fill)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                    text(if chat.menu_open() { "▴" } else { "▾" })
+                        .shaping(text::Shaping::Advanced)
+                        .size(25. * scale)
+                        .width(30. * scale)
+                ]
+                .align_y(Alignment::Center),
+            )
+            .width(Fill)
+            .height(53. * scale),
+            Message::Room(rooms::Message::Chat(chat::Message::Menu(chat::Menu::Home))),
+        );
+        let mut messages = chat.lines().peekable();
         let mut lines = Column::new().height(Length::Shrink).spacing(4);
-        if self.chat.is_empty() {
+        if messages.peek().is_none() {
             lines = lines.push(
                 text(tr("Waiting for chat"))
                     .size(17.0 * scale)
                     .style(skin::muted_text),
             );
         }
-        lines = lines.extend(self.chat.iter().map(|line| {
-            text(&line.message)
+        lines = lines.extend(messages.map(|(line, tint)| {
+            text(line)
+                .shaping(text::Shaping::Advanced)
                 .font(skin::body_font())
                 .size(27.0 * scale)
-                .color(line.color)
+                .color(tint)
                 .into()
         }));
         let scroll = scrollable(container(lines).padding([5, 10]).width(Fill))
             .height(Length::Shrink)
             .anchor_bottom();
         container(column![
+            container(header)
+                .padding([6.0 * scale, 9.0 * scale])
+                .width(Fill),
             container(scroll).align_bottom(Fill).width(Fill),
             focus::button(
                 flat_button(
@@ -1351,31 +1379,6 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
         });
     }
     Some(members)
-}
-
-fn chat_lines(chat: &Value) -> Vec<ChatLine> {
-    rows(&chat["lines"])
-        .take(160)
-        .filter_map(|line| {
-            let message = text_with_limit(&line["text"], 800);
-            if message.is_empty() {
-                return None;
-            }
-            let color = match line["ch"].as_str() {
-                Some("say") => Color::from_rgb8(255, 245, 225),
-                Some("yell") => Color::from_rgb8(255, 85, 85),
-                Some("party") => Color::from_rgb8(170, 170, 255),
-                Some("raid") => Color::from_rgb8(255, 128, 63),
-                Some("guild" | "officer") => Color::from_rgb8(64, 255, 64),
-                Some("whisper") => Color::from_rgb8(255, 128, 255),
-                Some("channel" | "general" | "trade") => Color::from_rgb8(255, 192, 163),
-                Some("loot") => Color::from_rgb8(92, 255, 105),
-                Some("system") => Color::from_rgb8(255, 255, 56),
-                _ => Color::from_rgb8(232, 220, 192),
-            };
-            Some(ChatLine { message, color })
-        })
-        .collect()
 }
 
 fn focused_quest(quests: &Value) -> Option<Quest> {

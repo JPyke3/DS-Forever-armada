@@ -341,6 +341,7 @@ impl Companion {
                     return iced::Task::none();
                 }
                 if entry.app.as_deref() == Some("whisper") {
+                    controls.cancel_chat();
                     self.rooms.chat.whisper(wheel.name());
                     return self.show(Page::Room(CHAT));
                 }

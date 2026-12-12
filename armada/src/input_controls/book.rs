@@ -436,13 +436,15 @@ pub(super) fn taps(
     name: &str,
     columns: &[u32],
 ) -> Result<Vec<Tap>, &'static str> {
+    let pad = &hub.data["pad"];
+    let row = TapRow::parse(pad, name)?;
     let (index, size) = match name {
         "padtab" => (2, 40),
         "qact" => (6, 40),
         "chq" => (23, 40),
         "chr" => (24, 40),
         "chs" => (25, 40),
-        "chcmd" => (26, 8),
+        "chcmd" => chat::command_row(row.columns, columns)?,
         "idlg" => (9, 40),
         "pause" => (10, 60),
         "radial" => (32, 30),
@@ -450,8 +452,6 @@ pub(super) fn taps(
         "talentn" => (41, 40),
         _ => return Err(BAD_CELL),
     };
-    let pad = &hub.data["pad"];
-    let row = TapRow::parse(pad, name)?;
     if pad["rows"][name] != index || row.columns != size {
         return Err(BAD_CELL);
     }
