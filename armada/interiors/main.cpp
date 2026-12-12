@@ -103,7 +103,7 @@ Json discover(uint32_t wdt, V3 world, const FileReader& read) {
                     auto found = nearbyPlacements(Span(data), world);
                     placed.insert(placed.end(), found.begin(), found.end());
                 } catch (const GeometryError&) {
-                    // A malformed object tile cannot hide placements in neighboring tiles.
+                    continue;
                 }
             }
         }
@@ -128,7 +128,7 @@ Json discover(uint32_t wdt, V3 world, const FileReader& read) {
                 try {
                     catalogue = units(wmoRoot(std::move(data)), p.fid, p.dset);
                 } catch (const GeometryError&) {
-                    // Placements without usable group metadata contribute no units.
+                    catalogue = Json::object();
                 }
             }
             catalogues.emplace(key, std::move(catalogue));
@@ -233,7 +233,7 @@ uint32_t fileId(const char* arg) {
     return static_cast<uint32_t>(id);
 }
 
-} // namespace
+}
 
 int main(int argc, char** argv) {
     const rlimit memory{1536ul << 20, 1536ul << 20};

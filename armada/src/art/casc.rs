@@ -174,7 +174,6 @@ pub(crate) fn wait_fd(
         control.check().map_err(io::Error::other)?;
         let remaining = control.deadline.saturating_duration_since(Instant::now());
         let millis = remaining.as_millis().clamp(1, 100) as i32;
-        // BorrowedFd keeps the descriptor valid while polling.
         match unsafe { libc::poll(&mut descriptor, 1, millis) } {
             0 => continue,
             -1 => {

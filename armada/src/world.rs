@@ -4591,6 +4591,7 @@ impl WorldLog {
     }
 
     /// Returns whether the world or its status needs a view refresh.
+    #[cfg(test)]
     pub fn poll(&mut self) -> bool {
         self.poll_with(|_| {})
     }

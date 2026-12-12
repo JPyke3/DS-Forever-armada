@@ -354,26 +354,26 @@ fn run(shared: &Shared, helper: &Path, casc_helper: &Path, root: &Path, cache_ro
     let mut updated = 0;
     let mut build_checked = None;
     loop {
-        let state = shared.state.lock().unwrap();
-        let (state, _) = shared
-            .wake
-            .wait_timeout_while(state, RESCAN, |s| s.updated == updated && !s.closed)
-            .unwrap();
-        if state.closed {
-            break;
-        }
-        updated = state.updated;
-        let Some(pose) = state.pose else {
-            query = None;
-            continue;
+        let (pose, cancelled) = {
+            let state = shared.state.lock().unwrap();
+            let (state, _) = shared
+                .wake
+                .wait_timeout_while(state, RESCAN, |s| s.updated == updated && !s.closed)
+                .unwrap();
+            if state.closed {
+                break;
+            }
+            updated = state.updated;
+            let Some(pose) = state.pose else {
+                query = None;
+                continue;
+            };
+            (pose, Arc::clone(&state.cancelled))
         };
         let now = Instant::now();
-        // The state lock covers the input snapshot only. File reads and native work never hold it.
-        let cancelled = Arc::clone(&state.cancelled);
         let here = Some((pose.scope, pose.cell()));
         let check_build = here != query
             || build_checked.is_none_or(|at| now.saturating_duration_since(at) >= RESCAN);
-        drop(state);
         if check_build {
             build_checked = Some(now);
             if files.refresh_build() {
@@ -765,6 +765,22 @@ mod tests {
         };
         for frame in wait(&map, true) {
             assert_eq!(pixel(&frame, point(7., 5.)), [40, 110, 150, 255]);
+        }
+        for (x, y) in [(22., 10.), (23., 13.)]
+            .into_iter()
+            .chain((7..=23).rev().map(|x| (f64::from(x), 15.)))
+        {
+            worker.update_interior_position(&place(point(x, y), true));
+        }
+        let landing = point(7., 15.);
+        let upstairs = place(landing, true);
+        for view in views {
+            let request = request(view, &upstairs).unwrap();
+            let scene = worker.interiors.as_ref().unwrap().scene(request).unwrap();
+            assert_eq!(scene.floors, Floors::One(1));
+            let frame = draw::render(&scene, request).unwrap().unwrap();
+            assert_ne!(pixel(&frame, landing), [23, 19, 15, 255]);
+            assert_eq!(pixel(&frame, point(21., 7.)), [23, 19, 15, 255]);
         }
         let outdoor = place(point(21.0, 7.0), false);
         for frame in wait(&outdoor, false) {

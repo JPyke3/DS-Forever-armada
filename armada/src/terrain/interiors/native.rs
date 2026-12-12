@@ -38,7 +38,6 @@ pub(super) fn run<const N: usize>(
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    // Apply niceness in the child so baking yields CPU time to the game and the companion.
     unsafe {
         command.pre_exec(|| {
             libc::nice(10);

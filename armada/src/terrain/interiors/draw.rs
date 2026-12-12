@@ -24,7 +24,8 @@ pub(super) fn render(scene: &Scene, request: MapRequest) -> FrameResult {
 
     let mut frame = Pixmap::new(width, height).ok_or("Allocate interior frame")?;
     let mut floor = Pixmap::new(width, height).ok_or("Allocate interior floor")?;
-    frame.fill(Color::from_rgba8(23, 19, 15, 255));
+    let background = Color::from_rgba8(23, 19, 15, 255);
+    frame.fill(background);
     let mut layer = |level: &Level, opacity: f32| {
         if opacity == 1.0 {
             draw_level(&mut frame, level, scene.placement, projection);
@@ -48,9 +49,8 @@ pub(super) fn render(scene: &Scene, request: MapRequest) -> FrameResult {
     match scene.floors {
         Floors::One(index) => layer(&levels[index], 1.0),
         Floors::Stairs(a, b, blend) => {
-            // A floor that fades out can expose a different footprint on the way upstairs.
             let u = f32::from(blend) / 16.0;
-            floor.fill(Color::from_rgba8(23, 19, 15, 255));
+            floor.fill(background);
             draw_level(&mut frame, &levels[a], scene.placement, projection);
             draw_level(&mut floor, &levels[b], scene.placement, projection);
             frame.draw_pixmap(

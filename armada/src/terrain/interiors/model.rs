@@ -196,9 +196,25 @@ impl Model {
             if raster.width() != spec.w || raster.height() != spec.h {
                 return Err("Interior plan dimensions differ from metadata".into());
             }
-            let raster = raster
+            let mut raster = raster
                 .thumbnail(PLAN_LIMIT.min(spec.w), PLAN_LIMIT.min(spec.h))
                 .into_rgba8();
+            // The section renderer can leave walkable landings transparent. The grid
+            // includes Recast voxel height (CH in walk.cpp) and quantization error.
+            let tolerance = 0.1 + grid.spec.zscale / 2.0;
+            let band = (spec.zlo - tolerance)..=(spec.zhi + tolerance);
+            let dx = (bounds.1 - bounds.0) / f64::from(raster.width());
+            let dy = (bounds.3 - bounds.2) / f64::from(raster.height());
+            for (col, row, pixel) in raster.enumerate_pixels_mut() {
+                if pixel[3] != 0 {
+                    continue;
+                }
+                let x = bounds.0 + (f64::from(col) + 0.5) * dx;
+                let y = bounds.3 - (f64::from(row) + 0.5) * dy;
+                if grid.layers(x, y).any(|z| band.contains(&z)) {
+                    *pixel = image::Rgba([204, 189, 156, 255]);
+                }
+            }
             let size =
                 IntSize::from_wh(raster.width(), raster.height()).ok_or("Empty interior plan")?;
             let image = premultiplied(raster.into_raw(), size).ok_or("Invalid interior plan")?;
@@ -452,16 +468,9 @@ pub(super) fn fixture_bundle() -> Vec<u8> {
     }).to_string();
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     for z in [0, 0, 1, 2, 3, 4, 5, 6, 6, 6] {
-        let cell = if z == 0 {
-            [1, 0, 0, 0]
-        } else {
-            [1, 1 + z, 0, 0]
-        };
-        // On the ramp itself, the original floor is outside the walkable run.
-        let cell = if (1..6).contains(&z) {
-            [1 + z, 0, 0, 0]
-        } else {
-            cell
+        let cell = match z {
+            6 => [1, 7, 0, 0],
+            _ => [1 + z, 0, 0, 0],
         };
         encoder.write_all(&cell).unwrap();
     }
