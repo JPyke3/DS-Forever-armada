@@ -1,17 +1,14 @@
 use std::io;
 use std::mem::MaybeUninit;
 use std::path::Path;
-use std::sync::{
-    LazyLock,
-    mpsc::{self, Receiver, SyncSender, TryRecvError},
-};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use regex::bytes::Regex;
 use serde_json::{Map, Value};
 
 use crate::platform::touch::{TouchAim, TouchKey, bind_selected_game};
+use crate::world::LOG_TIME;
 
 mod auras;
 pub(crate) mod bags;
@@ -65,13 +62,6 @@ impl HudPlacement {
         }
     }
 }
-
-static LOG_TIME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"^([0-9]{1,2})/([0-9]{1,2}) +([0-9]{2}):([0-9]{2}):([0-9]{2})\.([0-9]{3}) +\[N\]\[Lua\] +WCB1\|",
-    )
-    .unwrap()
-});
 
 struct Tap {
     aim: TouchAim,

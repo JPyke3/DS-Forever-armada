@@ -1,11 +1,13 @@
 use std::{
     env,
     ffi::OsStr,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
+    os::fd::{AsRawFd, FromRawFd, RawFd},
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+        process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -603,6 +605,26 @@ pub fn launch_session_companion(
 ) -> Result<Child, String> {
     let launch = || -> io::Result<Child> {
         let mut command = companion_command(game, art)?;
+        if env::var_os("DSF_RECLAIM_LOG_PADDING").as_deref() == Some(OsStr::new("1"))
+            && game.product == "wowf"
+            && game.flavor() == game.root.join("_forever_")
+            && crate::installer::validate_managed_install(&game.root).is_ok()
+            && let Some(file) =
+                crate::world::open_session_log(&game.flavor().join("Logs/General.log"))
+        {
+            command
+                .arg("--session-padding-fd")
+                .arg(file.as_raw_fd().to_string());
+            // Keep the log handle alive in the parent until exec and inherit it in this child only.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
         if let Some(bottom) = bottom {
             command.args(["--display", "gaming-mode"]);
             crate::platform::bottom_environment(&mut command, bottom);
@@ -611,6 +633,22 @@ pub fn launch_session_companion(
         command.stdout(output.try_clone()?).stderr(output).spawn()
     };
     launch().map_err(|error| format!("Could not start the companion. {error}"))
+}
+
+pub(crate) fn take_session_padding_log(fd: RawFd) -> Option<File> {
+    if fd < 3 {
+        return None;
+    }
+    // This descriptor is transferred exclusively to the companion by its launcher.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || flags & libc::O_ACCMODE != libc::O_RDWR {
+        return None;
+    }
+    let file = unsafe { File::from_raw_fd(fd) };
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+        return None;
+    }
+    Some(file)
 }
 
 fn xprop(args: &[&str]) -> Option<String> {
