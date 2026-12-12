@@ -1,4 +1,6 @@
-use super::{FrameResult, MAP_DB2, MapFrame, MapRequest, RgbaImage};
+use super::{
+    FrameResult, Framing, MAP_DB2, MINIMAP_MAX_PX, MapFrame, MapRequest, RgbaImage, minimap_width,
+};
 use crate::art::{db2, pixels};
 use gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
 use glib::Bytes;
@@ -6,6 +8,7 @@ use std::collections::{HashMap, VecDeque};
 
 const MAP_WDT_FIELD: usize = 21;
 const ADT_YARDS: f64 = 533.33333;
+const MAX_SPAN: f64 = 4.0 * ADT_YARDS;
 const GRID: i32 = 64;
 const TILE_PX: i32 = 512;
 
@@ -101,16 +104,24 @@ impl Terrain {
         request: MapRequest,
         read: &mut impl FnMut(u32) -> Result<Option<Vec<u8>>, String>,
     ) -> FrameResult {
-        let Some(projection) = request.projection()? else {
+        let Some(mut projection) = request.projection()? else {
             return Ok(None);
         };
-        let width = request.width;
-        let height = request.height;
-        let span_x = projection.width;
-        let span_y = projection.height;
-        let yards_per_pixel = span_x / f64::from(width);
-        if !(0.0 < span_x && span_x <= 4.0 * ADT_YARDS && span_y <= 4.0 * ADT_YARDS) {
+        if !(0.0 < projection.width && projection.width.max(projection.height) <= MAX_SPAN) {
             return Err("Terrain viewport must cover at most four ADTs along each axis".into());
+        }
+        let (mut width, mut height) = (request.width, request.height);
+        if let Framing::Minimap(zoom) = request.framing
+            && let Some(wider) = zoom.step(1)
+        {
+            let max_width = MAX_SPAN / (projection.height / projection.width).max(1.0);
+            let coverage =
+                minimap_width(wider, projection.rect).min(max_width.max(projection.width));
+            let factor = coverage / projection.width;
+            projection = projection.with_width(coverage);
+            let pixels = factor.min(MINIMAP_MAX_PX / f64::from(width.max(height)));
+            width = (f64::from(width) * pixels).round() as i32;
+            height = (f64::from(height) * pixels).round() as i32;
         }
         let center = projection.center;
         let col = f64::from(GRID) / 2.0 - center.west / ADT_YARDS;
@@ -118,8 +129,8 @@ impl Terrain {
         if !(0.0..f64::from(GRID)).contains(&col) || !(0.0..f64::from(GRID)).contains(&row) {
             return Ok(None);
         }
-        let dx = span_x / (2.0 * ADT_YARDS);
-        let dy = span_y / (2.0 * ADT_YARDS);
+        let dx = projection.width / (2.0 * ADT_YARDS);
+        let dy = projection.height / (2.0 * ADT_YARDS);
         let (left, top, right, bottom) = (col - dx, row - dy, col + dx, row + dy);
         let (c0, r0, c1, r1) = (
             left.floor() as i32,
@@ -171,17 +182,18 @@ impl Terrain {
         let image =
             Pixbuf::new(Colorspace::Rgb, true, 8, width, height).ok_or("Allocate terrain frame")?;
         image.fill(0);
-        let scale = ADT_YARDS / (f64::from(TILE_PX) * yards_per_pixel);
+        let scale_x = f64::from(width) * ADT_YARDS / (projection.width * f64::from(TILE_PX));
+        let scale_y = f64::from(height) * ADT_YARDS / (projection.height * f64::from(TILE_PX));
         canvas.scale(
             &image,
             0,
             0,
             width,
             height,
-            -(left - f64::from(c0)) * f64::from(TILE_PX) * scale,
-            -(top - f64::from(r0)) * f64::from(TILE_PX) * scale,
-            scale,
-            scale,
+            -(left - f64::from(c0)) * f64::from(TILE_PX) * scale_x,
+            -(top - f64::from(r0)) * f64::from(TILE_PX) * scale_y,
+            scale_x,
+            scale_y,
             InterpType::Bilinear,
         );
         Ok(Some(MapFrame {
@@ -221,40 +233,75 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn minimap_range_changes_actual_terrain_and_marker_projection() {
+    fn minimap_covers_the_next_range_and_keeps_terrain_and_markers_aligned() {
         let tile = Pixbuf::new(Colorspace::Rgb, true, 8, TILE_PX, TILE_PX).unwrap();
         tile.fill(0x46723fff);
+        let east = Pixbuf::new(Colorspace::Rgb, true, 8, TILE_PX, TILE_PX).unwrap();
+        east.fill(0x193a70ff);
+        let mut index = vec![2; (GRID * GRID) as usize];
+        for row in index.chunks_exact_mut(GRID as usize) {
+            row[(GRID / 2) as usize..].fill(3);
+        }
         let mut terrain = Terrain {
             wdts: Some(HashMap::from([(0, 1)])),
-            indices: HashMap::from([(0, vec![2; (GRID * GRID) as usize])]),
-            tiles: VecDeque::from([(2, tile)]),
+            indices: HashMap::from([(0, index)]),
+            tiles: VecDeque::from([(2, tile), (3, east)]),
         };
         let place = json!({
-            "mapID":27,"x":0.5,"y":0.5,
+            "mapID":27,"x":0.4985,"y":0.5,
             "rect":{"c":0,"t":1000,"b":-1000,"l":1000,"r":-1000}
         });
         for yards in [20, 30, 40, 60, 80, 120, 160, 250, 400, 600, 1000, 1600] {
             let zoom = MinimapZoom::try_from(yards).unwrap();
+            let visible = f64::from(yards);
+            let wider = f64::from(zoom.step(1).unwrap_or(zoom).yards());
             let frame = terrain
                 .render(
-                    MapRequest::minimap(&place, 900, 600, zoom).unwrap(),
+                    MapRequest::minimap(&place, 1080, 720, zoom).unwrap(),
                     &mut |_| panic!("test seeded terrain"),
                 )
                 .unwrap()
                 .unwrap();
-            assert!(matches!(
-                frame.image.handle(),
-                iced::widget::image::Handle::Rgba {
-                    width: 900,
-                    height: 600,
-                    ..
-                }
-            ));
-            assert_eq!(frame.projection.width, f64::from(yards));
-            let (x, y) = frame.projection.marker(0.501, 0.5).unwrap();
-            assert!((x * 900.0 - (450.0 + 1800.0 / f64::from(yards))).abs() < 0.001);
+            let iced::widget::image::Handle::Rgba {
+                width,
+                height,
+                pixels,
+                ..
+            } = frame.image.handle()
+            else {
+                panic!("expected raster terrain");
+            };
+            assert_eq!(width, (1080.0 * wider / visible).min(1600.0).round() as u32);
+            assert_eq!(frame.projection.width(), wider);
+            let (x, y) = frame
+                .projection
+                .with_width(visible)
+                .marker(0.5, 0.5)
+                .unwrap();
+            assert!((x * 900.0 - (450.0 + 2700.0 / visible)).abs() < 0.001);
             assert_eq!(y, 0.5);
+            let tile_edge = ((0.5 + 3.0 / wider) * f64::from(width)) as usize;
+            let texel_width =
+                (ADT_YARDS * f64::from(width) / (wider * f64::from(TILE_PX))).ceil() as usize + 1;
+            let pixel = |x| {
+                let offset = ((height as usize / 2) * width as usize + x) * 4;
+                &pixels[offset..offset + 4]
+            };
+            assert_eq!(pixel(0), &[0x46, 0x72, 0x3f, 0xff]);
+            assert_eq!(pixel(tile_edge - texel_width), &[0x46, 0x72, 0x3f, 0xff]);
+            assert_eq!(pixel(tile_edge + texel_width), &[0x19, 0x3a, 0x70, 0xff]);
+            assert_eq!(pixel(width as usize - 1), &[0x19, 0x3a, 0x70, 0xff]);
         }
+        let tall = terrain
+            .render(
+                MapRequest::minimap(&place, 300, 900, MinimapZoom::try_from(600).unwrap()).unwrap(),
+                &mut |_| panic!("test seeded terrain"),
+            )
+            .unwrap()
+            .unwrap();
+        assert!((tall.projection.height - MAX_SPAN).abs() < 0.001);
+        assert!(tall.projection.width() > 600.0 && tall.projection.width() < 1000.0);
+
         let room = terrain
             .render(
                 MapRequest::room(&place, 300, 200, 1.0, (0.0, 0.0)).unwrap(),

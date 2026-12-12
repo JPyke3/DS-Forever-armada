@@ -5,8 +5,9 @@
 //! Submit `None` when the view closes or loses the player's position.
 //! Poll [TerrainWorker::take_frame] on the UI thread. Keep the last image
 //! during movement and clear it when the world or map changes, or when a
-//! completed request returns no terrain. Draw the overlays with the frame's
-//! projection while displaying its image.
+//! completed request returns no terrain. Use the frame's projection for both
+//! the image and overlays. A minimap frame includes terrain beyond its viewport
+//! where the terrain limits allow it.
 //!
 //! Use [RgbaImage::handle] to draw the image with Iced. The worker handles all
 //! game reads, decoding, and scaling.
@@ -148,6 +149,15 @@ impl TryFrom<u16> for MinimapZoom {
     }
 }
 
+fn minimap_width(zoom: MinimapZoom, rect: Option<MapRect>) -> f64 {
+    let yards = f64::from(zoom.yards());
+    rect.map_or(yards, |MapRect(_, _, _, left, right)| {
+        let zone_width = left - right;
+        // Android clamps compact mode to between 1/160 and all of the zone.
+        yards.clamp(zone_width / 160.0, zone_width)
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Framing {
     Minimap(MinimapZoom),
@@ -250,15 +260,7 @@ impl MapRequest {
         };
         let (width, offset) = match self.framing {
             Framing::Room { zoom, offset } => (ROOM_YARDS / zoom, offset),
-            Framing::Minimap(zoom) => {
-                let yards = f64::from(zoom.yards());
-                let width = rect.map_or(yards, |MapRect(_, _, _, left, right)| {
-                    let zone_width = left - right;
-                    // Android clamps compact mode to between 1/160 and all of the zone.
-                    yards.clamp(zone_width / 160.0, zone_width)
-                });
-                (width, (0.0, 0.0))
-            }
+            Framing::Minimap(zoom) => (minimap_width(zoom, rect), (0.0, 0.0)),
         };
         if !offset.0.is_finite() || !offset.1.is_finite() {
             return Err("Invalid terrain pan".into());
@@ -289,6 +291,18 @@ pub(crate) struct MapProjection {
 }
 
 impl MapProjection {
+    pub(crate) fn width(self) -> f64 {
+        self.width
+    }
+
+    pub(crate) fn with_width(self, width: f64) -> Self {
+        Self {
+            width,
+            height: self.height * (width / self.width),
+            ..self
+        }
+    }
+
     pub(crate) fn player(self) -> (f64, f64) {
         self.project(self.player)
     }
