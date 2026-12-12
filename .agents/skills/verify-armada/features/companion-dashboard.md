@@ -52,3 +52,11 @@ To check other rooms, replay records for the room and capture the populated rows
 After replaying the world fixture, append the first three lines of `fixtures/legacy.log` to the same log. Select **Talents → Legacy**. Check Spirit at rank 2 of 3, the next rank, and the combat notice. Press Escape and check that **Legacy** has focus in Talents.
 
 Return home, open the pause wheel and move one page left. Select **Legacy**. Append line 4 to see **Challenges** with Across Duskwood at 3 of 4. Append line 5 to see **Rewards** with Trailkeeper earned and Pathfinder locked. Return to the same wheel page and append line 6. The Legacy slice should dim and show the level requirement. Standalone mode can inspect the data. The game supplies each section and confirms changes in a launcher session.
+
+## Collections
+
+Replay the world fixture, then append line 1 of `fixtures/collections.log`. Move one page left on the pause wheel and open **Collections**. Check that Chestnut Mare is active. Select Swift Gryphon and check that the detail explains why it cannot fly.
+
+Open **Pets** and search for `Dragon`. Pippin should match by species. Clear the search, select **Favorites only**, and try the on-screen keyboard. Escape closes the keyboard. Page Down steps through **Toys**, **Heirlooms**, and **Appearances**. Check the toy tooltip, the heirloom filter notice, and the worn look.
+
+Append line 2 to enter combat. Return to **Pets** with only favorites showing, then append line 3. The list should be empty and Pippin's details should disappear. Escape returns to Home. Append line 4 to log out. The standalone companion can browse the lists. The transport tests cover controller capture, the game window, and the cells used for picks and actions.

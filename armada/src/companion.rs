@@ -92,6 +92,10 @@ impl PauseTool {
     }
 }
 
+const COLLECTIONS: Room = Room {
+    key: "collections",
+    title: "Collections",
+};
 const LEGACY: Room = Room {
     key: "legacy",
     title: "Legacy",
@@ -626,6 +630,15 @@ impl Companion {
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
                     match message {
+                        rooms::Message::Collections(event)
+                            if room == COLLECTIONS && self.log.world.in_world =>
+                        {
+                            self.rooms.collections.update(
+                                event,
+                                &self.log.world.docs.collections,
+                                self.controls.as_mut(),
+                            );
+                        }
                         rooms::Message::OpenLegacy if room == TALENTS => {
                             return self.show(Page::Room(LEGACY));
                         }
@@ -892,7 +905,7 @@ impl Companion {
                 .is_some_and(InputControls::controller_released)
         {
             self.show(Page::Home)
-        } else if self.page == Page::Room(LEGACY)
+        } else if matches!(self.page, Page::Room(LEGACY | COLLECTIONS))
             && self.controls.as_mut().is_some_and(InputControls::book_back)
         {
             self.show(Page::Home)
@@ -973,6 +986,19 @@ impl Companion {
         };
         let mut navigation = Task::none();
         let mut relayed = false;
+        if self.page == Page::Room(COLLECTIONS) {
+            self.rooms
+                .collections
+                .sync(&self.log.world.docs.collections, self.controls.as_mut());
+            if let Some(controls) = &mut self.controls {
+                for press in controls.collection_presses() {
+                    if self.page != Page::Room(COLLECTIONS) {
+                        break;
+                    }
+                    navigation = navigation.chain(self.navigate_pad(press));
+                }
+            }
+        }
         while let Some(event) = self
             .controls
             .as_mut()
@@ -984,7 +1010,7 @@ impl Companion {
         if !relayed
             && !self.relayed_pad
             && !self.game_has_spellbook_pad()
-            && !(self.page == Page::Room(LEGACY) && self.controls.is_some())
+            && !(matches!(self.page, Page::Room(LEGACY | COLLECTIONS)) && self.controls.is_some())
             && !(matches!(self.page, Page::Room(room) if room.key == "bags")
                 && self.log.world.fields["bagsctl"]["on"] == true
                 && self.controls.is_some())
@@ -1151,6 +1177,17 @@ impl Companion {
         {
             return task;
         }
+        if self.page == Page::Room(COLLECTIONS) {
+            if press == Navigate(PadButton::Back) {
+                return self.back();
+            }
+            self.rooms.collections.navigate(
+                press,
+                &self.log.world.docs.collections,
+                self.controls.as_mut(),
+            );
+            return Task::none();
+        }
         if self.page == Page::Room(BUFFS) {
             let button = match press {
                 Navigate(PadButton::Back) => return self.back(),
@@ -1273,18 +1310,28 @@ impl Companion {
         if self.page == page {
             return Task::none();
         }
-        if self.page == Page::Room(LEGACY)
+        let book = match page {
+            Page::Room(LEGACY) => {
+                self.rooms.legacy = Default::default();
+                self.rooms.legacy.from_talents = self.page == Page::Room(TALENTS);
+                Some(BookPage::Legacy)
+            }
+            Page::Room(COLLECTIONS) => {
+                self.rooms.collections = Default::default();
+                self.rooms
+                    .collections
+                    .sync(&self.log.world.docs.collections, None);
+                Some(BookPage::Collections)
+            }
+            _ => None,
+        };
+        if book.is_some() {
+            self.release_relayed_pad();
+        }
+        if (book.is_some() || matches!(self.page, Page::Room(LEGACY | COLLECTIONS)))
             && let Some(controls) = &mut self.controls
         {
-            controls.book_page(None);
-        }
-        if page == Page::Room(LEGACY) {
-            self.release_relayed_pad();
-            self.rooms.legacy = Default::default();
-            self.rooms.legacy.from_talents = self.page == Page::Room(TALENTS);
-            if let Some(controls) = &mut self.controls {
-                controls.book_page(Some(BookPage::Legacy));
-            }
+            controls.book_page(book);
         }
         if self.page == Page::Room(BUFFS)
             && let Some(controls) = &mut self.controls
@@ -1450,6 +1497,14 @@ impl Companion {
             } else {
                 self.aura_event(AuraEvent::Close)
             };
+        }
+        if self.page == Page::Home
+            && let Some(controls) = &mut self.controls
+        {
+            controls.close_collection_window();
+        }
+        if self.page == Page::Room(COLLECTIONS) && self.rooms.collections.back() {
+            return Task::none();
         }
         if self.page == Page::Room(LEGACY) {
             if self

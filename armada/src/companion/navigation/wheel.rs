@@ -8,7 +8,7 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch}
 use super::{bundled_image, draw_glyph, icon_art, kit_art};
 use crate::companion::controller::{Badge, Face, Glyphs};
 use crate::companion::{
-    BUFFS, CALENDAR, CHAT, LEFT_ROOMS, LEGACY, Message, Page, RIGHT_ROOMS, paint,
+    BUFFS, CALENDAR, CHAT, COLLECTIONS, LEFT_ROOMS, LEGACY, Message, Page, RIGHT_ROOMS, paint,
 };
 use crate::input_controls::{PauseAction, Sector};
 use crate::localization::tr;
@@ -61,7 +61,7 @@ impl WheelEntry {
         LEFT_ROOMS
             .iter()
             .chain(RIGHT_ROOMS)
-            .chain([&CHAT, &CALENDAR, &BUFFS, &LEGACY])
+            .chain([&CHAT, &CALENDAR, &BUFFS, &LEGACY, &COLLECTIONS])
             .find(|room| room.key == self.key)
             .map(|room| Page::Room(*room))
     }
@@ -780,6 +780,7 @@ mod tests {
         let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
         wheel.turn(-1);
         assert_eq!(wheel.destination(1), Some(Page::Room(LEGACY)));
+        assert_eq!(wheel.destination(3), Some(Page::Room(COLLECTIONS)));
         wheel.legacy_lock = Some("Locked".into());
         assert_eq!(wheel.destination(1), None);
     }

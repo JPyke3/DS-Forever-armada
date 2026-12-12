@@ -1,21 +1,25 @@
 use super::*;
+pub(crate) mod collections;
 use crate::world::{Legacy, LegacySection};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Page {
     Legacy,
+    Collections,
 }
 
 impl Page {
     fn guest(self) -> &'static str {
         match self {
             Self::Legacy => "spells",
+            Self::Collections => "collections",
         }
     }
 
     fn door(self, open: bool) -> Vec<u32> {
         match self {
             Self::Legacy => vec![39, 38, 0, 6, u32::from(!open)],
+            Self::Collections => vec![39, 38, 0, if open { 7 } else { 8 }],
         }
     }
 }
@@ -136,6 +140,7 @@ impl LegacyAction {
 #[derive(Default)]
 pub(super) struct Book {
     wanted: Option<Page>,
+    window: Option<SystemTime>,
     visit: Option<Visit>,
     back: bool,
     status: String,
@@ -149,6 +154,7 @@ struct Visit {
     controller: bool,
     data: Option<SystemTime>,
     owner: Option<(SystemTime, Owner)>,
+    collections: collections::Feed,
     pending: Option<Pending>,
 }
 
@@ -186,6 +192,10 @@ fn fresh(at: SystemTime, now: Clock) -> bool {
 
 impl Book {
     pub(super) fn observe(&mut self, doc: &Map<String, Value>, stamp: SystemTime) {
+        if doc.get("type").and_then(Value::as_str) == Some("gwin") {
+            self.collection_window(doc, stamp);
+            return;
+        }
         let Some(v) = &mut self.visit else { return };
         if stamp < v.opened {
             return;
@@ -213,6 +223,9 @@ impl Book {
                 } else {
                     Owner::Away
                 };
+                if !matches!(owner, Owner::Held | Owner::HeldInCombat) {
+                    v.collections.presses.clear();
+                }
                 v.owner = Some((stamp, owner));
             }
             Some("spellsctl") if v.page == Page::Legacy => {
@@ -238,15 +251,28 @@ impl Book {
             Some("legacy") if v.page == Page::Legacy => {
                 v.data = doc.get("l").filter(|l| l.is_object()).map(|_| stamp);
             }
-            Some("legacyack") if v.page == Page::Legacy => {
+            Some("coll" | "collpad") if v.page == Page::Collections => {
+                if v.collection_report(doc, stamp) && v.leaving.is_none() {
+                    self.back = true;
+                }
+            }
+            Some(kind @ ("legacyack" | "collack"))
+                if (kind == "legacyack") == (v.page == Page::Legacy) =>
+            {
                 let Some(p) = &mut v.pending else { return };
+                let ok = doc.get("ok").and_then(Value::as_bool) == Some(true);
+                let id = crate::world::doc_id(doc, "id");
                 if stamp < p.sent
+                    || (kind == "collack" && doc.get("v").and_then(Value::as_str) != Some("co3"))
                     || doc.get("op").and_then(Value::as_str) != Some(p.op)
-                    || crate::world::doc_id(doc, "id") != p.id
+                    || (id != p.id && !(p.op == "pick" && !ok && id.is_none()))
                 {
                     return;
                 }
-                if doc.get("ok").and_then(Value::as_bool) != Some(true) {
+                if p.op == "pick" {
+                    v.collections.acknowledged(ok);
+                }
+                if !ok {
                     self.status = doc
                         .get("why")
                         .and_then(Value::as_str)
@@ -288,6 +314,8 @@ fn taps(hub: &FreshHub, now: Clock, name: &str, columns: &[u32]) -> Result<Vec<T
     let (index, size) = match name {
         "padtab" => (2, 40),
         "idlg" => (9, 40),
+        "pause" => (10, 60),
+        "radial" => (32, 30),
         "talents" => (40, 40),
         "talentn" => (41, 40),
         _ => return Err(BAD_CELL),
@@ -402,6 +430,10 @@ impl InputControls {
                     }
                     return;
                 }
+                if v.pending.as_ref().is_some_and(|p| p.op == "open-window") {
+                    self.open_collection_window(now);
+                    return;
+                }
                 if owner != Some(Owner::Enter) || !v.confirmed || hub.data["combat"] != true {
                     return;
                 }
@@ -410,7 +442,7 @@ impl InputControls {
         };
         let result = taps(hub, now, row, &columns).and_then(|batch| {
             // TapPad drops repeats within 250 ms. Legacy's door visits column 0 twice.
-            let gap = if row == "padtab" {
+            let gap = if row == "padtab" && page == Page::Legacy {
                 Duration::from_millis(150)
             } else {
                 Duration::ZERO
@@ -432,6 +464,7 @@ impl InputControls {
                 leaving: None,
                 data: None,
                 owner: None,
+                collections: Default::default(),
                 pending: None,
             });
             book.status.clear();
@@ -514,8 +547,28 @@ impl InputControls {
         if !self.book_idle(now) || hub.data["typing"] != false {
             return Err("WoW is busy. Try again.");
         }
-        let batch = taps(hub, now, command.row, &command.columns)?;
-        self.post_batch(batch, PostOrigin::Book, now.steady)
+        let batch = if command.row == "coll" {
+            let row = self
+                .state
+                .book
+                .visit
+                .as_ref()
+                .and_then(|v| v.collections.row(hub, now))
+                .ok_or(BAD_CELL)?;
+            command
+                .columns
+                .into_iter()
+                .map(|col| Ok(hub.tap(row.aim(col)?, now)))
+                .collect::<Result<Vec<_>, &'static str>>()?
+        } else {
+            taps(hub, now, command.row, &command.columns)?
+        };
+        let gap = if command.row == "coll" {
+            Duration::from_millis(120)
+        } else {
+            Duration::ZERO
+        };
+        self.send(Dispatch::TapBatch(batch, gap), PostOrigin::Book, now.steady)
             .map_err(|_| "WoW touch transport is unavailable.")?;
         let book = &mut self.state.book;
         book.status.clear();

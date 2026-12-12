@@ -2137,3 +2137,268 @@ fn legacy_returns_on_controller_exit_and_never_closes_a_different_page() {
     f.controls.advance_book(f.now);
     assert!(f.controls.pending.is_none());
 }
+
+use book::collections::{Action as CollectionAction, Target};
+
+fn collection_session() -> (Fixture, SystemTime, Value) {
+    let mut f = Fixture::new();
+    let opened = f.open_book_room(book::Page::Collections, false, &[39, 38, 0, 7]);
+    let mut pad = book_hub(false)["hub"]["pad"].take();
+    pad["rows"]["coll"] = json!(46);
+    pad["sizes"]["coll"] = json!(33);
+    let report = json!({"type":"coll","v":"co3","full":true,"c":{
+        "ctl":{"want":true,"held":true,"n":3},
+        "door":{"p4":true,"open":7,"close":8,"pad":pad},
+        "keys":{"row":"coll","on":true,"cols":{
+            "sum":0,"fav":1,"rnd":2,"use":3,"km":4,"kp":5,"kt":6,"h0":7,"t0":12,"o0":22,"rp":32}},
+        "m":[{"id":13,"n":"Raptor","f":true}],"ms":{"x":[[13,"indoors"]]},
+        "p":[{"g":"cat","n":"Ash"},false,{"g":"bird","n":"Pippin","sn":"Silver Dragonhawk","f":true}],
+        "ps":{"ul":true},"t":{"l":[{"id":44,"n":"Basket","h":true}]},"sel":false
+    }});
+    f.observe_at(report.clone(), f.now.wall);
+    let data = room_docs(std::slice::from_ref(&report)).collections;
+    assert!(
+        !f.controls
+            .collection_at(&data, opened, CollectionAction::RandomPet, f.now)
+    );
+    f.observe_at(
+        json!({"type":"interact","holder":"collections"}),
+        f.now.wall,
+    );
+    (f, opened, report)
+}
+
+impl Fixture {
+    fn collection_send(
+        &mut self,
+        report: &Value,
+        opened: SystemTime,
+        action: CollectionAction,
+    ) -> bool {
+        let data = room_docs(std::slice::from_ref(report)).collections;
+        self.controls.collection_at(&data, opened, action, self.now)
+    }
+
+    fn collection_ack(&mut self, op: &str, id: Value, ok: bool) {
+        self.observe_at(
+            json!({"type":"collack","v":"co3","op":op,"id":id,"ok":ok,"why":"refused"}),
+            self.now.wall,
+        );
+    }
+}
+
+#[test]
+fn collections_pick_uses_unfiltered_slot_and_needs_both_ack_and_echo() {
+    use CollectionAction::*;
+    let (mut f, opened, mut report) = collection_session();
+    let bird = Target::Pet("bird".into());
+    assert!(f.collection_send(&report, opened, Pick(bird.clone())));
+    f.expect_cells(46, &[5, 7, 12, 24]);
+    f.advance(seconds(1));
+    f.collection_ack("pick", json!("cat"), true);
+    assert!(!f.collection_send(&report, opened, RandomPet));
+    f.collection_ack("pick", json!("bird"), true);
+    assert!(!f.collection_send(&report, opened, Activate(bird.clone())));
+    report["c"]["sel"] = json!({"k":"p","id":"bird"});
+    f.observe_at(report.clone(), f.now.wall);
+    assert!(!f.collection_send(&report, opened, Activate(Target::Pet("cat".into()))));
+    assert!(f.collection_send(&report, opened, Favorite(bird.clone())));
+    f.expect_cells(46, &[1]);
+    f.advance(seconds(1));
+    f.collection_ack("fav", json!("bird"), false);
+    assert_eq!(f.controls.book_status(), "refused");
+    assert!(f.collection_send(&report, opened, Activate(bird.clone())));
+    f.expect_cells(46, &[0]);
+    f.advance(seconds(1));
+    f.collection_ack("sum", json!("bird"), true);
+    let clear = json!({"type":"coll","v":"co3","c":{"sel":false,"p":false}});
+    f.observe_at(clear.clone(), f.now.wall);
+    let data = room_docs(&[report.clone(), clear]).collections;
+    assert!(data.selection.is_none() && data.pets.is_none());
+    assert!(!f.collection_send(&report, opened, Activate(bird)));
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn collections_checks_armed_toy_mount_refusal_and_missing_pick() {
+    use CollectionAction::*;
+    let (mut f, opened, mut report) = collection_session();
+    assert!(f.collection_send(&report, opened, Pick(Target::Mount(13))));
+    f.expect_cells(46, &[4, 7, 12, 22]);
+    f.advance(seconds(1));
+    f.collection_ack("pick", json!(13), true);
+    report["c"]["sel"] = json!({"k":"m","id":13});
+    f.observe_at(report.clone(), f.now.wall);
+    assert!(!f.collection_send(&report, opened, Activate(Target::Mount(13))));
+    assert!(f.collection_send(&report, opened, RandomMount));
+    f.expect_cells(46, &[2]);
+    f.advance(seconds(1));
+    f.collection_ack("rnd", json!(0), true);
+    for gone in [true, false] {
+        assert!(f.collection_send(&report, opened, Pick(Target::Toy(44))));
+        f.expect_cells(46, &[6, 7, 12, 22]);
+        f.advance(seconds(1));
+        if gone {
+            f.collection_ack("pick", Value::Null, false);
+            assert_eq!(f.controls.book_status(), "refused");
+        }
+    }
+    report["c"]["sel"] = json!({"k":"t","id":44,"armed":45});
+    f.observe_at(report.clone(), f.now.wall);
+    f.collection_ack("pick", json!(44), true);
+    assert!(!f.collection_send(&report, opened, Activate(Target::Toy(44))));
+    report["c"]["sel"]["armed"] = json!(44);
+    f.observe_at(report.clone(), f.now.wall);
+    assert!(f.collection_send(&report, opened, Activate(Target::Toy(44))));
+    f.expect_cells(46, &[3]);
+    f.advance(seconds(1));
+    f.collection_ack("use", json!(44), true);
+    assert!(f.controls.book_status().is_empty());
+}
+
+#[test]
+fn collections_random_pet_requires_a_live_lease_and_unlocked_favorite() {
+    use CollectionAction::*;
+    let (mut f, opened, report) = collection_session();
+    for (path, value) in [
+        ("/combat", json!(true)),
+        ("/c/ps/ul", json!(false)),
+        ("/c/p/2/f", json!(false)),
+        ("/c/ctl/held", json!(false)),
+        ("/c/keys/cols/rp", json!(2)),
+        ("/c/keys/row", json!("cal")),
+        ("/c/door/pad/rows/coll", json!(44)),
+        ("/c/door/pad/x", json!(366)),
+    ] {
+        let mut bad = report.clone();
+        bad["combat"] = json!(false);
+        *bad.pointer_mut(path).unwrap() = value;
+        f.observe_at(bad.clone(), f.now.wall);
+        assert!(!f.collection_send(&bad, opened, RandomPet), "{path}");
+    }
+    f.observe_at(report.clone(), f.now.wall);
+    assert!(!f.collection_send(&report, opened - seconds(1), RandomPet));
+    assert!(f.collection_send(&report, opened, RandomPet));
+    f.expect_cells(46, &[32]);
+    f.advance(seconds(1));
+    f.collection_ack("rp", json!(0), true);
+    f.observe_at(book_hub(false), f.now.wall);
+    assert!(
+        !f.collection_send(&report, opened, RandomPet),
+        "row returned to Calendar"
+    );
+    f.observe_at(report.clone(), f.now.wall);
+    f.observe_at(json!({"type":"interact","holder":"npc"}), f.now.wall);
+    assert!(!f.collection_send(&report, opened, RandomPet));
+    f.observe_at(
+        json!({"type":"interact","holder":"collections"}),
+        f.now.wall,
+    );
+    f.advance(FRESH_TIME);
+    assert!(!f.collection_send(&report, opened, RandomPet));
+    assert!(f.taps.try_recv().is_err());
+}
+
+#[test]
+fn collections_relays_each_press_once_and_releases_the_room_on_back() {
+    let (mut f, opened, report) = collection_session();
+    for n in [3, 4, 4] {
+        f.observe_at(
+            json!({"type":"collpad","v":"co3","k":"PADRSHOULDER","n":n}),
+            f.now.wall,
+        );
+    }
+    let mut presses = f.controls.collection_presses_at(f.now);
+    assert!(presses.pop_front() == Some(PadPress::PageRight) && presses.is_empty());
+    f.observe_at(
+        json!({"type":"collpad","v":"co3","lost":"B","n":3}),
+        f.now.wall,
+    );
+    assert!(
+        !f.controls.book_back(),
+        "late loss from before the last press"
+    );
+    f.observe_at(
+        json!({"type":"collpad","v":"co3","lost":"B","n":4}),
+        f.now.wall,
+    );
+    assert!(f.controls.book_back());
+    assert!(!f.controls.book_back());
+    assert!(!f.collection_send(&report, opened, CollectionAction::RandomPet));
+    f.controls.book_page_at(None, f.now.steady);
+    f.controls.advance_book(f.now);
+    f.expect_cells(2, &[39, 38, 0, 8]);
+    f.advance(seconds(1));
+    f.observe_at(report.clone(), f.now.wall);
+    assert!(!f.collection_send(&report, opened, CollectionAction::RandomPet));
+}
+
+#[test]
+fn collections_game_window_requires_current_info_and_only_closes_our_open() {
+    for showing in [true, false] {
+        let (mut f, opened, report) = collection_session();
+        let mut hub = book_hub(false);
+        for (row, index, width) in [("pause", 10, 60), ("radial", 32, 30)] {
+            hub["hub"]["pad"]["rows"][row] = json!(index);
+            hub["hub"]["pad"]["sizes"][row] = json!(width);
+        }
+        f.observe_at(hub, f.now.wall);
+        assert!(f.collection_send(&report, opened, CollectionAction::Window));
+        f.expect_cells(10, &[11]);
+        let mut window = json!({"type":"gwin","v":"w2","row":"radial","why":"info",
+            "cols":{"collections":24},"x":{"collections":26},"has":{"collections":true},"shown":{"collections":showing}});
+        f.observe(window.clone());
+        f.advance(seconds(1));
+        f.controls.advance_book(f.now);
+        assert!(f.controls.pending.is_none());
+        f.observe_at(window.clone(), f.now.wall);
+        if !showing {
+            f.controls.advance_book(f.now);
+            f.expect_cells(32, &[24]);
+            assert!(!f.controls.book_back());
+            f.advance(seconds(1));
+            window["shown"]["collections"] = json!(true);
+            f.observe_at(window, f.now.wall);
+        }
+        assert!(f.controls.book_back());
+        f.controls.book_page_at(None, f.now.steady);
+        f.controls.advance_book(f.now);
+        f.expect_cells(2, &[39, 38, 0, 8]);
+        f.advance(seconds(1));
+        f.controls.close_collection_at(f.now);
+        if !showing {
+            f.expect_cells(32, &[26]);
+        }
+        assert!(f.controls.pending.is_none());
+    }
+}
+
+#[test]
+fn collections_in_combat_takes_and_returns_the_pad_without_firing_actions() {
+    let mut f = Fixture::new();
+    let opened = f.open_book_room(book::Page::Collections, true, &[39, 38, 0, 7]);
+    let report = json!({"type":"coll","v":"co3","full":true,"combat":true,"c":{
+        "ctl":{"want":true,"why":"pending"},"door":{"p4":true,"open":7,"close":8}}});
+    f.observe_at(report.clone(), f.now.wall);
+    f.observe_at(
+        json!({"type":"interact","enter":{"for":"collections","row":"idlg","col":25}}),
+        f.now.wall,
+    );
+    f.controls.advance_book(f.now);
+    f.expect_cells(9, &[25]);
+    f.advance(seconds(1));
+    f.observe_at(
+        json!({"type":"interact","holder":"collections","fightLeave":{"row":"idlg","col":24}}),
+        f.now.wall,
+    );
+    f.observe_at(
+        json!({"type":"collpad","v":"co3","k":"PAD1","n":1}),
+        f.now.wall,
+    );
+    assert_eq!(f.controls.collection_presses_at(f.now).len(), 1);
+    assert!(!f.collection_send(&report, opened, CollectionAction::Window));
+    f.controls.book_page_at(None, f.now.steady);
+    f.controls.advance_book(f.now);
+    f.expect_cells(2, &[39, 38, 0, 8]);
+    f.expect_cells(9, &[24]);
+}

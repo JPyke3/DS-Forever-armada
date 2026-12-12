@@ -93,24 +93,7 @@ impl PadEvent {
             }),
             ("repeat", Some(key), None) if key == "PADDUP" => Self::Repeat(PadButton::Up),
             ("repeat", Some(key), None) if key == "PADDDOWN" => Self::Repeat(PadButton::Down),
-            ("press", Some(key), None) => Self::Press(match key.as_str()? {
-                "PAD1" => PadPress::Navigate(PadButton::Accept),
-                "PAD2" => PadPress::Navigate(PadButton::Back),
-                "PADDUP" => PadPress::Navigate(PadButton::Up),
-                "PADDDOWN" => PadPress::Navigate(PadButton::Down),
-                "PADDLEFT" => PadPress::Navigate(PadButton::Left),
-                "PADDRIGHT" => PadPress::Navigate(PadButton::Right),
-                "PADLSHOULDER" => PadPress::PageLeft,
-                "PADRSHOULDER" => PadPress::PageRight,
-                "PADLTRIGGER" => PadPress::TriggerLeft,
-                "PADRTRIGGER" => PadPress::TriggerRight,
-                "PADFORWARD" => PadPress::Start,
-                "PADBACK" => PadPress::Select,
-                "PAD3" => PadPress::FaceLeft,
-                "PAD4" => PadPress::FaceTop,
-                "PADRSTICK" => PadPress::CancelAim,
-                _ => return None,
-            }),
+            ("press", Some(key), None) => Self::Press(PadPress::parse(key.as_str()?)?),
             _ => return None,
         };
         Some(event)
@@ -129,6 +112,29 @@ pub(crate) enum PadPress {
     FaceLeft,
     FaceTop,
     CancelAim,
+}
+
+impl PadPress {
+    pub(super) fn parse(key: &str) -> Option<Self> {
+        Some(match key {
+            "PAD1" => PadPress::Navigate(PadButton::Accept),
+            "PAD2" => PadPress::Navigate(PadButton::Back),
+            "PADDUP" => PadPress::Navigate(PadButton::Up),
+            "PADDDOWN" => PadPress::Navigate(PadButton::Down),
+            "PADDLEFT" => PadPress::Navigate(PadButton::Left),
+            "PADDRIGHT" => PadPress::Navigate(PadButton::Right),
+            "PADLSHOULDER" => PadPress::PageLeft,
+            "PADRSHOULDER" => PadPress::PageRight,
+            "PADLTRIGGER" => PadPress::TriggerLeft,
+            "PADRTRIGGER" => PadPress::TriggerRight,
+            "PADFORWARD" => PadPress::Start,
+            "PADBACK" => PadPress::Select,
+            "PAD3" => PadPress::FaceLeft,
+            "PAD4" => PadPress::FaceTop,
+            "PADRSTICK" => PadPress::CancelAim,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

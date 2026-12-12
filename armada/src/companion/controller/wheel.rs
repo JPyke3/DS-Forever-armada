@@ -510,14 +510,18 @@ impl Companion {
         if !pressed {
             return Task::none();
         }
-        let quest_room = matches!(self.page, Page::Room(room) if matches!(room.key,"map"|"quests"));
+        let quest_room =
+            matches!(self.page, Page::Room(room) if matches!(room.key, "map" | "quests"));
         let buffs = self.page == Page::Room(crate::companion::BUFFS);
+        let collections = self.page == Page::Room(crate::companion::COLLECTIONS);
         if (buffs && (modifiers.is_empty() || key == Named::Tab))
-            || ((quest_room || matches!(self.page, Page::EditHome(_))) && modifiers.is_empty())
+            || ((quest_room || collections || matches!(self.page, Page::EditHome(_)))
+                && modifiers.is_empty())
         {
             use crate::input_controls::PadPress;
             use crate::platform::PadButton;
-            if (quest_room || buffs) && matches!(key, Named::PageUp | Named::PageDown) {
+            if (quest_room || buffs || collections) && matches!(key, Named::PageUp | Named::PageDown)
+            {
                 return self.navigate_pad(if key == Named::PageUp {
                     PadPress::PageLeft
                 } else {
