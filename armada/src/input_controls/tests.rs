@@ -3633,3 +3633,33 @@ fn interact_only_posts_the_current_advertised_stack_or_quest() {
     );
     assert!(f.taps.try_recv().is_err());
 }
+
+#[test]
+fn clipped_tip_renews_then_releases_and_ignores_stale_axes() {
+    let mut f = Fixture::new();
+    f.observe(book_hub(false));
+    f.controls.tip_stick_at(false, f.now);
+    assert!(f.taps.try_recv().is_err());
+    f.controls.tip_stick_at(true, f.now);
+    f.expect_cells(2, &[39, 38, 0, 39, 1]);
+    f.observe(json!({"type":"tipstick", "y":99}));
+    assert_eq!(f.controls.tip_axis(f.now.steady), 0.);
+    f.observe_at(json!({"type":"tipstick", "y":70}), f.now.wall);
+    assert_eq!(f.controls.tip_axis(f.now.steady), 0.7);
+    f.advance(seconds(3));
+    f.controls.tip_stick_at(true, f.now);
+    assert!(f.taps.try_recv().is_err());
+    f.advance(seconds(1));
+    f.controls.tip_stick_at(true, f.now);
+    f.expect_cells(2, &[39, 38, 0, 39, 1]);
+    f.advance(seconds(1));
+    f.controls.tip_stick_at(false, f.now);
+    f.expect_cells(2, &[39, 38, 0, 39, 0]);
+    f.observe_at(json!({"type":"tipstick", "y":99}), f.now.wall);
+    assert_eq!(f.controls.tip_axis(f.now.steady), 0.);
+    f.advance(seconds(2));
+    f.controls.tip_stick_at(false, f.now);
+    f.controls.invalidate_log();
+    f.controls.tip_stick_at(true, f.now);
+    assert!(f.taps.try_recv().is_err());
+}

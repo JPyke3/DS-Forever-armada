@@ -100,3 +100,32 @@ assert(abandoned == 1)
 loot.qfPad(false, cur, abandon)
 assert(abandoned == 1)
 print("Quest fill, item release, stack replacement, rare confirmation and interruption passed.")
+
+-- A clipped room tooltip relays only the right axis while it holds the camera.
+local scripts, axes, shown = {}, {}, false
+CreateFrame = function()
+    return {
+        SetScript = function(_, k, f) scripts[k] = f end,
+        Show = function() shown = true end,
+        Hide = function() shown = false end,
+        EnableGamePadStick = noop,
+        IsGamePadStickEnabled = function() return true end,
+    }
+end
+wc.emit = function(doc) if doc.type == "tipstick" then axes[#axes+1] = doc.y end end
+nav.holding = false
+assert(wc.tipStickHold(true) and shown)
+assert(scripts.OnGamePadStick(nil, "Movement", 0, 1))
+assert(not scripts.OnGamePadStick(nil, "Camera", 0, -0.8))
+scripts.OnUpdate(nil, 0.1)
+scripts.OnUpdate(nil, 0.1)
+assert(#axes == 2 and axes[1] == 80 and axes[2] == 80)
+scripts.OnGamePadStick(nil, "Camera", 0, 0)
+scripts.OnUpdate(nil, 0.1)
+scripts.OnUpdate(nil, 0.1)
+assert(#axes == 3 and axes[3] == 0)
+scripts.OnGamePadStick(nil, "Camera", 0, -1)
+assert(not wc.tipStickHold(false) and not shown)
+scripts.OnUpdate(nil, 0.1)
+assert(#axes == 3)
+print("Tooltip stick direction, repeat, neutral and release passed.")

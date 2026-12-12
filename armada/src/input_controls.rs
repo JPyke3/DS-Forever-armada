@@ -121,6 +121,7 @@ enum PostOrigin {
     Polestar,
     Book,
     Quest,
+    TipStick,
     Interact,
 }
 
@@ -723,6 +724,7 @@ impl InputControls {
                 }
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
+                PostOrigin::TipStick => eprintln!("DS Forever tooltip stick: {error}"),
                 PostOrigin::Interact => self.state.interact.error = Some(error.to_string()),
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Quest => self.state.quests.failed(error),
@@ -899,6 +901,20 @@ impl ControlState {
         match doc.get("type").and_then(Value::as_str) {
             Some("quests" | "questack") if self.phase == WorldPhase::Ready && stamp().is_some() => {
                 self.quests.observe(doc);
+            }
+            Some("tipstick") => {
+                if let Some(at) = stamp()
+                    && self
+                        .fresh_hub(now)
+                        .is_ok_and(|hub| at >= hub.first_published)
+                    && now
+                        .wall
+                        .duration_since(at)
+                        .is_ok_and(|delta| delta < Duration::from_millis(500))
+                    && let Some(y @ -100..=100) = doc.get("y").and_then(Value::as_i64)
+                {
+                    self.book.tip_axis(at, y, now);
+                }
             }
             Some("hello") => {
                 self.interrupt_quit();

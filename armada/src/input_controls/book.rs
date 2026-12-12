@@ -139,6 +139,8 @@ impl LegacyAction {
 
 #[derive(Default)]
 pub(super) struct Book {
+    tip_lease: Option<Clock>,
+    stick: Option<(Instant, f32)>,
     wanted: Option<Page>,
     window: Option<SystemTime>,
     visit: Option<Visit>,
@@ -295,6 +297,12 @@ impl Book {
         }
     }
 
+    pub(super) fn tip_axis(&mut self, at: SystemTime, y: i64, now: Clock) {
+        if self.tip_lease.is_some_and(|lease| at >= lease.wall) {
+            self.stick = Some((now.steady, y as f32 / 100.));
+        }
+    }
+
     pub(super) fn invalidate(&mut self) {
         *self = Self {
             back: self.back || self.wanted.is_some(),
@@ -372,6 +380,59 @@ impl InputControls {
             && visit.held(now)
             && visit.pending.is_none())
         .then_some(visit)
+    }
+
+    pub(crate) fn tip_axis(&self, now: Instant) -> f32 {
+        self.state
+            .book
+            .stick
+            .filter(|(at, _)| now.duration_since(*at) < Duration::from_millis(250))
+            .map_or(0., |(_, y)| y)
+    }
+
+    pub(crate) fn tip_stick(&mut self, clipped: bool) -> bool {
+        self.tip_stick_at(clipped, Clock::now());
+        self.state.book.tip_lease.is_some() || matches!(self.pending, Some(PostOrigin::TipStick))
+    }
+
+    pub(super) fn tip_stick_at(&mut self, clipped: bool, now: Clock) {
+        self.collect_reply();
+        let last = self.state.book.tip_lease;
+        if !clipped {
+            self.state.book.stick = None;
+        }
+        if last.is_some() == clipped
+            && last.is_none_or(|at| now.steady.duration_since(at.steady) < Duration::from_secs(4))
+        {
+            return;
+        }
+        let Ok(hub) = self.state.fresh_hub(now) else {
+            return;
+        };
+        if !self.book_idle(now) || (clipped && hub.data["typing"] != false) {
+            return;
+        }
+        // Book b107, fourth page, code 39. Columns 39 and 0 both repeat
+        // within this batch. TapPad ignores repeats inside 250 ms.
+        let columns = [39, 38, 0, 39, u32::from(clipped)];
+        let gap = Duration::from_millis(150);
+        let Ok(batch) = taps(hub, now, "padtab", &columns) else {
+            return;
+        };
+        if hub.expires <= now.steady + gap * 4 {
+            return;
+        }
+        if self
+            .send(
+                Dispatch::TapBatch(batch, gap),
+                PostOrigin::TipStick,
+                now.steady,
+            )
+            .is_ok()
+        {
+            self.state.book.tip_lease = clipped.then_some(now);
+            self.state.next = Some(now.steady + gap * 4 + COOLDOWN);
+        }
     }
 
     pub(super) fn book_idle(&self, now: Clock) -> bool {

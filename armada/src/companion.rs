@@ -39,6 +39,7 @@ mod navigation;
 pub(crate) mod paint;
 mod power;
 mod settings;
+mod tips;
 mod trackpad;
 mod wings;
 
@@ -241,6 +242,7 @@ enum Message {
     Room(rooms::Message),
     Interact(u64, crate::input_controls::interact::Action),
     Hold(u64, interact::Edge),
+    TipClipped(Option<tips::Clipped>),
     PortraitLoaded(SystemTime, Option<iced::widget::image::Handle>),
     DashboardMap(terrain_view::Message),
 }
@@ -355,6 +357,7 @@ struct Companion {
     trackpad: trackpad::Trackpad,
     rooms: rooms::RoomState,
     interact: interact::State,
+    tips: tips::State,
     terrain: Option<TerrainWorker>,
     icons: Rc<icons::LiveIcons>,
     dashboard_map: TerrainView,
@@ -466,6 +469,7 @@ impl Companion {
                 keyboard,
                 trackpad,
                 interact: Default::default(),
+                tips: Default::default(),
                 rooms: rooms::RoomState::new(Rc::clone(&icons), addons, atlas),
                 terrain,
                 icons,
@@ -498,6 +502,7 @@ impl Companion {
                     || self.interact.charging()
                     || self.dashboard.editor.animating()
                     || self.dashboard.top.moving()
+                    || self.tips.clipped.is_some()
                 {
                     33
                 } else if self.relayed_pad {
@@ -564,6 +569,14 @@ impl Companion {
         if self.closing_at.is_some() && !matches!(message, Message::Tick) {
             return Task::none();
         }
+        if let Message::Key(key @ (Named::PageDown | Named::PageUp), modifiers, true) = message
+            && modifiers.is_empty()
+            && self.tips.clipped.is_some()
+        {
+            return self
+                .tips
+                .scroll(if key == Named::PageDown { 145. } else { -145. });
+        }
         if !self.covered()
             && let Message::Key(key, _, _) = message
             && self.interact.down == Some(key)
@@ -594,12 +607,17 @@ impl Companion {
                 | Message::Monitors(_)
                 | Message::Interact(..)
                 | Message::Hold(..)
+                | Message::TipClipped(_)
                 | Message::PortraitLoaded(..)
                 | Message::Room(rooms::Message::JournalPortraitsLoaded(_)) => {}
                 _ => return Task::none(),
             }
         }
         match message {
+            Message::TipClipped(id) => {
+                self.tips.clipped = id;
+                Task::none()
+            }
             Message::Hold(revision, edge) => {
                 self.hold_edge(revision, edge);
                 Task::none()
@@ -1420,6 +1438,7 @@ impl Companion {
                 .chain(transition)
                 .chain(navigation),
             modal_scroll,
+            self.refresh_tip(),
             hud,
             portrait,
             journal,
@@ -1809,11 +1828,13 @@ impl Companion {
         let released = self.controls.as_mut().is_none_or(|controls| {
             let spellbook_released = controls.finish_spellbook();
             let pad_releasing = controls.service_pad_release();
+            let tip_releasing = controls.tip_stick(false);
             spellbook_released
                 && controls.finish_book()
                 && controls.finish_bags()
                 && controls.finish_professions(&self.log.world)
                 && !pad_releasing
+                && !tip_releasing
         });
         released
             && self
@@ -2324,6 +2345,7 @@ impl Companion {
             return self.wings_view();
         }
         stack![self.page_view()]
+            .push_maybe(self.tip_view())
             .push_maybe(self.modal_view())
             .into()
     }

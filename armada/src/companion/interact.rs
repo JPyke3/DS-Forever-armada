@@ -349,11 +349,15 @@ impl Companion {
                     "No items to delete."
                 }));
             }
-            content = content.push(
-                scrollable(list)
-                    .id(scrollable::Id::new("space-list"))
-                    .height(Fill),
-            );
+            let items = scrollable(list)
+                .id(scrollable::Id::new("space-list"))
+                .width(Fill)
+                .height(Fill);
+            let tip = self
+                .window_tip()
+                .and_then(|t| rooms::item_tip::card(&t.data, rooms::item_tip::WINDOW, 360., false))
+                .map(|body| body.map(Message::Room));
+            content = content.push(row![items].push_maybe(tip).spacing(12).height(Fill));
             let fraction = self
                 .interact
                 .sent

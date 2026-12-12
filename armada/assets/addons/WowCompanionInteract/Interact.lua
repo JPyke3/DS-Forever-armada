@@ -2996,7 +2996,7 @@ function N.build(doc)
     if N.qty < 1 then N.qty = 1 end
 
     local rects = (WC.shield and WC.shield.rects()) or {}     -- defined further down
-    return { on = N.holding, n = N.n, last = N.last, via = N.via, hid = N.hid > 0 and N.hid or nil,
+    return { on = N.holding, stick = N.stickOn, n = N.n, last = N.last, via = N.via, hid = N.hid > 0 and N.hid or nil,
              hidec = next(N.hideDiag) and N.hideDiag or nil,          -- i135: per window, what the hide did (N.hideNote)
              fight = N.fightDoc and N.fightDoc() or nil,                -- i136: dimmed in a fight, the game's A: { a, w }
              shield = #rects > 0 and rects or nil,
@@ -9826,9 +9826,22 @@ function N.tipHold.sync()
             pcall(f.Hide, f)
             pcall(f.SetAllPoints, f, UIParent)
             pcall(f.EnableMouse, f, false)
-            pcall(f.SetScript, f, "OnGamePadStick", function(_, stick)
-                if type(stick) == "string" and (stick:find("Right") or stick:find("Camera") or stick:find("Look")) then return false end
-                return true
+            -- Armada reads the catcher's vertical axis. NPC windows already send
+            -- nav.ts / nav.bs. A short heartbeat bounds stale motion after a lost neutral.
+            pcall(f.SetScript, f, "OnGamePadStick", function(_, stick, _, y)
+                if type(stick) ~= "string" or not (stick:find("Right") or stick:find("Camera") or stick:find("Look")) then return true end
+                if N.stickOn then t.y = nil; return true end
+                if type(y) == "number" then t.y = math.floor(-100 * y + 0.5) end
+                return false
+            end)
+            pcall(f.SetScript, f, "OnUpdate", function(_, dt)
+                if not t.shown or not t.y or N.stickOn then return end
+                t.elapsed = (t.elapsed or 0) + dt
+                if t.elapsed >= 0.08 then
+                    t.elapsed = 0
+                    WC.emit({ type = "tipstick", y = t.y })
+                    if math.abs(t.y) <= 25 then t.y = nil end
+                end
             end)
         end
     end
@@ -9840,7 +9853,7 @@ function N.tipHold.sync()
     local show = (want and t.on) and true or false
     if show ~= t.shown and t.f then
         if show then pcall(t.f.Show, t.f) else pcall(t.f.Hide, t.f) end
-        t.shown = show
+        t.shown, t.y, t.elapsed = show, nil, 0
     end
 end
 WC.tipStickHold = function(on)

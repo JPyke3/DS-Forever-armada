@@ -268,3 +268,69 @@ impl Docs {
         self.interact.as_ref()?.space.as_ref()
     }
 }
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Tip {
+    pub data: Value,
+    pub trade: bool,
+    // NPC windows already hold the stick. Their counters are cumulative.
+    pub steps: Option<i64>,
+}
+
+impl Tip {
+    pub(super) fn parse(doc: &Object, nav: &Object) -> Option<Self> {
+        let tip = doc_object(doc, "tip")?;
+        let key = doc_text(tip, "key", 100)?;
+        let held = doc_flag(nav, "on");
+        if held && doc_text(nav, "cur", 100).as_ref() != Some(&key) {
+            return None;
+        }
+        let trade = doc_object(doc, "trade").is_some();
+        if trade {
+            if !["tslot p ", "tslot t ", "tradein ", "tradeench "]
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
+            {
+                return None;
+            }
+        } else if !["craft", "quest", "loot", "merchant", "trainer", "auction"]
+            .iter()
+            .any(|name| doc_object(doc, name).is_some())
+        {
+            return None;
+        }
+        if doc_rows(tip, "lines", 1).is_empty() {
+            return None;
+        }
+        Some(Self {
+            data: doc["tip"].clone(),
+            trade,
+            steps: (held && nav.get("stick").and_then(Value::as_bool).unwrap_or(true))
+                .then(|| doc_whole(nav, if trade { "bs" } else { "ts" }).unwrap_or_default()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn button_capture_alone_does_not_claim_tooltip_stick_ownership() {
+        let mut doc = json!({"craft":{"k":2},"tip":{"key":"bag 0 1 102","lines":[{"t":"Linen"}]}});
+        let mut nav = json!({"on":true,"cur":"bag 0 1 102","ts":4,"stick":false});
+        let read =
+            |d: &Value, n: &Value| Tip::parse(d.as_object().unwrap(), n.as_object().unwrap());
+        assert_eq!(read(&doc, &nav).unwrap().steps, None);
+        nav["stick"] = json!(true);
+        assert_eq!(read(&doc, &nav).unwrap().steps, Some(4));
+        doc["trade"] = json!({"who":"Other"});
+        assert!(read(&doc, &nav).is_none());
+        doc["tip"]["key"] = json!("tslot t 2");
+        assert!(read(&doc, &nav).is_none());
+        nav["cur"] = json!("tslot t 2");
+        nav["bs"] = json!(-3);
+        assert_eq!(read(&doc, &nav).unwrap().steps, Some(-3));
+    }
+}

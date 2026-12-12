@@ -26,6 +26,7 @@ mod calendar;
 pub(crate) mod chat;
 pub(crate) mod collections;
 mod inventory;
+pub(crate) mod item_tip;
 mod journal;
 pub(crate) mod legacy;
 pub(crate) mod portrait;
@@ -33,7 +34,7 @@ pub(crate) mod professions;
 mod quests;
 mod records;
 
-pub(crate) use bag_actions::tooltip_line;
+pub(crate) use item_tip::tooltip_line;
 pub(crate) use inventory::inventory;
 
 type Pane<'a> = Element<'a, Message>;

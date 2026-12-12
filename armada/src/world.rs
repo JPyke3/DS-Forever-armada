@@ -1580,6 +1580,7 @@ pub struct CraftSpace {
 pub struct Interact {
     pub craft: Option<CraftSpace>,
     pub(crate) space: Option<interact::Space>,
+    pub(crate) tip: Option<interact::Tip>,
     pub version: Option<String>,
     pub open: bool,
     pub count: i64,
@@ -1624,6 +1625,7 @@ impl Interact {
                 }),
             version: doc_text(doc, "iv", 8),
             space: interact::Space::parse(doc),
+            tip: interact::Tip::parse(doc, nav),
             open: doc_flag(nav, "on"),
             count: doc_whole(nav, "n").unwrap_or(0),
             last: doc_text(nav, "last", 40),
@@ -1634,8 +1636,8 @@ impl Interact {
             selection: doc_text(nav, "sel", 80),
             quantity: doc_bounded(nav, "qty", 0, 100_000),
             most: doc_bounded(nav, "most", 0, 100_000),
-            fighting: doc_field(doc, "fight").is_some_and(nonempty_object),
-            offered: doc_flag(doc, "offer"),
+            fighting: doc_field(nav, "fight").is_some_and(nonempty_object),
+            offered: doc_flag(nav, "offer"),
             windows,
         })
     }
