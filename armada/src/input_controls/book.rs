@@ -1,0 +1,532 @@
+use super::*;
+use crate::world::{Legacy, LegacySection};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Page {
+    Legacy,
+}
+
+impl Page {
+    fn guest(self) -> &'static str {
+        match self {
+            Self::Legacy => "spells",
+        }
+    }
+
+    fn door(self, open: bool) -> Vec<u32> {
+        match self {
+            Self::Legacy => vec![39, 38, 0, 6, u32::from(!open)],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LegacyAction {
+    Section(LegacySection),
+    Tree(i64),
+    Node(i64),
+    Category(i64),
+    Add(i64),
+    Remove(i64),
+    Undo,
+    Reset,
+    Apply,
+    Cancel,
+}
+
+struct Command {
+    row: &'static str,
+    columns: Vec<u32>,
+    ack: Option<(&'static str, Option<String>)>,
+}
+
+impl LegacyAction {
+    fn command(self, data: &Legacy, combat: bool) -> Option<Command> {
+        use LegacyAction::*;
+        let room = data.room.as_ref()?;
+        let ctl = data.ctl.as_ref()?;
+        if !room.unlocked || ctl.locked || ctl.busy || room.version.as_deref() != Some("l2") {
+            return None;
+        }
+        let edit = room.section == LegacySection::Trees
+            && room.config.is_some()
+            && room.editable != Some(false);
+        let selected = |id| {
+            let node = room
+                .nodes
+                .iter()
+                .find(|n| n.tree == room.tree && n.id == id)?;
+            let detail = data.detail.as_ref()?;
+            (edit
+                && room.selected == Some(id)
+                && detail.id == Some(id)
+                && detail.tree == Some(room.tree)
+                && detail.rank == node.rank)
+                .then_some(node)
+        };
+        let mut row = "talents";
+        let mut ack = None;
+        let column = match self {
+            Section(section) if section != room.section => 10 + section as u32,
+            Tree(tree @ 1..=3)
+                if room.section == LegacySection::Trees
+                    && tree != room.tree
+                    && room.trees.get(tree as usize - 1).is_some() =>
+            {
+                5 + tree as u32
+            }
+            Node(id) if room.section == LegacySection::Trees && room.selected != Some(id) => {
+                let n = room
+                    .nodes
+                    .iter()
+                    .find(|n| n.tree == room.tree && n.id == id)?;
+                let (Some(c @ 0..=3), Some(r @ 0..=3)) = (n.column, n.row) else {
+                    return None;
+                };
+                row = "talentn";
+                (c + 4 * r) as u32
+            }
+            Category(id) if room.section == LegacySection::Challenges => {
+                row = "talentn";
+                16 + room
+                    .categories
+                    .iter()
+                    .take(20)
+                    .position(|cat| cat.id == id)? as u32
+            }
+            Add(id) if selected(id)?.can_add => {
+                ack = Some(("add", Some(id.to_string())));
+                2
+            }
+            Remove(id) => {
+                let n = selected(id)?;
+                if !n.can_remove || n.bought? <= 0 || (combat && n.rank <= n.active?) {
+                    return None;
+                }
+                ack = Some(("remove", Some(id.to_string())));
+                3
+            }
+            Undo if edit && room.staged => {
+                ack = Some(("undo", None));
+                4
+            }
+            Apply if edit && !combat && room.staged => {
+                ack = Some(("apply", None));
+                5
+            }
+            Reset if edit => {
+                let tree = room.trees.get(room.tree as usize - 1)?;
+                if tree.no_refund || tree.spent <= 0 {
+                    return None;
+                }
+                ack = Some(("reset", None));
+                9
+            }
+            Cancel if ctl.boxed.is_some() => 10,
+            _ => return None,
+        };
+        Some(Command {
+            row,
+            columns: vec![column],
+            ack,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Book {
+    wanted: Option<Page>,
+    visit: Option<Visit>,
+    back: bool,
+    status: String,
+}
+
+struct Visit {
+    page: Page,
+    opened: SystemTime,
+    leaving: Option<Instant>,
+    confirmed: bool,
+    controller: bool,
+    data: Option<SystemTime>,
+    owner: Option<(SystemTime, Owner)>,
+    pending: Option<Pending>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Enter,
+    Held,
+    HeldInCombat,
+    Away,
+}
+
+struct Pending {
+    sent: SystemTime,
+    op: &'static str,
+    id: Option<String>,
+}
+
+impl Visit {
+    fn held(&self, now: Clock) -> bool {
+        self.confirmed
+            && self.controller
+            && self.leaving.is_none()
+            && self.owner.is_some_and(|(at, owner)| {
+                matches!(owner, Owner::Held | Owner::HeldInCombat) && fresh(at, now)
+            })
+            && self.data.is_some_and(|at| fresh(at, now))
+    }
+}
+
+fn fresh(at: SystemTime, now: Clock) -> bool {
+    now.wall
+        .duration_since(at)
+        .is_ok_and(|age| age < FRESH_TIME)
+}
+
+impl Book {
+    pub(super) fn observe(&mut self, doc: &Map<String, Value>, stamp: SystemTime) {
+        let Some(v) = &mut self.visit else { return };
+        if stamp < v.opened {
+            return;
+        }
+        match doc.get("type").and_then(Value::as_str) {
+            Some("interact") => {
+                if v.owner.is_some_and(|(at, _)| at > stamp) {
+                    return;
+                }
+                let guest = v.page.guest();
+                let owner = if doc.get("holder").and_then(Value::as_str) == Some(guest) {
+                    if doc
+                        .get("fightLeave")
+                        .is_some_and(|c| c["row"] == "idlg" && c["col"] == 24)
+                    {
+                        Owner::HeldInCombat
+                    } else {
+                        Owner::Held
+                    }
+                } else if doc
+                    .get("enter")
+                    .is_some_and(|c| c["for"] == guest && c["row"] == "idlg" && c["col"] == 25)
+                {
+                    Owner::Enter
+                } else {
+                    Owner::Away
+                };
+                v.owner = Some((stamp, owner));
+            }
+            Some("spellsctl") if v.page == Page::Legacy => {
+                let Some(ctl) = doc.get("ctl") else { return };
+                let active = ctl["on"] == true && ctl["pg"] == "legacy" && ctl["via"] == "touch";
+                if v.confirmed && !active {
+                    self.back = self.wanted == Some(v.page) && v.leaving.is_none();
+                    if self.back {
+                        self.wanted = None;
+                    }
+                    if ctl["on"] == true || !matches!(v.owner, Some((_, Owner::HeldInCombat))) {
+                        self.visit = None;
+                        return;
+                    }
+                }
+                v.confirmed = active;
+            }
+            Some("legacyctl") if v.page == Page::Legacy => {
+                v.controller = doc
+                    .get("c")
+                    .is_some_and(|c| c.is_object() && c["note"] != "leave");
+            }
+            Some("legacy") if v.page == Page::Legacy => {
+                v.data = doc.get("l").filter(|l| l.is_object()).map(|_| stamp);
+            }
+            Some("legacyack") if v.page == Page::Legacy => {
+                let Some(p) = &mut v.pending else { return };
+                if stamp < p.sent
+                    || doc.get("op").and_then(Value::as_str) != Some(p.op)
+                    || crate::world::doc_id(doc, "id") != p.id
+                {
+                    return;
+                }
+                if doc.get("ok").and_then(Value::as_bool) != Some(true) {
+                    self.status = doc
+                        .get("why")
+                        .and_then(Value::as_str)
+                        .unwrap_or("WoW refused the request.")
+                        .into();
+                } else if p.op == "apply" {
+                    p.op = "applied";
+                    self.status = "Applying changes…".into();
+                    return;
+                } else {
+                    self.status = if p.op == "applied" {
+                        "Changes applied.".into()
+                    } else {
+                        String::new()
+                    };
+                }
+                v.pending = None;
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        *self = Self {
+            back: self.back || self.wanted.is_some(),
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn failed(&mut self, error: String) {
+        self.status = error;
+        if let Some(v) = &mut self.visit {
+            v.pending = None;
+        }
+    }
+}
+
+fn taps(hub: &FreshHub, now: Clock, name: &str, columns: &[u32]) -> Result<Vec<Tap>, &'static str> {
+    let (index, size) = match name {
+        "padtab" => (2, 40),
+        "idlg" => (9, 40),
+        "talents" => (40, 40),
+        "talentn" => (41, 40),
+        _ => return Err(BAD_CELL),
+    };
+    let pad = &hub.data["pad"];
+    let row = TapRow::parse(pad, name)?;
+    if pad["rows"][name] != index || row.columns != size {
+        return Err(BAD_CELL);
+    }
+    columns
+        .iter()
+        .map(|&col| Ok(hub.tap(row.aim(col)?, now)))
+        .collect()
+}
+
+impl InputControls {
+    pub(crate) fn book_page(&mut self, page: Option<Page>) {
+        self.book_page_at(page, Instant::now());
+    }
+
+    pub(super) fn book_page_at(&mut self, page: Option<Page>, now: Instant) {
+        let book = &mut self.state.book;
+        book.wanted = page;
+        book.back = false;
+        book.status.clear();
+        if let Some(v) = &mut book.visit {
+            v.leaving = Some(now + POST_TIME);
+            v.pending = None;
+        }
+    }
+
+    pub(crate) fn book_back(&mut self) -> bool {
+        std::mem::take(&mut self.state.book.back)
+    }
+
+    pub(crate) fn book_status(&self) -> &str {
+        &self.state.book.status
+    }
+
+    pub(crate) fn book_capture(&self, page: Page) -> Option<SystemTime> {
+        self.capture_at(page, Clock::now()).map(|v| v.opened)
+    }
+
+    fn capture_at(&self, page: Page, now: Clock) -> Option<&Visit> {
+        let book = &self.state.book;
+        let visit = book.visit.as_ref()?;
+        (book.wanted == Some(page)
+            && page == visit.page
+            && visit.held(now)
+            && visit.pending.is_none())
+        .then_some(visit)
+    }
+
+    fn book_idle(&self, now: Clock) -> bool {
+        self.pending.is_none()
+            && self.state.setting.is_none()
+            && !self.spell_request_pending()
+            && self.state.next.is_none_or(|at| at <= now.steady)
+            && self.state.settled_at.is_none_or(|at| at <= now.steady)
+    }
+
+    pub(crate) fn finish_book(&mut self) -> bool {
+        self.advance_book(Clock::now());
+        self.state.book.visit.is_none() && !matches!(self.pending, Some(PostOrigin::Book))
+    }
+
+    pub(super) fn advance_book(&mut self, now: Clock) {
+        let book = &mut self.state.book;
+        if let Some(v) = &mut book.visit {
+            if v.leaving.is_some_and(|until| now.steady >= until) {
+                book.visit = None;
+            } else if v
+                .pending
+                .as_ref()
+                .is_some_and(|p| now.wall >= p.sent + FRESH_TIME)
+            {
+                book.failed("WoW did not confirm the request.".into());
+            }
+        }
+        if !self.book_idle(now) {
+            return;
+        }
+        let Ok(hub) = self.state.fresh_hub(now) else {
+            return;
+        };
+        let book = &self.state.book;
+        let (row, columns, page) = match &book.visit {
+            None => {
+                let Some(page) = book.wanted else { return };
+                if hub.data["typing"] != false || self.state.armada_pad.releasing(now.steady) {
+                    return;
+                }
+                ("padtab", page.door(true), page)
+            }
+            Some(v) => {
+                let owner = v.owner.filter(|(at, _)| fresh(*at, now)).map(|(_, o)| o);
+                if v.leaving.is_some() {
+                    if !v.confirmed && owner != Some(Owner::HeldInCombat) {
+                        return;
+                    }
+                    let mut cells = taps(hub, now, "padtab", &v.page.door(false));
+                    if owner == Some(Owner::HeldInCombat) {
+                        cells = cells.and_then(|mut cells| {
+                            cells.extend(taps(hub, now, "idlg", &[24])?);
+                            Ok(cells)
+                        });
+                    }
+                    if let Ok(cells) = cells
+                        && self.post_batch(cells, PostOrigin::Book, now.steady).is_ok()
+                    {
+                        self.state.book.visit = None;
+                    }
+                    return;
+                }
+                if owner != Some(Owner::Enter) || !v.confirmed || hub.data["combat"] != true {
+                    return;
+                }
+                ("idlg", vec![25], v.page)
+            }
+        };
+        let result = taps(hub, now, row, &columns).and_then(|batch| {
+            // TapPad drops repeats within 250 ms. Legacy's door visits column 0 twice.
+            let gap = if row == "padtab" {
+                Duration::from_millis(150)
+            } else {
+                Duration::ZERO
+            };
+            self.send(Dispatch::TapBatch(batch, gap), PostOrigin::Book, now.steady)
+                .map_err(|_| "WoW touch transport is unavailable.")
+        });
+        let book = &mut self.state.book;
+        if let Err(why) = result {
+            book.failed(why.into());
+        } else if let Some(v) = &mut book.visit {
+            v.owner = None;
+        } else {
+            book.visit = Some(Visit {
+                page,
+                opened: now.wall,
+                confirmed: false,
+                controller: false,
+                leaving: None,
+                data: None,
+                owner: None,
+                pending: None,
+            });
+            book.status.clear();
+        }
+    }
+
+    pub(crate) fn legacy_enabled(&self, data: &Legacy, action: LegacyAction) -> bool {
+        let now = Clock::now();
+        self.capture_at(Page::Legacy, now).is_some()
+            && self.state.fresh_hub(now).is_ok_and(|hub| {
+                hub.data["typing"] == false
+                    && action
+                        .command(
+                            data,
+                            hub.data["combat"] != false
+                                || data.room.as_ref().is_none_or(|r| r.combat),
+                        )
+                        .is_some()
+            })
+    }
+
+    pub(crate) fn legacy_action(
+        &mut self,
+        data: &Legacy,
+        capture: SystemTime,
+        action: LegacyAction,
+    ) {
+        self.legacy_at(data, capture, action, Clock::now());
+    }
+
+    pub(super) fn legacy_at(
+        &mut self,
+        data: &Legacy,
+        capture: SystemTime,
+        action: LegacyAction,
+        now: Clock,
+    ) {
+        let result = self
+            .state
+            .fresh_hub(now)
+            .and_then(|hub| {
+                let combat =
+                    hub.data["combat"] != false || data.room.as_ref().is_none_or(|r| r.combat);
+                action
+                    .command(data, combat)
+                    .ok_or("The Legacy selection changed.")
+            })
+            .and_then(|command| self.book_command(Page::Legacy, capture, command, now));
+        if result.is_ok()
+            && matches!(
+                action,
+                LegacyAction::Section(_)
+                    | LegacyAction::Tree(_)
+                    | LegacyAction::Category(_)
+                    | LegacyAction::Node(_)
+            )
+            && let Some(v) = &mut self.state.book.visit
+        {
+            v.data = None;
+        }
+        if let Err(why) = result {
+            self.state.book.status = why.into();
+        }
+    }
+
+    fn book_command(
+        &mut self,
+        page: Page,
+        capture: SystemTime,
+        command: Command,
+        now: Clock,
+    ) -> Result<(), &'static str> {
+        if !self
+            .capture_at(page, now)
+            .is_some_and(|v| v.opened == capture)
+        {
+            return Err("Waiting for WoW to confirm this room.");
+        }
+        let hub = self.state.fresh_hub(now)?;
+        if !self.book_idle(now) || hub.data["typing"] != false {
+            return Err("WoW is busy. Try again.");
+        }
+        let batch = taps(hub, now, command.row, &command.columns)?;
+        self.post_batch(batch, PostOrigin::Book, now.steady)
+            .map_err(|_| "WoW touch transport is unavailable.")?;
+        let book = &mut self.state.book;
+        book.status.clear();
+        if let Some((op, id)) = command.ack {
+            book.visit.as_mut().unwrap().pending = Some(Pending {
+                sent: now.wall,
+                op,
+                id,
+            });
+            book.status = "Waiting for WoW…".into();
+        }
+        Ok(())
+    }
+}

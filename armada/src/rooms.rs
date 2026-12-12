@@ -25,6 +25,7 @@ mod calendar;
 pub(crate) mod chat;
 mod inventory;
 mod journal;
+pub(crate) mod legacy;
 pub(crate) mod portrait;
 mod quests;
 mod records;
@@ -34,6 +35,8 @@ type Pane<'a> = Element<'a, Message>;
 #[derive(Clone, Debug)]
 pub enum Message {
     Aura(auras::Event),
+    OpenLegacy,
+    Legacy(legacy::Event),
     Chat(chat::Message),
     Quest(quests::Action),
     Journal(journal::Message),
@@ -56,6 +59,7 @@ pub enum Message {
 
 pub struct RoomState {
     pub(crate) auras: auras::State,
+    pub(crate) legacy: legacy::State,
     pub(crate) chat: chat::State,
     pub(crate) quests: quests::State,
     journal: journal::State,
@@ -75,6 +79,7 @@ impl RoomState {
     pub(crate) fn new(live_icons: Rc<LiveIcons>, addons: PathBuf) -> Self {
         Self {
             auras: auras::State::default(),
+            legacy: Default::default(),
             chat: chat::State::default(),
             quests: Default::default(),
             journal: journal::State::new(addons),
@@ -125,7 +130,9 @@ impl RoomState {
             Message::Equipment(slot) => self.equipment = slot,
             Message::Calendar(message) => self.calendar.update(message),
             Message::Record(message) => self.records.update(message),
-            Message::Aura(_)
+            Message::OpenLegacy
+            | Message::Legacy(_)
+            | Message::Aura(_)
             | Message::CapturePortrait
             | Message::BagCommand(_)
             | Message::Spell(_)
@@ -140,7 +147,13 @@ impl RoomState {
     }
 
     pub(crate) fn back_label(&self, room: &str) -> Option<&'static str> {
-        if self.journal.is_open(room) {
+        if room == "legacy" {
+            Some(if self.legacy.from_talents {
+                "Back to Talents"
+            } else {
+                "Back to Home"
+            })
+        } else if self.journal.is_open(room) {
             Some("Back")
         } else if self.quest_room(room) && self.quests.back_action(room).is_some() {
             Some(if room == "map" { "Close quest" } else { "Back" })
@@ -244,6 +257,13 @@ pub fn view<'a>(
         "quests" => state
             .quests
             .view(world, &art, controller.glyphs.badge(controller::Face::A)),
+        "legacy" => legacy::view(&world.docs.legacy, &state.legacy, &art, controls),
+        "talents" => column![
+            legacy::entrance(&world.docs.legacy),
+            records::view(room, fields, &art, &state.records, &state.spell_status)
+        ]
+        .spacing(5)
+        .into(),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
         "chat" => state.chat.view(&fields["chat"], ui_scale),
         "controller" => records::controller(world, &art, state, controller, controls),

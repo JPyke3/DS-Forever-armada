@@ -1995,3 +1995,145 @@ fn polestar_frames_use_the_live_pnav_row_and_checksum() {
     assert!(fixture.controls.polestar_at(command, fixture.now).is_err());
     assert!(fixture.taps.try_recv().is_err());
 }
+
+fn book_hub(combat: bool) -> Value {
+    let mut report = hub();
+    report["hub"]["combat"] = json!(combat);
+    let pad = &mut report["hub"]["pad"];
+    pad["popupTop"] = json!(125);
+    for (row, index) in [("padtab", 2), ("idlg", 9), ("talents", 40), ("talentn", 41)] {
+        pad["rows"][row] = json!(index);
+        pad["sizes"][row] = json!(40);
+    }
+    report
+}
+
+impl Fixture {
+    fn expect_cells(&mut self, row: u32, columns: &[u32]) {
+        for &column in columns {
+            let x = 360. + f64::from(column) * 6.;
+            let y = 12. + f64::from(row) * 2.;
+            assert_eq!(coordinates(&self.receive()), (x, y, x + 6., y + 2.));
+        }
+    }
+
+    fn open_book_room(&mut self, page: book::Page, combat: bool, columns: &[u32]) -> SystemTime {
+        self.observe(book_hub(combat));
+        self.controls.book_page(Some(page));
+        self.controls.advance_book(self.now);
+        self.expect_cells(2, columns);
+        let opened = self.now.wall;
+        self.advance(seconds(1));
+        opened
+    }
+}
+
+fn room_docs(records: &[Value]) -> crate::world::Docs {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    for (seq, doc) in records.iter().enumerate() {
+        writeln!(file, "[N][Lua] WCB1|{}|1/1|{doc}", seq + 1).unwrap();
+    }
+    let mut log = WorldLog::new(file.path().to_owned());
+    log.poll();
+    log.world.docs
+}
+
+#[test]
+fn legacy_stages_in_combat_and_waits_for_both_apply_answers() {
+    use book::LegacyAction::*;
+    let mut f = Fixture::new();
+    let opened = f.open_book_room(book::Page::Legacy, true, &[39, 38, 0, 6, 0]);
+    let records = [
+        json!({"type":"legacy","v":"l2","l":{"u":true,"sec":1,"tree":1,"cfg":14,"edit":true,"staged":true,"sel":9,
+             "nodes":[{"id":9,"t":1,"c":1,"r":0,"rk":2,"a":2,"p":2,"cp":true,"cr":true},{"id":10,"t":1,"c":2,"r":1}]}}),
+        json!({"type":"legacysel","sel":{"id":9,"t":1,"rk":2}}),
+        json!({"type":"legacyctl","c":{"focus":"grid","sec":1,"tree":1}}),
+        json!({"type":"spellsctl","ctl":{"on":true,"via":"touch","pg":"legacy"}}),
+    ];
+    let data = room_docs(&records).legacy;
+    for doc in records {
+        f.observe_at(doc, f.now.wall);
+    }
+    let send = |f: &mut Fixture, action| f.controls.legacy_at(&data, opened, action, f.now);
+    send(&mut f, Add(9));
+    assert!(f.controls.pending.is_none());
+    f.observe_at(
+        json!({"type":"interact","enter":{"for":"spells","row":"idlg","col":25}}),
+        f.now.wall,
+    );
+    f.controls.advance_book(f.now);
+    f.expect_cells(9, &[25]);
+    f.advance(seconds(1));
+    f.observe_at(
+        json!({"type":"interact","holder":"spells","fightLeave":{"row":"idlg","col":24}}),
+        f.now.wall,
+    );
+    for blocked in [Add(10), Apply, Remove(9)] {
+        send(&mut f, blocked);
+        assert!(f.controls.pending.is_none());
+    }
+    send(&mut f, Add(9));
+    f.expect_cells(40, &[2]);
+    f.advance(seconds(1));
+    f.observe_at(
+        json!({"type":"legacyack","op":"add","ok":true,"id":10}),
+        f.now.wall,
+    );
+    send(&mut f, Undo);
+    assert!(f.controls.pending.is_none());
+    f.observe_at(
+        json!({"type":"legacyack","op":"add","ok":false,"why":"locked","id":9}),
+        f.now.wall,
+    );
+    assert_eq!(f.controls.book_status(), "locked");
+    f.observe_at(book_hub(false), f.now.wall);
+    f.observe_at(json!({"type":"interact","holder":"spells"}), f.now.wall);
+    send(&mut f, Apply);
+    f.expect_cells(40, &[5]);
+    f.advance(seconds(1));
+    f.observe_at(
+        json!({"type":"legacyack","op":"apply","ok":true}),
+        f.now.wall,
+    );
+    send(&mut f, Undo);
+    assert!(f.controls.pending.is_none());
+    f.observe_at(
+        json!({"type":"legacyack","op":"applied","ok":true}),
+        f.now.wall,
+    );
+    assert_eq!(f.controls.book_status(), "Changes applied.");
+    send(&mut f, Node(10));
+    f.expect_cells(41, &[6]);
+    f.advance(seconds(1));
+    send(&mut f, Add(9));
+    assert!(f.controls.pending.is_none());
+    f.controls.book_page_at(None, f.now.steady);
+    f.controls.advance_book(f.now);
+    f.expect_cells(2, &[39, 38, 0, 6, 1]);
+    f.advance(seconds(1));
+    send(&mut f, Undo);
+    assert!(f.controls.pending.is_none());
+}
+
+#[test]
+fn legacy_returns_on_controller_exit_and_never_closes_a_different_page() {
+    let mut f = Fixture::new();
+    f.open_book_room(book::Page::Legacy, false, &[39, 38, 0, 6, 0]);
+    f.observe_at(
+        json!({"type":"spellsctl","ctl":{"on":true,"via":"touch","pg":"legacy"}}),
+        f.now.wall,
+    );
+    f.observe_at(
+        json!({"type":"spellsctl","ctl":{"on":false,"note":"left-B"}}),
+        f.now.wall,
+    );
+    assert!(f.controls.book_back());
+    assert!(!f.controls.book_back());
+    f.observe_at(
+        json!({"type":"spellsctl","ctl":{"on":true,"via":"touch","pg":"book"}}),
+        f.now.wall,
+    );
+    f.controls.book_page_at(None, f.now.steady);
+    f.controls.advance_book(f.now);
+    assert!(f.controls.pending.is_none());
+}

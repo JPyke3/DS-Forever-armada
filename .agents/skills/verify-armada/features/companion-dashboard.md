@@ -46,3 +46,9 @@ To check other rooms, replay records for the room and capture the populated rows
 - Lists scroll from the keyboard in this session. Finger drag and fling are covered by `cargo test --locked --manifest-path armada/Cargo.toml --test touch_scroll` and still need a touch screen to see.
 - The Xvfb run exercises the real log parser and Iced views with synthetic records. Real add-on output, timing, and art from the installed client need a live run.
 - Copying or appending `General.log` changes the file size, so this replay does not exercise a same-size rewrite. The reader opens the log on every poll and compares the 64 bytes at the cursor, so that rewrite is visible on the next poll even when the timestamp does not move. `world::tests::idle_poll_reads_a_same_size_rewrite_and_later_append` covers it. The desktop session does not.
+
+## Legacy
+
+After replaying the world fixture, append the first three lines of `fixtures/legacy.log` to the same log. Select **Talents → Legacy**. Check Spirit at rank 2 of 3, the next rank, and the combat notice. Press Escape and check that **Legacy** has focus in Talents.
+
+Return home, open the pause wheel and move one page left. Select **Legacy**. Append line 4 to see **Challenges** with Across Duskwood at 3 of 4. Append line 5 to see **Rewards** with Trailkeeper earned and Pathfinder locked. Return to the same wheel page and append line 6. The Legacy slice should dim and show the level requirement. Standalone mode can inspect the data. The game supplies each section and confirms changes in a launcher session.

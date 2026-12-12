@@ -15,6 +15,7 @@ use crate::platform::touch::{TouchAim, TouchKey, bind_selected_game};
 
 mod auras;
 pub(crate) mod bags;
+pub(crate) mod book;
 mod pad;
 pub(crate) mod polestar;
 mod quit;
@@ -84,7 +85,7 @@ enum Request {
 
 enum Dispatch {
     One(Request),
-    TapBatch(Vec<Tap>),
+    TapBatch(Vec<Tap>, Duration),
     Polestar(Vec<(u32, Tap)>),
 }
 
@@ -118,6 +119,7 @@ enum PostOrigin {
     Bag,
     Aura,
     Polestar,
+    Book,
 }
 
 pub(crate) struct InputControls {
@@ -182,8 +184,13 @@ impl InputControls {
                             *ready = Instant::now() + COOLDOWN;
                             Ok(())
                         }),
-                        Dispatch::TapBatch(taps) => {
-                            taps.into_iter().try_for_each(|tap| post(Request::Tap(tap)))
+                        Dispatch::TapBatch(taps, gap) => {
+                            taps.into_iter().enumerate().try_for_each(|(index, tap)| {
+                                if index > 0 && !gap.is_zero() {
+                                    thread::sleep(gap);
+                                }
+                                post(Request::Tap(tap))
+                            })
                         }
                     };
                     if reply.send(result).is_err() {
@@ -478,6 +485,7 @@ impl InputControls {
             return;
         }
         self.advance_spell(now);
+        self.advance_book(now);
         if let Some(mut attempt) = self.state.setting.take() {
             let result = self.advance_setting(&mut attempt, now);
             match result {
@@ -608,7 +616,7 @@ impl InputControls {
     }
 
     fn post_batch(&mut self, taps: Vec<Tap>, origin: PostOrigin, now: Instant) -> io::Result<()> {
-        self.send(Dispatch::TapBatch(taps), origin, now)
+        self.send(Dispatch::TapBatch(taps, Duration::ZERO), origin, now)
     }
 
     fn send(&mut self, dispatch: Dispatch, origin: PostOrigin, now: Instant) -> io::Result<()> {
@@ -666,6 +674,7 @@ impl InputControls {
                     self.cancel_spell_request();
                     self.state.spells.status = error.to_string();
                 }
+                PostOrigin::Book => self.state.book.failed(error.to_string()),
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Polestar => eprintln!("DS Forever Polestar: {error}"),
                 PostOrigin::Bag => self.state.bags.status = error.to_string(),
@@ -725,6 +734,7 @@ struct ControlState {
     hub_first: Option<SystemTime>,
     feed: Feed,
     spells: spellbook::SpellFeed,
+    book: book::Book,
     bags: bags::BagFeed,
     auras: auras::AuraFeed,
     portrait_cell: Option<(SystemTime, u32)>,
@@ -751,6 +761,7 @@ impl ControlState {
             hub_first: None,
             feed: Feed::default(),
             spells: Default::default(),
+            book: Default::default(),
             bags: Default::default(),
             auras: Default::default(),
             portrait_cell: None,
@@ -788,6 +799,7 @@ impl ControlState {
 
     fn clear_requests(&mut self) {
         self.auras = Default::default();
+        self.book.invalidate();
         self.setting = None;
         self.setting_error = None;
         self.menu_feedback = None;
@@ -952,6 +964,7 @@ impl ControlState {
                         .is_ok_and(|age| age < FRESH_TIME)
                 }) {
                     self.spells.observe(doc, stamp);
+                    self.book.observe(doc, stamp);
                     self.feed.observe(doc, stamp, now);
                     if doc.get("type").and_then(Value::as_str) == Some("character")
                         && let Some(grid) = doc.get("c").and_then(|character| character.get("grid"))

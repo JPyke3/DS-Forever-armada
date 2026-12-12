@@ -7,7 +7,9 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch}
 
 use super::{bundled_image, draw_glyph, icon_art, kit_art};
 use crate::companion::controller::{Badge, Face, Glyphs};
-use crate::companion::{BUFFS, CALENDAR, CHAT, LEFT_ROOMS, Message, Page, RIGHT_ROOMS, paint};
+use crate::companion::{
+    BUFFS, CALENDAR, CHAT, LEFT_ROOMS, LEGACY, Message, Page, RIGHT_ROOMS, paint,
+};
 use crate::input_controls::{PauseAction, Sector};
 use crate::localization::tr;
 use crate::skin::{self, SERIF};
@@ -59,7 +61,7 @@ impl WheelEntry {
         LEFT_ROOMS
             .iter()
             .chain(RIGHT_ROOMS)
-            .chain([&CHAT, &CALENDAR, &BUFFS])
+            .chain([&CHAT, &CALENDAR, &BUFFS, &LEGACY])
             .find(|room| room.key == self.key)
             .map(|room| Page::Room(*room))
     }
@@ -133,6 +135,7 @@ enum StickAim {
 }
 
 pub(in crate::companion) struct PauseWheel {
+    pub(in crate::companion) legacy_lock: Option<String>,
     page: WheelPage,
     stick: StickAim,
     pub(in crate::companion) focus: WheelControl,
@@ -147,6 +150,7 @@ impl PauseWheel {
     pub(in crate::companion) fn new(assets: &Path, glyphs: Glyphs) -> Self {
         let badge = glyphs.badge(Face::B);
         Self {
+            legacy_lock: None,
             page: WheelPage::Main(DEFAULT_PAGE),
             stick: StickAim::Idle,
             focus: WheelControl::Resume,
@@ -260,6 +264,7 @@ impl PauseWheel {
             .get(index)
             .copied()
             .flatten()
+            .filter(|entry| entry.key != "legacy" || self.legacy_lock.is_none())
             .and_then(WheelEntry::destination)
     }
 
@@ -711,6 +716,18 @@ impl canvas::Program<Message> for PauseWheel {
             colors.text,
             SERIF,
         );
+        if matches!(self.page, WheelPage::Main(0))
+            && let Some(line) = &self.legacy_lock
+        {
+            label(
+                &mut frame,
+                line,
+                Point::new(center.x, 93.0 * scale),
+                22.0 * scale,
+                colors.muted,
+                SERIF,
+            );
+        }
         if let WheelPage::Main(page) = self.page {
             for (control, arrow) in [(WheelControl::Previous, "‹"), (WheelControl::Next, "›")] {
                 let position = layout.page_control(control);
@@ -757,6 +774,15 @@ impl canvas::Program<Message> for PauseWheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_wheel_follows_the_game_lock() {
+        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        wheel.turn(-1);
+        assert_eq!(wheel.destination(1), Some(Page::Room(LEGACY)));
+        wheel.legacy_lock = Some("Locked".into());
+        assert_eq!(wheel.destination(1), None);
+    }
 
     #[test]
     fn view_buffs_opens_the_aura_sheet() {
