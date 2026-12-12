@@ -11,12 +11,13 @@ use iced::{
 use crate::appearance::Presentation;
 use crate::launch::{LaunchChoice, LaunchPreferences};
 use crate::loading::{LoadingScene, Screen};
-use crate::localization::tr;
+use crate::localization::{tr, tr_format};
 use crate::skin::{self, SERIF};
 
 use super::lower::{Context, Press, Shortcut, SignIn, Status};
 use super::{
-    Action, CheckState, Checks, Edit, Field, Launcher, Message, Overlay, Page, Region, Step,
+    Action, ArmadaUpdate, CheckState, Checks, Edit, Field, Launcher, Message, Overlay, Page,
+    Region, Step,
 };
 
 const UPDATE_CHECK_WARNING: &str = "The installed version may be too old to connect.";
@@ -162,6 +163,11 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
 
     let regions = Region::ALL.map(Action::Region);
     match launcher.page {
+        Page::ArmadaUpdate { ref state, .. } => match state {
+            ArmadaUpdate::Available(_) => vec![Action::UpdateArmada, Action::SkipArmadaUpdate],
+            ArmadaUpdate::Checking(_) | ArmadaUpdate::Failed(_) => vec![Action::SkipArmadaUpdate],
+            _ => Vec::new(),
+        },
         Page::Folder(_) if launcher.region.is_none() => regions.to_vec(),
         Page::Folder(_) => regions
             .into_iter()
@@ -220,6 +226,44 @@ fn can_forget_login(launcher: &Launcher) -> bool {
 
 fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
     let (title, content) = match &launcher.page {
+        Page::ArmadaUpdate { state, .. } => match state {
+            ArmadaUpdate::Checking(_) => (
+                "Checking for an Armada update",
+                status_line(&launcher.checks, true, layout).push(buttons(launcher, &[Action::SkipArmadaUpdate], layout)),
+            ),
+            ArmadaUpdate::Available(update) => (
+                "Armada update available",
+                column![
+                    text(tr_format(
+                        "DS Forever Armada {version} is ready to install. You have {current}. Armada restarts after it verifies the download.",
+                        &[("version", update.version()), ("current", update.current_version())],
+                    ))
+                    .font(skin::body_font())
+                    .size(layout.px(16))
+                    .width(Fill)
+                    .shaping(text::Shaping::Advanced),
+                    buttons(
+                        launcher,
+                        &[Action::UpdateArmada, Action::SkipArmadaUpdate],
+                        layout
+                    ),
+                ],
+            ),
+            ArmadaUpdate::Installing(_) => (
+                "Updating DS Forever Armada",
+                column![body_text(
+                    "Downloading, verifying, and restarting Armada…",
+                    layout
+                )],
+            ),
+            ArmadaUpdate::Failed(error) => (
+                "Armada update failed",
+                column![
+                    body_text(error, layout),
+                    control_with_label(launcher, Action::SkipArmadaUpdate, "Continue", Shrink, true, layout),
+                ],
+            ),
+        },
         Page::Folder(detail) if launcher.region.is_none() => (
             "Choose a game region",
             column![body_text(detail, layout), region_options(launcher, layout)],
@@ -650,6 +694,8 @@ fn control<'a>(
         Action::ConfigureLogin => "Battle.net login",
         Action::ManualLogin => "Use game sign-in",
         Action::Update => "Update",
+        Action::UpdateArmada => "Update and restart",
+        Action::SkipArmadaUpdate => "Skip for this launch",
         Action::Retry => "Try again",
         Action::CancelSetup => "Cancel",
         Action::Play => "Play",
@@ -693,6 +739,7 @@ fn control_with_label<'a>(
         Action::Play
         | Action::Install
         | Action::Update
+        | Action::UpdateArmada
         | Action::Retry
         | Action::UseFolder
         | Action::SaveLogin => skin::Button::Red,

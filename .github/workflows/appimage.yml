@@ -43,11 +43,18 @@ jobs:
           cargo build --locked --release --manifest-path armada/Cargo.toml
       - name: Build
         run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            export APPIMAGE_RELEASE_TAG="$GITHUB_REF_NAME"
+          fi
           armada/build-casc.sh "$RUNNER_TEMP/dsf-casc-read"
           bash armada/touch/build-post.sh "$RUNNER_TEMP/post.exe"
           APPIMAGE_CASC_HELPER="$RUNNER_TEMP/dsf-casc-read" APPIMAGE_TOUCH_HELPER="$RUNNER_TEMP/post.exe" \
             armada/build.sh dist/DS-Forever-Armada-aarch64.AppImage
-          APPIMAGE_EXTRACT_AND_RUN=1 dist/DS-Forever-Armada-aarch64.AppImage --version
+          version=$(APPIMAGE_EXTRACT_AND_RUN=1 dist/DS-Forever-Armada-aarch64.AppImage --version)
+          printf '%s\n' "$version"
+          if [[ -n ${APPIMAGE_RELEASE_TAG:-} ]]; then
+            test "$version" = "ds-forever-armada ${APPIMAGE_RELEASE_TAG#v}"
+          fi
           armada/runtime-source.sh dist/AppImage-runtime-source.tar.gz
           cd dist
           sha256sum DS-Forever-Armada-aarch64.AppImage \
