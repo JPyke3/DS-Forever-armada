@@ -3112,8 +3112,8 @@ end
 -- and auto repair"; the picks: one switch for accepting AND turning in guide quests, "auto vendor" = selling greys and buying what a
 -- step needs, Polestar keeps what DS Forever set (nothing put back at log out). Polestar's own options (its public namespace, Polestar
 -- = ns: Get / Set, read live by its handlers): bit 1 quest = behavior.autoAccept + behavior.autoTurnin, bit 2 vendor = qol.sellJunk +
--- qol.buyGoals, bit 4 repair = qol.autoRepair. The choice is this character's (WowCompanionDB.pqol[name-realm], 0 = all off until the
--- app says otherwise) and written into Polestar at every log in and every choice, out of combat. Pad row "pnav": 38, then the mask.
+-- qol.buyGoals, bit 4 repair = qol.autoRepair. The choice is this character's (WowCompanionDB.pqol[name-realm], legacy grouped choice).
+-- Once a quick setting is changed, Polestar owns the individual saved values. Pad row "pnav": 38, then the mask.
 -- Answers {"type":"pqol", have, m = what Polestar does now, w = the choice}.
 WC.pqol = { PATHS = { { 1, "behavior.autoAccept" }, { 1, "behavior.autoTurnin" }, { 2, "qol.sellJunk" }, { 2, "qol.buyGoals" }, { 4, "qol.autoRepair" } } }
 function WC.pqol.ns()
@@ -3128,7 +3128,13 @@ function WC.pqol.want()
     local db = type(WowCompanionDB) == "table" and type(WowCompanionDB.pqol) == "table" and WowCompanionDB.pqol or nil
     local k = WC.pqol.key()
     local v = db and k and db[k]
-    return type(v) == "number" and v or 0
+    return type(v) == "number" and v or nil
+end
+function WC.pqol.release()
+    local k = WC.pqol.key()
+    if k and type(WowCompanionDB) == "table" and type(WowCompanionDB.pqol) == "table" then
+        WowCompanionDB.pqol[k] = nil
+    end
 end
 -- what Polestar does now, as the mask (a bit is on only when every option of it is on)
 function WC.pqol.now()
@@ -3153,6 +3159,7 @@ function WC.pqol.apply()
     if InCombatLockdown() then WC.pqol.pending = true; return end      -- Polestar's own listeners may touch its secure step button
     WC.pqol.pending = nil
     local w = WC.pqol.want()
+    if w == nil then return end
     for _, e in ipairs(WC.pqol.PATHS) do
         local on = (math.floor(w / e[1]) % 2) == 1
         local ok, v = pcall(P.Get, e[2])
@@ -3184,7 +3191,7 @@ do
     -- the state every 15 s (an app that connected later learns it); Polestar's own panel changed: ours again (it is the one switch)
     C_Timer.NewTicker(15, function()
         local n, w = WC.pqol.now(), WC.pqol.want()
-        if n ~= nil and n ~= w and not InCombatLockdown() then pcall(WC.pqol.apply) end
+        if w ~= nil and n ~= nil and n ~= w and not InCombatLockdown() then pcall(WC.pqol.apply) end
         WC.pqol.say()
     end)
 end
@@ -3462,6 +3469,7 @@ function WC.pskip.say(op, ok, why, i)
             u = (okS and sk and type(u) == "number") and u or nil }))
         WC.push()
     end)
+    return ok, why, i
 end
 -- pk3: the step doc now (after a skip / previous), not at the next second
 function WC.pskip.now()
@@ -3482,7 +3490,7 @@ function WC.pskip.skip()
     if type(s) ~= "number" then return WC.pskip.say("skip", false, "no step") end
     WC.pskip.push(gid, s)
     pcall(WC.pskip.now)                                                 -- pk3: the new step (and its u) to the app at once
-    WC.pskip.say("skip", true, nil, s)
+    return WC.pskip.say("skip", true, nil, s)
 end
 function WC.pskip.prev()
     local E, P = WC.pskip.engine()
@@ -3511,7 +3519,7 @@ function WC.pskip.prev()
             end
         end
     end
-    WC.pskip.say("prev", false, "nothing")
+    return WC.pskip.say("prev", false, "nothing")
 end
 -- the step doc, once a second (and at once after a skip / previous: WC.pskip.now, pk3)
 function WC.pstep.tick()
@@ -3541,19 +3549,15 @@ C_Timer.NewTicker(1, function() pcall(WC.pstep.tick) end)
 -- LOOK at it (Polestar's own Goto: a saved look, the live step stays), goals ticked in a step's details (Polestar's ToggleGoal),
 -- Change guide / Choose your path / Reset refused in a fight (Skip, Previous, Look and Back work there), a waiting path choice on
 -- Home's light blue row, Change guide = open guides, Suggested, then folders, and a "Polestar · <zone>" header on Home's list.
--- Polestar's Engine is its PRIVATE namespace (Polestar = ns, Core/Init.lua), frozen by our v0.2.5 pin (ThirdPartyAddons): every name
--- used here is checked against the pinned source (tools/test_polestar_tab.py), so a pin bump must re-run that guard.
 -- READS (docs): pguide (pg1, always while Polestar is loaded: the guide, its shown / live step, progress, a waiting choice, outlevelled,
 -- the start gate; on change, at most once a second, and every 15 s; {have = false} once when no Polestar we know is there), and only
 -- while the app says the tab is open (op 13, 60 s; the app re-says it every 20 s with stamp 469, which resends nothing) the step statuses
 -- and the tabs in pguide, pgsteps (step titles in chunks of 40), pglist (the guides this character can follow: Guides.GuideMatches,
 -- folders as Polestar's picker), pgstep (one step's goals) and pgroute (a path choice). The step views are read ~20 a frame (the
 -- Thor's CPU). Every value goes through WC.isPlain (one secret value refuses the whole line).
--- WRITES, only on a press, only into Polestar's own per-character save, by Polestar's own Engine calls: Goto (the saved look; a skip
--- jumped to is undone), Unskip, SetGuide / SelectTab (its tabs), ChooseRoute (its route pick), ToggleGoal (its ticks), ResetProgress.
--- Never ns.Set (so Picker's / RouteChoice's ns.Set("ui.shown", true) is skipped on purpose: Polestar's window stays as the player set
--- it), never a window message (SHOW_PICKER, TOGGLE_FRAME, ...), never OfferRouteChoice / UI.Show* / RC.Hide, no slash command, no
--- Blizzard window call, nothing in WowCompanionDB. Combat: Load, Continue, Choose and Reset are refused (why = "combat"), never queued.
+-- The guide operations use Engine. Op 26 runs an advertised Polestar control,
+-- op 27 opens a new tab, 28 skips the shown step and 29 undoes the last skip.
+-- Only the explicit guide-window toggle changes ui.shown.
 -- pg3: ONE write not on a press - a finished (or no longer matching) active guide hands on to the guide that fits, by Polestar's own
 -- Engine.StartNext / Engine.SetGuide, out of combat (WC.pg.carryOn below: "pg3 THE GUIDE THAT FITS NOW"; pg4: again at a level up or new zone).
 -- FRAMED COMMANDS on the "pnav" row: 38 then 12 = a frame follows (the old 38 then 0-11 untouched; an older add-on ignores 12+):
@@ -3574,12 +3578,13 @@ C_Timer.NewTicker(1, function() pcall(WC.pstep.tick) end)
 -- "Undo my last skip" stay 38 then 10 / 11 (pk1).
 WC.pg = { V = "pg4", byHand = {}, carried = {}, OPEN_S = 60, EVERY_S = 15, CHUNK = 40, PER_FRAME = 20, SUGGEST = 5, TAP_S = 2, OPEN_KEEP = 469,
           -- op -> its args' count
-          LEN = { [13] = 0, [14] = 0, [15] = 2, [16] = 0, [17] = 2, [18] = 1, [19] = 0, [20] = 1, [21] = 0, [22] = 2, [23] = 3, [24] = 0, [25] = 0 },
+          LEN = { [13] = 0, [14] = 0, [15] = 2, [16] = 0, [17] = 2, [18] = 1, [19] = 0, [20] = 1, [21] = 0, [22] = 2, [23] = 3, [24] = 0, [25] = 0,
+                  [26] = 3, [27] = 2, [28] = 2, [29] = 0 },
           -- ops refused in a fight (D3): Load guide, Continue, Choose route, Reset
-          FIGHT = { [17] = true, [18] = true, [20] = true, [21] = true },
+          FIGHT = { [17] = true, [18] = true, [20] = true, [21] = true, [26] = true, [27] = true },
           CATS = { "Leveling", "Class", "Professions", "Reputation", "Exploration", "Legacy", "Collectibles" },
           MSGS = { "STEP_CHANGED", "STEP_UPDATED", "GUIDE_CHANGED", "TABS_CHANGED", "ROUTE_CHOICE", "ROUTE_CHOSEN", "GUIDE_COMPLETED",
-                   "PLAYER_SKIPPED_STEP", "PACKS_CHANGED" },
+                   "PLAYER_SKIPPED_STEP", "PACKS_CHANGED", "PINS_CHANGED", "FREE_MODE" },
           dirtyAt = nil, stepsDirty = true, sentAt = -100, sig = nil, openAt = nil }
 -- Polestar's Engine and Guides (and its namespace), or nil when this is not a Polestar we know
 function WC.pg.api()
@@ -3634,6 +3639,7 @@ function WC.pg.listen()
         local steps = m ~= "STEP_UPDATED"
         pcall(P.On, m, function() WC.pg.dirty(steps) end)
     end
+    pcall(P.On, "SETTING_CHANGED", function() WC.pg.dirty(false) end)
     WC.pg.heard = true
 end
 function WC.pg.player(P)
@@ -3813,22 +3819,175 @@ function WC.pg.listDoc(E, G, P)
     return { type = "pglist", v = WC.pg.V, ls = ls, f = folders, g = out }, index
 end
 
+-- Each published slot describes a single Polestar action. Rebuild the slots on
+-- receipt so a delayed tap cannot target a different quest, tab or setting.
+function WC.pg.controls(E, P, id, step, wanted)
+    local menu, selected = {}, nil
+    local function add(key, run, value, label, target)
+        if type(run) ~= "function" then return end
+        local token = table.concat({ tostring(id), key, tostring(target), tostring(value) }, "\n")
+        menu[#menu + 1] = { k = key, s = WC.pg.hash(token), v = value, t = WC.pg.plain(label, 100) }
+        if wanted == #menu then selected = run end
+    end
+    local function read(fn, ...)
+        if type(fn) == "function" then
+            local ok, v = pcall(fn, ...)
+            if ok then return v end
+        end
+    end
+    local function flag(v) return v and 1 or 0 end
+    local ui, nav, c = P.UI or {}, P.Nav or {}, P.Compat or {}
+    local hidden = read(P.Hidden) or (WC.hub and read(WC.hub.psHid))
+    local kind = read(E.GuideKind)
+    local function allows(entry)
+        return not kind or not P.GuideKinds or read(P.GuideKinds.Menu, kind, entry)
+    end
+    if type(P.Paused) == "function" and type(P.TogglePaused) == "function" then
+        local paused = P.Paused() ~= nil
+        add("pause", function() P.TogglePaused(); return (P.Paused() ~= nil) ~= paused end, flag(paused))
+    end
+    if not hidden then
+        add("lookup", ui.ShowLookup)
+        add("report", ui.ShowReport)
+        if type(ui.ShowOptions) == "function" then
+            add("options", function()
+                if ui.LoadOptions and not ui.LoadOptions() then return false, "options" end
+                ui.ShowOptions()
+            end)
+        end
+        local game = P.Arcade and read(P.Arcade.MenuGame)
+        if game and game.id and type(P.Arcade.Open) == "function" then
+            add("arcade", function() return P.Arcade.Open(game.id) end, nil, game.play, game.id)
+        end
+        local unused = allows("questLog") and P.RoutePlan and read(P.RoutePlan.Unneeded)
+        if unused and #unused > 0 then add("cleanup", ui.ShowQuestRoom, #unused) end
+    end
+    local ready = allows("handins") and P.Handins and read(P.Handins.Ready)
+    if ready and #ready > 0 and type(ui.GuideCarried) == "function" then
+        add("handins", function() return not not ui.GuideCarried() end, #ready)
+    end
+    local free = P.Free
+    if allows("free") and free and type(free.IsOn) == "function" and type(free.Toggle) == "function" then
+        local on = free.IsOn()
+        add("free", function()
+            if on and free.Stop then free.Stop() else free.Toggle() end
+            return free.IsOn() ~= on
+        end, flag(on))
+    end
+    local frame = ui.GuideFrame
+    if frame and read(frame.SizeChanged) then add("size", frame.ResetSize) end
+    local tabs = read(E.GetTabs) or {}
+    if #tabs < (E.MAX_TABS or 6) then
+        local closed = read(E.ClosedTabs)
+        local last = closed and closed[1]
+        if last and last.guideId and type(E.ReopenClosedTab) == "function" then
+            add("reopen", function()
+                local ok = E.ReopenClosedTab(last.guideId) ~= nil
+                if ok then WC.pg.picked(E, last.guideId) end
+                return ok
+            end, nil, last.title, last.guideId)
+        end
+    end
+    local nextId = id and read(E.NextGuide, id)
+    if nextId and type(E.StartNext) == "function" then
+        local nextGuide = read(P.Guides.Get, nextId)
+        if nextGuide then
+            add("next", function() return E.StartNext(id) end, nil, nextGuide.title, nextId)
+        end
+    end
+    if type(E.PinQuest) == "function" and type(E.IsPinned) == "function" and step then
+        local view, seen = read(E.GetStepView, step), {}
+        for _, goal in ipairs(view and view.goals or {}) do
+            local q = WC.pg.num(goal.quest)
+            if q and not seen[q] and read(c.IsOnQuest, q) then
+                seen[q] = true
+                local pinned = E.IsPinned(q)
+                if pinned or read(c.IsQuestReadyForTurnIn, q) == false then
+                    add("pin", function() return E.PinQuest(q, not pinned) end, flag(pinned),
+                        read(c.GetQuestTitle, q) or tostring(q), q)
+                end
+            end
+        end
+    end
+    if read(nav.Trip) then add("endTrip", nav.EndTrip) end
+    local nearby = nav.nearby
+    if nearby and type(nearby.Go) == "function" then
+        local function service(item)
+            local key, line = item.key, item.line
+            if key and item.label and not item.known then
+                add("service", function() return nearby.Go(key, line) end, nil, item.label, key .. "/" .. tostring(line))
+            end
+        end
+        for _, item in ipairs(read(nearby.MenuItems) or {}) do
+            if item.page or item.weapons then
+                for _, sub in ipairs(item.page or item.weapons) do service(sub) end
+            else
+                service(item)
+            end
+        end
+    end
+    if WC.pqol.ns() then
+        local function option(key, path, automation, second)
+            local value = read(P.Get, path)
+            if value == nil or (second and read(P.Get, second) == nil) then return end
+            if key == "opacity" then
+                if WC.pg.num(value) then
+                    add(key, function(arg)
+                        P.Set(path, arg / 20)
+                        return P.Get(path) == arg / 20
+                    end, math.floor(value * 20 + 0.5))
+                end
+                return
+            end
+            local enabled = value == true or value == "transparent"
+            if second then enabled = enabled and P.Get(second) == true end
+            add(key, function()
+                local new = not enabled
+                if key == "transparent" then new = new and "transparent" or "standard" end
+                P.Set(path, new)
+                if second then P.Set(second, new) end
+                if P.Get(path) ~= new or (second and P.Get(second) ~= new) then return false end
+                if automation then WC.pqol.release() end
+            end, flag(enabled))
+        end
+        option("arrow", "nav.arrow")
+        option("lines", "nav.routeLines")
+        option("accept", "behavior.autoAccept", true)
+        option("turnin", "behavior.autoTurnin", true)
+        option("shown", "ui.shown")
+        option("locked", "ui.locked")
+        option("opacity", "ui.opacity")
+        option("vendor", "qol.sellJunk", true, "qol.buyGoals")
+        option("repair", "qol.autoRepair", true)
+        option("compact", "ui.compact")
+        option("transparent", "ui.style")
+    end
+    return menu, selected, hidden
+end
+
 -- ---- the summary (every 15 s and on change): what Home's header and the tab's top need
 function WC.pg.summary()
     local E, G, P = WC.pg.api()
     if not E then return { type = "pguide", v = WC.pg.V, have = false } end
     local id, g = WC.pg.active(E, G)
     local open = WC.pg.isOpen()
-    if id == nil then return { type = "pguide", v = WC.pg.V, have = true, none = true, tb = open or nil } end
-    local info = WC.pg.player(P)
-    local level = info and WC.pg.num(info.level) or nil
-    local d = { type = "pguide", v = WC.pg.V, have = true, gid = WC.pg.plain(tostring(id), 120), gs = WC.pg.hash(id),
-                t = WC.pg.plain(g.title, 80), z = WC.pg.zoneOf(P, g), zm = WC.pg.num(g.zone), lo = WC.pg.num(g.minLevel),
-                hi = WC.pg.num(g.maxLevel), tb = open or nil }
-    local sa = WC.pg.started                                           -- pg4: a guide we started between guides, for AS_S seconds
-    if sa and GetTime() - sa.at <= WC.pg.AS_S then d.as, d.an = sa.t, sa.n end
+    local d = { type = "pguide", v = WC.pg.V, have = true, tb = open or nil }
     local okI, s = pcall(E.GetStepIndex)
     d.s = okI and WC.pg.num(s) or nil
+    if open then
+        local ok, rows, _, hidden = pcall(WC.pg.controls, E, P, id, d.s)
+        if ok then d.tools, d.hidden = rows, hidden or nil end
+        local okT, tabs = pcall(E.GetTabs)
+        d.newTab = type(E.OpenTab) == "function" and okT and type(tabs) == "table" and #tabs < (E.MAX_TABS or 6) or nil
+    end
+    if id == nil then d.none = true; return d end
+    local info = WC.pg.player(P)
+    local level = info and WC.pg.num(info.level) or nil
+    d.gid, d.gs = WC.pg.plain(tostring(id), 120), WC.pg.hash(id)
+    d.t, d.z, d.zm = WC.pg.plain(g.title, 80), WC.pg.zoneOf(P, g), WC.pg.num(g.zone)
+    d.lo, d.hi = WC.pg.num(g.minLevel), WC.pg.num(g.maxLevel)
+    local sa = WC.pg.started                                           -- pg4: a guide we started between guides, for AS_S seconds
+    if sa and GetTime() - sa.at <= WC.pg.AS_S then d.as, d.an = sa.t, sa.n end
     if type(E.GetLiveStep) == "function" then local ok, l = pcall(E.GetLiveStep); d.l = ok and WC.pg.num(l) or nil end
     if type(E.GetStepCount) == "function" then local ok, n = pcall(E.GetStepCount); d.n = ok and WC.pg.num(n) or nil end
     if type(E.GetProgress) == "function" then
@@ -3895,6 +4054,7 @@ function WC.pg.stepDoc(E, gs, i)
     for _, gv in ipairs(type(v.goals) == "table" and v.goals or {}) do
         if type(gv) == "table" and not gv.folded and gv.status ~= "na" then
             local e = { g = WC.pg.num(gv.index), s = WC.pg.plain(gv.status, 12), x = WC.pg.plain(gv.text, 160),
+                        k = WC.pg.plain(gv.t, 24), who = WC.pg.plain(gv.npcName, 80),
                         tk = gv.tickable and true or nil, ti = gv.ticked and true or nil }
             if type(gv.progress) == "table" then
                 local c, m = WC.pg.num(gv.progress.cur), WC.pg.num(gv.progress.max)
@@ -4049,11 +4209,12 @@ function WC.pg.opened()
     WC.pg.flush(true)
 end
 
--- Armada has no Android tab lease. Refresh on a fresh snapshot and keep the sliced pass on changes.
+-- Give log-only clients an initial pass. Once the room takes the lease, only
+-- the room renews it. A heartbeat must not reopen a closed menu.
 if WC.onSnapshot then
     WC.onSnapshot("polestar", function(reason)
         if not WC.pg.api() then return end
-        if reason == "login" or reason == "manual" or (reason == "heartbeat" and not WC.pg.isOpen()) then
+        if reason == "login" or reason == "manual" then
             WC.pg.opened()
         end
     end)
@@ -4061,14 +4222,18 @@ end
 
 -- ---- one framed command: run it when whole, right and still meant for what Polestar shows
 function WC.pg.run(op, stamp, a)
-    local E, G = WC.pg.api()
+    local E, G, P = WC.pg.api()
     -- op 13's stamp: OPEN_KEEP (469) = the app's 20 s "still open" (the open goes on, nothing resent: the design's CPU rule, statuses
     -- only on Polestar's changes; a lapsed open is a fresh one); any other (the app's 468) = the tab opened (everything again, the pass)
     if op == 13 then
         if stamp == WC.pg.OPEN_KEEP and WC.pg.isOpen() then WC.pg.openAt = GetTime(); pcall(WC.pg.listen) else WC.pg.opened() end
         return WC.pg.say(op, true)
     end
-    if op == 14 then WC.pg.openAt = nil; return WC.pg.say(op, true) end
+    if op == 14 then
+        WC.pg.openAt, WC.pg.passN = nil, (WC.pg.passN or 0) + 1
+        WC.pg.dirty(false)
+        return WC.pg.say(op, true)
+    end
     if not E then return WC.pg.say(op, false, "no Polestar") end
     if WC.pg.FIGHT[op] and InCombatLockdown() then return WC.pg.say(op, false, "combat") end
     pcall(WC.pg.listen)
@@ -4080,13 +4245,33 @@ function WC.pg.run(op, stamp, a)
         WC.pg.flush(true)
         pcall(WC.pskip.now)                                              -- (Home's light blue row: the step doc at once too)
     end
-    if op == 17 then                                                     -- load guide #k of the list (stamped with the list's ls)
+    if op == 26 then                                                     -- a menu slot and optional opacity (6..20)
+        local k, value = a[1] * 36 + a[2], a[3]
+        local rows, run = WC.pg.controls(E, P, id, E.GetStepIndex(), k)
+        if not run or rows[k].s ~= stamp then
+            WC.pg.flush(true)
+            return WC.pg.say(op, false, "changed")
+        end
+        local opacity = rows[k].k == "opacity"
+        if (opacity and (value < 6 or value > 20)) or (not opacity and value ~= 0) then
+            return WC.pg.say(op, false, "garbled")
+        end
+        local ok, result, why = pcall(run, opacity and value or nil)
+        WC.pg.dirty(false)
+        WC.pg.flush(true)
+        if not ok or result == false then return WC.pg.say(op, false, ok and why or "refused", k) end
+        return WC.pg.say(op, true, nil, k)
+    end
+    if op == 17 or op == 27 then                                         -- load or open in a new tab
         local k = a[1] * 36 + a[2]
         if WC.pg.ls == nil or stamp ~= WC.pg.ls or not (WC.pg.listIds and WC.pg.listIds[k]) then return WC.pg.say(op, false, "changed") end
-        if type(E.SetGuide) ~= "function" then return WC.pg.say(op, false, "no Polestar") end
-        WC.pg.picked(E, WC.pg.listIds[k])                                -- pg3: a guide the player chose by hand
-        local ok, r = pcall(E.SetGuide, WC.pg.listIds[k])
-        if not ok or r == false then return WC.pg.say(op, false, "refused") end
+        local fn = E.SetGuide
+        if op == 27 then fn = E.OpenTab end
+        if type(fn) ~= "function" then return WC.pg.say(op, false, "unavailable") end
+        local target = WC.pg.listIds[k]
+        local ok, r = pcall(fn, target)
+        if not ok or r == false or (op == 27 and not r) then return WC.pg.say(op, false, "refused") end
+        WC.pg.picked(E, target)
         now(); return WC.pg.say(op, true, nil, k)
     end
     if op == 18 then                                                     -- continue tab t (stamped with that tab's guide)
@@ -4096,8 +4281,8 @@ function WC.pg.run(op, stamp, a)
         if type(tab) ~= "table" or WC.pg.hash(tab.guideId) ~= stamp then return WC.pg.say(op, false, "changed") end
         if type(E.SelectTab) ~= "function" then return WC.pg.say(op, false, "no Polestar") end
         WC.pg.picked(E, tab.guideId)
-        local ok = pcall(E.SelectTab, t)
-        if not ok then return WC.pg.say(op, false, "refused") end
+        local ok, result = pcall(E.SelectTab, t)
+        if not ok or result == false then return WC.pg.say(op, false, "refused") end
         now(); return WC.pg.say(op, true, nil, t)
     end
     if op == 19 or op == 20 then                                         -- the path choice: read it / choose option o
@@ -4121,8 +4306,14 @@ function WC.pg.run(op, stamp, a)
     if id == nil or stamp ~= gs then return WC.pg.say(op, false, "changed") end
     local okN, n = pcall(E.GetStepCount)
     n = okN and WC.pg.num(n) or 0
+    if op == 28 or op == 29 then
+        if op == 28 and E.GetStepIndex() ~= a[1] * 36 + a[2] then return WC.pg.say(op, false, "changed") end
+        local fn = op == 28 and WC.pskip.skip or WC.pskip.prev
+        return WC.pg.say(op, fn())
+    end
     if op == 24 or op == 25 then                                         -- pg2: Next / Previous step (Polestar's Engine.Next / Prev: a look)
-        local fn = (op == 24) and E.Next or E.Prev
+        local fn = E.Prev
+        if op == 24 then fn = E.Next end
         if type(fn) ~= "function" then return WC.pg.say(op, false, "no Polestar") end
         local okI, s0 = pcall(E.GetStepIndex)
         local ok = pcall(fn)
@@ -4143,10 +4334,19 @@ function WC.pg.run(op, stamp, a)
         if op == 15 then
             if type(E.Goto) ~= "function" then return WC.pg.say(op, false, "no Polestar") end
             local ok = pcall(E.Goto, i)
-            if not ok then return WC.pg.say(op, false, "refused") end
+            if not ok or E.GetStepIndex() ~= i then return WC.pg.say(op, false, "refused") end
             now(); return WC.pg.say(op, true, nil, i)
         end
         if type(E.ToggleGoal) ~= "function" then return WC.pg.say(op, false, "no Polestar") end
+        local current = WC.pg.stepDoc(E, gs, i)
+        local allowed = false
+        for _, goal in ipairs(current and current.g or {}) do
+            if goal.g == a[3] and (goal.ti or (goal.tk and goal.s ~= "done")) then allowed = true; break end
+        end
+        if not allowed then
+            if current then WC.pg.send(current) end
+            return WC.pg.say(op, false, "nothing", i)
+        end
         local ok, r = pcall(E.ToggleGoal, i, a[3])
         if not ok or r == false then
             local okD, sd = pcall(WC.pg.stepDoc, E, gs, i)              -- (the goal as it stands: done by live state, or gone)
@@ -4174,8 +4374,8 @@ function WC.pg.run(op, stamp, a)
     end
     if op == 21 then                                                     -- reset this guide's ticks, skips and look (the app asked first)
         if type(E.ResetProgress) ~= "function" then return WC.pg.say(op, false, "no Polestar") end
-        local ok = pcall(E.ResetProgress)
-        if not ok then return WC.pg.say(op, false, "refused") end
+        local ok, result = pcall(E.ResetProgress)
+        if not ok or result == false then return WC.pg.say(op, false, "refused") end
         now(); return WC.pg.say(op, true)
     end
     WC.pg.say(op, false, "garbled")
@@ -4193,8 +4393,8 @@ function WC.pg.frameTap(fr)
     if sum % 36 ~= d[total] then WC.pg.say(op, false, "garbled"); return true end
     local args = {}
     for j = 1, len do args[j] = d[3 + j] end
-    local ok, err = pcall(WC.pg.run, op, d[2] * 36 + d[3], args)
-    if not ok then WC.pg.say(op, false, tostring(err):sub(1, 120)) end
+    local ok = pcall(WC.pg.run, op, d[2] * 36 + d[3], args)
+    if not ok then WC.pg.say(op, false, "refused") end
     return true
 end
 
