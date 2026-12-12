@@ -1,6 +1,8 @@
 use super::{Dialog, DialogButton, Docs, doc_flag, doc_object, doc_rows, doc_text, doc_whole};
 use serde_json::{Map, Value};
 
+pub(crate) mod commerce;
+
 impl Docs {
     pub(crate) fn dialog(&self) -> Option<&Dialog> {
         let dialogs = self.dialogs.as_ref()?;

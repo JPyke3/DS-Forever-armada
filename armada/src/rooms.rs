@@ -556,7 +556,7 @@ fn stat(caption: &'static str, value: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn coin_text(copper: u64) -> String {
+pub(crate) fn coin_text(copper: u64) -> String {
     [
         (copper / 10_000, "g"),
         (copper / 100 % 100, "s"),

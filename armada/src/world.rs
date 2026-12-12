@@ -1007,8 +1007,8 @@ pub struct Docs {
     pub damage: Option<DamageMeter>,
     pub dialogs: Option<Dialogs>,
     pub interact: Option<Interact>,
-    pub(crate) space_revision: u64,
     pub(crate) shop: Option<Shop>,
+    pub(crate) modal_revision: u64,
     pub polestar: Polestar,
     pub questie: Questie,
     pub journal: Journal,
@@ -1040,8 +1040,10 @@ impl Docs {
                 let next = Interact::parse(&doc);
                 if self.interact.as_ref().and_then(|i| i.space.as_ref())
                     != next.as_ref().and_then(|i| i.space.as_ref())
+                    || self.interact.as_ref().and_then(|i| i.commerce.as_ref())
+                        != next.as_ref().and_then(|i| i.commerce.as_ref())
                 {
-                    self.space_revision = self.space_revision.wrapping_add(1);
+                    self.modal_revision = self.modal_revision.wrapping_add(1);
                 }
                 keep(&mut self.interact, next)
             }
@@ -1634,6 +1636,7 @@ pub struct CraftSpace {
 pub struct Interact {
     pub craft: Option<CraftSpace>,
     pub(crate) space: Option<interact::Space>,
+    pub(crate) commerce: Option<interact::commerce::Commerce>,
     pub(crate) tip: Option<interact::Tip>,
     pub(crate) window: Option<std::sync::Arc<npc::Window>>,
     pub version: Option<String>,
@@ -1681,6 +1684,7 @@ impl Interact {
             window: npc::Window::parse(doc),
             version: doc_text(doc, "iv", 8),
             space: interact::Space::parse(doc),
+            commerce: interact::commerce::Commerce::parse(doc, nav),
             tip: interact::Tip::parse(doc, nav),
             open: doc_flag(nav, "on")
                 || doc_flag(doc, "on")
