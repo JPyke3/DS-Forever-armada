@@ -1661,6 +1661,21 @@ pub(super) fn controller<'a>(
                         "jump" => tr("Jump"),
                         _ => kind,
                     };
+                    let cooldown =
+                        if controller.cooldown_numbers && state["u"] != 0 && state["m"] != 1 {
+                            world
+                                .docs
+                                .holds
+                                .action_cd(
+                                    index,
+                                    slot as usize - 1,
+                                    action,
+                                    actionbar["hudS"]["c"] == true,
+                                )
+                                .and_then(|cd| cd.label(std::time::Instant::now()))
+                        } else {
+                            None
+                        };
                     let state = if state["r"].as_u64() == Some(0) {
                         tr("Out of range")
                     } else if state["m"].as_u64() == Some(1) {
@@ -1673,7 +1688,10 @@ pub(super) fn controller<'a>(
                     let slot = slot as usize - 1;
                     entries.push(Entry {
                         title: or(word(&action["n"]), || fixed.into()),
-                        subtitle: button_name(slot, controller).into(),
+                        subtitle: joined([
+                            button_name(slot, controller).into(),
+                            cooldown.unwrap_or_default(),
+                        ]),
                         position: Some(PAD_POSITIONS[controller.position_of(slot)]),
                         icon: icon_id(&look["i"]).or_else(|| icon_id(&action["i"])),
                         details: vec![state.into()],

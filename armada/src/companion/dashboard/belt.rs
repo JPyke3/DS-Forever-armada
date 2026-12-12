@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{
     Dashboard, FRAME_EDGE, Slot,
-    hud::{Contact, slot_label},
+    hud::{Contact, countdown, slot_label},
 };
 use crate::companion::{
     CONTROLLER, Companion, Message, Page,
@@ -370,6 +370,7 @@ fn down(event: canvas::Event, cursor: mouse::Cursor) -> Option<(Contact, Point)>
 #[derive(Clone)]
 pub(super) struct CastBelt<'a> {
     pub(super) dashboard: &'a Dashboard,
+    pub(super) numbers: bool,
     pub(super) slots: [Option<&'a Slot>; 8],
     pub(super) range: std::ops::Range<usize>,
     pub(super) interactive: bool,
@@ -447,6 +448,9 @@ impl CastBelt<'_> {
             if slot.dimmed {
                 frame.fill(&recess, Color::from_rgba(0.0, 0.0, 0.0, 0.55));
             }
+            if self.numbers {
+                countdown(frame, self.dashboard.now, slot.cooldown, center, size);
+            }
             if let Some(count) = slot.count {
                 let position = center + Vector::new(size * 0.30, size * 0.31);
                 label(
@@ -506,7 +510,10 @@ impl canvas::Program<Message> for CastBelt<'_> {
 }
 
 // Keep the original contact while it moves between panes or off the strip.
-pub(in crate::companion) struct Overlay<'a>(pub(in crate::companion) &'a Dashboard);
+pub(in crate::companion) struct Overlay<'a> {
+    pub(in crate::companion) dashboard: &'a Dashboard,
+    pub(in crate::companion) numbers: bool,
+}
 
 impl canvas::Program<Message> for Overlay<'_> {
     type State = ();
@@ -521,7 +528,7 @@ impl canvas::Program<Message> for Overlay<'_> {
         use canvas::Event::{Mouse, Touch};
         use mouse::{Button::Left, Event::*};
         use touch::Event::*;
-        let editor = &self.0.editor;
+        let editor = &self.dashboard.editor;
         if let Some((contact, point)) = down(event.clone(), cursor) {
             if editor.press.is_some() {
                 return (Status::Captured, None);
@@ -573,7 +580,7 @@ impl canvas::Program<Message> for Overlay<'_> {
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let dashboard = self.0;
+        let dashboard = self.dashboard;
         let editor = &dashboard.editor;
         let colors = skin::colors(theme);
         let mut frame = paint::frame(renderer, bounds);
@@ -638,6 +645,7 @@ impl canvas::Program<Message> for Overlay<'_> {
             let slots = belt.visible(dashboard.combat, dashboard.party_mode);
             CastBelt {
                 dashboard,
+                numbers: self.numbers,
                 slots,
                 range: 0..8,
                 interactive: false,
@@ -734,6 +742,7 @@ mod tests {
         let dashboard = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.);
         let belt = CastBelt {
             dashboard: &dashboard,
+            numbers: false,
             slots: [None; 8],
             range: 0..8,
             interactive: true,
@@ -753,8 +762,12 @@ mod tests {
         else {
             panic!()
         };
+        let overlay = Overlay {
+            dashboard: &dashboard,
+            numbers: false,
+        };
         let (_, Some(Message::Belt(end))) =
-            Overlay(&dashboard).update(&mut (), up, STRIP, mouse::Cursor::Unavailable)
+            overlay.update(&mut (), up, STRIP, mouse::Cursor::Unavailable)
         else {
             panic!()
         };

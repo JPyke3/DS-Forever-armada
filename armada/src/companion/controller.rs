@@ -111,6 +111,7 @@ pub(super) enum Change {
     Location(Location),
     Glyphs(Glyphs),
     Hold(HoldTime),
+    CooldownNumbers(bool),
     Open(Kind, Option<Open>),
     Pick(Kind, Option<Pick>),
     Defaults,
@@ -131,6 +132,8 @@ struct Preferences {
     glyphs: Option<Glyphs>,
     #[serde(deserialize_with = "legacy_choice")]
     hold: Option<HoldTime>,
+    #[serde(deserialize_with = "legacy_choice")]
+    cooldown_numbers: Option<bool>,
     #[serde(deserialize_with = "legacy_choice")]
     pause_open: Option<Open>,
     #[serde(deserialize_with = "legacy_choice")]
@@ -186,6 +189,7 @@ impl Preferences {
             }
             Change::Glyphs(choice) => prefs.glyphs = (choice != Glyphs::Auto).then_some(choice),
             Change::Hold(choice) => prefs.hold = (choice != HoldTime::Normal).then_some(choice),
+            Change::CooldownNumbers(on) => prefs.cooldown_numbers = on.then_some(true),
             Change::Open(kind, choice) => match kind {
                 Kind::Pause => prefs.pause_open = choice,
                 Kind::Item => prefs.item_open = choice,
@@ -251,6 +255,7 @@ pub(crate) struct Display {
     nintendo: bool,
     pub(crate) glyphs: Glyphs,
     pub(crate) hold: Duration,
+    pub(crate) cooldown_numbers: bool,
 }
 
 impl Display {
@@ -371,6 +376,7 @@ impl State {
             },
             glyphs: self.prefs.glyphs.unwrap_or_default(),
             hold: self.prefs.hold.unwrap_or_default().duration(),
+            cooldown_numbers: self.prefs.cooldown_numbers.unwrap_or_default(),
         }
     }
 
@@ -389,6 +395,7 @@ impl State {
         let location = prefs.location.unwrap_or_default();
         let glyphs = prefs.glyphs.unwrap_or_default();
         let hold = prefs.hold.unwrap_or_default();
+        let numbers = prefs.cooldown_numbers.unwrap_or_default();
         let locations = [
             ("Automatic", Location::Auto),
             ("Nintendo", Location::Nintendo),
@@ -445,6 +452,19 @@ impl State {
                         column![
                             choices(hold, hold_times, Change::Hold),
                             note("These options apply to the companion preview.")
+                        ]
+                    ),
+                    Card::new(
+                        Picture::Clock,
+                        "Cooldown numbers",
+                        if numbers { "On" } else { "Off" },
+                        column![
+                            choices(
+                                numbers,
+                                [("Off", false), ("On", true)],
+                                Change::CooldownNumbers
+                            ),
+                            note("Show time left on controller and tap-to-cast buttons.")
                         ]
                     ),
                 ]
@@ -558,6 +578,24 @@ fn wheel_card(kind: Kind, title: &'static str, prefs: &Preferences) -> settings:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cooldown_numbers_default_off_and_survive_restart_until_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("controller.json");
+        let read = || {
+            Preferences::read(&path)
+                .unwrap()
+                .cooldown_numbers
+                .unwrap_or_default()
+        };
+        assert!(!read());
+        Preferences::update(&path, Change::CooldownNumbers(true)).unwrap();
+        Preferences::update(&path, Change::Hold(HoldTime::Long)).unwrap();
+        assert!(read());
+        Preferences::update(&path, Change::Defaults).unwrap();
+        assert!(!read());
+    }
 
     #[test]
     fn legacy_file_keeps_location_glyphs_and_wheel_rules_independent() {

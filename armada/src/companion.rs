@@ -39,6 +39,7 @@ pub(crate) mod paint;
 mod power;
 mod settings;
 mod trackpad;
+mod wings;
 
 use controller::{Kind as WheelKind, wheel};
 use dashboard::{Dashboard, Mode as DashboardMode};
@@ -206,9 +207,10 @@ impl std::fmt::Display for Display {
 #[derive(Debug, Clone)]
 enum Message {
     Opened(window::Id),
-    Closed(window::Id),
+    Window(window::Id, window::Event),
+    WingsHandle(window::Id, Option<u32>),
     Focused(bool),
-    HudWindowConfirmed(Display, bool),
+    HudWindowConfirmed(Display, bool, Option<platform::UpperOutput>),
     Monitors(u32),
     Resized(Size),
     ScaleFactor(f32),
@@ -264,7 +266,13 @@ pub fn run(
     let quit_launcher = Rc::new(Cell::new(false));
     let exit = Rc::clone(&quit_launcher);
     iced::daemon(
-        |_: &Companion, _| TITLE.to_owned(),
+        |c: &Companion, id| {
+            if id == c.window {
+                TITLE.to_owned()
+            } else {
+                "Armada Wings".to_owned()
+            }
+        },
         Companion::update,
         Companion::view,
     )
@@ -337,6 +345,7 @@ struct Companion {
     dungeon_visit: DungeonVisit,
     settings: settings::State,
     dashboard: Dashboard,
+    wings: wings::Layer,
     keyboard: Keyboard,
     trackpad: trackpad::Trackpad,
     rooms: rooms::RoomState,
@@ -446,6 +455,7 @@ impl Companion {
                 dungeon_visit: Default::default(),
                 settings,
                 dashboard,
+                wings: Default::default(),
                 keyboard,
                 trackpad,
                 rooms: rooms::RoomState::new(Rc::clone(&icons), addons, atlas),
@@ -475,7 +485,10 @@ impl Companion {
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             iced::time::every(Duration::from_millis(
-                if self.dashboard.charging() || self.dashboard.editor.animating() {
+                if self.dashboard.charging()
+                    || self.dashboard.editor.animating()
+                    || self.dashboard.top.moving()
+                {
                     33
                 } else if self.relayed_pad {
                     50
@@ -486,11 +499,13 @@ impl Companion {
             .map(|_| Message::Tick),
             platform::termination().map(|()| Message::Close),
             event::listen_with(|event, status, id| match event {
-                iced::Event::Window(window::Event::CloseRequested) => Some(Message::Close),
-                iced::Event::Window(window::Event::Resized(size)) => Some(Message::Resized(size)),
-                iced::Event::Window(window::Event::Closed) => Some(Message::Closed(id)),
-                iced::Event::Window(window::Event::Focused) => Some(Message::Focused(true)),
-                iced::Event::Window(window::Event::Unfocused) => Some(Message::Focused(false)),
+                iced::Event::Window(
+                    event @ (window::Event::CloseRequested
+                    | window::Event::Resized(_)
+                    | window::Event::Closed
+                    | window::Event::Focused
+                    | window::Event::Unfocused),
+                ) => Some(Message::Window(id, event)),
                 iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key: Key::Named(key),
                     modifiers,
@@ -549,8 +564,22 @@ impl Companion {
                     window::get_size(id).map(move |size| Message::Resized(size * ui_scale.recip())),
                 ])
             }
-            Message::Closed(id) if id == self.window => self.begin_close(),
-            Message::Opened(_) | Message::Closed(_) => Task::none(),
+            Message::Opened(_) => Task::none(),
+            Message::WingsHandle(id, handle) => self.wings.opened(id, handle),
+            Message::Window(id, event) if id != self.window => {
+                if event == window::Event::Closed {
+                    self.wings.closed(id);
+                }
+                Task::none()
+            }
+            Message::Window(_, event) => match event {
+                window::Event::Closed | window::Event::CloseRequested => self.begin_close(),
+                window::Event::Resized(size) => self.update(Message::Resized(size)),
+                window::Event::Focused | window::Event::Unfocused => {
+                    self.update(Message::Focused(event == window::Event::Focused))
+                }
+                _ => Task::none(),
+            },
             Message::Focused(focused) => {
                 let changed = self.focused != focused;
                 self.focused = focused;
@@ -573,7 +602,7 @@ impl Companion {
                 }
                 Task::none()
             }
-            Message::HudWindowConfirmed(display, confirmed) => {
+            Message::HudWindowConfirmed(display, confirmed, output) => {
                 let placement = if display == self.display && confirmed && self.secondary_display()
                 {
                     HudPlacement::Companion {
@@ -586,7 +615,7 @@ impl Companion {
                 if let Some(controls) = &mut self.controls {
                     controls.sync_hud(placement);
                 }
-                Task::none()
+                self.update_wings(output.filter(|_| display == self.display))
             }
             Message::Monitors(count) => {
                 if self.monitor_count == count {
@@ -1023,6 +1052,9 @@ impl Companion {
             self.leave_home_bags();
             self.dashboard.editor.dismiss();
         }
+        if character_changed || !in_world || self.log.world.docs.cast_layout.is_none() {
+            self.settings.cast = None;
+        }
         let page_focus = if let Page::EditHome(origin) = self.page
             && (character_changed || !in_world)
         {
@@ -1122,6 +1154,7 @@ impl Companion {
             }
         }
 
+        let secondary = self.secondary_display();
         if let Some(controls) = &mut self.controls {
             let arranging = controls.arranging_bar();
             controls.tick(in_world);
@@ -1148,6 +1181,24 @@ impl Companion {
                     Ok(_) => "WoW confirmed the previous character’s reset.".into(),
                     Err(why) => format!("Skill reset unconfirmed. {why}"),
                 };
+            }
+            if in_world {
+                let bottom = &self.settings.bottom;
+                let layout = bottom.layout();
+                controls.sync_bars(
+                    self.controller.display().cooldown_numbers,
+                    bottom
+                        .has_character()
+                        .then_some(crate::input_controls::CombatBars {
+                            top: layout.combat == bottom::Combat::Top,
+                            cast: layout.cast_top,
+                            swing: bottom.preferences().swing_timer,
+                            app: self.wings.ready()
+                                && self.display == Display::Lower
+                                && bottom.preferences().app_wings
+                                && secondary,
+                        }),
+                );
             }
             if self.page == Page::Room(BUFFS) {
                 controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
@@ -1189,17 +1240,19 @@ impl Companion {
                 transition = self.show(Page::Room(PROFESSIONS));
             }
         }
-        let hud = if self.controls.is_some() && self.secondary_display() {
+        let hud = if secondary && (self.controls.is_some() || self.dashboard.top.app_capable) {
             let display = self.display;
-            let confirmed = if display == Display::GamingMode {
+            if display == Display::GamingMode {
                 platform::gamescope_bottom_window(self.window)
+                    .map(move |ok| Message::HudWindowConfirmed(display, ok, None))
             } else {
-                platform::lower_fullscreen(self.window)
-            };
-            confirmed.map(move |confirmed| Message::HudWindowConfirmed(display, confirmed))
+                platform::lower_fullscreen(self.window).map(move |output| {
+                    Message::HudWindowConfirmed(display, output.is_some(), output)
+                })
+            }
         } else {
             self.hud_restored();
-            Task::none()
+            self.update_wings(None)
         };
         let mut navigation = Task::none();
         let mut relayed = false;
@@ -1619,7 +1672,12 @@ impl Companion {
                 && controls.finish_professions(&self.log.world)
                 && !pad_releasing
         });
-        released && self.hud_restored()
+        released
+            && self
+                .controls
+                .as_mut()
+                .is_none_or(InputControls::release_wings)
+            && self.hud_restored()
     }
 
     fn hud_restored(&mut self) -> bool {
@@ -1733,6 +1791,7 @@ impl Companion {
         self.power = Power::Idle;
         if self.page == Page::Settings {
             self.settings.bottom.dismiss_confirmation();
+            self.settings.cast = None;
             self.settings.game_exit_confirmation = false;
         }
         if matches!(self.page, Page::EditHome(_)) {
@@ -2114,7 +2173,10 @@ impl Companion {
         self.close_wheel()
     }
 
-    fn view(&self, _: window::Id) -> Element<'_, Message> {
+    fn view(&self, id: window::Id) -> Element<'_, Message> {
+        if id != self.window {
+            return self.wings_view();
+        }
         if self.power != Power::Idle {
             return self.power_view();
         }
@@ -2225,9 +2287,12 @@ impl Companion {
                     && self.log.world.in_world
                     && layout.belt != bottom::Belt::Off)
                     .then(|| {
-                        canvas(dashboard::belt::Overlay(&self.dashboard))
-                            .width(Fill)
-                            .height(Fill)
+                        canvas(dashboard::belt::Overlay {
+                            dashboard: &self.dashboard,
+                            numbers: self.controller.display().cooldown_numbers,
+                        })
+                        .width(Fill)
+                        .height(Fill)
                     }),
             )
             .into()
