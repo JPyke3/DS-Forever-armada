@@ -110,8 +110,11 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::starting(UNIX_EPOCH + seconds(1_796_472_000))
+    }
+
+    fn starting(start: SystemTime) -> Self {
         let (transport, taps) = mpsc::channel();
-        let start = UNIX_EPOCH + seconds(1_796_472_000);
         let controls = InputControls::with_transport(start, move |tap| {
             transport.send(tap).unwrap();
             Ok(())
@@ -2559,12 +2562,19 @@ fn disenchant_rare_prompt_and_secure_cell_require_the_same_live_item() {
 }
 
 fn profession_fixture() -> (Fixture, crate::world::World) {
-    let mut f = Fixture::new();
+    // Bag handoffs consult the running clock. Use whole log ticks for the
+    // simulated requests and leave room for the delayed acknowledgements.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut f = Fixture::starting(UNIX_EPOCH + seconds(now - 7));
+    f.now.steady -= seconds(5);
     let mut report = armada_pad_hub();
     let pad = &mut report["hub"]["pad"];
     pad["popupTop"] = json!(126);
-    pad["rows"] = json!({"prof":47,"profsel":48,"profopen":49,"iact":8,"pause":10});
-    pad["sizes"] = json!({"prof":40,"profsel":40,"profopen":4,"iact":40,"pause":60});
+    pad["rows"] = json!({"prof":47,"profsel":48,"profopen":49,"iact":8,"pause":10,"bagsort":4});
+    pad["sizes"] = json!({"prof":40,"profsel":40,"profopen":4,"iact":40,"pause":60,"bagsort":40});
     let mut w = crate::world::World::default();
     w.in_world = true;
     w.fields = json!({
@@ -2646,13 +2656,39 @@ fn professions_full_bag_return_only_checks_space_for_the_original_recipe() {
     let request = f.controls.take_profession_disenchant().unwrap();
     assert!(f.controls.take_profession_disenchant().is_none());
     let check = request.recheck_space(&w).unwrap();
+    let mut room = crate::rooms::professions::State::default();
+    room.enter(&w);
+    assert!(room.start_disenchant(&w, request));
+    w.fields["bagsctl"] = bag_ctl(1, "grid");
+    w.fields["bagsctl"]["covered"] = json!(true);
+    f.observe(json!({"type":"bagsctl","ctl":w.fields["bagsctl"]}));
+    assert!(!room.advance_trip(&w, &mut f.controls));
+    assert!(f.controls.pending.is_none());
+    w.fields["bagsctl"] = bag_ctl(2, "grid");
+    f.observe(json!({"type":"bagsctl","ctl":w.fields["bagsctl"]}));
+    assert!(!room.advance_trip(&w, &mut f.controls));
+    assert_eq!(coordinates(&f.receive()), (456., 20., 462., 22.));
+    w.fields["bagsctl"] = bag_ctl(3, "bulk");
+    assert!(!room.advance_trip(&w, &mut f.controls));
+    w.fields["bagsctl"] = bag_ctl(4, "grid");
+    assert!(room.advance_trip(&w, &mut f.controls));
+    room.resume();
+    w.fields["professions"]["mode"] = json!("page");
+    f.controls.state.next = None; // The tap cooldown elapsed during the bag visit.
+    assert!(!room.advance_trip(&w, &mut f.controls));
+    assert!(f.controls.pending.is_none());
+    w.fields["bagsctl"]["on"] = json!(false);
     w.fields["professions"]["sel"] = json!(11);
     assert!(f.controls.profession_action_at(&w, &check, f.now).is_err());
     w.fields["professions"]["sel"] = json!(10);
-    f.controls.profession_action_at(&w, &check, f.now).unwrap();
+    assert!(!room.advance_trip(&w, &mut f.controls));
+    assert!(!room.from_craft());
     assert_eq!(coordinates(&f.receive()), (588., 106., 594., 108.));
-    f.advance(seconds(1));
+    f.now = Clock::now();
+    f.advance(seconds(2));
     f.observe(json!({"type":"profack","v":"p30","op":"space","id":10,"ok":true,"res":"room"}));
+    assert!(f.controls.profession_status().contains("Press Create"));
+    assert!(!room.advance_trip(&w, &mut f.controls));
     assert!(f.taps.try_recv().is_err());
 }
 

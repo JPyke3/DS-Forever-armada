@@ -50,6 +50,10 @@ impl State {
         let Some(trip) = &mut self.trip else {
             return false;
         };
+        if !trip.request.matches(self.page, self.recipe, self.count) {
+            self.trip = None;
+            return false;
+        }
         let Some(recheck) = trip.request.recheck_space(world) else {
             self.trip = None;
             return false;
@@ -73,7 +77,9 @@ impl State {
             }
             Visit::Grid => return mode == Some(Mode::Grid),
             Visit::Returning(until) if now < until => {
-                if world.fields["professions"]["mode"] == "page"
+                if ctl["on"] != true
+                    && ctl["resume"] != true
+                    && world.fields["professions"]["mode"] == "page"
                     && controls.can_profession(world, &recheck)
                 {
                     controls.profession_action(world, &recheck);
@@ -146,7 +152,9 @@ impl State {
         .spacing(6);
         let cursor = dialog.cursor.as_deref();
         let rare = &space["rare"];
-        if !rare.is_null() {
+        if controls.is_none() {
+            content = content.push(note("Inspect only. Start WoW with Armada to make space."));
+        } else if !rare.is_null() {
             content = content.push(
                 text(format!(
                     "Delete {}? Press A to confirm or B to cancel.",
@@ -169,18 +177,24 @@ impl State {
             for first in (1..=slots).step_by(6) {
                 let mut tiles = row![].spacing(4);
                 for n in first..first + 6 {
+                    if n > slots {
+                        tiles = tiles.push(iced::widget::horizontal_space());
+                        continue;
+                    }
                     let item = rows(&bag["items"], 40)
                         .find(|i| i["slot"] == n)
                         .unwrap_or(&Value::Null);
                     let id = count(&item["id"]).unwrap_or(0);
                     let key = format!("bag {b} {n} {id}");
                     let selected = cursor == Some(&key);
-                    let label = if n > slots {
-                        String::new()
-                    } else if id == 0 {
+                    let label = if id == 0 {
                         "Empty".into()
                     } else {
-                        or(word(&item["name"]), || format!("Item {id}"))
+                        let name = or(word(&item["name"]), || format!("Item {id}"));
+                        match count(&item["count"]) {
+                            Some(n) if n > 1 => format!("{name} × {n}"),
+                            _ => name,
+                        }
                     };
                     let face = column![]
                         .push_maybe(art.icon(icon_id(&item["icon"])).map(|h| image_at(h, 26)))

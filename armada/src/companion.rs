@@ -1411,6 +1411,8 @@ impl Companion {
                 controls.leave_spellbook();
             } else if matches!(self.page, Page::Room(room) if room.key == "bags") {
                 controls.leave_bags();
+            } else if self.page == Page::Room(PROFESSIONS) {
+                controls.profession_visit(ProfessionAction::Free);
             }
         }
         if let Some(pad) = &self.pad {
@@ -1427,7 +1429,11 @@ impl Companion {
         let released = self.controls.as_mut().is_none_or(|controls| {
             let spellbook_released = controls.finish_spellbook();
             let pad_releasing = controls.service_pad_release();
-            spellbook_released && controls.finish_book() && controls.finish_bags() && !pad_releasing
+            spellbook_released
+                && controls.finish_book()
+                && controls.finish_bags()
+                && controls.finish_professions(&self.log.world)
+                && !pad_releasing
         });
         released && self.hud_restored()
     }

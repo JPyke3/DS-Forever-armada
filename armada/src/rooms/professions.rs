@@ -130,6 +130,11 @@ impl State {
         world: &World,
         controls: Option<&mut InputControls>,
     ) {
+        if matches!(event, Event::Search(_) | Event::Makeable | Event::SkillUp)
+            && self.category == Some(Category::Guide)
+        {
+            self.category = None;
+        }
         match event {
             Event::Page(page) => {
                 self.count = 1;
@@ -143,13 +148,8 @@ impl State {
             Event::Recipe(id, rid)
                 if self.page == Some(id) && recipe(book(world, id).0, rid).is_some() =>
             {
-                if self.category == Some(Category::Guide)
-                    || (self.category.is_none()
-                        && self.recipe.is_none()
-                        && guide::current(world, id).is_some())
-                {
+                if self.category == Some(Category::Guide) {
                     self.category = None;
-                    self.filter = Filter::default();
                 }
                 self.recipe = Some(rid);
                 self.count = 1;
@@ -160,6 +160,9 @@ impl State {
                 }
             }
             Event::Category(key) => {
+                if key == Category::Guide {
+                    self.filter = Filter::default();
+                }
                 self.category = Some(key);
                 self.recipe = None;
             }
@@ -196,6 +199,14 @@ impl State {
     }
 
     pub(crate) fn shortcut(&self, press: PadPress, world: &World) -> Option<Event> {
+        if world
+            .docs
+            .interact
+            .as_ref()
+            .is_some_and(|d| d.craft.is_some())
+        {
+            return None;
+        }
         match press {
             PadPress::PageLeft | PadPress::PageRight => {
                 let pages: Vec<_> = std::iter::once(None)
@@ -222,7 +233,9 @@ impl State {
                 if self.category == Some(Category::Guide)
                     || (self.category.is_none()
                         && self.recipe.is_none()
-                        && guide::current(world, self.page?).is_some()) =>
+                        && !self.filter.active()
+                        && (guide::current(world, self.page?).is_some()
+                            || self.tracker.saved_guide(self.page?).is_some())) =>
             {
                 Some(self.tracker.toggle(Target::Guide(self.page?)))
             }
@@ -409,7 +422,7 @@ impl State {
             .spacing(5),
         );
         let mut groups = rail::groups(world, book, live, &self.filter);
-        if let Some(g) = guide {
+        if let Some(g) = guide.filter(|_| !self.filter.active()) {
             groups.insert(
                 0,
                 rail::Group {
@@ -450,13 +463,11 @@ impl State {
         }
         let mut entries = column![].spacing(3);
         if group.items.is_empty() {
-            entries = entries.push(note(
-                if self.filter.query.is_empty() && !self.filter.skill_up && !self.filter.makeable {
-                    "No favorites yet. Select a star beside a recipe."
-                } else {
-                    "No matching recipes."
-                },
-            ));
+            entries = entries.push(note(if !self.filter.active() {
+                "No favorites yet. Select a star beside a recipe."
+            } else {
+                "No matching recipes."
+            }));
         }
         for &(r, can) in &group.items {
             let Some(rid) = icon_id(&r["id"]) else {
@@ -479,9 +490,9 @@ impl State {
             let button = action(face, self.recipe == Some(rid)).width(Fill);
             let marked = is_favorite(book, rid);
             let star = action(
-                text(if marked { "★" } else { "☆" })
-                    .size(19)
-                    .color(if marked { GOLD } else { MUTED }),
+                iced::widget::canvas(rail::Star(marked))
+                    .width(20.)
+                    .height(20.),
                 false,
             )
             .padding([5, 7]);

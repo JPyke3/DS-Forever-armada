@@ -1,5 +1,46 @@
 use super::*;
+use iced::widget::canvas;
 use std::cmp::Reverse;
+
+pub(super) struct Star(pub bool);
+
+impl canvas::Program<Message> for Star {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &iced::Renderer,
+        _: &Theme,
+        bounds: iced::Rectangle,
+        _: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let shape = canvas::Path::new(|path| {
+            let center = frame.center();
+            for i in 0..10 {
+                let angle = i as f32 * std::f32::consts::PI / 5.;
+                let r = if i % 2 == 0 { 9. } else { 4. };
+                let point = center + iced::Vector::new(r * angle.sin(), -r * angle.cos());
+                if i == 0 {
+                    path.move_to(point);
+                } else {
+                    path.line_to(point);
+                }
+            }
+            path.close();
+        });
+        if self.0 {
+            frame.fill(&shape, GOLD);
+        } else {
+            frame.stroke(
+                &shape,
+                canvas::Stroke::default().with_width(1.5).with_color(MUTED),
+            );
+        }
+        vec![frame.into_geometry()]
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Category {
@@ -14,6 +55,12 @@ pub(super) struct Filter {
     pub query: String,
     pub makeable: bool,
     pub skill_up: bool,
+}
+
+impl Filter {
+    pub fn active(&self) -> bool {
+        self.makeable || self.skill_up || !self.query.trim().is_empty()
+    }
 }
 
 pub(super) struct Group<'a> {

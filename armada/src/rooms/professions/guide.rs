@@ -68,7 +68,7 @@ fn progress(g: &LevelSmith) -> String {
     }
 }
 
-pub(super) fn card(g: &LevelSmith) -> (String, Vec<String>) {
+fn instructions(g: &LevelSmith) -> Vec<String> {
     let mut lines = Vec::new();
     if g.recipe.is_some() && !g.done {
         if g.crafts > 0 {
@@ -104,18 +104,22 @@ pub(super) fn card(g: &LevelSmith) -> (String, Vec<String>) {
     {
         lines.push(training(t));
     }
+    lines
+}
+
+pub(super) fn card(g: &LevelSmith) -> (String, Vec<String>) {
+    let mut lines = instructions(g);
     lines.push(progress(g));
     (title(g).into(), lines)
 }
 
 impl State {
     pub(super) fn guide_page(&self, world: &World, id: u32, g: &LevelSmith) -> Pane<'static> {
-        let (name, mut lines) = card(g);
         let mut details = column![
             text(format!("LevelSmith · {}", progress(g)))
                 .size(17)
                 .color(GOLD),
-            heading(name).size(22),
+            heading(title(g).to_owned()).size(22),
         ]
         .spacing(6);
         if current(world, id).is_none() {
@@ -132,8 +136,7 @@ impl State {
             ));
         }
         details = details.push(buttons);
-        lines.pop(); // Progress is already in the heading.
-        for line in lines {
+        for line in instructions(g) {
             details = details.push(text(line).size(17).color(INK));
         }
         if let Some(t) = &g.train

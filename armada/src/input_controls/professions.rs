@@ -333,7 +333,15 @@ impl Feed {
                             next.action = Action::Favorite(want);
                             self.favorite = Some((next, sent.steady + POST_TIME));
                         }
-                        self.fail("");
+                        self.fail(
+                            if intent.action == Action::Space
+                                && doc.get("res").is_some_and(|v| v == "room")
+                            {
+                                "Space available. Press Create to continue."
+                            } else {
+                                ""
+                            },
+                        );
                     } else {
                         self.fail(
                             doc.get("why")
@@ -386,6 +394,17 @@ impl InputControls {
         feed.fail("");
     }
 
+    pub(crate) fn finish_professions(&mut self, world: &World) -> bool {
+        if matches!(
+            self.state.professions.visit,
+            Some((Action::Close | Action::Free, _))
+        ) {
+            self.advance_professions(world);
+        }
+        self.state.professions.visit.is_none()
+            && !matches!(self.pending, Some(PostOrigin::Profession))
+    }
+
     pub(crate) fn advance_professions(&mut self, world: &World) {
         let now = Clock::now();
         let feed = &mut self.state.professions;
@@ -418,6 +437,11 @@ impl InputControls {
             return;
         }
         let p = &world.fields["professions"];
+        if matches!(action, Action::Page | Action::Book)
+            && (world.fields["bagsctl"]["on"] == true || world.fields["bagsctl"]["resume"] == true)
+        {
+            return;
+        }
         if action == Action::Close && (p["win"] != true || p["cslot"] != 0) {
             action = Action::Free;
         }

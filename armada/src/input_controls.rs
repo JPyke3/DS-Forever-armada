@@ -919,11 +919,6 @@ impl ControlState {
             Some("gamemenu" | "gmack") if let Some(stamp) = stamp() => {
                 self.observe_game_menu(doc, stamp, now);
             }
-            Some(kind @ ("prof" | "profrec" | "profpad" | "profack" | "interact" | "dsfreset"))
-                if self.phase == WorldPhase::Ready =>
-            {
-                self.professions.observe(kind, doc, stamp(), now);
-            }
             Some("auras") if self.phase == WorldPhase::Ready => {
                 self.auras.observe(doc, stamp());
             }
@@ -968,8 +963,15 @@ impl ControlState {
                     .and_then(|stamp| now.wall.duration_since(stamp).ok())
                     .is_some_and(|age| age < FRESH_TIME);
             }
-            _ if self.phase == WorldPhase::Ready => {
-                if let Some(stamp) = stamp().filter(|stamp| {
+            kind if self.phase == WorldPhase::Ready => {
+                let stamp = stamp();
+                if let Some(
+                    kind @ ("prof" | "profrec" | "profpad" | "profack" | "interact" | "dsfreset"),
+                ) = kind
+                {
+                    self.professions.observe(kind, doc, stamp, now);
+                }
+                if let Some(stamp) = stamp.filter(|stamp| {
                     now.wall
                         .duration_since(*stamp)
                         .is_ok_and(|age| age < FRESH_TIME)
