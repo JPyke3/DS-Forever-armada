@@ -107,8 +107,9 @@ pub(super) fn view<'a>(
     art: &Art,
     state: &State,
     spell_status: &str,
+    controls: Option<&crate::input_controls::InputControls>,
 ) -> Pane<'a> {
-    let (title, scope, room, prompt) = match name {
+    let (title, scope, mut room, prompt) = match name {
         "spellbook" | "spells" => (
             tr("Spellbook"),
             Scope::Spellbook,
@@ -152,15 +153,24 @@ pub(super) fn view<'a>(
             page = page.push(note(message));
         }
         return page
-            .push(reader(room, scope, prompt, art, state))
+            .push(reader(room, scope, prompt, art, state, None))
             .spacing(4)
             .height(Fill)
             .into();
     }
-    column![heading(title), reader(room, scope, prompt, art, state)]
-        .spacing(4)
-        .height(Fill)
-        .into()
+    let dungeons = (scope == Scope::GroupFinder)
+        .then(|| super::finder::Dungeons::new(fields, controls))
+        .flatten();
+    if dungeons.is_some() {
+        room.sections.push(Section::new(tr("Dungeons"), vec![], ""));
+    }
+    column![
+        heading(title),
+        reader(room, scope, prompt, art, state, dungeons)
+    ]
+    .spacing(4)
+    .height(Fill)
+    .into()
 }
 
 fn spell_result(ctl: &Value) -> Option<String> {
@@ -300,7 +310,14 @@ fn cast_slot_name(item: &Value, book: &Value) -> String {
     assignment_name(item)
 }
 
-fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) -> Pane<'a> {
+fn reader<'a>(
+    room: Room,
+    scope: Scope,
+    prompt: &str,
+    art: &Art,
+    state: &State,
+    dungeons: Option<super::finder::Dungeons<'_>>,
+) -> Pane<'a> {
     let mut page = column![].spacing(4).height(Fill);
     if room.sections.is_empty() {
         let locked = scope == Scope::Talents && !room.message.is_empty();
@@ -366,7 +383,8 @@ fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) 
             (Scope::Talents, _) => "icon_talents",
             (Scope::GroupFinder, 0) => "tab_listing",
             (Scope::GroupFinder, 1) => "tab_browse",
-            (Scope::GroupFinder, _) => "tab_wholist",
+            (Scope::GroupFinder, 2) => "tab_wholist",
+            (Scope::GroupFinder, _) => "tab_listing",
             (Scope::Controller(_), _) => "",
         };
         if let Some(icon) = art
@@ -388,6 +406,11 @@ fn reader<'a>(room: Room, scope: Scope, prompt: &str, art: &Art, state: &State) 
             )),
         )
     }));
+    if let Some(dungeons) = dungeons
+        && index == room.sections.len() - 1
+    {
+        return page.push(bar).push(dungeons.view()).into();
+    }
     let selected = state
         .entries
         .get(&(scope, index))
@@ -1575,6 +1598,7 @@ pub(super) fn controller<'a>(
         prompt,
         art,
         state,
+        None,
     ));
     if let Some(key) = match mode {
         1 => Some("e"),

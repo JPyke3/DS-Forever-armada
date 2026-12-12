@@ -129,6 +129,10 @@ const CALENDAR: Room = Room {
     key: "calendar",
     title: "Calendar",
 };
+const NPC: Room = Room {
+    key: "npc",
+    title: "Game window",
+};
 const BAGS: Room = Room {
     key: "bags",
     title: "Bags",
@@ -353,6 +357,7 @@ struct Companion {
     button_art: skin::ButtonArt,
     page: Page,
     dungeon_visit: DungeonVisit,
+    before_npc: Option<Page>,
     settings: settings::State,
     dashboard: Dashboard,
     wings: wings::Layer,
@@ -466,6 +471,7 @@ impl Companion {
                 button_art,
                 page: Page::Home,
                 dungeon_visit: Default::default(),
+                before_npc: None,
                 settings,
                 dashboard,
                 wings: Default::default(),
@@ -880,6 +886,16 @@ impl Companion {
                                 .update(event, doc, self.controls.as_mut())
                                 .map(Message::Room);
                         }
+                        rooms::Message::Finder(intent)
+                            if room.key == "groupfinder" && self.log.world.in_world =>
+                        {
+                            if let Some(c) = &mut self.controls {
+                                c.finder_action(intent);
+                            }
+                        }
+                        rooms::Message::Npc(event) if room == NPC && self.log.world.in_world => {
+                            rooms::npc::run(event, &self.log.world, self.controls.as_mut());
+                        }
                         rooms::Message::Collections(event)
                             if room == COLLECTIONS && self.log.world.in_world =>
                         {
@@ -968,6 +984,7 @@ impl Companion {
                                 event,
                                 &self.log.world,
                                 self.settings.prefs.typing,
+                                self.controls.as_mut(),
                             );
                         }
                         rooms::Message::Chat(event) => {
@@ -1141,6 +1158,7 @@ impl Companion {
             .and_then(|d| d.craft.as_ref())
             .and_then(|d| d.cursor.clone());
         let covered = self.covered();
+        let npc_open = rooms::npc::window(&self.log.world).is_some();
         let changed = self.poll_log();
         let modal_scroll = self.refresh_modal();
         if covered != self.covered() {
@@ -1246,6 +1264,18 @@ impl Companion {
             && (character_changed || !in_world)
         {
             self.show(origin.return_page())
+        } else if !npc_open
+            && in_world
+            && rooms::npc::window(&self.log.world).is_some()
+            && matches!(self.page, Page::Home | Page::Room(_))
+            && self.wheel.is_none()
+            && !self.keyboard.is_open()
+            && !self.trackpad.is_open()
+            && self.power == Power::Idle
+        {
+            self.before_npc = Some(self.page);
+            self.release_relayed_pad();
+            self.show(Page::Room(NPC))
         } else if was_in_world != in_world && self.power != Power::Waiting {
             self.keyboard.close();
             self.trackpad.close();
@@ -1265,6 +1295,9 @@ impl Companion {
                 || matches!(self.page, Page::Room(room) if matches!(room.key, "spellbook" | "controller")))
         {
             self.show(Page::Room(PROFESSIONS))
+        } else if self.page == Page::Room(NPC) && rooms::npc::window(&self.log.world).is_none() {
+            let before = self.before_npc.take().unwrap_or(Page::Home);
+            self.show(before)
         } else if self.page == Page::Room(BUFFS) {
             if self.rooms.auras.selected.is_some()
                 && self.log.world.visible_auras().is_none_or(|(a, _)| {
@@ -1299,6 +1332,13 @@ impl Companion {
             })
         } else if bags_opened && self.controls.is_some() && self.page == Page::Home {
             self.show(Page::Room(BAGS))
+        } else {
+            Task::none()
+        };
+        let npc_focus = if self.page == Page::Room(NPC)
+            && let Some(w) = rooms::npc::window(&self.log.world)
+        {
+            self.rooms.npc.sync(w).map(Message::Room)
         } else {
             Task::none()
         };
@@ -1372,6 +1412,7 @@ impl Companion {
                 };
             }
             if in_world {
+                controls.refresh_shop(self.page == Page::HomeMenu && self.pause.shop_page());
                 let bottom = &self.settings.bottom;
                 let layout = bottom.layout();
                 controls.sync_bars(
@@ -1411,6 +1452,13 @@ impl Companion {
                 self.rooms.portrait.transport_failed(requested, error);
             }
         }
+        self.pause.shop_lock = match &self.controls {
+            Some(c) => c.shop_lock(),
+            None => Some(match &self.log.world.docs.shop {
+                Some(crate::world::Shop::Off(line)) => line.to_owned(),
+                _ => "Start WoW with Armada to open Shop.".into(),
+            }),
+        };
         let mut transition = Task::none();
         if in_world && let Some(controls) = &mut self.controls {
             if self.page == Page::Room(PROFESSIONS)
@@ -1485,6 +1533,10 @@ impl Companion {
         if !relayed
             && !self.relayed_pad
             && !self.game_has_spellbook_pad()
+            && !(self.page == Page::Room(NPC)
+                && self.controls.is_some()
+                && !self.rooms.npc.search_open()
+                && rooms::npc::window(&self.log.world).is_some_and(|w| w.held))
             && !(matches!(
                 self.page,
                 Page::Room(LEGACY | COLLECTIONS | PROFESSIONS | MACROS | CHAT)
@@ -1531,6 +1583,7 @@ impl Companion {
             portrait,
             journal,
             follow_grid,
+            npc_focus,
         ])
     }
 
@@ -1819,6 +1872,12 @@ impl Companion {
                 )
                 .map(Message::Room);
         }
+        if self.page == Page::Room(NPC)
+            && self.rooms.npc.search_open()
+            && press == Navigate(PadButton::Back)
+        {
+            return self.back();
+        }
         if self.page == Page::Room(COLLECTIONS) {
             if press == Navigate(PadButton::Back) {
                 return self.back();
@@ -2057,6 +2116,13 @@ impl Companion {
         if !matches!(page, Page::Room(PROFESSIONS | BAGS)) {
             self.rooms.professions.leave_trip();
         }
+        if self.page == Page::Room(NPC) {
+            self.before_npc = None;
+            self.rooms.npc = Default::default();
+            if let Some(c) = &mut self.controls {
+                c.leave_npc();
+            }
+        }
         if page == Page::Room(BUFFS) {
             self.rooms.auras = Default::default();
             self.rooms.auras.from_map = self.page == Page::Room(MAP);
@@ -2188,6 +2254,16 @@ impl Companion {
             self.release_relayed_pad();
             return self.focus_page();
         }
+        if self.page == Page::Room(NPC) {
+            if let Some(w) = rooms::npc::window(&self.log.world)
+                && let Some(c) = &mut self.controls
+            {
+                c.npc_action(w, crate::input_controls::npc::Action::Back);
+                return Task::none();
+            }
+            let before = self.before_npc.take().unwrap_or(Page::Home);
+            return self.show(before);
+        }
         if self.controller_room()
             && let Some(cursor) = self.log.world.docs.pad_tabs.as_ref()
             && cursor.on
@@ -2245,6 +2321,10 @@ impl Companion {
         if self.page == Page::Home
             && let Some(controls) = &mut self.controls
         {
+            if controls.shop_owned() {
+                controls.shop(false);
+                return Task::none();
+            }
             controls.close_collection_window();
         }
         if self.page == Page::Room(MACROS)
@@ -2350,6 +2430,12 @@ impl Companion {
             WheelControl::Trackpad => self.open_pause_tool(PauseTool::TrackPad),
             WheelControl::Keyboard => self.open_pause_tool(PauseTool::Keyboard),
             WheelControl::Slice(index) => {
+                if self.pause.shop(index) {
+                    if self.controls.as_mut().is_some_and(|c| c.shop(true)) {
+                        return self.close_wheel();
+                    }
+                    return Task::none();
+                }
                 if let Some(action) = self.pause.action(index) {
                     self.post_pause_action(action)
                 } else {
@@ -2601,6 +2687,23 @@ impl Companion {
             _ => self.waiting(scale),
         };
         let page = column![main]
+            .push_maybe(
+                (self.page == Page::Home
+                    && self
+                        .controls
+                        .as_ref()
+                        .is_some_and(InputControls::shop_owned))
+                .then(|| {
+                    self.red_action(
+                        "Close Shop",
+                        Message::Back,
+                        None,
+                        152. * scale,
+                        46. * scale,
+                        19. * scale,
+                    )
+                }),
+            )
             .push_maybe(self.log.world.in_world.then(|| {
                 self.navigation.view(
                     &self.dashboard,
