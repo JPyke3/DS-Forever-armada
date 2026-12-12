@@ -1,6 +1,7 @@
 use super::*;
 use crate::world::{Goal, Guide, GuideTool, StepDetail, ToolKind as Tool};
 
+mod maps;
 mod mark;
 pub(crate) use mark::mark;
 mod session;
@@ -16,6 +17,10 @@ enum Mode {
         detail: bool,
     },
     Note(i64),
+    Map {
+        origin: Origin,
+        layers: bool,
+    },
     Actions,
     More,
     Settings,
@@ -432,7 +437,7 @@ impl Cursor {
                     ));
                 }
                 if let Some(sd) = ps.details.get(&(stamp, step)) {
-                    self.objectives(ps, sd, &mut items);
+                    self.objectives(sd, &mut items);
                 }
             }
             Mode::Actions => {
@@ -472,6 +477,23 @@ impl Cursor {
                 }
                 items.extend(tool(Handins, "check", "Hand in finished quests"));
                 items.extend(tool(Cleanup, "list", "Clean up quest log"));
+                if g.current().is_some() {
+                    items.push(Item::new(
+                        "map",
+                        tr("Full map"),
+                        Action::GuideMap(MapAction::Open(Origin::Guide, false)),
+                    ));
+                    items.push(Item::new(
+                        "layers",
+                        tr("Map layers"),
+                        Action::GuideMap(MapAction::Open(Origin::Guide, true)),
+                    ));
+                    items.push(Item::new(
+                        "map",
+                        tr("Toggle guide map"),
+                        Action::GuideMap(MapAction::Inline),
+                    ));
+                }
                 items.push(link("book", "Open tabs", Mode::Guides));
                 items.push(link("sliders", "Quick settings", Mode::Settings));
                 items.extend(tool(Options, "gear", "All settings"));
@@ -684,12 +706,12 @@ impl Cursor {
                     Action::Guide(self.back().unwrap()),
                 ));
             }
-            Mode::Note(_) => {}
+            Mode::Note(_) | Mode::Map { .. } => {}
         }
         items
     }
 
-    fn objectives(self, ps: &Polestar, step: &StepDetail, items: &mut Vec<Item>) {
+    fn objectives(self, step: &StepDetail, items: &mut Vec<Item>) {
         let done = step.goals.iter().filter(|g| g.done()).count();
         if done > 0 && done < step.goals.len() {
             items.push(Item::new(
@@ -715,6 +737,16 @@ impl Cursor {
                 match goal.kind.as_deref() {
                     Some("kill" | "slay") => "swords",
                     Some("collect" | "get" | "item") => "package",
+                    None if goal.text.as_deref().is_some_and(|s| s.starts_with("Kill ")) => {
+                        "swords"
+                    }
+                    None if goal
+                        .text
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("Collect ")) =>
+                    {
+                        "package"
+                    }
                     _ => "goal",
                 }
             };
@@ -730,16 +762,11 @@ impl Cursor {
             } else {
                 Action::Idle
             };
-            let mut label = goal
+            let label = goal
                 .text
                 .clone()
                 .or_else(|| goal.item.clone())
                 .unwrap_or_else(|| tr("Objective").into());
-            if tracked && self.mode == Mode::Current {
-                if let Some((x, y)) = ps.step.as_ref().and_then(|s| s.x.zip(s.y)) {
-                    label.push_str(&format!("    {:.1}, {:.1}", x * 100., y * 100.));
-                }
-            }
             let mut item = Item::new(icon, label, action);
             if let Some((n, total)) = goal.current.zip(goal.max) {
                 item = item.hint(format!("{n} / {total}"));

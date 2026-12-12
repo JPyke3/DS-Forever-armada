@@ -34,7 +34,7 @@ pub(crate) mod macros;
 pub(crate) mod npc;
 pub(crate) mod portrait;
 pub(crate) mod professions;
-mod quests;
+pub(crate) mod quests;
 pub(crate) use quests::polestar_mark;
 mod records;
 mod search;
@@ -212,7 +212,11 @@ impl RoomState {
         } else if self.journal.is_open(room) {
             Some("Back")
         } else if self.quest_room(room) && self.quests.back_action(room).is_some() {
-            Some(if room == "map" { "Close quest" } else { "Back" })
+            Some(if room == "map" && !self.quests.full_map() {
+                "Close quest"
+            } else {
+                "Back"
+            })
         } else {
             None
         }
@@ -436,7 +440,7 @@ pub fn view<'a>(
         .page(),
         "quests" => column![]
             .push_maybe(state.professions.tracker.list())
-            .push(state.quests.view(world, &art, controller.glyphs))
+            .push(state.quests.view(world, &art, controller.glyphs, map))
             .spacing(5)
             .into(),
         "professions" => state.professions.view(world, &art, controls, typing),

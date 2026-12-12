@@ -107,6 +107,18 @@ impl State {
         let list = log(&world.fields["quests"], self.selected.as_ref());
         let selected = list.quests.get(list.index);
         let action = match press {
+            FaceTop
+                if self.options.enabled
+                    && !world.docs.corpse_run()
+                    && world
+                        .docs
+                        .polestar
+                        .guide
+                        .as_ref()
+                        .is_some_and(|g| g.have && !g.none) =>
+            {
+                Action::GuideMap(MapAction::Open(Origin::Map, false))
+            }
             PageLeft => return Some(Message::Map(terrain_view::Message::ZoomOut)),
             PageRight => return Some(Message::Map(terrain_view::Message::ZoomIn)),
             Navigate(Back) => return self.back_action("map"),
@@ -164,6 +176,7 @@ impl State {
         target: Option<(f64, f64)>,
     ) -> Pane<'a> {
         let navigation = Navigation::Room {
+            expanded: false,
             docs: &world.docs,
             quest_id,
             target,
@@ -184,6 +197,9 @@ impl State {
         map: &'a TerrainView,
         badge: controller::Badge,
     ) -> Pane<'a> {
+        if self.full_map() {
+            return self.guide.map_view(world, map, self.options);
+        }
         let place = &world.fields["map"];
         let doc = &world.fields["quests"];
         let log = log(doc, self.selected.as_ref());
@@ -207,6 +223,12 @@ impl State {
                     false,
                 ),
                 msg(Action::Command(Command::Cancel)),
+            ));
+        }
+        if self.options.enabled && map.guide_label().is_some() {
+            header = header.push(press(
+                action(text("Polestar").size(16), false),
+                msg(Action::GuideMap(MapAction::Open(Origin::Map, false))),
             ));
         }
         header = header.push(journal::door("Dungeons"));

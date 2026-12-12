@@ -98,7 +98,7 @@ fn toggle<'a>(on: bool) -> Pane<'a> {
 }
 
 impl Cursor {
-    fn header<'a>(self, ps: &Polestar, g: &Guide) -> Pane<'a> {
+    fn header<'a>(self, ps: &Polestar, g: &Guide, inline: bool) -> Pane<'a> {
         static SKY: LazyLock<Handle> = LazyLock::new(|| {
             Handle::from_bytes(include_bytes!("../../../../art/polestar-sky.jpg").as_slice())
         });
@@ -117,11 +117,45 @@ impl Cursor {
                 msg(self.open(mode)),
             )
         };
-        let buttons = row![
-            tool("book", "Guides", Mode::Guides),
-            tool("sliders", "Quick settings", Mode::Settings)
-        ]
-        .spacing(7);
+        let buttons = if self.mode == Mode::Current && self.shown.is_some() {
+            let icon = |name, label, mode| {
+                tooltip(
+                    press(
+                        control(mark(name, GOLDEN, 18.), Style::Heading, false),
+                        msg(self.open(mode)),
+                    ),
+                    text(tr(label)),
+                    tooltip::Position::Bottom,
+                )
+            };
+            let map = |label, action| {
+                clickable(
+                    control(
+                        row![mark("map", GOLDEN, 16.), text(tr(label)).size(14)]
+                            .spacing(5)
+                            .align_y(Center),
+                        Style::Heading,
+                        false,
+                    ),
+                    Action::GuideMap(action),
+                )
+            };
+            row![
+                map("Full map", MapAction::Open(Origin::Guide, false)),
+                map(
+                    if inline { "Hide map" } else { "Show map" },
+                    MapAction::Inline
+                ),
+                icon("book", "Guides", Mode::Guides),
+                icon("sliders", "Quick settings", Mode::Settings)
+            ]
+        } else {
+            row![
+                tool("book", "Guides", Mode::Guides),
+                tool("sliders", "Quick settings", Mode::Settings)
+            ]
+        }
+        .spacing(6);
         let step = self
             .shown
             .map(|n| format!("{} {n} {} {}", tr("Step"), tr("of"), g.steps))
@@ -412,7 +446,14 @@ impl Cursor {
         list.into()
     }
 
-    fn objectives_view<'a>(self, ps: &Polestar, g: &Guide, step: i64, split: bool) -> Pane<'a> {
+    fn objectives_view<'a>(
+        self,
+        ps: &Polestar,
+        g: &Guide,
+        step: i64,
+        inline: Option<&'a TerrainView>,
+    ) -> Pane<'a> {
+        let split = matches!(self.mode, Mode::Steps { .. });
         let detail = ps.details.get(&(g.stamp, step));
         let mut title = title(ps, g, step);
         if let Some(prefix) = &g.title
@@ -427,8 +468,20 @@ impl Cursor {
         }
         let mut items = self.items(ps, g);
         let fold = items.iter().position(|it| it.icon == "fold");
-        let mut bar =
-            row![title_text(title, if split { 22 } else { 26 }).width(Fill)].align_y(Center);
+        let mut bar = row![
+            title_text(
+                title,
+                if inline.is_some() {
+                    20
+                } else if split {
+                    22
+                } else {
+                    26
+                }
+            )
+            .width(Fill)
+        ]
+        .align_y(Center);
         if let Some(i) = fold {
             let item = items.remove(i);
             let button = control(
@@ -466,13 +519,45 @@ impl Cursor {
         {
             body = body.push(note(npc).color(GOLDEN));
         }
-        for (j, item) in items.into_iter().enumerate() {
+        let mut footnote = None;
+        for (j, mut item) in items.into_iter().enumerate() {
             let i = j + usize::from(fold.is_some_and(|f| j >= f));
             let selected =
                 i == self.selected && !matches!(self.mode, Mode::Steps { detail: false, .. });
+            if inline.is_some() && item.icon == "note" {
+                if item.label.chars().count() > 155 {
+                    item.label = item.label.chars().take(152).collect::<String>() + "…";
+                }
+                footnote = Some(self.item(i, item, selected));
+                continue;
+            }
+            if item.icon == "tracked"
+                && !split
+                && inline.is_none()
+                && let Some((x, y)) = ps.step.as_ref().and_then(|s| s.x.zip(s.y))
+            {
+                item.label
+                    .push_str(&format!("    {:.1}, {:.1}", x * 100., y * 100.));
+            }
             body = body.push(self.item(i, item, selected));
         }
-        if split {
+        if let Some(map) = inline {
+            let panels = row![
+                container(list_scroll(body))
+                    .width(Length::FillPortion(6))
+                    .height(Fill),
+                container(self.inline(map))
+                    .width(Length::FillPortion(5))
+                    .height(Fill)
+            ]
+            .spacing(10)
+            .height(Fill);
+            column![panels]
+                .push_maybe(footnote)
+                .spacing(5)
+                .height(Fill)
+                .into()
+        } else if split {
             details(body).into()
         } else {
             list_scroll(body).into()
@@ -518,7 +603,7 @@ impl Cursor {
         }
         row![
             container(list_scroll(list)).width(Length::FillPortion(36)),
-            container(self.objectives_view(ps, g, step, true)).width(Length::FillPortion(64))
+            container(self.objectives_view(ps, g, step, None)).width(Length::FillPortion(64))
         ]
         .spacing(9)
         .height(Fill)
@@ -588,13 +673,19 @@ impl Cursor {
             .into()
     }
 
-    pub(in crate::rooms::quests) fn view<'a>(self, ps: &Polestar, glyphs: Glyphs) -> Pane<'a> {
+    pub(in crate::rooms::quests) fn view<'a>(
+        self,
+        ps: &Polestar,
+        glyphs: Glyphs,
+        map: &'a TerrainView,
+        inline: bool,
+    ) -> Pane<'a> {
         let Some(g) = &ps.guide else {
             return note(tr("No guide")).into();
         };
         let body: Pane<'a> = match self.mode {
             Mode::Current if self.shown.is_some() => {
-                self.objectives_view(ps, g, self.shown.unwrap(), false)
+                self.objectives_view(ps, g, self.shown.unwrap(), inline.then_some(map))
             }
             Mode::Steps { step, .. } => self.step_list(ps, g, step),
             Mode::Note(step) => {
@@ -642,7 +733,7 @@ impl Cursor {
         };
         container(
             column![
-                self.header(ps, g),
+                self.header(ps, g, inline),
                 container(body).padding([7, 14]).width(Fill).height(Fill),
                 self.footer(g, glyphs)
             ]

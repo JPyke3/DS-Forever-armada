@@ -217,6 +217,7 @@ pub(super) struct Dashboard {
     party: Option<Vec<PartyMember>>,
     quest: Option<Quest>,
     polestar: Option<Quest>,
+    automatic_focus: bool,
     task: Option<Quest>,
 }
 
@@ -295,6 +296,7 @@ impl Dashboard {
             party: None,
             quest: None,
             polestar: None,
+            automatic_focus: false,
             task: None,
         }
     }
@@ -326,7 +328,15 @@ impl Dashboard {
             match index {
                 0 => self.update_map(current),
                 1 => self.party = party_members(current),
-                2 => self.quest = focused_quest(current),
+                2 => {
+                    self.quest = focused_quest(current);
+                    let focused = current["focus"].as_u64();
+                    self.automatic_focus = focused.is_some()
+                        && focused != current["pk"]["q"].as_u64()
+                        && rows(&current["list"])
+                            .take(100)
+                            .any(|q| q["id"].as_u64() == focused && q["watch"] == 0);
+                }
                 3 => {
                     let previous = &self.previous[index];
                     if self.cast.is_none() || current["cs"] != previous["cs"] {
@@ -684,11 +694,18 @@ impl Dashboard {
         self.polestar = enabled.then(|| guide_objective(docs)).flatten();
     }
 
+    fn guide_card(&self) -> bool {
+        self.polestar.is_some()
+            && self.task.is_none()
+            && (self.quest.is_none() || self.automatic_focus)
+    }
+
     fn card(&self) -> Option<&Quest> {
-        self.task
-            .as_ref()
-            .or(self.quest.as_ref())
-            .or(self.polestar.as_ref())
+        if self.guide_card() {
+            self.polestar.as_ref()
+        } else {
+            self.task.as_ref().or(self.quest.as_ref())
+        }
     }
 
     fn quest_view(
@@ -739,7 +756,7 @@ impl Dashboard {
             } else {
                 1.0
             };
-        let guide = self.polestar.is_some() && self.task.is_none() && self.quest.is_none();
+        let guide = self.guide_card();
         let headline = text(if guide {
             title.to_owned()
         } else {
@@ -1769,6 +1786,39 @@ fn joined<const N: usize>(parts: [String; N]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn guide_shortcut_and_objective_preserve_player_picks_and_professions() {
+        use std::io::Write;
+        let mut log = tempfile::NamedTempFile::new().unwrap();
+        for (i, doc) in [
+            json!({"type":"pguide","have":true,"gs":712,"s":2,"n":4}),
+            json!({"type":"pstep","qt":"Watch duty","a":"Talk to the guard"}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            writeln!(log, "[N][Lua] WCB1|{}|1/1|{}", i + 1, doc).unwrap();
+        }
+        let mut replay = crate::world::WorldLog::new(log.path().into());
+        assert!(replay.poll());
+        let docs = &replay.world.docs;
+        let mut home = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.);
+        let mut fields =
+            json!({"quests":{"focus":23,"list":[{"id":23,"title":"Delivery","watch":0}]}});
+        home.update(&fields, docs, Instant::now());
+        home.sync_guide(docs, true);
+        assert_eq!(home.card().unwrap().details, ["Talk to the guard"]);
+        fields["quests"]["pk"] = json!({"q":23});
+        home.update(&fields, docs, Instant::now());
+        assert_eq!(home.card().unwrap().title, "Delivery");
+        home.set_task(Some(("Alchemy".into(), vec![])));
+        assert_eq!(home.card().unwrap().title, "Alchemy");
+        home.sync_guide(docs, false);
+        assert!(home.polestar.is_none());
+        home.set_task(None);
+        assert_eq!(home.card().unwrap().title, "Delivery");
+    }
 
     #[test]
     fn combat_timers_advance_between_reports_and_keep_their_deadlines_on_resend() {

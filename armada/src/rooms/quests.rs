@@ -11,6 +11,21 @@ mod guide;
 pub(crate) use guide::mark as polestar_mark;
 mod map;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Origin {
+    Home,
+    Guide,
+    Map,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MapAction {
+    Open(Origin, bool),
+    Return(Origin),
+    Inline,
+    Layer(crate::terrain_view::GuideLayer),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
@@ -56,6 +71,7 @@ pub enum Action {
     Guide(guide::Cursor),
     Opacity(Option<i16>),
     Map(map::Cursor),
+    GuideMap(MapAction),
     Command(Command),
     Idle,
 }
@@ -155,6 +171,7 @@ impl State {
     }
 
     pub(super) fn leave(&mut self) {
+        self.guide.leave();
         self.map = map::Cursor::default();
         self.renew_route = None;
         self.on_tabs = false;
@@ -162,6 +179,11 @@ impl State {
     }
 
     pub(crate) fn back_action(&self, room: &str) -> Option<Message> {
+        if room == "map"
+            && let Some(action) = self.guide.close_map()
+        {
+            return Some(msg(action));
+        }
         let action = if room == "map" {
             let mut cursor = self.map;
             cursor.detail = false;
@@ -182,6 +204,9 @@ impl State {
         use PadButton::*;
         use PadPress::*;
         if room == "map" {
+            if self.full_map() {
+                return self.guide.map_press(press);
+            }
             return self.map_press(world, press);
         }
         let along_tabs = self.on_tabs && matches!(press, Navigate(Left | Right));
@@ -282,6 +307,7 @@ impl State {
                 return self.update(room, Action::Command(command), world, controls);
             }
             Action::Map(cursor) => self.map = cursor,
+            Action::GuideMap(_) => return Task::none(),
             Action::Command(command) => {
                 self.error = match controls {
                     Some(input) => self
@@ -305,7 +331,9 @@ impl State {
             }
             Action::Idle => return Task::none(),
         }
-        if room == "map" || self.tab == Tab::Log {
+        if self.full_map() {
+            self.guide.reveal_map()
+        } else if room == "map" || self.tab == Tab::Log {
             let log = log(doc, self.selected.as_ref());
             reveal(log.index, log.quests.len())
         } else if self.tab == Tab::Questie {
@@ -320,6 +348,7 @@ impl State {
         world: &World,
         art: &Art,
         glyphs: controller::Glyphs,
+        map: &'a TerrainView,
     ) -> Pane<'a> {
         let doc = &world.fields["quests"];
         let mut controls = row![].spacing(5).align_y(iced::Alignment::Center);
@@ -336,7 +365,10 @@ impl State {
         }
         let body = match self.tab {
             Tab::Log => log_view(doc, art, log(doc, self.selected.as_ref())),
-            Tab::Polestar => self.guide.view(&world.docs.polestar, glyphs),
+            Tab::Polestar => {
+                self.guide
+                    .view(&world.docs.polestar, glyphs, map, self.options.inline)
+            }
             Tab::Questie => self.book.view(
                 &world.docs.questie,
                 count(&world.fields["map"]["mapID"]),
@@ -802,6 +834,31 @@ mod tests {
             None,
         );
         assert!(!state.map.detail);
+    }
+
+    #[test]
+    fn expanded_guide_map_backs_out_of_layers_to_its_origin() {
+        let world = replay(&[json!({"type":"pguide","have":true,"gs":450,"n":3,"s":2})]);
+        for origin in [Origin::Guide, Origin::Home, Origin::Map] {
+            let mut state = State::default();
+            state.open_polestar(&world.docs.polestar);
+            assert!(state.inline_map());
+            state.expand(origin, false);
+            assert!(state.full_map() && !state.inline_map());
+            drive(&mut state, &world, "map", &[Accept, Down]);
+            assert!(matches!(
+                state.press("map", &world, Navigate(Accept)),
+                Some(Message::Quest(Action::GuideMap(MapAction::Layer(
+                    crate::terrain_view::GuideLayer::Areas
+                ))))
+            ));
+            drive(&mut state, &world, "map", &[Back]);
+            assert!(
+                matches!(state.back_action("map"),Some(Message::Quest(Action::GuideMap(MapAction::Return(o)))) if o==origin)
+            );
+            state.collapse();
+            assert!(state.inline_map());
+        }
     }
 
     #[test]
