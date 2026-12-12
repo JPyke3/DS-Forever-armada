@@ -392,7 +392,8 @@ impl Companion {
             Event::Scroll(_) => {}
             Event::Language(language) => self.settings.save_language(language),
             Event::Preference(Preference::Display(_))
-                if self.display == Display::GamingMode || self.monitor_count < 2 =>
+                if matches!(self.display, Display::GamingMode | Display::Single)
+                    || self.monitor_count < 2 =>
             {
                 return Task::none();
             }
@@ -670,7 +671,9 @@ impl Companion {
     fn general_settings(&self) -> Column<'_, Message> {
         let art = &self.button_art;
         let open = self.settings.open_card;
-        let display = if self.display == Display::GamingMode {
+        let display = if self.display == Display::Single {
+            column![note(tr("The companion shares the game display."))]
+        } else if self.display == Display::GamingMode {
             column![
                 text(tr("Gaming Mode")).size(15),
                 note(tr("Uses the Gaming Mode bottom display."))

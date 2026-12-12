@@ -447,6 +447,7 @@ pub(super) fn taps(
         "chcmd" => chat::command_row(row.columns, columns)?,
         "idlg" => (9, 40),
         "pause" => (10, 60),
+        "party" => (12, 40),
         "radial" => (32, 30),
         "talents" => (40, 40),
         "talentn" => (41, 40),

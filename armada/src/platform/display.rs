@@ -92,7 +92,7 @@ pub(crate) fn lower_fullscreen(id: window::Id) -> Task<Option<UpperOutput>> {
     })
 }
 
-fn x11_window(handle: RawWindowHandle) -> Option<Window> {
+pub(super) fn x11_window(handle: RawWindowHandle) -> Option<Window> {
     match handle {
         RawWindowHandle::Xlib(handle) => Some(handle.window as Window),
         RawWindowHandle::Xcb(handle) => Some(handle.window.get()),

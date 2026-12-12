@@ -209,7 +209,7 @@ pub(super) struct Dashboard {
     swings: [Option<Swing>; 2],
     clock: ClockBand,
     tracking: TrackingBars,
-    zone: String,
+    pub(super) zone: String,
     zone_color: Color,
     location: String,
     party: Option<Vec<PartyMember>>,
@@ -653,6 +653,33 @@ impl Dashboard {
         if quest.is_none() && matches!(mode, Mode::Play { .. }) {
             return None;
         }
+        let frame = self.quest_card(docks, scale, height, 1.);
+        Some(self.widget(frame, Widget::Quest, mode, scale))
+    }
+
+    pub(super) fn quest_height(&self, docks: Docks, scale: f32) -> Option<f32> {
+        let quest = self.quest.as_ref()?;
+        let lines = match docks.look() {
+            CardLook::Name => 0,
+            CardLook::Line => usize::from(quest.next < quest.details.len()),
+            CardLook::Full => quest.details.len().min(6),
+        };
+        let font = if docks.card_size == CardSize::Large {
+            1.2
+        } else {
+            1.0
+        };
+        Some(scale * font * (51.0 + 29.0 * lines as f32))
+    }
+
+    pub(super) fn quest_card(
+        &self,
+        docks: Docks,
+        scale: f32,
+        height: f32,
+        alpha: f32,
+    ) -> Element<'_, Message> {
+        let quest = self.quest.as_ref();
         let title = quest.map_or_else(|| tr("Focused quest"), |q| &q.title);
         let look = docks.look();
         let font = scale
@@ -663,7 +690,7 @@ impl Dashboard {
             };
         let headline = text(format!("!  {title}"))
             .font(SERIF)
-            .color(QUEST_BLUE)
+            .color(QUEST_BLUE.scale_alpha(alpha))
             .size(29.0 * font)
             .wrapping(text::Wrapping::None)
             .width(Fill);
@@ -682,6 +709,9 @@ impl Dashboard {
             };
             if !details.is_empty() && height >= 80.0 * font {
                 let mut body = text(details.join("\n"))
+                    .style(move |theme| text::Style {
+                        color: Some(skin::colors(theme).text.scale_alpha(alpha)),
+                    })
                     .size(23.0 * font)
                     .font(SERIF)
                     .width(Fill);
@@ -701,12 +731,20 @@ impl Dashboard {
                 .padding([7.0 * scale, 16.0 * scale]),
             bottom::Event::TapQuest.into(),
         );
-        let frame = container(stack![card, accent(|theme| skin::colors(theme).accent)])
-            .max_height(height)
-            .clip(true)
-            .width(Fill)
-            .style(|theme| framed(theme, Color::from_rgba(0.085, 0.069, 0.08, 0.92)));
-        Some(self.widget(frame, Widget::Quest, mode, scale))
+        container(stack![
+            card,
+            accent(move |theme| skin::colors(theme).accent.scale_alpha(alpha))
+        ])
+        .max_height(height)
+        .clip(true)
+        .width(Fill)
+        .style(move |theme| {
+            let mut style = framed(theme, Color::from_rgba(0.085, 0.069, 0.08, 0.92));
+            style.background = style.background.map(|b| b.scale_alpha(alpha));
+            style.border.color = style.border.color.scale_alpha(alpha);
+            style
+        })
+        .into()
     }
 
     pub fn view<'a>(
@@ -1161,20 +1199,24 @@ impl Dashboard {
             .into()
     }
 
-    fn chat_view<'a>(&self, chat: &'a chat::State, scale: f32) -> Element<'a, Message> {
+    pub(super) fn chat_band(
+        chat: &chat::State,
+        scale: f32,
+        alpha: f32,
+    ) -> Element<'static, Message> {
         let (label, tint, unread) = chat.band();
-        let header = focus::button(
+        focus::button(
             map_button(
                 row![
                     text(if unread { "●" } else { " " })
                         .shaping(text::Shaping::Advanced)
                         .size(21. * scale)
-                        .color(GOLD)
+                        .color(GOLD.scale_alpha(alpha))
                         .width(30. * scale),
                     text(label)
                         .font(SERIF)
                         .size(31. * scale)
-                        .color(tint)
+                        .color(tint.scale_alpha(alpha))
                         .center()
                         .width(Fill)
                         .wrapping(iced::widget::text::Wrapping::None),
@@ -1185,35 +1227,51 @@ impl Dashboard {
                 ]
                 .align_y(Alignment::Center),
             )
+            .style(move |theme, status| {
+                let mut style = map_button_style(theme, status);
+                style.background = style.background.map(|b| b.scale_alpha(alpha));
+                style.border.color = style.border.color.scale_alpha(alpha);
+                style.text_color = style.text_color.scale_alpha(alpha);
+                style
+            })
             .width(Fill)
             .height(53. * scale),
             Message::Room(rooms::Message::Chat(chat::Message::Menu(chat::Menu::Home))),
-        );
+        )
+    }
+
+    pub(super) fn chat_lines(chat: &chat::State, scale: f32, alpha: f32) -> Element<'_, Message> {
         let mut messages = chat.lines().peekable();
         let mut lines = Column::new().height(Length::Shrink).spacing(4);
         if messages.peek().is_none() {
-            lines = lines.push(
-                text(tr("Waiting for chat"))
-                    .size(17.0 * scale)
-                    .style(skin::muted_text),
-            );
+            lines = lines.push(text(tr("Waiting for chat")).size(17.0 * scale).style(
+                move |theme| {
+                    let mut style = skin::muted_text(theme);
+                    style.color = style.color.map(|color| color.scale_alpha(alpha));
+                    style
+                },
+            ));
         }
         lines = lines.extend(messages.map(|(line, tint)| {
             text(line)
                 .shaping(text::Shaping::Advanced)
                 .font(skin::body_font())
                 .size(27.0 * scale)
-                .color(tint)
+                .color(tint.scale_alpha(alpha))
                 .into()
         }));
         let scroll = scrollable(container(lines).padding([5, 10]).width(Fill))
             .height(Length::Shrink)
             .anchor_bottom();
+        container(scroll).align_bottom(Fill).width(Fill).into()
+    }
+
+    fn chat_view<'a>(&self, chat: &'a chat::State, scale: f32) -> Element<'a, Message> {
         container(column![
-            container(header)
+            container(Self::chat_band(chat, scale, 1.))
                 .padding([6.0 * scale, 9.0 * scale])
                 .width(Fill),
-            container(scroll).align_bottom(Fill).width(Fill),
+            Self::chat_lines(chat, scale, 1.),
             focus::button(
                 flat_button(
                     text(tr("Chat"))
@@ -1269,33 +1327,35 @@ fn flat_button<'a>(content: impl Into<Element<'a, Message>>) -> button::Button<'
 }
 
 fn map_button<'a>(content: impl Into<Element<'a, Message>>) -> button::Button<'a, Message> {
-    button(content).padding([1, 6]).style(|theme, status| {
-        let colors = skin::colors(theme);
-        let classic = skin::is_classic(theme);
-        button::Style {
-            text_color: colors.accent,
-            background: Some(
-                if classic {
-                    Color::from_rgb8(14, 20, 39)
-                } else {
-                    colors.field
-                }
-                .into(),
-            ),
-            border: Border {
-                color: if status == button::Status::Hovered {
-                    colors.accent
-                } else if classic {
-                    Color::from_rgb8(129, 115, 95)
-                } else {
-                    colors.edge
-                },
-                width: 3.0,
-                radius: 9.0.into(),
+    button(content).padding([1, 6]).style(map_button_style)
+}
+
+fn map_button_style(theme: &Theme, status: button::Status) -> button::Style {
+    let colors = skin::colors(theme);
+    let classic = skin::is_classic(theme);
+    button::Style {
+        text_color: colors.accent,
+        background: Some(
+            if classic {
+                Color::from_rgb8(14, 20, 39)
+            } else {
+                colors.field
+            }
+            .into(),
+        ),
+        border: Border {
+            color: if status == button::Status::Hovered {
+                colors.accent
+            } else if classic {
+                Color::from_rgb8(129, 115, 95)
+            } else {
+                colors.edge
             },
-            ..button::Style::default()
-        }
-    })
+            width: 3.0,
+            radius: 9.0.into(),
+        },
+        ..button::Style::default()
+    }
 }
 
 fn party_members(party: &Value) -> Option<Vec<PartyMember>> {

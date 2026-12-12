@@ -445,6 +445,57 @@ impl State {
     }
 }
 
+pub(crate) const MAP_COLUMN: Size = Size::new(472., 792.);
+
+impl State {
+    pub(crate) fn step_map(&mut self, world: &World, button: PadButton) -> Option<Task<Message>> {
+        let all = entries(world.visible_auras()?.0);
+        let i = all
+            .iter()
+            .position(|entry| Some(entry.key) == self.selected)?;
+        let grid = Grid::new(&all, MAP_COLUMN);
+        let next = grid.step(i, button)?;
+        Some(self.focus(&all, &grid, next))
+    }
+}
+
+impl super::RoomState {
+    pub(crate) fn map_auras<'a>(
+        &self,
+        world: &'a World,
+        root: &std::path::Path,
+        controls: Option<&InputControls>,
+        glyphs: Glyphs,
+        focused: bool,
+        open: bool,
+    ) -> Pane<'a> {
+        let Some((auras, now)) = world.visible_auras() else {
+            return note(tr("Waiting for fresh aura data from WoW.")).into();
+        };
+        let all = entries(auras);
+        let Some(selected) = all
+            .iter()
+            .find(|e| Some(e.key) == self.auras.selected)
+            .or(all.first())
+        else {
+            return note(tr("No active buffs or debuffs.")).into();
+        };
+        let art = self.art(root);
+        if open {
+            return details(selected, &art, auras, now, controls, true, glyphs);
+        }
+        grid_view(
+            &all,
+            MAP_COLUMN,
+            &art,
+            auras.locked,
+            now,
+            selected.key,
+            !focused,
+        )
+    }
+}
+
 pub(super) fn view<'a>(
     world: &'a World,
     art: &Art,

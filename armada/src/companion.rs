@@ -39,6 +39,7 @@ mod navigation;
 pub(crate) mod paint;
 mod power;
 mod settings;
+mod single;
 mod tips;
 mod trackpad;
 mod wings;
@@ -141,12 +142,13 @@ const PROFESSIONS: Room = Room {
     key: "professions",
     title: "Professions",
 };
+const QUESTS: Room = Room {
+    key: "quests",
+    title: "Quests",
+};
 const LEFT_ROOMS: &[Room] = &[
     MAP,
-    Room {
-        key: "quests",
-        title: "Quests",
-    },
+    QUESTS,
     Room {
         key: "spellbook",
         title: "Spellbook",
@@ -187,11 +189,14 @@ enum Display {
     GamingMode,
     #[serde(skip)]
     GameOverlay,
+    #[serde(skip)]
+    Single,
 }
 
 impl Display {
     fn name(self) -> &'static str {
         match self {
+            Self::Single => "single",
             Self::Upper => "upper",
             Self::Lower => "lower",
             Self::Windowed => "windowed",
@@ -204,6 +209,7 @@ impl Display {
 impl std::fmt::Display for Display {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
+            Self::Single => "Single screen",
             Self::Upper => "Upper display",
             Self::Lower => "Lower display",
             Self::Windowed | Self::GameOverlay => "Windowed",
@@ -217,6 +223,8 @@ enum Message {
     Opened(window::Id),
     Window(window::Id, window::Event),
     WingsHandle(window::Id, Option<u32>),
+    Shaped(Result<(), String>),
+    Single(single::Event),
     Focused(bool),
     HudWindowConfirmed(Display, bool, Option<platform::UpperOutput>),
     Monitors(u32),
@@ -266,6 +274,7 @@ pub fn run(
     let settings = settings::State::new();
     let initial_display = match display.as_deref() {
         Some("upper") => Display::Upper,
+        Some("single") => Display::Single,
         Some("windowed") => Display::Windowed,
         Some("gaming-mode") => Display::GamingMode,
         _ => Display::Lower,
@@ -279,6 +288,11 @@ pub fn run(
         platform::require_bottom_display().map_err(|error| error.to_string())?;
         platform::pause_bottom_shell().map_err(|error| error.to_string())?;
     }
+    let size = match display {
+        Display::Single => platform::overlay::size()?,
+        Display::GamingMode => platform::wayland_output_size().unwrap_or(REFERENCE_LAYOUT_SIZE),
+        _ => REFERENCE_LAYOUT_SIZE,
+    };
     let quit_launcher = Rc::new(Cell::new(false));
     let exit = Rc::clone(&quit_launcher);
     iced::daemon(
@@ -295,6 +309,18 @@ pub fn run(
     .theme(|companion: &Companion, _: window::Id| {
         companion.settings.theme.presentation.theme.clone()
     })
+    .style(|companion, theme| {
+        use iced::application::DefaultStyle;
+        let mut style = theme.default_style();
+        if companion.display == Display::Single {
+            style.background_color = if single::pod(companion.page) {
+                Color::BLACK.scale_alpha(0.12)
+            } else {
+                Color::TRANSPARENT
+            };
+        }
+        style
+    })
     .scale_factor(|companion, _| f64::from(companion.ui_scale))
     .subscription(Companion::subscription)
     .run_with(move || {
@@ -305,6 +331,7 @@ pub fn run(
             assets,
             game_controls,
             padding_log,
+            size,
             settings,
         );
         companion.quit_launcher = exit;
@@ -349,6 +376,7 @@ struct Companion {
     display: Display,
     initial_display: Display,
     monitor_count: u32,
+    single: single::State,
     viewport: Size,
     ui_scale: f32,
     assets: PathBuf,
@@ -397,21 +425,31 @@ impl Companion {
         assets: PathBuf,
         game_controls: bool,
         padding_log: Option<File>,
+        size: Size,
         mut settings: settings::State,
     ) -> (Self, Task<Message>) {
-        let size = if display == Display::GamingMode {
-            platform::wayland_output_size().unwrap_or(REFERENCE_LAYOUT_SIZE)
+        let overlay = display == Display::Single;
+        let ui_scale = if overlay {
+            (size.width / single::SIZE.width).min(size.height / single::SIZE.height)
         } else {
-            REFERENCE_LAYOUT_SIZE
+            (size.width / REFERENCE_LAYOUT_SIZE.width)
+                .min(size.height / REFERENCE_LAYOUT_SIZE.height)
+                .max(1.0)
         };
-        let ui_scale = (size.width / REFERENCE_LAYOUT_SIZE.width)
-            .min(size.height / REFERENCE_LAYOUT_SIZE.height)
-            .max(1.0);
-        let (window, opened) = window::open(window::Settings {
+        let mut window_settings = window::Settings {
             size,
             exit_on_close_request: false,
-            ..window::Settings::default()
-        });
+            ..Default::default()
+        };
+        if overlay {
+            window_settings.visible = false;
+            window_settings.transparent = true;
+            window_settings.decorations = false;
+            window_settings.position = window::Position::Specific(iced::Point::ORIGIN);
+            window_settings.platform_specific.override_redirect = true;
+            window_settings.level = window::Level::AlwaysOnTop;
+        }
+        let (window, opened) = window::open(window_settings);
         let log_path = flavor.join("Logs/General.log");
         let mut log = WorldLog::new(log_path.clone());
         if let Some(padding_log) = padding_log {
@@ -463,6 +501,7 @@ impl Companion {
                 display,
                 initial_display,
                 monitor_count: platform::monitor_count(),
+                single: Default::default(),
                 viewport: size * ui_scale.recip(),
                 ui_scale,
                 assets,
@@ -564,6 +603,15 @@ impl Companion {
         if self.managed {
             subscriptions.push(platform::game_exit_signal().map(|()| Message::GameExited));
         }
+        if self.display == Display::Single {
+            if self.single.animating() {
+                subscriptions.push(
+                    iced::time::every(Duration::from_millis(16))
+                        .map(|_| single::Event::Frame.into()),
+                );
+            }
+            return Subscription::batch(subscriptions);
+        }
         if self.closing_at.is_none() && self.display != Display::GamingMode {
             subscriptions.push(
                 iced::time::every(Duration::from_secs(2))
@@ -581,16 +629,28 @@ impl Companion {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let opened = matches!(message, Message::Opened(id) if self.window == id);
+        let covered = self.covered();
+        let mut task = self.handle(message);
+        if self.display == Display::Single && covered != self.covered() {
+            task = task.chain(if covered {
+                self.focus_page()
+            } else {
+                focus::clear()
+            });
+        }
+        if self.display == Display::Single
+            && (opened || self.single.ready)
+            && self.closing_at.is_none()
+        {
+            return Task::batch([task, self.sync_overlay()]);
+        }
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         if self.closing_at.is_some() && !matches!(message, Message::Tick) {
             return Task::none();
-        }
-        if let Message::Key(key @ (Named::PageDown | Named::PageUp), modifiers, true) = message
-            && modifiers.is_empty()
-            && self.tips.clipped.is_some()
-        {
-            return self
-                .tips
-                .scroll(if key == Named::PageDown { 145. } else { -145. });
         }
         if !self.covered()
             && let Message::Key(key, _, _) = message
@@ -620,6 +680,8 @@ impl Companion {
                 | Message::ScaleFactor(_)
                 | Message::HudWindowConfirmed(..)
                 | Message::Monitors(_)
+                | Message::Shaped(_)
+                | Message::Single(single::Event::Frame)
                 | Message::Interact(..)
                 | Message::Hold(..)
                 | Message::Quantity(..)
@@ -629,6 +691,14 @@ impl Companion {
                 | Message::Room(rooms::Message::JournalPortraitsLoaded(_)) => {}
                 _ => return Task::none(),
             }
+        }
+        if let Message::Key(key @ (Named::PageDown | Named::PageUp), modifiers, true) = message
+            && modifiers.is_empty()
+            && self.tips.clipped.is_some()
+        {
+            return self
+                .tips
+                .scroll(if key == Named::PageDown { 145. } else { -145. });
         }
         match message {
             Message::TipClipped(id) => {
@@ -651,6 +721,21 @@ impl Companion {
                 self.modal_action(revision, action);
                 Task::none()
             }
+            Message::Single(event) => self.single_event(event),
+            Message::Shaped(Ok(())) => {
+                self.single.shaping = false;
+                if self.single.ready {
+                    Task::none()
+                } else {
+                    self.single.ready = true;
+                    window::change_mode(self.window, window::Mode::Windowed)
+                }
+            }
+            Message::Shaped(Err(error)) => {
+                eprintln!("{error}");
+                self.begin_close()
+            }
+            Message::Opened(_) if self.display == Display::Single => Task::none(),
             Message::Opened(id) if id == self.window => {
                 let ui_scale = self.ui_scale;
                 Task::batch([
@@ -681,6 +766,7 @@ impl Companion {
                 self.focused = focused;
                 if !focused {
                     self.interact.interrupt();
+                    self.interact.down = None;
                     self.interrupt_chat();
                     self.leave_home_bags();
                 }
@@ -732,7 +818,15 @@ impl Companion {
             }
             Message::Resized(size) => {
                 self.dashboard.editor.dismiss();
-                self.viewport = size;
+                if self.display == Display::Single && size.width > 0. && size.height > 0. {
+                    self.single.resized();
+                    let logical = size * self.ui_scale;
+                    self.ui_scale = (logical.width / single::SIZE.width)
+                        .min(logical.height / single::SIZE.height);
+                    self.viewport = logical * self.ui_scale.recip();
+                } else {
+                    self.viewport = size;
+                }
                 window::get_scale_factor(self.window).map(Message::ScaleFactor)
             }
             Message::ScaleFactor(scale) => {
@@ -760,7 +854,11 @@ impl Companion {
             Message::FaceLeft if self.page == Page::Room(SOCIAL) => {
                 self.navigate_pad(PadPress::FaceLeft)
             }
-            Message::FaceTop if self.dashboard.bags.active() || self.page == Page::Room(SOCIAL) => {
+            Message::FaceTop
+                if self.dashboard.bags.active()
+                    || self.page == Page::Room(SOCIAL)
+                    || (self.display == Display::Single && self.page == Page::Room(MAP)) =>
+            {
                 self.navigate_pad(PadPress::FaceTop)
             }
             Message::FaceTop => self.update_bottom(bottom::Event::CycleSize),
@@ -1025,6 +1123,12 @@ impl Companion {
                                 self.rooms.professions.tracker.release();
                                 self.dashboard.set_task(None);
                             }
+                            if self.single.sheet != single::Sheet::Closed {
+                                self.single.sheet = single::Sheet::Closed;
+                                if let Some(controls) = &mut self.controls {
+                                    controls.leave_auras();
+                                }
+                            }
                             return self
                                 .rooms
                                 .quests
@@ -1052,7 +1156,8 @@ impl Companion {
                 Task::none()
             }
             Message::DashboardMap(_)
-                if self.page != Page::Home || self.dashboard.bags.tooltip().is_some() =>
+                if (self.page != Page::Home && self.display != Display::Single)
+                    || self.dashboard.bags.tooltip().is_some() =>
             {
                 Task::none()
             }
@@ -1083,10 +1188,25 @@ impl Companion {
     }
 
     fn aura_event(&mut self, event: AuraEvent) -> Task<Message> {
+        let in_sheet =
+            self.display == Display::Single && self.single.sheet != single::Sheet::Closed;
+        if in_sheet && let AuraEvent::Select(key) = event {
+            self.single.sheet = single::Sheet::AuraDetail;
+            return self.rooms.auras.select(key).map(Message::Room);
+        }
         if let AuraEvent::Open(key) = event
             && matches!(self.page, Page::Home | Page::Room(MAP))
             && self.log.world.in_world
         {
+            if self.display == Display::Single {
+                let open = self.map_sheet(single::Sheet::AuraDetail);
+                return open.chain(
+                    self.rooms
+                        .auras
+                        .sync(&self.log.world, rooms::auras::MAP_COLUMN, Some(key))
+                        .map(Message::Room),
+                );
+            }
             let open = self.show(Page::Room(BUFFS));
             let target = self
                 .rooms
@@ -1094,7 +1214,7 @@ impl Companion {
                 .sync(&self.log.world, self.viewport, Some(key));
             return open.chain(target.map(Message::Room));
         }
-        if self.page != Page::Room(BUFFS) {
+        if self.page != Page::Room(BUFFS) && !in_sheet {
             return Task::none();
         }
         let sheet = &mut self.rooms.auras;
@@ -1287,7 +1407,15 @@ impl Companion {
         if character_changed || !in_world || self.log.world.docs.cast_layout.is_none() {
             self.settings.cast = None;
         }
-        let page_focus = if let Page::EditHome(origin) = self.page
+        if self.display == Display::Single && !in_world {
+            self.single.leave();
+        }
+        let page_focus = if self.display == Display::Single
+            && in_world
+            && !single::allowed(self.page, single::combat(&self.log.world))
+        {
+            self.show(Page::Home)
+        } else if let Page::EditHome(origin) = self.page
             && (character_changed || !in_world)
         {
             self.show(origin.return_page())
@@ -1308,7 +1436,7 @@ impl Companion {
             self.trackpad.close();
             self.wheel = None;
             self.settings.game_exit_confirmation = false;
-            if self.page == Page::Settings {
+            if self.page == Page::Settings && self.display != Display::Single {
                 Task::none()
             } else if self.page == Page::Home {
                 self.focus_page()
@@ -1370,6 +1498,27 @@ impl Companion {
             Task::none()
         };
         let dungeon_focus = self.dungeon_navigation();
+        let sheet_focus = if changed && self.single.sheet != single::Sheet::Closed {
+            let previous = self.rooms.auras.selected;
+            let task = self
+                .rooms
+                .auras
+                .sync(&self.log.world, rooms::auras::MAP_COLUMN, None);
+            if previous != self.rooms.auras.selected
+                && matches!(
+                    self.single.sheet,
+                    single::Sheet::Auras | single::Sheet::AuraDetail
+                )
+            {
+                self.single.sheet = single::Sheet::Map;
+                if let Some(controls) = &mut self.controls {
+                    controls.leave_auras();
+                }
+            }
+            task.map(Message::Room)
+        } else {
+            Task::none()
+        };
         let map = &self.log.world.fields["map"];
         let spot = self.rooms.journal_map(&self.log.world.docs);
         let room_open = self.page == Page::Room(MAP) || spot.is_some();
@@ -1380,7 +1529,10 @@ impl Companion {
             .minimap_zoom(map["indoors"].as_bool() == Some(true));
         self.dashboard_map.refresh_minimap(
             self.terrain.as_ref(),
-            if in_world && !matches!(self.page, Page::Room(_)) && !self.settings.prefs.lighter {
+            if in_world
+                && (self.display == Display::Single
+                    || (!matches!(self.page, Page::Room(_)) && !self.settings.prefs.lighter))
+            {
                 map
             } else {
                 &Value::Null
@@ -1457,7 +1609,7 @@ impl Companion {
                         }),
                 );
             }
-            if self.page == Page::Room(BUFFS) {
+            if self.page == Page::Room(BUFFS) || self.single.sheet == single::Sheet::AuraDetail {
                 controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
             }
             if in_world && room_open {
@@ -1504,7 +1656,16 @@ impl Companion {
                 transition = self.show(Page::Room(PROFESSIONS));
             }
         }
-        let hud = if secondary && (self.controls.is_some() || self.dashboard.top.app_capable) {
+        let hud = if self.display == Display::Single && self.single.ready && in_world {
+            if let Some(controls) = &mut self.controls {
+                controls.sync_single(true);
+                controls.sync_hud(HudPlacement::Companion {
+                    minimap: true,
+                    controller: false,
+                });
+            }
+            Task::none()
+        } else if secondary && (self.controls.is_some() || self.dashboard.top.app_capable) {
             let display = self.display;
             if display == Display::GamingMode {
                 platform::gamescope_bottom_window(self.window)
@@ -1606,6 +1767,7 @@ impl Companion {
                 .chain(navigation),
             modal_scroll,
             self.refresh_tip(),
+            sheet_focus,
             hud,
             portrait,
             journal,
@@ -1750,6 +1912,16 @@ impl Companion {
             }
             PadEvent::Aim(sector) if self.context.is_some() => {
                 self.context_action(context::Action::Aim(sector.index()))
+            }
+            PadEvent::Touch
+                if self.display == Display::Single
+                    && single::pod(self.page)
+                    && !matches!(self.page, Page::Room(BAGS | CHAT))
+                    && self.log.world.in_world =>
+            {
+                self.relayed_pad = true;
+                self.sync_local_pad();
+                Task::none()
             }
             PadEvent::Acquired | PadEvent::Touch => {
                 if !self.log.world.in_world
@@ -1913,6 +2085,12 @@ impl Companion {
         {
             return self.back();
         }
+        if self.display == Display::Single
+            && single::pod(self.page)
+            && let Some(task) = self.pod_press(press)
+        {
+            return task;
+        }
         if self.page == Page::Room(COLLECTIONS) {
             if press == Navigate(PadButton::Back) {
                 return self.back();
@@ -2040,12 +2218,16 @@ impl Companion {
             let spellbook_released = controls.finish_spellbook();
             let pad_releasing = controls.service_pad_release();
             let tip_releasing = controls.tip_stick(false);
+            let single_released = self.display != Display::Single
+                || !self.log.world.in_world
+                || controls.sync_single(false);
             spellbook_released
                 && controls.finish_book()
                 && controls.finish_bags()
                 && controls.finish_professions(&self.log.world)
                 && !pad_releasing
                 && !tip_releasing
+                && single_released
         });
         released
             && self
@@ -2071,9 +2253,21 @@ impl Companion {
         } else {
             requested
         };
+        if self.display == Display::Single
+            && !single::allowed(page, single::combat(&self.log.world))
+        {
+            self.single.hint("Unavailable in combat");
+            return Task::none();
+        }
         if self.page == page {
             return Task::none();
         }
+        if self.single.sheet != single::Sheet::Closed
+            && let Some(controls) = &mut self.controls
+        {
+            controls.leave_auras();
+        }
+        self.single.leave();
         self.leave_home_bags();
         if self.context.take().is_some() {
             self.release_relayed_pad();
@@ -2223,9 +2417,12 @@ impl Companion {
                 controls.enter_bags();
             }
         }
-        if self.relayed_pad
+        let capture_pod =
+            self.display == Display::Single && matches!(page, Page::Room(MAP | QUESTS));
+        let from_menu = self.relayed_pad
             && self.page == Page::HomeMenu
-            && matches!(page, Page::Room(_) | Page::Settings | Page::EditHome(_))
+            && matches!(page, Page::Room(_) | Page::Settings | Page::EditHome(_));
+        if (capture_pod || from_menu)
             && let Some(controls) = &mut self.controls
         {
             controls.set_armada_pad_phase(PadPhase::Room);
@@ -2261,6 +2458,10 @@ impl Companion {
             Page::Home if self.trackpad.is_open() => "trackpad-close",
             Page::Home if self.pause_tool() == Some(PauseTool::Keyboard) => return Task::none(),
             Page::Home if self.keyboard.is_open() => "keyboard-close",
+            Page::Home if self.display == Display::Single => "single-home",
+            Page::Room(CHAT) if self.display == Display::Single => rooms::chat::POD_TYPE_FOCUS,
+            // Quests and Map drive a model cursor. Unfocus the underlying hub.
+            Page::Room(MAP | QUESTS) if self.display == Display::Single => "single-cursor",
             Page::Home if self.log.world.in_world => "dashboard-zone",
             Page::Home => "waiting-menu",
             Page::Settings => return self.settings.focus(),
@@ -2280,6 +2481,11 @@ impl Companion {
             || self.dashboard.editor.dismiss()
         {
             return Task::none();
+        }
+        if self.display == Display::Single
+            && let Some(task) = self.single_back()
+        {
+            return task;
         }
         if self.wheel.is_some() {
             return self.back_wheel();
@@ -2421,7 +2627,9 @@ impl Companion {
     }
 
     fn sync_wheel_screens(&mut self) {
-        let screens = if self.display == Display::GamingMode || !platform::can_split_setup() {
+        let screens = if matches!(self.display, Display::GamingMode | Display::Single)
+            || !platform::can_split_setup()
+        {
             Screens::Unavailable
         } else if self.display == Display::GameOverlay {
             Screens::ToLower
@@ -2622,6 +2830,18 @@ impl Companion {
     }
 
     fn page_view(&self) -> Element<'_, Message> {
+        if self.display == Display::Single
+            && let Some(view) = self.single_view()
+        {
+            return stack![view]
+                .push_maybe(
+                    self.rooms
+                        .chat
+                        .overlay()
+                        .map(|menu| menu.map(Message::Room)),
+                )
+                .into();
+        }
         if self.power != Power::Idle {
             return self.power_view();
         }
