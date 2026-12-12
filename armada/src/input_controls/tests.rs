@@ -163,6 +163,10 @@ impl Fixture {
         self.controls.choose_at(Choice { setting, index }, self.now)
     }
 
+    fn cast(&mut self, column: u32) -> io::Result<()> {
+        self.controls.touch_cast_at(TouchCast(column), self.now)
+    }
+
     fn reported(&self, label: &str) -> SettingView {
         let setting = SETTINGS
             .iter()
@@ -524,32 +528,210 @@ fn armada_pause_actions_post_once_to_the_live_cell_before_releasing() {
     }
 }
 
-#[test]
-fn touch_cast_posts_the_live_spell_cell_in_combat() {
-    let mut fixture = Fixture::new();
+fn cast_hub() -> Value {
     let mut report = hub();
     report["hub"]["combat"] = json!(true);
     report["hub"]["pad"]["rows"]["tcast"] = json!(34);
     report["hub"]["pad"]["sizes"]["tcast"] = json!(32);
-    let hud = json!({
+    report
+}
+
+fn cast_hud() -> Value {
+    json!({
         "type": "full",
         "actionbar": {"hud": {"ok": true, "L": {"rt": [{"p": 5, "c": 20}]}}}
-    });
-    let spell = TouchCast::from_report(&json!(20)).unwrap();
+    })
+}
 
+fn aim_on(count: u32) -> Value {
+    json!({"type": "padaim", "v": "pad28", "on": 1, "n": count, "x": 480, "y": 214.5})
+}
+
+fn aim_off(count: u32) -> Value {
+    json!({"type": "padaim", "v": "pad28", "n": count, "x": 480, "y": 214.5})
+}
+
+#[test]
+fn touch_cast_posts_the_live_spell_cell_in_combat() {
+    let mut fixture = Fixture::new();
+    let mut report = cast_hub();
+    let hud = cast_hud();
     fixture.observe_at(hud.clone(), fixture.now.wall - seconds(3));
     fixture.observe(report.clone());
-    assert!(fixture.controls.touch_cast_at(spell, fixture.now).is_err());
+    assert!(fixture.cast(20).is_err());
     assert!(fixture.taps.try_recv().is_err());
 
     fixture.observe(hud);
-    fixture.controls.touch_cast_at(spell, fixture.now).unwrap();
+    fixture.cast(20).unwrap();
     assert_eq!(coordinates(&fixture.receive()), (480., 80., 486., 82.));
 
     report["hub"]["pad"]["popupTop"] = json!(81);
     fixture.observe(report);
-    assert!(fixture.controls.touch_cast_at(spell, fixture.now).is_err());
+    assert!(fixture.cast(20).is_err());
     assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn touch_cast_places_once_at_the_reported_park_point() {
+    let mut fixture = Fixture::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("General.log");
+    let mut writer = OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let mut log = WorldLog::new(path);
+    for (seq, doc) in [(1, cast_hub()), (2, cast_hud())] {
+        write!(
+            writer,
+            "{}",
+            wire(seq, 1, 1, fixture.now.wall, &doc.to_string())
+        )
+        .unwrap();
+    }
+    fixture.poll(&mut log);
+
+    fixture.cast(20).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (480., 80., 486., 82.));
+    fixture.advance(COOLDOWN);
+    let published = fixture.now.wall;
+    write!(
+        writer,
+        "{}",
+        wire(3, 1, 1, published, &aim_on(1).to_string())
+    )
+    .unwrap();
+    fixture.poll(&mut log);
+    assert!(fixture.taps.try_recv().is_err());
+
+    fixture.advance(COOLDOWN);
+    fixture.cast(20).unwrap();
+    let placement = fixture.receive();
+    assert_eq!((placement.aim.width, placement.aim.height), (960, 540));
+    assert_eq!(coordinates(&placement), (478., 212.5, 482., 216.5));
+    assert_eq!(placement.expires, published + POST_TIME);
+
+    fixture.observe_at(aim_on(1), fixture.now.wall);
+    assert!(fixture.cast(20).is_err());
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn aim_off_cancels_placement_and_a_duplicate_cannot_reopen_it() {
+    let mut fixture = armed_placement(aim_on(2));
+    fixture.advance(COOLDOWN);
+    fixture.observe_at(aim_off(2), fixture.now.wall);
+    fixture.cast(20).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (480., 80., 486., 82.));
+
+    fixture.advance(COOLDOWN);
+    fixture.observe_at(aim_on(2), fixture.now.wall);
+    fixture.cast(20).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (480., 80., 486., 82.));
+
+    fixture.advance(COOLDOWN);
+    fixture.observe_at(aim_on(3), fixture.now.wall);
+    fixture.observe_at(aim_off(1), fixture.now.wall);
+    fixture.cast(20).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (478., 212.5, 482., 216.5));
+}
+
+#[test]
+fn a_different_slot_or_preexisting_aim_uses_the_normal_cast_cell() {
+    let mut fixture = armed_placement(aim_on(1));
+    fixture.cast(21).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (486., 80., 492., 82.));
+    fixture.advance(COOLDOWN);
+    fixture.observe_at(aim_on(2), fixture.now.wall - seconds(1));
+    fixture.cast(21).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (486., 80., 492., 82.));
+    fixture.advance(COOLDOWN);
+    fixture.observe_at(aim_off(2), fixture.now.wall);
+    fixture.observe_at(aim_on(3), fixture.now.wall);
+    fixture.cast(21).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (478., 212.5, 482., 216.5));
+
+    let mut fixture = Fixture::new();
+    fixture.observe(cast_hub());
+    fixture.observe(cast_hud());
+    fixture.observe(aim_on(1));
+    for _ in 0..2 {
+        fixture.cast(21).unwrap();
+        assert_eq!(coordinates(&fixture.receive()), (486., 80., 492., 82.));
+        fixture.advance(COOLDOWN);
+    }
+}
+
+#[test]
+fn stale_placement_does_not_post_even_with_a_fresh_hub() {
+    let mut fixture = armed_placement(aim_on(1));
+    fixture.advance(POST_TIME);
+    fixture.observe(cast_hub());
+    fixture.observe_at(aim_on(1), fixture.now.wall);
+    assert!(fixture.cast(20).is_err());
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn placement_refuses_missing_or_out_of_bounds_points_and_changed_viewports() {
+    for (x, y) in [
+        (json!(null), json!(214.5)),
+        (json!(960), json!(214.5)),
+        (json!(480), json!(-1)),
+        (json!(485), json!(214.5)),
+        (json!(640), json!(286)),
+    ] {
+        let mut report = aim_on(1);
+        report["x"] = x;
+        report["y"] = y;
+        let mut fixture = armed_placement(report);
+        assert!(fixture.cast(20).is_err());
+        assert!(fixture.taps.try_recv().is_err());
+    }
+
+    let mut fixture = armed_placement(aim_on(1));
+    let mut resized = cast_hub();
+    resized["hub"]["pad"]["pw"] = json!(1280);
+    resized["hub"]["pad"]["ph"] = json!(720);
+    fixture.observe_at(resized, fixture.now.wall);
+    assert!(fixture.cast(20).is_err());
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn placement_does_not_survive_session_or_log_changes() {
+    for invalidate in [
+        InputControls::invalidate_log,
+        InputControls::reset_log,
+        InputControls::clear_touch_placement,
+    ] {
+        let mut fixture = armed_placement(aim_on(1));
+        invalidate(&mut fixture.controls);
+        fixture.observe_at(cast_hub(), fixture.now.wall);
+        fixture.observe_at(cast_hud(), fixture.now.wall);
+        fixture.cast(20).unwrap();
+        assert_eq!(coordinates(&fixture.receive()), (480., 80., 486., 82.));
+    }
+
+    let mut fixture = armed_placement(aim_on(1));
+    let mut next_boot = cast_hub();
+    next_boot["hub"]["boot"] = json!(13);
+    fixture.observe_at(next_boot, fixture.now.wall);
+    fixture.observe_at(cast_hud(), fixture.now.wall);
+    fixture.cast(20).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (480., 80., 486., 82.));
+}
+
+fn armed_placement(report: Value) -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.observe(cast_hub());
+    fixture.observe(cast_hud());
+    fixture.cast(20).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (480., 80., 486., 82.));
+    fixture.advance(COOLDOWN);
+    fixture.observe_at(report, fixture.now.wall);
+    fixture
 }
 
 #[test]
