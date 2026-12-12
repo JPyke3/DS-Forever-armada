@@ -9078,7 +9078,7 @@ do
     }
     local DBK = {
         layouts = { "lay", "hubSw", "hubLy", "meters", "prdY", "prdS", "prdW" },
-        skills = { "bagBinds" },
+        skills = { "bagBinds", "profFav" },
         settings = { "compass", "hideTips", "aggroRings", "lootTop" },
     }
     local DEFAULT = { dpad = true }

@@ -19,6 +19,7 @@ pub(crate) mod book;
 mod pad;
 mod placement;
 pub(crate) mod polestar;
+pub(crate) mod professions;
 mod quests;
 mod quit;
 use quit::Quit;
@@ -121,6 +122,7 @@ enum PostOrigin {
     Spell,
     Bag,
     Aura,
+    Profession,
     Polestar,
     Book,
     Quest,
@@ -715,6 +717,7 @@ impl InputControls {
                     self.state.spells.status = error.to_string();
                 }
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
+                PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Quest => self.state.quests.failed(error),
                 PostOrigin::Polestar => eprintln!("DS Forever Polestar: {error}"),
@@ -784,6 +787,7 @@ struct ControlState {
     book: book::Book,
     quests: quests::QuestFeed,
     bags: bags::BagFeed,
+    professions: professions::Feed,
     auras: auras::AuraFeed,
     portrait_cell: Option<(SystemTime, u32)>,
     setting: Option<Attempt>,
@@ -813,6 +817,7 @@ impl ControlState {
             book: Default::default(),
             quests: Default::default(),
             bags: Default::default(),
+            professions: Default::default(),
             auras: Default::default(),
             portrait_cell: None,
             setting: None,
@@ -851,6 +856,7 @@ impl ControlState {
     fn clear_requests(&mut self) {
         self.placement.cancel();
         self.quests = Default::default();
+        self.professions = Default::default();
         self.auras = Default::default();
         self.book.invalidate();
         self.setting = None;
@@ -1023,8 +1029,15 @@ impl ControlState {
                     .and_then(|stamp| now.wall.duration_since(stamp).ok())
                     .is_some_and(|age| age < FRESH_TIME);
             }
-            _ if self.phase == WorldPhase::Ready => {
-                if let Some(stamp) = stamp().filter(|stamp| {
+            kind if self.phase == WorldPhase::Ready => {
+                let stamp = stamp();
+                if let Some(
+                    kind @ ("prof" | "profrec" | "profpad" | "profack" | "interact" | "dsfreset"),
+                ) = kind
+                {
+                    self.professions.observe(kind, doc, stamp, now);
+                }
+                if let Some(stamp) = stamp.filter(|stamp| {
                     now.wall
                         .duration_since(*stamp)
                         .is_ok_and(|age| age < FRESH_TIME)

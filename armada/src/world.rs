@@ -336,6 +336,9 @@ pub struct World {
     before_lock: Option<Auras>,
     session: Session,
     pending_recipes: Option<Value>,
+    pub(crate) profession_at: Option<std::time::Instant>,
+    pub(crate) profession_opened: bool,
+    pub(crate) last_books: BTreeMap<u32, Value>,
     pub(crate) live_bags: bool,
 }
 
@@ -349,6 +352,9 @@ impl Default for World {
             before_lock: None,
             session: Session::Waiting,
             pending_recipes: None,
+            profession_at: None,
+            profession_opened: false,
+            last_books: BTreeMap::new(),
             live_bags: false,
         }
     }
@@ -395,6 +401,9 @@ impl World {
     }
 
     fn clear_live_controls(&mut self) -> bool {
+        self.profession_at = None;
+        self.profession_opened = false;
+        self.pending_recipes = None;
         let holds = std::mem::take(&mut self.docs.holds);
         let changed = std::mem::take(&mut self.live_bags) || holds != holds::Holds::default();
         self.set("bagsctl", None) || changed
@@ -509,8 +518,21 @@ impl World {
             ),
             "talents" => take_object(&mut doc, "t").is_some_and(|tree| self.update_talents(tree)),
             "talentsel" => self.update_talent_selection(doc),
-            "prof" => snapshot(&mut doc, "p", |overview| overview["list"].is_array())
-                .is_some_and(|overview| self.update_professions(overview)),
+            "prof" => snapshot(&mut doc, "p", |overview| overview["list"].is_array()).is_some_and(
+                |overview| {
+                    let previous = &self.fields["professions"];
+                    if previous["who"] != overview["who"] {
+                        self.last_books.clear();
+                        self.profession_opened = false;
+                    } else if previous["open"] != overview["open"] {
+                        self.profession_opened = self.profession_at.is_some()
+                            && live.is_some()
+                            && overview["open"].is_number();
+                    }
+                    self.profession_at = live;
+                    self.update_professions(overview)
+                },
+            ),
             "profrec" => snapshot(&mut doc, "p", |book| {
                 book["r"].is_array() && positive_id(&book["id"]).is_some()
             })
@@ -791,19 +813,36 @@ impl World {
     }
 
     fn update_professions(&mut self, overview: Value) -> bool {
+        if !recipe_matches(&overview, &self.fields["recipes"]) {
+            self.retire_book(&overview);
+        }
+        self.last_books.retain(|id, _| {
+            overview["list"].as_array().is_some_and(|list| {
+                list.iter()
+                    .take(7)
+                    .any(|line| line["id"] == *id && line["craft"] == true)
+            })
+        });
         let pending = self
             .pending_recipes
             .take()
             .filter(|book| recipe_matches(&overview, book));
-        let mut changed = if let Some(book) = pending {
-            self.set("recipes", Some(book))
-        } else if !recipe_matches(&overview, &self.fields["recipes"]) {
-            self.set("recipes", None)
-        } else {
-            false
-        };
+        let mut changed = pending.is_some_and(|book| self.set("recipes", Some(book)));
         changed |= self.set("professions", Some(overview));
         changed
+    }
+
+    fn retire_book(&mut self, overview: &Value) -> bool {
+        let Some(book) = self.fields.as_object_mut().unwrap().remove("recipes") else {
+            return false;
+        };
+        if book["who"] == overview["who"]
+            && book["foreign"] != true
+            && let Some(id) = book["id"].as_u64().and_then(|v| u32::try_from(v).ok())
+        {
+            self.last_books.insert(id, book);
+        }
+        true
     }
 
     fn update_recipes(&mut self, book: Value) -> bool {
@@ -811,8 +850,9 @@ impl World {
             self.pending_recipes = None;
             self.set("recipes", Some(book))
         } else {
+            let changed = self.retire_book(&book);
             self.pending_recipes = Some(book);
-            self.set("recipes", None)
+            changed
         }
     }
 
@@ -1421,7 +1461,16 @@ impl Dialogs {
 // ------------------------------------------------------------ Interact: windows
 
 #[derive(Debug, PartialEq)]
+pub struct CraftSpace {
+    pub craft: Value,
+    pub cursor: Option<String>,
+    pub pad: Value,
+    pub captured: bool,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Interact {
+    pub craft: Option<CraftSpace>,
     pub version: Option<String>,
     pub open: bool,
     pub count: i64,
@@ -1445,13 +1494,24 @@ const INTERACT_WINDOWS: [&str; 18] = [
 ];
 
 impl Interact {
-    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+    pub(crate) fn parse(doc: &Map<String, Value>) -> Option<Self> {
         let windows = INTERACT_WINDOWS
             .iter()
             .filter(|key| doc.get(**key).is_some_and(nonempty_object))
             .map(|key| (*key).to_owned())
             .collect();
         Some(Self {
+            craft: doc
+                .get("craft")
+                .filter(|c| c["space"]["bags"].is_array())
+                .map(|craft| CraftSpace {
+                    craft: craft.clone(),
+                    cursor: doc_object(doc, "nav").and_then(|nav| doc_text(nav, "cur", 80)),
+                    pad: doc.get("pad").cloned().unwrap_or_default(),
+                    captured: doc.get("under").is_some_and(|v| v == "professions")
+                        && doc.get("holder").is_some_and(|v| v == "npc")
+                        && !doc_flag(doc, "combat"),
+                }),
             version: doc_text(doc, "iv", 8),
             open: doc_flag(doc, "on"),
             count: doc_whole(doc, "n").unwrap_or(0),
@@ -2911,7 +2971,7 @@ impl DeathAdvice {
 
 // ------------------------------------------------------------ LevelSmith's guide
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GuideMat {
     pub item: i64,
     pub name: Option<String>,
@@ -2919,7 +2979,7 @@ pub struct GuideMat {
     pub have: i64,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GuideTrain {
     pub rank: String,
     pub status: String,
@@ -2930,7 +2990,7 @@ pub struct GuideTrain {
     pub how: Option<String>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LevelSmith {
     pub who: Option<String>,
     pub profession: String,
@@ -4323,7 +4383,9 @@ impl WorldLog {
                 let live = if read.status.is_none()
                     && matches!(
                         doc.get("type").and_then(Value::as_str),
-                        Some("full" | "pos" | "bagsctl" | "facecast" | "facecd" | "holdcd")
+                        Some(
+                            "full" | "pos" | "bagsctl" | "prof" | "facecast" | "facecd" | "holdcd"
+                        )
                     ) {
                     crate::input_controls::bags::live_publication(line, self.started, now).and_then(
                         |stamp| {
@@ -4469,6 +4531,39 @@ mod tests {
             "Patrol briefing"
         );
         assert!(!reader.poll());
+    }
+
+    #[test]
+    fn professions_only_follow_a_live_transition_and_keep_own_closed_books() {
+        let mut world = World::default();
+        let now = Some(std::time::Instant::now());
+        let overview = |who: &str, open: Option<u32>| {
+            json!({"type":"prof","p":{"who":who,"open":open,"list":[{"id":165,"craft":true}]}})
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        world.accept(overview("Test-Realm", Some(165)), None);
+        assert!(!world.profession_opened);
+        world.accept(overview("Test-Realm", None), now);
+        world.accept(
+            json!({"type":"profrec","p":{"who":"Test-Realm","id":165,"r":[{"id":10}]}})
+                .as_object()
+                .unwrap()
+                .clone(),
+            now,
+        );
+        world.accept(overview("Test-Realm", Some(165)), now);
+        assert!(std::mem::take(&mut world.profession_opened));
+        assert_eq!(world.fields["recipes"]["r"][0]["id"], 10);
+        world.accept(overview("Test-Realm", Some(165)), now);
+        assert!(!world.profession_opened);
+        world.accept(overview("Test-Realm", None), now);
+        assert!(world.fields["recipes"].is_null());
+        assert_eq!(world.last_books[&165]["r"][0]["id"], 10);
+        world.accept(overview("Other-Realm", Some(165)), now);
+        assert!(!world.profession_opened);
+        assert!(world.last_books.is_empty());
     }
 
     #[test]

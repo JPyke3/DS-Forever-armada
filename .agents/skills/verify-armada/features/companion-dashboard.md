@@ -90,3 +90,19 @@ Replay the world fixture, then append line 1 of `fixtures/collections.log`. Move
 Open **Pets** and search for `Dragon`. Pippin should match by species. Clear the search, select **Favorites only**, and try the on-screen keyboard. Escape closes the keyboard. Page Down steps through **Toys**, **Heirlooms**, and **Appearances**. Check the toy tooltip, the heirloom filter notice, and the worn look.
 
 Append line 2 to enter combat. Return to **Pets** with only favorites showing, then append line 3. The list should be empty and Pippin's details should disappear. Escape returns to Home. Append line 4 to log out. The standalone companion can browse the lists. The transport tests cover controller capture, the game window, and the cells used for picks and actions.
+
+## Professions and LevelSmith
+
+Replay the world fixture and wait for **Deliver the Letter**. Append the first four profession records with a current timestamp. The first overview has the profession closed. The next one opens it. The companion follows this change only on fresh reports.
+
+```bash
+prof=.agents/skills/verify-armada/fixtures/professions.log
+head -n 4 "$prof" | sed "s#^#$(date '+%-m/%-d %H:%M:%S.%3N  ')#" >> "$log"
+```
+
+1. Check **Leatherworking** at **231 (+5) / 300**, with **Hill Belt** selected. Check that **Favorites** contains the belt. Choose **Track recipe** and return Home. The belt replaces the quest.
+2. Select the Home card and open **Guide**. Track **Cured Hide** and return Home. Check for four crafts to skill 235 and two of four Heavy Hide.
+3. Append line 5 with `sed -n '5p' "$prof" >> "$log"`. The card should advance to **Trail Vest** without a tap. Open the card, untrack the guide, and return Home. Check that the quest is back. The belt should still appear in **Quests**.
+4. Open the belt. Append line 6 to show **Make Space** with the cursor on Thick Leather and Disenchant available for inspection. Append line 7 to return to the recipe.
+
+Standalone mode cannot send game actions. The simulated transport tests cover the recipe selection, craft, Make Space, Disenchant return and Skills reset cells. A return checks for room once. Creating the item requires a new press.
