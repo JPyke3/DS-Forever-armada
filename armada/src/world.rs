@@ -337,7 +337,6 @@ pub struct World {
     session: Session,
     pending_recipes: Option<Value>,
     pub(crate) profession_at: Option<std::time::Instant>,
-    pub(crate) recipes_at: Option<std::time::Instant>,
     pub(crate) profession_opened: bool,
     pub(crate) last_books: BTreeMap<u32, Value>,
     pub(crate) live_bags: bool,
@@ -354,7 +353,6 @@ impl Default for World {
             session: Session::Waiting,
             pending_recipes: None,
             profession_at: None,
-            recipes_at: None,
             profession_opened: false,
             last_books: BTreeMap::new(),
             live_bags: false,
@@ -404,7 +402,6 @@ impl World {
 
     fn clear_live_controls(&mut self) -> bool {
         self.profession_at = None;
-        self.recipes_at = None;
         self.profession_opened = false;
         self.pending_recipes = None;
         let holds = std::mem::take(&mut self.docs.holds);
@@ -539,10 +536,7 @@ impl World {
             "profrec" => snapshot(&mut doc, "p", |book| {
                 book["r"].is_array() && positive_id(&book["id"]).is_some()
             })
-            .is_some_and(|book| {
-                self.recipes_at = live;
-                self.update_recipes(book)
-            }),
+            .is_some_and(|book| self.update_recipes(book)),
             "social" => self.update_social(doc),
             "calendar" => snapshot(&mut doc, "c", |calendar| {
                 calendar["months"].is_array() || has_bool(calendar, &["api", "off", "secret"])
@@ -1465,7 +1459,16 @@ impl Dialogs {
 // ------------------------------------------------------------ Interact: windows
 
 #[derive(Debug, PartialEq)]
+pub struct CraftSpace {
+    pub craft: Value,
+    pub cursor: Option<String>,
+    pub pad: Value,
+    pub captured: bool,
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Interact {
+    pub craft: Option<CraftSpace>,
     pub version: Option<String>,
     pub open: bool,
     pub count: i64,
@@ -1489,13 +1492,24 @@ const INTERACT_WINDOWS: [&str; 18] = [
 ];
 
 impl Interact {
-    fn parse(doc: &Map<String, Value>) -> Option<Self> {
+    pub(crate) fn parse(doc: &Map<String, Value>) -> Option<Self> {
         let windows = INTERACT_WINDOWS
             .iter()
             .filter(|key| doc.get(**key).is_some_and(nonempty_object))
             .map(|key| (*key).to_owned())
             .collect();
         Some(Self {
+            craft: doc
+                .get("craft")
+                .filter(|c| c["space"]["bags"].is_array())
+                .map(|craft| CraftSpace {
+                    craft: craft.clone(),
+                    cursor: doc_object(doc, "nav").and_then(|nav| doc_text(nav, "cur", 80)),
+                    pad: doc.get("pad").cloned().unwrap_or_default(),
+                    captured: doc.get("under").is_some_and(|v| v == "professions")
+                        && doc.get("holder").is_some_and(|v| v == "npc")
+                        && !doc_flag(doc, "combat"),
+                }),
             version: doc_text(doc, "iv", 8),
             open: doc_flag(doc, "on"),
             count: doc_whole(doc, "n").unwrap_or(0),
@@ -4347,14 +4361,7 @@ impl WorldLog {
                     && matches!(
                         doc.get("type").and_then(Value::as_str),
                         Some(
-                            "full"
-                                | "pos"
-                                | "bagsctl"
-                                | "prof"
-                                | "profrec"
-                                | "facecast"
-                                | "facecd"
-                                | "holdcd"
+                            "full" | "pos" | "bagsctl" | "prof" | "facecast" | "facecd" | "holdcd"
                         )
                     ) {
                     crate::input_controls::bags::live_publication(line, self.started, now).and_then(

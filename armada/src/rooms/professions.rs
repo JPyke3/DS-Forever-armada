@@ -1,3 +1,4 @@
+mod space;
 use super::*;
 use crate::companion::focus::confirm_button;
 use crate::input_controls::{
@@ -53,6 +54,7 @@ pub(crate) enum Event {
 
 #[derive(Default)]
 pub(crate) struct State {
+    trip: Option<space::Trip>,
     page: Option<u32>,
     recipe: Option<u32>,
     count: u32,
@@ -180,6 +182,14 @@ impl State {
         art: &Art,
         controls: Option<&InputControls>,
     ) -> Pane<'static> {
+        if let Some(dialog) = world
+            .docs
+            .interact
+            .as_ref()
+            .and_then(|value| value.craft.as_ref())
+        {
+            return self.make_space(world, dialog, art, controls);
+        }
         let overview = &world.fields["professions"];
         if !overview["list"].is_array() {
             return note(tr("Waiting for this room's data from WoW.")).into();

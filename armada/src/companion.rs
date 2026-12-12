@@ -942,7 +942,11 @@ impl Companion {
         {
             self.show(Page::Home)
         } else if bags_closed && matches!(self.page, Page::Room(room) if room.key == "bags") {
-            self.show(Page::Home)
+            self.show(if self.rooms.professions.from_craft() {
+                Page::Room(PROFESSIONS)
+            } else {
+                Page::Home
+            })
         } else if bags_opened && self.controls.is_some() && self.page == Page::Home {
             self.show(Page::Room(BAGS))
         } else {
@@ -1003,6 +1007,24 @@ impl Companion {
             self.rooms.spell_status = controls.spell_status().into();
             if let Some((requested, error)) = controls.take_portrait_error() {
                 self.rooms.portrait.transport_failed(requested, error);
+            }
+        }
+        let mut transition = Task::none();
+        if in_world && let Some(controls) = &mut self.controls {
+            if self.page == Page::Room(PROFESSIONS)
+                && let Some(intent) = controls.take_profession_disenchant()
+                && self
+                    .rooms
+                    .professions
+                    .start_disenchant(&self.log.world, intent)
+            {
+                transition = self.show(Page::Room(BAGS));
+            } else if self
+                .rooms
+                .professions
+                .advance_trip(&self.log.world, controls)
+            {
+                transition = self.show(Page::Room(PROFESSIONS));
             }
         }
         let hud = if self.controls.is_some() && self.secondary_display() {
@@ -1085,7 +1107,7 @@ impl Companion {
             Task::none()
         };
         Task::batch([
-            page_focus.chain(navigation),
+            page_focus.chain(transition).chain(navigation),
             hud,
             portrait,
             journal,
@@ -1394,11 +1416,21 @@ impl Companion {
         if self.page == Page::Room(PROFESSIONS)
             && let Some(controls) = &mut self.controls
         {
-            controls.profession_visit(ProfessionAction::Close);
+            controls.profession_visit(
+                if page == Page::Room(BAGS) && self.rooms.professions.from_craft() {
+                    ProfessionAction::Free
+                } else {
+                    ProfessionAction::Close
+                },
+            );
         }
         if page == Page::Room(PROFESSIONS) {
             self.release_relayed_pad();
-            self.rooms.professions.enter(&self.log.world);
+            if self.page == Page::Room(BAGS) && self.rooms.professions.from_craft() {
+                self.rooms.professions.resume();
+            } else {
+                self.rooms.professions.enter(&self.log.world);
+            }
             if let Some(controls) = &mut self.controls {
                 controls.profession_visit(
                     if rooms::professions::active(&self.log.world).is_some() {
@@ -1408,6 +1440,9 @@ impl Companion {
                     },
                 );
             }
+        }
+        if !matches!(page, Page::Room(PROFESSIONS | BAGS)) {
+            self.rooms.professions.leave_trip();
         }
         if page == Page::Room(BUFFS) {
             self.rooms.auras = Default::default();
@@ -1561,6 +1596,15 @@ impl Companion {
                     return Task::none();
                 }
             }
+        }
+        if self.page == Page::Room(BAGS) && self.rooms.professions.from_craft() {
+            return self.show(Page::Room(PROFESSIONS));
+        }
+        if self.page == Page::Room(PROFESSIONS)
+            && let Some(controls) = &mut self.controls
+            && self.rooms.professions.back_space(&self.log.world, controls)
+        {
+            return Task::none();
         }
         if self.page == Page::Room(BUFFS) {
             return if self.rooms.auras.back() {

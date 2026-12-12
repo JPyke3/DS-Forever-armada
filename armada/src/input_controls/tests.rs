@@ -2617,3 +2617,41 @@ fn professions_select_then_create_only_the_confirmed_recipe_on_a_new_press() {
     f.controls.invalidate_log();
     assert!(f.controls.profession_action_at(&w, &create, f.now).is_err());
 }
+
+#[test]
+fn professions_full_bag_return_only_checks_space_for_the_original_recipe() {
+    use professions::{Action, Intent};
+    let (mut f, mut w) = profession_fixture();
+    w.fields["professions"]["sel"] = json!(10);
+    w.fields["professions"]["list"][0]["name"] = json!("Leatherworking");
+    let make = Intent::new(&w, 165, 10, Action::All).unwrap();
+    f.controls.profession_action_at(&w, &make, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (516., 106., 522., 108.));
+    f.advance(seconds(1));
+    f.observe(json!({"type":"profack","v":"p30","op":"all","id":10,"ok":false,"space":true,"why":"bags full"}));
+    let dialog = json!({"type":"interact","iv":"i193","holder":"npc","under":"professions","pad":w.fields["professions"]["pad"],"craft":{"k":5,"prof":"Leatherworking","de":true,"space":{"bags":[],"act":{"back":7,"de":9}}}});
+    f.observe(dialog.clone());
+    w.docs.interact = crate::world::Interact::parse(dialog.as_object().unwrap());
+    assert!(f.controls.profession_action_at(&w, &make, f.now).is_err());
+    assert!(Intent::new(&w, 165, 10, Action::Disenchant(5)).is_none());
+    w.live_bags = true;
+    w.fields["bags"] = json!({"de":{}});
+    let de = Intent::new(&w, 165, 10, Action::Disenchant(5)).unwrap();
+    assert!(Intent::new(&w, 165, 10, Action::Disenchant(6)).is_none());
+    f.controls.profession_action_at(&w, &de, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (414., 28., 420., 30.));
+    f.advance(seconds(1));
+    f.observe(json!({"type":"profack","v":"p30","op":"space","id":10,"ok":false,"res":"de"}));
+    w.docs.interact = None;
+    let request = f.controls.take_profession_disenchant().unwrap();
+    assert!(f.controls.take_profession_disenchant().is_none());
+    let check = request.recheck_space(&w).unwrap();
+    w.fields["professions"]["sel"] = json!(11);
+    assert!(f.controls.profession_action_at(&w, &check, f.now).is_err());
+    w.fields["professions"]["sel"] = json!(10);
+    f.controls.profession_action_at(&w, &check, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (588., 106., 594., 108.));
+    f.advance(seconds(1));
+    f.observe(json!({"type":"profack","v":"p30","op":"space","id":10,"ok":true,"res":"room"}));
+    assert!(f.taps.try_recv().is_err());
+}

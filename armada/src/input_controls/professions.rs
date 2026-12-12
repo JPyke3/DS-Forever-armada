@@ -16,6 +16,9 @@ pub(crate) enum Action {
     Select,
     Create(u32),
     All,
+    Space,
+    Back(u32),
+    Disenchant(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +37,11 @@ fn unique<'a>(rows: &'a Value, key: &str, id: u32) -> Option<&'a Value> {
 }
 
 impl Intent {
+    pub(crate) fn recheck_space(&self, world: &World) -> Option<Intent> {
+        let next = Self::new(world, self.profession, self.recipe, Action::Space)?;
+        (next.who == self.who).then_some(next)
+    }
+
     pub(crate) fn matches(&self, page: Option<u32>, recipe: Option<u32>, count: u32) -> bool {
         page == Some(self.profession)
             && (self.recipe == 0 || Some(self.recipe) == recipe)
@@ -53,6 +61,36 @@ impl Intent {
             (map.values().filter(|n| **n == col).count() == 1).then_some(col)
         };
         let column = match action {
+            Action::Back(k) | Action::Disenchant(k) => {
+                let dialog = world.docs.interact.as_ref()?.craft.as_ref()?;
+                let craft = &dialog.craft;
+                let cells = &craft["space"]["act"];
+                if !dialog.captured
+                    || craft["k"] != k
+                    || overview["sel"] != recipe
+                    || overview["open"] != profession
+                    || line()?["name"] != craft["prof"]
+                {
+                    return None;
+                }
+                let key = if matches!(action, Action::Disenchant(_)) {
+                    if craft["de"] != true
+                        || !craft["space"]["rare"].is_null()
+                        || !world.live_bags
+                        || !world.fields["bags"]["de"].is_object()
+                    {
+                        return None;
+                    }
+                    "de"
+                } else {
+                    "back"
+                };
+                let col = integer(&cells[key], 0, 39)?;
+                if cells.as_object()?.values().filter(|v| **v == col).count() != 1 {
+                    return None;
+                }
+                col
+            }
             Action::Page => ctl("page")?,
             Action::Book => ctl("book")?,
             Action::Free => ctl("free")?,
@@ -80,7 +118,9 @@ impl Intent {
                     return None;
                 }
                 let r = unique(&book["r"], "id", recipe)?;
-                if action == Action::Select {
+                if action == Action::Space && overview["sel"] == recipe {
+                    ctl("space")?
+                } else if action == Action::Select {
                     let slot = integer(&r["slot"], 0, 39)?;
                     unique(&book["r"], "slot", slot)?;
                     if overview["sel"] == recipe {
@@ -123,6 +163,9 @@ impl Intent {
 pub(super) struct Feed {
     overview: Option<SystemTime>,
     book: Option<SystemTime>,
+    space: Option<SystemTime>,
+    waiting: Option<Intent>,
+    disenchant: Option<Intent>,
     visit: Option<(Action, Instant)>,
     pending: Option<(Intent, Clock)>,
     status: String,
@@ -149,6 +192,9 @@ impl Feed {
                 .is_ok_and(|age| age < FRESH_TIME)
         });
         match kind {
+            "interact" => {
+                self.space = stamp.filter(|_| doc.contains_key("craft"));
+            }
             "prof" => {
                 self.overview = stamp.filter(|at| {
                     self.overview.is_none_or(|old| old <= *at)
@@ -191,6 +237,25 @@ impl Feed {
                 }
             }
             "profack" if doc.get("v").is_some_and(|v| v == "p30") => {
+                if doc.get("op").is_some_and(|op| op == "space")
+                    && stamp.is_some()
+                    && let Some(intent) = self.waiting.as_ref()
+                    && doc.get("id").is_some_and(|v| *v == intent.recipe)
+                {
+                    match doc.get("res").and_then(Value::as_str) {
+                        Some("de") => self.disenchant = self.waiting.take(),
+                        Some("room" | "back" | "fight") => {
+                            self.waiting = None;
+                            self.fail(if doc.get("ok").is_some_and(|v| v == true) {
+                                "Space available. Press Create to continue."
+                            } else {
+                                ""
+                            });
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
                 let Some((intent, sent)) = &self.pending else {
                     return;
                 };
@@ -202,6 +267,7 @@ impl Feed {
                     Action::Select => "select",
                     Action::Create(_) => "make",
                     Action::All => "all",
+                    Action::Space => "space",
                     Action::Open => "open",
                     _ => return,
                 };
@@ -213,6 +279,14 @@ impl Feed {
                 if (op == Some(expected) && doc.get("id").is_some_and(|v| *v == id))
                     || matches!(op, Some("error" | "blocked"))
                 {
+                    if doc.get("space").is_some_and(|v| v == true)
+                        && matches!(
+                            intent.action,
+                            Action::Create(_) | Action::All | Action::Space
+                        )
+                    {
+                        self.waiting = Some(intent.clone());
+                    }
                     if doc.get("ok").is_some_and(|v| v == true) {
                         self.fail("");
                     } else {
@@ -230,6 +304,10 @@ impl Feed {
 }
 
 impl InputControls {
+    pub(crate) fn take_profession_disenchant(&mut self) -> Option<Intent> {
+        self.state.professions.disenchant.take()
+    }
+
     pub(crate) fn profession_presses(&mut self) -> VecDeque<PadPress> {
         std::mem::take(&mut self.state.professions.presses)
     }
@@ -242,6 +320,8 @@ impl InputControls {
         let feed = &mut self.state.professions;
         feed.visit = Some((action, Instant::now() + POST_TIME * 2));
         feed.presses.clear();
+        feed.waiting = None;
+        feed.disenchant = None;
         feed.fail("");
     }
 
@@ -304,7 +384,7 @@ impl InputControls {
         feed.status.clear();
         if matches!(
             intent.action,
-            Action::Open | Action::Select | Action::Create(_) | Action::All
+            Action::Open | Action::Select | Action::Create(_) | Action::All | Action::Space
         ) {
             feed.pending = Some((intent.clone(), now));
         }
@@ -336,10 +416,18 @@ impl InputControls {
         let hub = self.state.fresh_hub(now)?;
         self.state.settings_ready(hub, now)?;
         let p = &world.fields["professions"];
-        if p["cb"] != false || (intent.profession != 0 && p["held"] != true) {
+        let dialog = world.docs.interact.as_ref().and_then(|d| d.craft.as_ref());
+        let space = matches!(intent.action, Action::Disenchant(_) | Action::Back(_));
+        if space != dialog.is_some()
+            || p["cb"] != false
+            || (!space && intent.profession != 0 && p["held"] != true)
+        {
             return Err(WAIT);
         }
         let mut stamp = feed.overview.ok_or(WAIT)?;
+        if space {
+            stamp = stamp.min(feed.space.ok_or(WAIT)?);
+        }
         if intent.recipe != 0 {
             stamp = stamp.min(feed.book.ok_or(WAIT)?);
         }
@@ -354,12 +442,14 @@ impl InputControls {
         let (key, index) = match intent.action {
             Action::Open | Action::Close => ("profopen", 49),
             Action::Select => ("profsel", 48),
+            Action::Back(_) | Action::Disenchant(_) => ("iact", 8),
             _ => ("prof", 47),
         };
         let row = TapRow::parse(&hub.data["pad"], key)?;
-        if p["pad"]["rows"][key] != index
+        let pad = dialog.map_or(&p["pad"], |d| &d.pad);
+        if pad["rows"][key] != index
             || hub.data["pad"]["rows"][key] != index
-            || row != TapRow::parse(&p["pad"], key)?
+            || row != TapRow::parse(pad, key)?
             || (key != "profopen" && row.columns != 40)
         {
             return Err(WAIT);
