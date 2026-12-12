@@ -2,6 +2,7 @@
 
 mod display;
 mod gamepad;
+pub(crate) mod overlay;
 pub(crate) mod touch;
 
 pub(crate) use display::{

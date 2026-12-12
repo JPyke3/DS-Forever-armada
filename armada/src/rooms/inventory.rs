@@ -186,15 +186,82 @@ pub(super) struct BagState {
     pub hide_cursor: bool,
 }
 
+impl BagState {
+    fn selected(&self, actions: &BagActions) -> Option<(u64, usize)> {
+        let live = actions
+            .cursor()
+            .map(|slot| (u64::from(slot.bag), slot.slot as usize));
+        if actions.modal() {
+            live
+        } else {
+            self.item.or(live.filter(|_| !self.hide_cursor))
+        }
+    }
+
+    pub(super) fn has_detail(&self, fields: &Value) -> bool {
+        let actions = BagActions::new(fields, None);
+        if actions.disenchant_open() {
+            return false;
+        }
+        if actions.modal() {
+            return true;
+        }
+        if self.grouped && !actions.trash_active() {
+            return false;
+        }
+        if actions.carrying() {
+            return true;
+        }
+        let Some((bag, slot)) = self.selected(&actions) else {
+            return false;
+        };
+        !self.closed.contains(&bag)
+            && inventory(actions.doc)
+                .get(&bag)
+                .and_then(|b| b.items.get(&slot))
+                .is_some_and(|item| {
+                    word(&item["name"])
+                        .to_lowercase()
+                        .contains(&self.query.trim().to_lowercase())
+                })
+    }
+}
+
+pub(super) struct Bags<'a> {
+    header: Column<'a, Message>,
+    grid: Pane<'a>,
+    inspection: Option<Pane<'a>>,
+}
+
+impl<'a> Bags<'a> {
+    pub(super) fn page(self) -> Pane<'a> {
+        let list = container(self.grid).width(Length::FillPortion(3));
+        let content = if let Some(inspection) = self.inspection {
+            row![list, container(inspection).width(Length::FillPortion(2))].spacing(8)
+        } else {
+            row![list]
+        };
+        self.header.push(content.height(Fill)).into()
+    }
+
+    pub(super) fn pod(self) -> (Pane<'a>, Option<Pane<'a>>) {
+        (self.header.push(self.grid).into(), self.inspection)
+    }
+}
+
 pub(super) fn bags<'a>(
     fields: &'a Value,
     art: &Art,
     state: &BagState,
     controls: Option<&'a InputControls>,
-) -> Pane<'a> {
+) -> Bags<'a> {
     let actions = BagActions::new(fields, controls);
     if let Some(grid) = actions.disenchant(art) {
-        return grid;
+        return Bags {
+            header: column![],
+            grid,
+            inspection: None,
+        };
     }
     let doc = actions.doc;
     let trash = actions.trash_active();
@@ -202,11 +269,7 @@ pub(super) fn bags<'a>(
     let live_cursor = actions
         .cursor()
         .map(|slot| (u64::from(slot.bag), slot.slot as usize));
-    let selected = if actions.modal() {
-        live_cursor
-    } else {
-        state.item.or(live_cursor.filter(|_| !state.hide_cursor))
-    };
+    let selected = state.selected(&actions);
     let mut header = row![heading(tr(if trash { "Destroy mode" } else { "Bags" }))]
         .spacing(12)
         .align_y(iced::Alignment::Center);
@@ -476,41 +539,36 @@ pub(super) fn bags<'a>(
             inspection
         }
     });
-    let list = surface_art(pane_scroll(body), Surface::Stone, art.kit("ground_rock"))
-        .width(Length::FillPortion(3));
-    let content = if let Some(inspection) = inspection {
-        row![
-            list,
-            surface(pane_scroll(inspection), Surface::Detail).width(Length::FillPortion(2))
-        ]
-        .spacing(8)
-    } else {
-        row![list]
-    };
-    page.push(
-        panel(
-            row![
-                row(buttons).spacing(4).wrap(),
-                search,
-                if trash && !actions.modal() {
-                    actions.button("Y  Suggested", Action::Suggested)
-                } else {
-                    actions.button("Sort", Action::Sort)
-                },
-                actions.trash_button(),
-            ]
-            .push_maybe(
-                (!trash && doc["de"].is_object())
-                    .then(|| actions.button("Disenchant", Action::OpenDisenchant)),
+    let grid = surface_art(pane_scroll(body), Surface::Stone, art.kit("ground_rock")).into();
+    let inspection = inspection.map(|card| surface(pane_scroll(card), Surface::Detail).into());
+    let header = page
+        .push(
+            panel(
+                row![
+                    row(buttons).spacing(4).wrap(),
+                    search,
+                    if trash && !actions.modal() {
+                        actions.button("Y  Suggested", Action::Suggested)
+                    } else {
+                        actions.button("Sort", Action::Sort)
+                    },
+                    actions.trash_button(),
+                ]
+                .push_maybe(
+                    (!trash && doc["de"].is_object())
+                        .then(|| actions.button("Disenchant", Action::OpenDisenchant)),
+                )
+                .spacing(10)
+                .align_y(iced::Alignment::Center),
             )
-            .spacing(10)
-            .align_y(iced::Alignment::Center),
+            .padding([5, 8]),
         )
-        .padding([5, 8]),
-    )
-    .push_maybe(actions.status().map(note))
-    .push(content.height(Fill))
-    .into()
+        .push_maybe(actions.status().map(note));
+    Bags {
+        header,
+        grid,
+        inspection,
+    }
 }
 
 fn grouped<'a>(doc: &Value, art: &Art, state: &BagState, query: &str) -> Column<'a, Message> {

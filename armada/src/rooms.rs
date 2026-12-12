@@ -265,6 +265,25 @@ impl RoomState {
         self.art(root).icon(Some(id))
     }
 
+    pub(crate) fn bag_pod<'a>(
+        &self,
+        world: &'a World,
+        root: &Path,
+        controls: Option<&'a crate::input_controls::InputControls>,
+    ) -> (Pane<'a>, Option<Pane<'a>>) {
+        inventory::bags(
+            &world.fields,
+            &self.art(root),
+            &self.bags,
+            controls.filter(|_| world.live_bags),
+        )
+        .pod()
+    }
+
+    pub(crate) fn bag_detail(&self, world: &World) -> bool {
+        self.bags.has_detail(&world.fields)
+    }
+
     pub(crate) fn aura_widget(&self, world: &World, root: &Path) -> Option<Pane<'static>> {
         auras::widget(world, &self.art(root), 4)
     }
@@ -317,7 +336,8 @@ pub fn view<'a>(
             &art,
             &state.bags,
             controls.filter(|_| world.live_bags),
-        ),
+        )
+        .page(),
         "quests" => state
             .quests
             .view(world, &art, controller.glyphs.badge(controller::Face::A)),

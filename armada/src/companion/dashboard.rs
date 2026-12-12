@@ -196,7 +196,7 @@ pub(super) struct Dashboard {
     swings: [Option<Swing>; 2],
     clock: ClockBand,
     tracking: TrackingBars,
-    zone: String,
+    pub(super) zone: String,
     zone_color: Color,
     location: String,
     party: Option<Vec<PartyMember>>,
@@ -624,6 +624,33 @@ impl Dashboard {
         if quest.is_none() && matches!(mode, Mode::Play { .. }) {
             return None;
         }
+        let frame = self.quest_card(docks, scale, height, 1.);
+        Some(self.widget(frame, Widget::Quest, mode, scale))
+    }
+
+    pub(super) fn quest_height(&self, docks: Docks, scale: f32) -> Option<f32> {
+        let quest = self.quest.as_ref()?;
+        let lines = match docks.look() {
+            CardLook::Name => 0,
+            CardLook::Line => usize::from(quest.next < quest.details.len()),
+            CardLook::Full => quest.details.len().min(6),
+        };
+        let font = if docks.card_size == CardSize::Large {
+            1.2
+        } else {
+            1.0
+        };
+        Some(scale * font * (51.0 + 29.0 * lines as f32))
+    }
+
+    pub(super) fn quest_card(
+        &self,
+        docks: Docks,
+        scale: f32,
+        height: f32,
+        alpha: f32,
+    ) -> Element<'_, Message> {
+        let quest = self.quest.as_ref();
         let title = quest.map_or_else(|| tr("Focused quest"), |q| &q.title);
         let look = docks.look();
         let font = scale
@@ -634,7 +661,7 @@ impl Dashboard {
             };
         let headline = text(format!("!  {title}"))
             .font(SERIF)
-            .color(QUEST_BLUE)
+            .color(QUEST_BLUE.scale_alpha(alpha))
             .size(29.0 * font)
             .wrapping(text::Wrapping::None)
             .width(Fill);
@@ -653,6 +680,9 @@ impl Dashboard {
             };
             if !details.is_empty() && height >= 80.0 * font {
                 let mut body = text(details.join("\n"))
+                    .style(move |theme| text::Style {
+                        color: Some(skin::colors(theme).text.scale_alpha(alpha)),
+                    })
                     .size(23.0 * font)
                     .font(SERIF)
                     .width(Fill);
@@ -672,12 +702,20 @@ impl Dashboard {
                 .padding([7.0 * scale, 16.0 * scale]),
             bottom::Event::TapQuest.into(),
         );
-        let frame = container(stack![card, accent(|theme| skin::colors(theme).accent)])
-            .max_height(height)
-            .clip(true)
-            .width(Fill)
-            .style(|theme| framed(theme, Color::from_rgba(0.085, 0.069, 0.08, 0.92)));
-        Some(self.widget(frame, Widget::Quest, mode, scale))
+        container(stack![
+            card,
+            accent(move |theme| skin::colors(theme).accent.scale_alpha(alpha))
+        ])
+        .max_height(height)
+        .clip(true)
+        .width(Fill)
+        .style(move |theme| {
+            let mut style = framed(theme, Color::from_rgba(0.085, 0.069, 0.08, 0.92));
+            style.background = style.background.map(|b| b.scale_alpha(alpha));
+            style.border.color = style.border.color.scale_alpha(alpha);
+            style
+        })
+        .into()
     }
 
     pub fn view<'a>(
@@ -1086,7 +1124,7 @@ impl Dashboard {
             .into()
     }
 
-    fn chat_view(&self, scale: f32) -> Element<'_, Message> {
+    pub(super) fn chat_lines(&self, scale: f32, alpha: f32) -> Element<'_, Message> {
         let mut lines = Column::new().height(Length::Shrink).spacing(4);
         if self.chat.is_empty() {
             lines = lines.push(
@@ -1099,14 +1137,18 @@ impl Dashboard {
             text(&line.message)
                 .font(skin::body_font())
                 .size(27.0 * scale)
-                .color(line.color)
+                .color(line.color.scale_alpha(alpha))
                 .into()
         }));
         let scroll = scrollable(container(lines).padding([5, 10]).width(Fill))
             .height(Length::Shrink)
             .anchor_bottom();
+        container(scroll).align_bottom(Fill).width(Fill).into()
+    }
+
+    fn chat_view(&self, scale: f32) -> Element<'_, Message> {
         container(column![
-            container(scroll).align_bottom(Fill).width(Fill),
+            self.chat_lines(scale, 1.),
             focus::button(
                 flat_button(
                     text(tr("Chat"))

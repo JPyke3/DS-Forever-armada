@@ -144,6 +144,38 @@ impl State {
         Some(msg(action))
     }
 
+    pub(crate) fn sheet<'a>(&self, world: &'a World, map: &'a TerrainView) -> Pane<'a> {
+        let quests = log(&world.fields["quests"], self.selected.as_ref());
+        let id = quests.quests.get(quests.index).and_then(|q| q.key.id);
+        self.terrain(
+            world,
+            map,
+            id,
+            id.and_then(|id| destination(&world.fields["map"], id)),
+        )
+    }
+
+    fn terrain<'a>(
+        &self,
+        world: &'a World,
+        map: &'a TerrainView,
+        quest_id: Option<u64>,
+        target: Option<(f64, f64)>,
+    ) -> Pane<'a> {
+        let navigation = Navigation::Room {
+            docs: &world.docs,
+            quest_id,
+            target,
+        };
+        map.room_view(navigation).map(move |message| match message {
+            terrain_view::Message::QuestMarker(id) => msg(Action::Select(QuestKey {
+                id: Some(id),
+                title: String::new(),
+            })),
+            _ => Message::Map(message),
+        })
+    }
+
     pub(in crate::rooms) fn map_view<'a>(
         &self,
         world: &'a World,
@@ -157,11 +189,6 @@ impl State {
         let selected = log.quests.get(log.index);
         let quest_id = selected.and_then(|q| q.key.id);
         let target = quest_id.and_then(|id| destination(place, id));
-        let navigation = Navigation::Room {
-            docs: &world.docs,
-            quest_id,
-            target,
-        };
         let mut header =
             row![heading(or(word(&place["subzone"]), || word(&place["zone"]))).size(21)]
                 .push(iced::widget::horizontal_space())
@@ -183,15 +210,9 @@ impl State {
         }
         header = header.push(journal::door("Dungeons"));
         let mut left = column![
-            panel(map.room_view(navigation).map(move |message| match message {
-                terrain_view::Message::QuestMarker(id) => msg(Action::Select(QuestKey {
-                    id: Some(id),
-                    title: String::new()
-                })),
-                _ => Message::Map(message),
-            }))
-            .padding(0)
-            .height(Fill)
+            panel(self.terrain(world, map, quest_id, target))
+                .padding(0)
+                .height(Fill)
         ]
         .push_maybe(route_label(&world.docs).map(|s| text(s).size(16).color(GOLD)))
         .spacing(4)

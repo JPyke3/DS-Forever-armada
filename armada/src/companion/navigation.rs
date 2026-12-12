@@ -51,6 +51,16 @@ impl Navigation {
         }
     }
 
+    pub(super) fn hub(&self, red: bool) -> Element<'static, Message> {
+        focus::button_with_id(
+            button(self.home_art.swirl(red, 96.))
+                .padding(0)
+                .style(button::text),
+            Message::Pick(Page::Home),
+            Some("single-home"),
+        )
+    }
+
     pub(super) fn view<'a>(
         &self,
         dashboard: &'a Dashboard,

@@ -28,6 +28,7 @@ enum DisplayMode {
     Upper,
     Windowed,
     GamingMode,
+    Single,
 }
 
 impl DisplayMode {
@@ -37,6 +38,7 @@ impl DisplayMode {
             Self::Upper => "upper",
             Self::Windowed => "windowed",
             Self::GamingMode => "gaming-mode",
+            Self::Single => "single",
         }
     }
 }
@@ -68,7 +70,7 @@ struct Options {
     #[arg(long, group = "setup", conflicts_with = "companion_only")]
     update: bool,
 
-    /// Start the second-screen companion without the launcher.
+    /// Start the companion without the launcher.
     #[arg(long, requires = "companion_game")]
     companion_only: bool,
 
