@@ -444,7 +444,15 @@ impl World {
         self.profession_opened = false;
         self.pending_recipes = None;
         let holds = std::mem::take(&mut self.docs.holds);
-        let changed = std::mem::take(&mut self.live_bags) || holds != holds::Holds::default();
+        let mut changed = std::mem::take(&mut self.live_bags) || holds != holds::Holds::default();
+        changed |= self.docs.cast_layout.take().is_some();
+        changed |= self.docs.wings.take().is_some();
+        // A missing feed or sequence gap can lose the ownership handoff.
+        // Quiet polls leave the last acknowledged state alone.
+        if let Some(map) = self.fields.get_mut("padmap").and_then(Value::as_object_mut) {
+            changed |= map.remove("dpad").is_some();
+            changed |= map.remove("fight").is_some();
+        }
         self.set("bagsctl", None) || changed
     }
 
@@ -472,7 +480,7 @@ impl World {
         }
 
         let was_in_world = self.in_world;
-        let mut changed = false;
+        let mut changed = live.is_some_and(|at| self.docs.holds.observe(&doc, at));
         if doc.get("type").is_some_and(|kind| kind == "load") {
             changed |= self.clear_live_controls();
             changed |= self.docs.pad_tabs.take().is_some();
@@ -514,9 +522,6 @@ impl World {
                 keep(&mut self.docs.auras, Some(next))
             }
             "pos" => self.update_full(doc, false),
-            "facecast" | "holdcd" | "facecd" => {
-                live.is_some_and(|at| self.docs.holds.observe(&doc, at))
-            }
             "bagsctl" if live.is_some() => doc
                 .remove("ctl")
                 .filter(Value::is_object)
@@ -526,7 +531,24 @@ impl World {
                 self.in_world |= has_name(character.get("who").and_then(|who| who.get("name")));
                 self.merge("character", character)
             }),
+            "facewatch" if doc.get("k").is_some_and(Value::is_object) => {
+                let fighting = doc.get("fight") == Some(&Value::Bool(true));
+                self.merge(
+                    "padmap",
+                    Map::from_iter([("fight".into(), Value::Bool(fighting))]),
+                )
+            }
             "padmap" => take_object(&mut doc, "m").is_some_and(|mut padmap| {
+                // The router omits false flags. A release in combat must
+                // replace the preceding true even when other fields merge.
+                if padmap.contains_key("dpad") && !padmap.contains_key("fight") {
+                    let fight = if padmap.get("combat") == Some(&Value::Bool(true)) {
+                        Value::Bool(false)
+                    } else {
+                        Value::Null
+                    };
+                    padmap.insert("fight".into(), fight);
+                }
                 padmap.retain(|key, value| match key.as_str() {
                     "sets" => value.is_array(),
                     "dpad" => value.as_object().is_some_and(|dpad| !dpad.is_empty()),
@@ -999,6 +1021,7 @@ pub struct Docs {
     pub placement: Option<Placement>,
     pub party_geo: Option<PartyGeo>,
     pub wings: Option<Wings>,
+    pub cast_layout: Option<CastLayout>,
 }
 
 impl Docs {
@@ -1076,6 +1099,21 @@ impl Docs {
             "salert" => keep(&mut self.alerts, SkillAlerts::parse(&doc)),
             "padaim" => keep(&mut self.placement, Placement::parse(&doc)),
             "pfgeo" => keep(&mut self.party_geo, PartyGeo::parse(&doc)),
+            "lay" if doc.get("v").is_some_and(|v| v == "lay1") => {
+                let piece = doc
+                    .get("p")
+                    .and_then(Value::as_array)
+                    .and_then(|pieces| pieces.iter().find(|p| p["id"] == "cbar" && p["c"] == 8));
+                if piece.is_none() && doc.get("part").is_some_and(|p| p == true) {
+                    return false;
+                }
+                let next = piece.and_then(|piece| CastLayout::parse(&doc, piece));
+                if next == self.cast_layout {
+                    return false;
+                }
+                self.cast_layout = next;
+                true
+            }
             "wingsplan" => keep(&mut self.wings, Wings::parse(&doc)),
             _ => false,
         }
@@ -4193,6 +4231,48 @@ impl PartyGeo {
     }
 }
 
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct CastLayout {
+    pub screen: [f64; 2],
+    pub rect: Box4,
+    pub anchor: [f64; 2],
+    pub visible: bool,
+    pub saves: u64,
+    pub editing: bool,
+}
+
+impl CastLayout {
+    fn parse(doc: &Map<String, Value>, piece: &Value) -> Option<Self> {
+        if piece["on"] != true || piece["m"] != true || piece["g"] != false {
+            return None;
+        }
+        let width = doc_number(doc, "w")?;
+        let height = doc_number(doc, "h")?;
+        let rect = Box4::parse(piece)?;
+        let x = piece["ax"].as_f64()?;
+        let y = piece["ay"].as_f64()?;
+        if !(100. ..=16384.).contains(&width)
+            || !(100. ..=16384.).contains(&height)
+            || rect.w > width
+            || rect.h > height
+            || !(rect.x..=rect.x + rect.w).contains(&x)
+            || !(rect.y..=rect.y + rect.h).contains(&y)
+            || !(0. ..=width).contains(&x)
+            || !(0. ..=height).contains(&y)
+        {
+            return None;
+        }
+        Some(Self {
+            screen: [width, height],
+            rect,
+            anchor: [x, y],
+            visible: piece["vis"] == true,
+            saves: doc.get("saves")?.as_u64()?,
+            editing: doc.get("open")?.as_bool()?,
+        })
+    }
+}
+
 // -------------------------------------------------------- ActionBar: the wings' plan
 
 #[derive(Debug, PartialEq)]
@@ -4427,7 +4507,16 @@ impl WorldLog {
                     && matches!(
                         doc.get("type").and_then(Value::as_str),
                         Some(
-                            "full" | "pos" | "bagsctl" | "prof" | "facecast" | "facecd" | "holdcd"
+                            "full"
+                                | "pos"
+                                | "bagsctl"
+                                | "prof"
+                                | "facecast"
+                                | "facecd"
+                                | "holdcd"
+                                | "trigcd"
+                                | "castcd"
+                                | "itemcd"
                         )
                     ) {
                     crate::input_controls::bags::live_publication(line, self.started, now).and_then(
@@ -4549,6 +4638,56 @@ mod tests {
     }
 
     #[test]
+    fn wings_follow_router_giveback_rearm_and_loading_without_erasing_bindings() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        let mut report = json!({"type":"padmap","m":{"dpad":{"ct":1,"aw":1},"fight":true,"combat":true,"sets":[]}});
+        log.send(1, report.clone());
+        assert!(reader.poll());
+        assert_eq!(reader.world.fields["padmap"]["fight"], true);
+        report["m"].as_object_mut().unwrap().remove("fight");
+        log.send(2, report);
+        assert!(reader.poll());
+        assert_eq!(reader.world.fields["padmap"]["fight"], false);
+        log.send(3, json!({"type":"facewatch","fight":true,"k":{"1":"ACT"}}));
+        assert!(reader.poll());
+        assert_eq!(reader.world.fields["padmap"]["fight"], true);
+        log.send(4, json!({"type":"load","on":true}));
+        assert!(reader.poll());
+        assert!(reader.world.fields["padmap"]["fight"].is_null());
+        assert!(reader.world.fields["padmap"]["dpad"].is_null());
+        assert!(reader.world.fields["padmap"]["sets"].is_array());
+
+        log.send(5, json!({"type":"padmap","m":{"dpad":{"ct":1,"aw":1}}}));
+        assert!(reader.poll());
+        assert!(!reader.poll());
+        assert_eq!(reader.world.fields["padmap"]["dpad"]["aw"], 1);
+        fs::remove_file(&log.path).unwrap();
+        assert!(reader.poll());
+        assert!(reader.world.fields["padmap"]["dpad"].is_null());
+    }
+
+    #[test]
+    fn top_cast_keeps_partial_updates_but_clears_on_removal_or_bad_geometry() {
+        let mut docs = Docs::default();
+        let mut lay = json!({"type":"lay","v":"lay1","open":false,"saves":1,"w":1920,"h":1080,
+            "p":[{"id":"cbar","c":8,"on":true,"m":true,"g":false,"vis":false,
+                   "x":860,"y":720,"w":200,"h":50,"ax":960,"ay":745}]});
+        assert!(docs.accept(lay.as_object().unwrap().clone()));
+        assert!(!docs.cast_layout.unwrap().visible);
+        let mut empty = json!({"type":"lay","v":"lay1","part":true,"p":[]});
+        assert!(!docs.accept(empty.as_object().unwrap().clone()));
+        assert_eq!(docs.cast_layout.unwrap().anchor, [960., 745.]);
+        empty["part"] = json!(false);
+        assert!(docs.accept(empty.as_object().unwrap().clone()));
+        assert!(docs.cast_layout.is_none());
+        assert!(docs.accept(lay.as_object().unwrap().clone()));
+        lay["p"][0]["w"] = json!(2048);
+        assert!(docs.accept(lay.as_object().unwrap().clone()));
+        assert!(docs.cast_layout.is_none());
+    }
+
+    #[test]
     fn fixture_populates_home_and_rooms() {
         let log = TestLog::new();
         let mut reader = log.reader();
@@ -4636,8 +4775,8 @@ mod tests {
         assert!(holds.charge(0, 5).is_some());
         assert!(holds.hold_cd(0, 5).is_some());
         assert!(holds.hold_cd(1, 5).is_none());
-        assert!(holds.face_cd(5).is_none());
-        assert!(holds.face_cd(4).is_some());
+        assert!(holds.action_cd(0, 5, &Value::Null, true).is_none());
+        assert!(holds.action_cd(0, 4, &Value::Null, true).is_some());
         send(5, now, json!({"type":"load"}));
         reader.poll();
         assert_eq!(reader.world.docs.holds, holds::Holds::default());

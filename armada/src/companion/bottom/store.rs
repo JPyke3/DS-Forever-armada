@@ -293,6 +293,29 @@ mod tests {
     }
 
     #[test]
+    fn wings_renderer_is_global_but_top_combat_and_cast_are_per_character() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("companion-settings.json");
+        let (mut store, _) = Store::new(&path);
+        assert!(store.preferences().app_wings);
+        store
+            .update(Edit::Setting(Setting::AppWings(false)))
+            .unwrap();
+        for change in [
+            LayoutChange::Combat(Combat::Top),
+            LayoutChange::CastTop(true),
+        ] {
+            store.update(Edit::Layout(Some("one"), change)).unwrap();
+        }
+        let (saved, _) = Store::new(&path);
+        assert!(!saved.preferences().app_wings);
+        assert_eq!(saved.layout(Some("one")).combat, Combat::Top);
+        assert!(saved.layout(Some("one")).cast_top);
+        assert_eq!(saved.layout(Some("two")).combat, Combat::Grow);
+        assert!(!saved.layout(Some("two")).cast_top);
+    }
+
+    #[test]
     fn old_layouts_keep_their_places_and_taps_survive_reload_per_character_and_scene() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("companion-settings.json");
