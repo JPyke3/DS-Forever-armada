@@ -595,6 +595,7 @@ impl Companion {
                 self.sync_local_pad();
                 if !focused {
                     self.dashboard.editor.dismiss();
+                    self.rooms.chat.cancel_talk();
                     self.wheel_keys.clear();
                     if self.power == Power::Idle {
                         return self.close_wheel();
@@ -1652,6 +1653,7 @@ impl Companion {
     }
 
     fn begin_close(&mut self) -> Task<Message> {
+        self.rooms.chat.cancel_talk();
         self.close_tools();
         if let Some(controls) = &mut self.controls {
             controls.cancel_settings();
@@ -1792,6 +1794,7 @@ impl Companion {
                     controls.leave_bags();
                 }
             }
+            self.rooms.chat.cancel_talk();
             self.rooms.leave_room(room.key);
         }
         self.dashboard.editor.dismiss();
@@ -1884,7 +1887,7 @@ impl Companion {
     }
 
     fn back(&mut self) -> Task<Message> {
-        if self.dashboard.editor.dismiss() {
+        if self.rooms.chat.cancel_talk() || self.dashboard.editor.dismiss() {
             return Task::none();
         }
         if self.wheel.is_some() {

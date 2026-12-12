@@ -12,7 +12,9 @@ use crate::input_controls::{
 use crate::keyboard::{self, Board};
 use crate::platform::touch::TouchKey;
 use crate::skin::{self, MUTED, SERIF};
+mod talk;
 use std::time::SystemTime;
+use talk::Talk;
 
 use super::{
     Message as RoomMessage, Pane, Surface, action, clean, color, note, pane_scroll, rows, surface,
@@ -126,6 +128,8 @@ const PRESETS: [&str; 11] = [
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
     Filter(usize),
+    TalkDown,
+    TalkUp,
     Channel(Channel),
     Send(SystemTime, Channel),
     Edit(Action),
@@ -151,6 +155,8 @@ pub(crate) struct State {
     session: Option<u64>,
     group: Channel,
     channel: Channel,
+    talk_channel: Channel,
+    talk: Option<Talk>,
     draft: Content,
     board: InputBoard,
     phrase_fill: Option<(String, String)>,
@@ -169,11 +175,13 @@ impl State {
         {
             self.group = group;
             self.channel = group;
+            self.talk_channel = group;
             self.status = "";
         }
         if let Some(result) = controls.and_then(InputControls::take_chat_result) {
             match result {
-                Ok((_, body)) => {
+                Ok((channel, body)) => {
+                    self.talk_channel = channel;
                     if self.draft() == body {
                         self.draft = Content::default();
                         self.phrase_fill = None;
@@ -183,6 +191,35 @@ impl State {
                 Err(reason) => self.status = reason,
             }
         }
+        if let Some(talk) = &mut self.talk {
+            match talk.poll() {
+                Ok(None) => return,
+                Ok(Some(words)) => self.heard(words),
+                Err(why) => self.status = why,
+            }
+            self.talk = None;
+        }
+    }
+
+    fn heard(&mut self, words: String) {
+        let mut draft = self.draft();
+        if draft.is_empty() {
+            self.channel = self.talk_channel;
+        } else if !draft.ends_with(' ') {
+            draft.push(' ');
+        }
+        draft.push_str(&words);
+        self.draft = Content::with_text(&draft);
+        self.draft.perform(Action::Move(Motion::DocumentEnd));
+        self.status = "Review the transcript before sending.";
+    }
+
+    pub(crate) fn cancel_talk(&mut self) -> bool {
+        if self.talk.take().is_some() {
+            self.status = "Recording cancelled.";
+            return true;
+        }
+        false
     }
 
     pub(crate) fn dismiss_board(&mut self) -> bool {
@@ -196,6 +233,23 @@ impl State {
     ) -> Task<RoomMessage> {
         match message {
             Message::Filter(selected) => self.filter = selected,
+            Message::TalkDown => {
+                if self.talk.is_none() {
+                    match Talk::start() {
+                        Ok(talk) => {
+                            self.talk = Some(talk);
+                            self.status = "Release to transcribe.";
+                        }
+                        Err(why) => self.status = why,
+                    }
+                }
+            }
+            Message::TalkUp => {
+                if let Some(talk) = &mut self.talk {
+                    talk.release();
+                    self.status = "Transcribing locally…";
+                }
+            }
             Message::Channel(channel) => {
                 if channel == Channel::Say || channel == self.group {
                     self.channel = channel;
@@ -332,6 +386,24 @@ impl State {
                 RoomMessage::Chat(message),
             )
         };
+        let recording = self.talk.as_ref().is_some_and(Talk::recording);
+        let talk = crate::companion::focus::press_button(
+            action(
+                text(format!(
+                    "{} · {}",
+                    if recording {
+                        "Listening"
+                    } else {
+                        "Hold to Talk"
+                    },
+                    self.talk_channel.label()
+                ))
+                .size(15),
+                recording,
+            ),
+            RoomMessage::Chat(Message::TalkDown),
+            RoomMessage::Chat(Message::TalkUp),
+        );
         let tools = row![
             control(
                 "Keyboard",
@@ -401,6 +473,7 @@ impl State {
                         self.channel == self.group,
                         Message::Channel(self.group)
                     )))
+                    .push(talk)
                     .push(text(error.unwrap_or(status)).size(15).color(MUTED))
                     .align_y(iced::Alignment::Center)
                     .spacing(7),
@@ -457,6 +530,23 @@ mod tests {
         assert_eq!(chat.draft(), "Ready");
         chat.sync(&Value::Null, None);
         assert!(chat.draft().is_empty());
+    }
+
+    #[test]
+    fn hold_to_talk_follows_the_group_and_only_fills_the_draft() {
+        let mut state = State::default();
+        let report = |party, raid| serde_json::json!({"s":2,"can":{"party":party,"raid":raid}});
+        state.sync(&report(true, false), None);
+        let _ = state.update(Message::Channel(Channel::Say), None);
+        state.heard("Ready".into());
+        assert_eq!(state.channel, Channel::Party);
+        assert_eq!(state.draft(), "Ready");
+        state.sync(&report(true, true), None);
+        assert_eq!(state.talk_channel, Channel::Raid);
+        state.sync(&report(false, false), None);
+        assert_eq!(state.talk_channel, Channel::Say);
+        state.heard("now".into());
+        assert_eq!(state.draft(), "Ready now");
     }
 
     #[test]
