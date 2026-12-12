@@ -194,17 +194,24 @@ impl Layer {
             },
         );
 
+        let text_bounds = |item: &Item<Text>| {
+            item.as_slice()
+                .iter()
+                .filter_map(Text::visible_bounds)
+                .map(|bounds| bounds * item.transformation())
+                .collect::<Vec<_>>()
+        };
         let text = damage::diff(
             &previous.text,
             &current.text,
-            |item| {
-                item.as_slice()
-                    .iter()
-                    .filter_map(Text::visible_bounds)
-                    .map(|bounds| bounds * item.transformation())
-                    .collect()
-            },
+            text_bounds,
             |text_a, text_b| {
+                // A canvas and its replacement may use different origins.
+                if text_a.transformation() != text_b.transformation() {
+                    let mut damage = text_bounds(text_a);
+                    damage.extend(text_bounds(text_b));
+                    return damage;
+                }
                 damage::list(
                     text_a.as_slice(),
                     text_b.as_slice(),
@@ -331,4 +338,37 @@ impl<T> Item<T> {
             Item::Cached(cache, _, _) => cache,
         }
     }
+}
+
+#[test]
+fn label_replacing_a_translated_canvas_redraws_at_its_own_position() {
+    use crate::core::{alignment, text, Font, Pixels};
+
+    let mut before = Layer::default();
+    before.draw_text_group(
+        vec![],
+        Rectangle::INFINITE,
+        Transformation::translate(400.0, 20.0),
+    );
+    let mut after = Layer::default();
+    let bounds = Rectangle {
+        x: 100.0,
+        y: 10.0,
+        width: 80.0,
+        height: 20.0,
+    };
+    after.text.push(Item::Live(Text::Cached {
+        content: "Target".into(),
+        bounds,
+        color: Color::WHITE,
+        size: Pixels(16.0),
+        line_height: Pixels(20.0),
+        font: Font::DEFAULT,
+        horizontal_alignment: alignment::Horizontal::Left,
+        vertical_alignment: alignment::Vertical::Top,
+        shaping: text::Shaping::Basic,
+        clip_bounds: Rectangle::INFINITE,
+    }));
+    assert_eq!(Layer::damage(&before, &after), vec![bounds]);
+    assert_eq!(Layer::damage(&after, &before), vec![bounds]);
 }
