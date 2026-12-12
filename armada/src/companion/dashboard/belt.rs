@@ -108,8 +108,12 @@ impl Editor {
         self.wide.is_some() || self.armed.is_some()
     }
 
+    pub(in crate::companion) fn is_interacting(&self) -> bool {
+        self.editing() || self.press.is_some()
+    }
+
     pub(in crate::companion) fn dismiss(&mut self) -> bool {
-        let active = self.editing() || self.press.is_some();
+        let active = self.is_interacting();
         *self = Self::default();
         active
     }
@@ -284,7 +288,11 @@ impl Companion {
     }
 
     pub(in crate::companion) fn belt_event(&mut self, event: Event) -> Task<Message> {
-        if self.page != Page::Home || !self.log.world.in_world || self.wheel.is_some() {
+        if self.page != Page::Home
+            || !self.log.world.in_world
+            || self.wheel.is_some()
+            || self.context.is_some()
+        {
             return Task::none();
         }
         let dashboard = &mut self.dashboard;

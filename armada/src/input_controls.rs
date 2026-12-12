@@ -15,6 +15,7 @@ pub(crate) mod bags;
 mod bars;
 pub(crate) use bars::CombatBars;
 pub(crate) mod book;
+pub(crate) mod context;
 mod pad;
 mod placement;
 pub(crate) mod polestar;
@@ -115,6 +116,7 @@ enum PostOrigin {
     Bag,
     Aura,
     Profession,
+    Context,
     Polestar,
     Book,
     Quest,
@@ -548,6 +550,15 @@ impl InputControls {
             self.state.armada_pad.invalidate(false);
             return;
         }
+        if self
+            .state
+            .armada_pad
+            .context
+            .as_ref()
+            .is_some_and(|(_, at)| now.wall >= *at + FRESH_TIME)
+        {
+            self.state.armada_pad.request_close(now.steady);
+        }
         if self.state.settled_at.is_some_and(|at| now.steady < at)
             || self.pending.is_some()
             || self.state.setting.is_some()
@@ -712,6 +723,7 @@ impl InputControls {
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Quest => self.state.quests.failed(error),
+                PostOrigin::Context => eprintln!("DS Forever context menu: {error}"),
                 PostOrigin::Polestar => eprintln!("DS Forever Polestar: {error}"),
                 PostOrigin::Bag => self.state.bags.status = error.to_string(),
                 PostOrigin::Cast { starts_aim } => {
@@ -978,6 +990,20 @@ impl ControlState {
             }
             Some("auraack") if let Some(stamp) = stamp() => {
                 self.auras.acknowledge(doc, stamp);
+            }
+            Some("pmenu") => {
+                let capture = self.fresh_hub(now).ok().and_then(|hub| {
+                    let at = stamp()?;
+                    if hub.pad_layout.is_none()
+                        || at < hub.first_published
+                        || doc.get("boot").and_then(boot_number) != self.boot
+                        || doc.contains_key("again")
+                    {
+                        return None;
+                    }
+                    Some((crate::world::PlayerMenu::parse(doc)?, at))
+                });
+                self.armada_pad.menu(capture, now);
             }
             Some("armadapad") => {
                 if let Ok(hub) = self.fresh_hub(now)

@@ -3089,6 +3089,7 @@ end
 -- Promote: PromoteToLeader with the unit. nil, why when it cannot be said
 function WC.pmenu.leadLine(op)
     local P = WC.pmenu
+    if not P.allowed("pfocus", P.LEAD[op]) then return nil, "Menu changed" end
     local u = P.leadUnit
     local g = type(u) == "string" and TS(function() return UnitGUID(u) end) or nil
     if not g or g ~= P.leadGuid then return nil, "Menu changed" end
@@ -3220,12 +3221,28 @@ function WC.pmenu.petRows(unit)
     end
     return #rows > 0 and rows or nil
 end
+-- Bind the wheel to this read, including a target resolved to a party slot.
+-- A new menu, a different unit, or loss of the capture retires every pick.
+function WC.pmenu.allowed(row, col)
+    local P = WC.pmenu
+    if not WC.armadaPad then return true end
+    local test = P.checks and P.checks[row][col]
+    return test and WC.armadaPad.menuCurrent() and test()
+end
+function WC.pmenu.refresh()
+    local P = WC.pmenu
+    local gen = P.gen
+    C_Timer.After(0.3, function()
+        if gen == P.gen then pcall(P.read, P.lastUnit, P.lastSrc, true) end
+    end)
+end
 function WC.pmenu.read(unit, src, again)
     local P = WC.pmenu
     -- q68: Abandon Pet's act lives only as long as this menu (q70: its run resolves from abandonFor); q70: a first digit waiting is
     -- NOT dropped silently any more: the menu's generation moves on, and the pair's second digit answers "Menu changed" (P.digit)
     P.list = {}; P.abandonAct = nil; P.gen = (P.gen or 0) + 1
     local ctx = P.ctx(unit)
+    P.checks = { pfocus = {}, party = {}, qact = {} }
     src = (src == "party" or src == "radial") and src or nil       -- q51: "radial" = the app's target radial
     P.lastUnit, P.lastSrc = ctx.unit, src                    -- q49: a run / a focus re-reads THIS menu
     P.leadUnit, P.leadGuid = ctx.unit, ctx.guid              -- q77: whom the leader's cells act on (checked again at the click)
@@ -3241,7 +3258,7 @@ function WC.pmenu.read(unit, src, again)
         if not ok then return nil end
         return v
     end
-    local function walk(es, depth)
+    local function walk(es, depth, parent)
         local out = {}
         for _, e in ipairs(es) do
             if type(e) == "table" and #P.list < P.RENAME_OFF then      -- q68: 63 is Abandon Pet's; q69: 62 the rename's close
@@ -3255,7 +3272,10 @@ function WC.pmenu.read(unit, src, again)
                         local act = (not sub) and P.actFor(row.k, t, ctx.unit, src) or nil
                         if act ~= "hide" then
                             local live = call(e, "IsEnabled", true) == true
-                            if sub then row.sub = walk(sub, depth + 1); row.en = live and 1 or 0
+                            local function available()
+                                return (not parent or parent()) and call(e, "CanShow", true) == true and call(e, "IsEnabled", true) == true
+                            end
+                            if sub then row.sub = walk(sub, depth + 1, available); row.en = live and 1 or 0
                             elseif type(act) == "table" and act.sc then
                                 row.sc = act.sc; row.scr = act.scr; row.en = live and 1 or 0
                                 row.cf = act.cf; if act.en == 0 then row.en = 0 end; row.wy = act.wy     -- q77: a secure entry may ask first / grey
@@ -3263,6 +3283,10 @@ function WC.pmenu.read(unit, src, again)
                                 P.list[#P.list + 1] = act; row.i = #P.list - 1; row.cf = act.cf; row.ap = act.ap; row.en = live and 1 or 0
                                 if act.en == 0 then row.en = 0 end; row.wy = act.wy          -- q69: our own greying, with its reason
                             else row.en = 0 end
+                            if row.en == 1 then
+                                if row.sc then P.checks[row.scr or "pfocus"][row.sc] = available
+                                elseif row.i then P.checks.qact[row.i] = available end
+                            end
                             local ck = nil
                             if type(act) == "table" and act.ck then local okC, v = pcall(act.ck); if okC then ck = v end
                             else ck = call(e, "IsChecked", nil) end
@@ -3282,8 +3306,28 @@ function WC.pmenu.read(unit, src, again)
     end
     -- q56: the pet's actions first (the wheel's places fill in the menu's order)
     local okP, pets = pcall(P.petRows, ctx.unit)
-    if okP and type(pets) == "table" then for i = #pets, 1, -1 do table.insert(items, 1, pets[i]) end end
-    pcall(function() WC.send(WC.encode({ type = "pmenu", v = QV, shape = shape, items = items, focus = WC.pmenu.focusRow and 1 or nil,
+    if okP and type(pets) == "table" then
+        for i = #pets, 1, -1 do
+            local row = pets[i]
+            table.insert(items, 1, row)
+            if row.en == 1 then
+                local function available()
+                    return not row.as or P.auto.cast[row.as] == row.t
+                end
+                if row.sc then P.checks.pfocus[row.sc] = available
+                elseif row.i then P.checks.qact[row.i] = available end
+            end
+        end
+    end
+    local boot, gen = nil, P.gen
+    if not again and WC.armadaPad and ctx.guid then
+        local expires = GetTime() + 20  -- same freshness limit as the companion, even if the read is lost
+        boot = WC.armadaPad.context(function()
+            return gen == P.gen and GetTime() < expires and TS(function() return UnitGUID(ctx.unit) end) == ctx.guid
+                and (src ~= "radial" or TS(function() return UnitGUID("target") end) == ctx.guid)
+        end, src == "radial")
+    end
+    pcall(function() WC.send(WC.encode({ type = "pmenu", boot = boot, armada = boot and gen or nil, v = QV, shape = shape, items = items, focus = WC.pmenu.focusRow and 1 or nil,
                                          unit = ctx.unit, which = ctx.which, nm = ctx.name, fnm = P.fullName(ctx.unit), src = src,
                                          again = again and 1 or nil })); WC.push() end)
 end
@@ -3293,13 +3337,14 @@ function WC.pmenu.run(id)
     -- q69: 62 = the rename field closes (the app's B): no re-read
     if id == P.RENAME_OFF then P.renameClose(); return gack(nil, "pmenurun", true) end
     -- q68: 63 = Abandon Pet (a fixed id); q70: resolved again here from the pet the menu named and the pet out now (P.abandonRun)
+    if not P.allowed("qact", id) then return gack(nil, "pmenurun", false, "Menu changed") end
     local a = (id == P.ABANDON_ID) and { fn = P.abandonRun } or P.list[id + 1]
     if type(a) ~= "table" or type(a.fn) ~= "function" then return gack(nil, "pmenurun", false, "Menu changed") end
     local ok, err = pcall(a.fn)
     -- q66: a run that names its player (Invite / Uninvite / Add Friend) says whom, so the app's log reads it
     local to = (ok and type(err) == "string" and WC.isPlain(err)) and err or nil
     gack(nil, "pmenurun", ok and true or false, (not ok) and tostring(err):sub(1, 120) or nil, to)
-    C_Timer.After(0.3, function() pcall(P.read, P.lastUnit, P.lastSrc, true) end)  -- the checks follow what it did (q49: that unit's menu; q54: again)
+    P.refresh()
 end
 -- Set / Clear Focus: FocusUnit is protected, so a SECURE cell does it (the click on it is the hardware event), static attributes
 if WC.pad and type(WC.pad.secureRow) == "function" then
@@ -3374,7 +3419,15 @@ if WC.pad and type(WC.pad.secureRow) == "function" then
         pcall(btn.SetAttribute, btn, "macrotext", nil)
     end
     function WC.pmenu.leadPre(btn)
-        if WC.pmenu.leadArm then return end                      -- the tap's second edge: the first decided
+        local arm = WC.pmenu.leadArm
+        if arm then
+            -- The secure template may act on release. A slot can change hands while held.
+            if arm.ok and (arm.gen ~= WC.pmenu.gen or arm.op ~= btn.wcLead or WC.pmenu.leadLine(arm.op) ~= arm.line) then
+                WC.pmenu.leadClear(btn)
+                arm.ok, arm.why, arm.to = false, "Menu changed", nil
+            end
+            return
+        end
         local op = btn.wcLead
         if TB(function() return InCombatLockdown() end) == true then WC.pmenu.leadArm = { why = "Not in combat" }; return end
         local line, who = WC.pmenu.leadLine(op)
@@ -3382,7 +3435,7 @@ if WC.pad and type(WC.pad.secureRow) == "function" then
         if not pcall(function() btn:SetAttribute("type", "macro"); btn:SetAttribute("macrotext", line) end) then
             WC.pmenu.leadArm = { why = "Refused" }; WC.pmenu.leadClear(btn); return
         end
-        local arm = { ok = true, to = who }
+        arm = { ok = true, to = who, gen = WC.pmenu.gen, op = op, line = line }
         WC.pmenu.leadArm = arm
         C_Timer.After(1, function() if WC.pmenu.leadArm == arm then WC.pmenu.leadArm = nil; WC.pmenu.leadClear(btn) end end)   -- a release that never came
     end
@@ -3393,7 +3446,7 @@ if WC.pad and type(WC.pad.secureRow) == "function" then
         WC.pmenu.leadClear(btn)
         if not a then return end
         gack(nil, "pmenurun", a.ok == true, a.why, a.to)
-        if a.ok then C_Timer.After(0.3, function() pcall(WC.pmenu.read, WC.pmenu.lastUnit, WC.pmenu.lastSrc, true) end) end
+        if a.ok then WC.pmenu.refresh() end
     end
     function WC.pmenu.leadInit(btn, col)
         local op = (col == WC.pmenu.LEAD.kick and "kick") or (col == WC.pmenu.LEAD.promote and "promote") or nil
@@ -3408,7 +3461,26 @@ if WC.pad and type(WC.pad.secureRow) == "function" then
         end
         return true
     end
+    -- As with the leader cells, arm a menu-only action for the current click.
+    function WC.pmenu.guardCell(btn, row, col)
+        btn.wcMenuType = btn:GetAttribute("type")
+        btn:SetAttribute("type", nil)
+        if btn.wcMenuGuard then return end
+        btn.wcMenuGuard = true
+        btn:HookScript("PreClick", function()
+            if not InCombatLockdown() then
+                btn:SetAttribute("type", WC.pmenu.allowed(row, col) and btn.wcMenuType or nil)
+            end
+        end)
+        btn:HookScript("PostClick", function()
+            if not InCombatLockdown() then btn:SetAttribute("type", nil) end
+        end)
+    end
     function WC.pmenu.focusInit(btn, col)
+        WC.pmenu.configureFocus(btn, col)
+        if col < WC.pmenu.AUTO.tog then WC.pmenu.guardCell(btn, "pfocus", col) end
+    end
+    function WC.pmenu.configureFocus(btn, col)
         if WC.pmenu.qiInit(btn, col) then return end
         if WC.pmenu.leadInit(btn, col) then return end
         if WC.pmenu.autoInit(btn, col) then return end
@@ -3429,7 +3501,7 @@ if WC.pad and type(WC.pad.secureRow) == "function" then
             C_Timer.After(0.8, function() WC.pmenu.autoSoon(0) end)       -- a late PET_BAR_UPDATE
             return
         end
-        C_Timer.After(0.3, function() pcall(WC.pmenu.read, WC.pmenu.lastUnit, WC.pmenu.lastSrc, true) end)   -- q56: again
+        WC.pmenu.refresh()
     end
     WC.pmenu.focusRow = WC.pad.secureRow("pfocus", WC.pmenu.NCOLS, WC.pmenu.focusInit, WC.pmenu.focusClick)
     -- q62: the pet's autocast, event-driven (the coalesced scan; the cells again after a fight that changed the pet)
@@ -3449,7 +3521,7 @@ end
 GACT[G_PLAYER_MENU] = function() WC.pmenu.read() end
 -- q70: a run's two digits. A first digit whose second never comes answers "Tap lost" after RUN_WAIT (was: silence - the user's
 -- "Nothing after Yes": the second tap of 7,7 fell in TapPad's REPEAT guard); a pair split by a new menu read answers "Menu changed",
--- except the fixed ids (62 the rename's close, 63 Abandon Pet), which name no menu position
+-- except the fixed ids on the original client. Armada never pairs digits across different captures.
 WC.pmenu.RUN_WAIT = 2
 function WC.pmenu.digit(d)
     local P = WC.pmenu
@@ -3458,7 +3530,9 @@ function WC.pmenu.digit(d)
         local id = P.d1 * 8 + d
         local gen = P.d1gen
         P.d1 = nil
-        if gen ~= P.gen and id ~= P.ABANDON_ID and id ~= P.RENAME_OFF then return gack(nil, "pmenurun", false, "Menu changed") end
+        if gen ~= P.gen and (WC.armadaPad or (id ~= P.ABANDON_ID and id ~= P.RENAME_OFF)) then
+            return gack(nil, "pmenurun", false, "Menu changed")
+        end
         return P.run(id)
     end
     P.d1 = d; P.d1at = now; P.d1gen = P.gen

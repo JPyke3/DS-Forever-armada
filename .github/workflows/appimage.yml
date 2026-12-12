@@ -22,6 +22,7 @@ jobs:
           luajit armada/tests/character-portrait.lua
           luajit armada/tests/dungeon-journal.lua
           luajit armada/tests/controller-gesture.lua
+          luajit armada/tests/context-wheel.lua
           luajit armada/tests/bags-trash.lua
           luajit armada/tests/bags-disenchant.lua
           luajit armada/tests/home-bags.lua

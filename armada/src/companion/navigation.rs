@@ -17,7 +17,7 @@ use crate::skin;
 
 mod wheel;
 
-pub(super) use wheel::{PauseWheel, Screens, WheelControl};
+pub(super) use wheel::{PauseWheel, Screens, WheelControl, context};
 
 pub(super) struct Navigation {
     icons: Vec<NavigationIcon>,
@@ -346,6 +346,41 @@ fn draw_glyph(frame: &mut canvas::Frame, key: &str, center: Point, size: f32, co
         frame.translate(Vector::new(center.x, center.y));
         frame.scale(size / 24.0);
         let glyph = canvas::Path::new(|path| match key {
+            "more" => {
+                for x in [-7.0, 0.0, 7.0] {
+                    path.circle(Point::new(x, 0.0), 1.5);
+                }
+            }
+            "check" => trace(path, &[(-8.0, 0.0), (-2.0, 6.0), (9.0, -7.0)], false),
+            "leader" => trace(
+                path,
+                &[
+                    (-9.0, -6.0),
+                    (-4.0, -1.0),
+                    (0.0, -8.0),
+                    (4.0, -1.0),
+                    (9.0, -6.0),
+                    (7.0, 6.0),
+                    (-7.0, 6.0),
+                ],
+                true,
+            ),
+            "remove" => {
+                path.circle(Point::ORIGIN, 9.0);
+                trace(path, &[(-5.0, 0.0), (5.0, 0.0)], false);
+            }
+            "focus" | "clear-focus" => {
+                path.circle(Point::ORIGIN, 8.0);
+                path.circle(Point::ORIGIN, 2.0);
+                if key == "clear-focus" {
+                    trace(path, &[(-9.0, 9.0), (9.0, -9.0)], false);
+                } else {
+                    for i in [-1.0, 1.0] {
+                        trace(path, &[(0.0, 6.0 * i), (0.0, 10.0 * i)], false);
+                        trace(path, &[(6.0 * i, 0.0), (10.0 * i, 0.0)], false);
+                    }
+                }
+            }
             "map" | "tracking" => {
                 path.circle(Point::ORIGIN, 10.8);
                 trace(

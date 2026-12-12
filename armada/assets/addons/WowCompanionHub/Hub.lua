@@ -1895,7 +1895,7 @@ do
     local KEYS = { PAD1 = true, PAD2 = true, PADLSHOULDER = true, PADRSHOULDER = true }
     local TRIGGERS = { PADLTRIGGER = true, PADRTRIGGER = true }
     local expires, loading, seq = 0, false, 0
-    local phase, dpadDown, startDown, repeatAt, nextScroll
+    local phase, dpadDown, startDown, repeatAt, nextScroll, currentMenu
     local left, right, handoffUntil = 0, 0, nil
     local aiming, pointed, stable, since
     local function available()
@@ -1919,7 +1919,7 @@ do
     end
     local function lost()
         if not phase then return end
-        phase, dpadDown, startDown, nextScroll = nil, nil, nil, nil
+        phase, dpadDown, startDown, nextScroll, currentMenu = nil, nil, nil, nil, nil
         aiming, pointed, stable = nil, nil, nil
         syncSticks()
         emit("released")
@@ -1975,6 +1975,7 @@ do
             end
         elseif KEYS[key] or (phase == "tool" and (TRIGGERS[key] or key == "PAD4"))
             or ((phase == "homebags" or phase == "hometip") and key == "PAD4")
+            or (currentMenu and key == "PAD4" and down)
             or (phase == "wheel" and (key == "PADBACK" or key == "PAD3" or key == "PAD4" or key == "PADRSTICK")) then
             emit("press", key)
         end
@@ -1983,12 +1984,17 @@ do
         local cap = WC.capture
         local extra = { "PADFORWARD", "PADLSHOULDER", "PADRSHOULDER" }
         local pass = { "PAD3", "PAD4" }
+        local both = { "PADFORWARD", "PADDUP", "PADDDOWN", "PADDLEFT", "PADDRIGHT" }
         if target == "tool" then
             extra[#extra + 1] = "PADLTRIGGER"
             extra[#extra + 1] = "PADRTRIGGER"
             pass = { "PAD3" }
         elseif target == "homebags" or target == "hometip" then
             pass = { "PAD3" }
+        elseif target == "context" or target == "target" then
+            -- The opening Y is still down. Its release must not close the menu.
+            both[#both + 1] = "PAD4"
+            pass = {}
         elseif target == "wheel" then
             extra[#extra + 1] = "PADBACK"
             extra[#extra + 1] = "PADRSTICK"
@@ -1996,12 +2002,12 @@ do
         end
         local ok, why = cap.take(ID, {
             noFight = true, pass = pass, extra = extra,
-            both = { "PADFORWARD", "PADDUP", "PADDDOWN", "PADDLEFT", "PADDRIGHT" },
+            both = both,
             press = press, lost = lost,
         })
         return ok and not why and cap.state().holder == ID
     end
-    local function start(fromPad, target)
+    local function start(fromPad, target, menu)
         target = target or "wheel"
         local cap, pm, catcher = WC.capture, WC.padMap, WC.armadaStick
         if phase or not leased() or not pm.armadaWorld() or cap.state().holder or not catcher or not catcher.ready() then return end
@@ -2009,10 +2015,11 @@ do
             cap.release(ID)
             return
         end
-        phase, handoffUntil = target, nil
+        phase, handoffUntil, currentMenu = target, nil, menu
         startDown = fromPad and "open" or nil
         left, right = catcher.sample()
         syncSticks()
+        if menu then return BOOT end  -- the pmenu document carries the opening edge
         emit(target ~= "wheel" and "homebags" or fromPad and "acquired" or "touch")
     end
     local function homeBags(tooltip)
@@ -2024,7 +2031,7 @@ do
         end
     end
     local function enter(target)
-        if not phase or phase == target then return end
+        if not phase or currentMenu or phase == target then return end
         if not leased() or not WC.padMap.armadaWorld() then release(false); return end
         if not take(target) then
             release(false)
@@ -2045,10 +2052,12 @@ do
     end
     local function sticks()
         if loading or inCombat() then return false end
-        return (phase == "wheel" or phase == "hometip") and leased() or handoffUntil ~= nil and GetTime() < handoffUntil
+        return (phase == "wheel" or phase == "hometip" or currentMenu) and leased()
+            or handoffUntil ~= nil and GetTime() < handoffUntil
     end
     local function stick(side, x, y)
         if not sticks() then return true end
+        if phase == "target" and side == "left" then return true end
         if phase == "hometip" then
             if side ~= "right" then return true end
             local now = GetTime()
@@ -2063,7 +2072,7 @@ do
         local wasNeutral = neutral()
         local m, now = math.sqrt(x * x + y * y), GetTime()
         if side == "left" then left = m else right = m end
-        if phase == "wheel" then
+        if phase == "wheel" or currentMenu then
             if aiming ~= side and m >= DEAD_IN then aiming = side end
             if aiming == side then
                 if m < DEAD_OUT then
@@ -2093,6 +2102,10 @@ do
     end
     WC.armadaPad = {
         homeBags = homeBags,
+        context = function(check, walk) return start(false, walk and "target" or "context", check) end,
+        menuCurrent = function()
+            return currentMenu and leased() and WC.capture.state().holder == ID and WC.padMap.armadaWorld() and currentMenu()
+        end,
         leased = leased, clear = clear, close = close, abort = abort, room = function() enter("room") end,
         tool = function() enter("tool") end, wheel = function() start(false) end, sticks = sticks, stick = stick,
         startEdge = function(down)
@@ -2108,7 +2121,8 @@ do
     }
     C_Timer.NewTicker(0.1, function()
         local holder = WC.capture and WC.capture.state().holder
-        if phase and (inCombat() or holder ~= ID or not leased() or not WC.padMap.armadaWorld()) then
+        if phase and (inCombat() or holder ~= ID or not leased() or not WC.padMap.armadaWorld()
+            or (currentMenu and not currentMenu())) then
             release(false)
         elseif phase == "room" and (dpadDown == "PADDUP" or dpadDown == "PADDDOWN") and GetTime() >= repeatAt then
             emit("repeat", dpadDown)

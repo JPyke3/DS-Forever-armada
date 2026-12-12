@@ -1,3 +1,5 @@
+pub(in crate::companion) mod context;
+
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::path::Path;
@@ -354,20 +356,10 @@ impl PauseWheel {
                 return self.enabled(control).then_some(control);
             }
         }
-        let offset = cursor - wheel.center;
-        let distance = offset.x.hypot(offset.y);
-        if distance <= 120.0 * wheel.scale {
-            return Some(WheelControl::Resume);
-        }
-        if distance <= wheel.radius {
-            let index = (offset.x.atan2(-offset.y) / FRAC_PI_4)
-                .round()
-                .rem_euclid(8.0) as usize;
-            if self.selectable(index) {
-                return Some(WheelControl::Slice(index));
-            }
-        }
-        None
+        wheel.hit(cursor).filter(|control| match control {
+            WheelControl::Slice(index) => self.selectable(*index),
+            _ => true,
+        })
     }
 }
 
@@ -421,6 +413,20 @@ impl WheelLayout {
         paint::at(Point::new(x, y), 88.0 * self.scale)
     }
 
+    fn hit(&self, cursor: Point) -> Option<WheelControl> {
+        let offset = cursor - self.center;
+        let distance = offset.x.hypot(offset.y);
+        if distance <= 120.0 * self.scale {
+            return Some(WheelControl::Resume);
+        }
+        (distance <= self.radius).then(|| {
+            let index = (offset.x.atan2(-offset.y) / FRAC_PI_4)
+                .round()
+                .rem_euclid(8.0) as usize;
+            WheelControl::Slice(index)
+        })
+    }
+
     fn wedge(&self, angle: f32) -> canvas::Path {
         let start = angle - FRAC_PI_4 / 2.0 + 0.018;
         let angles = (0..=20).map(|step| start + step as f32 * (FRAC_PI_4 - 0.036) / 20.0);
@@ -441,82 +447,63 @@ pub(in crate::companion) enum WheelContact {
     Finger(touch::Finger),
 }
 
-impl canvas::Program<Message> for PauseWheel {
-    type State = Option<(WheelContact, WheelControl)>;
+fn contact<T: Copy + Eq>(
+    pressed: &mut Option<(WheelContact, T)>,
+    event: canvas::Event,
+    bounds: Rectangle,
+    cursor: mouse::Cursor,
+    hit: impl Fn(Point) -> Option<T>,
+) -> (canvas::event::Status, Option<T>) {
+    use canvas::Event::{Mouse, Touch};
+    use canvas::event::Status::{Captured, Ignored};
+    use mouse::{Button::Left, Event::*};
+    use touch::Event::*;
 
-    fn update(
-        &self,
-        pressed: &mut Self::State,
-        event: canvas::Event,
-        bounds: Rectangle,
-        cursor: mouse::Cursor,
-    ) -> (canvas::event::Status, Option<Message>) {
-        use canvas::Event::{Mouse, Touch};
-        use canvas::event::Status::{Captured, Ignored};
-        use mouse::{Button::Left, Event::*};
-        use touch::Event::*;
-
-        let mouse_point = || cursor.position_in(bounds);
-        let local = |position: Point| {
-            bounds
-                .contains(position)
-                .then(|| position - Vector::new(bounds.x, bounds.y))
-        };
-        let (contact, point, down) = match event {
-            Mouse(ButtonPressed(Left)) => (WheelContact::Mouse, mouse_point(), true),
-            Mouse(ButtonReleased(Left)) => (WheelContact::Mouse, mouse_point(), false),
-            Mouse(CursorLeft) => (WheelContact::Mouse, None, false),
-            Touch(FingerPressed { id, position }) => {
-                (WheelContact::Finger(id), local(position), true)
-            }
-            Touch(FingerLifted { id, position }) => {
-                (WheelContact::Finger(id), local(position), false)
-            }
-            Touch(FingerLost { id, .. }) => (WheelContact::Finger(id), None, false),
-            _ => return (Ignored, None),
-        };
-        let target = point.and_then(|point| self.at(bounds.size(), point));
-        if down && pressed.is_none() {
-            *pressed = target.map(|control| (contact, control));
-            return (Captured, None);
-        }
-        if !down && pressed.is_some_and(|(active, _)| active == contact) {
-            let chosen = pressed.take().map(|(_, target)| target);
-            return (
-                Captured,
-                target.filter(|_| chosen == target).map(Message::Pause),
-            );
-        }
-        (Ignored, None)
+    let mouse_point = || cursor.position_in(bounds);
+    let local = |position: Point| {
+        bounds
+            .contains(position)
+            .then(|| position - Vector::new(bounds.x, bounds.y))
+    };
+    let (contact, point, down) = match event {
+        Mouse(ButtonPressed(Left)) => (WheelContact::Mouse, mouse_point(), true),
+        Mouse(ButtonReleased(Left)) => (WheelContact::Mouse, mouse_point(), false),
+        Mouse(CursorLeft) => (WheelContact::Mouse, None, false),
+        Touch(FingerPressed { id, position }) => (WheelContact::Finger(id), local(position), true),
+        Touch(FingerLifted { id, position }) => (WheelContact::Finger(id), local(position), false),
+        Touch(FingerLost { id, .. }) => (WheelContact::Finger(id), None, false),
+        _ => return (Ignored, None),
+    };
+    let target = point.and_then(hit);
+    if down && pressed.is_none() {
+        *pressed = target.map(|control| (contact, control));
+        return (Captured, None);
     }
-
-    fn mouse_interaction(
-        &self,
-        _: &Self::State,
-        bounds: Rectangle,
-        cursor: mouse::Cursor,
-    ) -> mouse::Interaction {
-        if cursor
-            .position_in(bounds)
-            .and_then(|point| self.at(bounds.size(), point))
-            .is_some()
-        {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::default()
-        }
+    if !down && pressed.is_some_and(|(active, _)| active == contact) {
+        let chosen = pressed.take().map(|(_, target)| target);
+        return (Captured, target.filter(|_| chosen == target));
     }
+    (Ignored, None)
+}
 
-    fn draw(
+struct RingEntry {
+    key: &'static str,
+    title: std::borrow::Cow<'static, str>,
+    art: Option<image::Handle>,
+    enabled: bool,
+}
+
+impl PauseWheel {
+    fn draw_ring(
         &self,
-        _: &Self::State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
-        cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        use paint::{at, bevel, label, outline};
-
+        focused: impl Fn(WheelControl) -> bool,
+        slices: [Option<RingEntry>; 8],
+        compact: bool,
+    ) -> (canvas::Frame, canvas::Frame) {
+        use paint::{at, label, outline};
         let colors = skin::colors(theme);
         let chrome = |classic, themed| {
             if skin::is_classic(theme) {
@@ -528,10 +515,6 @@ impl canvas::Program<Message> for PauseWheel {
         let layout = WheelLayout::new(bounds.size());
         let scale = layout.scale;
         let center = layout.center;
-        let hovered = cursor
-            .position_in(bounds)
-            .and_then(|point| self.at(bounds.size(), point));
-        let focused = |control| self.focus == control || hovered == Some(control);
         let mut frame = paint::frame(renderer, bounds);
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), colors.ink);
         let wheel = canvas::Path::circle(center, layout.radius);
@@ -542,10 +525,10 @@ impl canvas::Program<Message> for PauseWheel {
             chrome(Color::from_rgb8(100, 87, 65), colors.edge),
             3.0 * scale,
         );
-        for (index, entry) in self.entries().iter().enumerate() {
+        for (index, entry) in slices.iter().enumerate() {
             let angle = index as f32 * FRAC_PI_4 - FRAC_PI_2;
             let selected = focused(WheelControl::Slice(index));
-            let enabled = self.selectable(index);
+            let enabled = entry.as_ref().is_some_and(|e| e.enabled);
             let wedge = layout.wedge(angle);
             frame.fill(
                 &wedge,
@@ -568,11 +551,17 @@ impl canvas::Program<Message> for PauseWheel {
                 4.0 * scale,
             );
             if let Some(entry) = entry {
-                let position = center + Vector::new(angle.cos(), angle.sin()) * (208.0 * scale);
+                let (radius, lift, icon, font, text_y) = if compact {
+                    (233.0, 29.0, 58.0, 23.0, 45.0)
+                } else {
+                    (208.0, 0.0, 77.0, 27.0, 58.0)
+                };
+                let position = center + Vector::new(angle.cos(), angle.sin()) * (radius * scale)
+                    - Vector::new(0.0, lift * scale);
                 let color = if enabled { colors.accent } else { colors.muted };
-                if let Some(art) = self.art.get(entry.key) {
+                if let Some(art) = entry.art.as_ref().or_else(|| self.art.get(entry.key)) {
                     frame.draw_image(
-                        at(position, 77.0 * scale),
+                        at(position, icon * scale),
                         iced::advanced::image::Image::new(art.clone()).opacity(if enabled {
                             1.0_f32
                         } else {
@@ -585,14 +574,14 @@ impl canvas::Program<Message> for PauseWheel {
                     } else {
                         entry.key
                     };
-                    draw_glyph(&mut frame, key, position, 62.0 * scale, color);
+                    draw_glyph(&mut frame, key, position, (icon - 15.0) * scale, color);
                 }
-                for (line, word) in tr(entry.title).lines().enumerate() {
+                for (line, word) in entry.title.lines().enumerate() {
                     label(
                         &mut frame,
                         word,
-                        position + Vector::new(0.0, (58.0 + line as f32 * 25.0) * scale),
-                        27.0 * scale,
+                        position + Vector::new(0.0, (text_y + line as f32 * 25.0) * scale),
+                        font * scale,
                         color,
                         SERIF,
                     );
@@ -622,6 +611,78 @@ impl canvas::Program<Message> for PauseWheel {
             let rim = canvas::Path::circle(center, 41.0 * scale);
             outline(&mut front, &rim, colors.accent, 2.0 * scale);
         }
+
+        (frame, front)
+    }
+}
+
+impl canvas::Program<Message> for PauseWheel {
+    type State = Option<(WheelContact, WheelControl)>;
+
+    fn update(
+        &self,
+        pressed: &mut Self::State,
+        event: canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> (canvas::event::Status, Option<Message>) {
+        let (status, pick) = contact(pressed, event, bounds, cursor, |point| {
+            self.at(bounds.size(), point)
+        });
+        (status, pick.map(Message::Pause))
+    }
+
+    fn mouse_interaction(
+        &self,
+        _: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if cursor
+            .position_in(bounds)
+            .and_then(|point| self.at(bounds.size(), point))
+            .is_some()
+        {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
+
+    fn draw(
+        &self,
+        _: &Self::State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        use paint::{bevel, label, outline};
+
+        let colors = skin::colors(theme);
+        let chrome = |classic, themed| {
+            if skin::is_classic(theme) {
+                classic
+            } else {
+                themed
+            }
+        };
+        let layout = WheelLayout::new(bounds.size());
+        let scale = layout.scale;
+        let center = layout.center;
+        let hovered = cursor
+            .position_in(bounds)
+            .and_then(|point| self.at(bounds.size(), point));
+        let focused = |control| self.focus == control || hovered == Some(control);
+        let slices = std::array::from_fn(|index| {
+            self.entries()[index].map(|entry| RingEntry {
+                key: entry.key,
+                title: tr(entry.title).into(),
+                art: None,
+                enabled: self.selectable(index),
+            })
+        });
+        let (mut frame, front) = self.draw_ring(renderer, theme, bounds, focused, slices, false);
 
         for control in CORNERS {
             let button = layout.corner(control);

@@ -3357,3 +3357,158 @@ fn wings_wait_for_the_character_renew_the_lease_and_release_in_combat() {
     f.controls.sync_bars_at(false, Some(bars), f.now);
     f.expect_cells(2, &[39, 38, 0, 33, 0]);
 }
+
+fn menu_hub() -> Value {
+    let mut report = armada_pad_hub();
+    let pad = &mut report["hub"]["pad"];
+    for (row, index, size) in [("qact", 6, 40), ("party", 12, 40), ("pfocus", 13, 33)] {
+        pad["rows"][row] = json!(index);
+        pad["sizes"][row] = json!(size);
+    }
+    report
+}
+
+fn menu_doc(entry: Value) -> Value {
+    json!({"type":"pmenu","src":"radial","unit":"party2","nm":"Scout","fnm":"Scout-Hills",
+        "focus":1,"boot":12,"armada":40,"items":[entry]})
+}
+
+#[test]
+fn dashboard_reads_the_player_party_or_pet_menu_without_an_action() {
+    use super::context::Unit;
+    for (unit, point) in [
+        (Unit::Player, (564., 24.)),
+        (Unit::Party(1), (468., 36.)),
+        (Unit::Party(4), (486., 36.)),
+        (Unit::Pet, (402., 36.)),
+    ] {
+        let mut f = Fixture::new();
+        f.observe(menu_hub());
+        f.controls.read_menu_at(unit, f.now).unwrap();
+        let tap = f.receive();
+        assert_eq!((tap.aim.left, tap.aim.top), point);
+        assert!(f.taps.try_recv().is_err());
+    }
+}
+
+#[test]
+fn context_picks_use_the_advertised_secure_row_or_two_quest_digits() {
+    for (menu, expected) in [
+        (
+            menu_doc(json!({"t":"Promote","cf":"Promote?","sc":32})),
+            vec![(552., 38.)],
+        ),
+        (
+            menu_doc(json!({"t":"Uninvite","cf":"Uninvite?","sc":31})),
+            vec![(546., 38.)],
+        ),
+        (menu_doc(json!({"t":"Inspect","sc":2})), vec![(372., 38.)]),
+        (
+            menu_doc(json!({"t":"Follow","i":9})),
+            vec![(552., 24.), (552., 24.)],
+        ),
+        (
+            menu_doc(json!({"t":"Invite","i":10})),
+            vec![(552., 24.), (546., 24.)],
+        ),
+        (
+            {
+                let mut menu = menu_doc(json!({"t":"Focus","sc":14,"scr":"party"}));
+                menu["src"] = json!("party");
+                menu
+            },
+            vec![(444., 36.)],
+        ),
+    ] {
+        let mut f = Fixture::new();
+        f.observe(menu_hub());
+        f.observe(menu.clone());
+        assert_eq!(f.controls.take_armada_pad(), Some(PadEvent::Context));
+        let menu = crate::world::PlayerMenu::parse(menu.as_object().unwrap()).unwrap();
+        f.controls
+            .run_menu_at(&menu, &menu.entries[0], f.now)
+            .unwrap();
+        for point in expected {
+            let tap = f.receive();
+            assert_eq!((tap.aim.left, tap.aim.top), point);
+        }
+        assert!(f.taps.try_recv().is_err());
+    }
+}
+
+#[test]
+fn context_confirmation_expires_with_the_unit_action_capture_or_layout() {
+    let menu = menu_doc(json!({"t":"Uninvite","cf":"Uninvite?","sc":31}));
+    let pick = crate::world::PlayerMenu::parse(menu.as_object().unwrap()).unwrap();
+    for change in [
+        "unit", "name", "action", "disabled", "again", "release", "typing", "combat", "layout",
+        "boot", "expired",
+    ] {
+        let mut f = Fixture::new();
+        f.observe(menu_hub());
+        f.observe(menu.clone());
+        assert_eq!(f.controls.take_armada_pad(), Some(PadEvent::Context));
+        let mut newer = menu.clone();
+        let mut hub = menu_hub();
+        match change {
+            "unit" => newer["unit"] = json!("party3"),
+            "name" => newer["fnm"] = json!("Scout-Lakes"),
+            "action" => newer["items"][0]["sc"] = json!(32),
+            "disabled" => newer["items"][0]["en"] = json!(0),
+            "again" => newer["again"] = json!(1),
+            "release" => newer = armada_pad_event(12, 1, "released", None),
+            "typing" | "combat" => {
+                hub["hub"][change] = json!(true);
+                newer = hub;
+            }
+            "boot" => {
+                hub["hub"]["boot"] = json!(13);
+                newer = hub;
+            }
+            "layout" => {
+                hub["hub"]["pad"]["rows"]["pfocus"] = json!(14);
+                newer = hub;
+            }
+            "expired" => f.advance(FRESH_TIME),
+            _ => unreachable!(),
+        }
+        if change != "expired" {
+            f.observe(newer);
+        }
+        assert!(
+            f.controls
+                .run_menu_at(&pick, &pick.entries[0], f.now)
+                .is_err(),
+            "{change}"
+        );
+        assert!(f.taps.try_recv().is_err());
+    }
+}
+
+#[test]
+fn context_rejects_unadvertised_conflicting_or_reserved_actions() {
+    for entry in [
+        json!({"t":"Uninvite","sc":31}),
+        json!({"t":"Quest item","sc":30}),
+        json!({"t":"Autocast","sc":21}),
+        json!({"t":"Dismiss","sc":6,"en":0}),
+        json!({"t":"Trade","sc":4,"i":1}),
+        json!({"t":"Reset","i":62}),
+        json!({"t":"Mixed","ap":"whisper","sc":2}),
+        json!({"t":"No question","i":63}),
+        json!({"t":"Wrong row","scr":"pause","sc":1}),
+        json!({"t":"Malformed","en":"1","sc":4}),
+    ] {
+        let mut f = Fixture::new();
+        f.observe(menu_hub());
+        let doc = menu_doc(entry);
+        f.observe(doc.clone());
+        let menu = crate::world::PlayerMenu::parse(doc.as_object().unwrap()).unwrap();
+        assert!(
+            f.controls
+                .run_menu_at(&menu, &menu.entries[0], f.now)
+                .is_err()
+        );
+        assert!(f.taps.try_recv().is_err());
+    }
+}

@@ -142,6 +142,7 @@ enum InputBoard {
 #[derive(Default)]
 pub(crate) struct State {
     filter: usize,
+    whisper_hint: Option<String>,
     draft: Content,
     board: InputBoard,
     phrase_fill: Option<(String, String)>,
@@ -149,13 +150,30 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn whisper(&mut self, name: &str) {
+        self.filter = CHANNELS
+            .iter()
+            .position(|(_, keys)| keys.contains(&"whisper"))
+            .unwrap_or_default();
+        self.whisper_hint = Some(format!("Paste the draft into a whisper to {name} in WoW."));
+        self.status = "";
+    }
+
+    pub(super) fn leave(&mut self) {
+        self.whisper_hint = None;
+        self.dismiss_board();
+    }
+
     pub(crate) fn dismiss_board(&mut self) -> bool {
         !matches!(std::mem::take(&mut self.board), InputBoard::Closed)
     }
 
     pub(crate) fn update(&mut self, message: Message) -> Task<RoomMessage> {
         match message {
-            Message::Filter(selected) => self.filter = selected,
+            Message::Filter(selected) => {
+                self.filter = selected;
+                self.whisper_hint = None;
+            }
             Message::Edit(edit) => {
                 self.status = "";
                 self.draft.perform(edit);
@@ -240,7 +258,9 @@ impl State {
             copy.into()
         };
         let status = if self.status.is_empty() {
-            "Copy the draft and paste it into chat in WoW."
+            self.whisper_hint
+                .as_deref()
+                .unwrap_or("Copy the draft and paste it into chat in WoW.")
         } else {
             self.status
         };
@@ -363,6 +383,18 @@ mod tests {
         let _ = chat.update(Message::Filter(3));
         assert!(chat.dismiss_board());
         assert_eq!(chat.draft(), "I Ready");
+    }
+
+    #[test]
+    fn whisper_from_a_menu_keeps_the_draft_and_forgets_the_name_on_exit() {
+        let mut chat = State::default();
+        let _ = chat.update(Message::Phrase("Ready"));
+        chat.whisper("Scout-Hills");
+        assert!(CHANNELS[chat.filter].1.contains(&"whisper"));
+        assert!(chat.whisper_hint.as_ref().unwrap().contains("Scout-Hills"));
+        chat.leave();
+        assert_eq!(chat.draft(), "Ready");
+        assert!(chat.whisper_hint.is_none());
     }
 
     #[test]
