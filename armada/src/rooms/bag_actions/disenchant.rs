@@ -1,4 +1,7 @@
-use super::{BagActions, item_name, tooltip};
+use super::{
+    BagActions, item_name,
+    item_tip::{self, tooltip},
+};
 use crate::companion::focus::confirm_button;
 use crate::input_controls::bags::{Action, DisenchantTarget, Mode};
 use crate::localization::tr;
@@ -222,7 +225,7 @@ impl<'a> BagActions<'a> {
         } else {
             own = own.push(heading(item_name(item)).size(18));
         }
-        let mut details = row![pane_scroll(own)].spacing(12);
+        let mut details = row![item_tip::capped(own, tip, item_tip::ROOM, 600.)].spacing(12);
         if bulk["xh"] == true {
             let mut equipped = column![heading(tr("Equipped")).size(16)].spacing(3);
             for comparison in rows(&tip["cmp"], 4) {

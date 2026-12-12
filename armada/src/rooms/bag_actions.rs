@@ -15,7 +15,7 @@ use crate::input_controls::{
 use crate::localization::{tr, tr_format};
 
 use super::{
-    GOLD, INK, Message, Pane, action, add_text, clean, coin_text, count, heading, joined, list,
+    GOLD, INK, Message, Pane, action, add_text, coin_text, count, heading, item_tip, joined, list,
     note, or, press, rows, skin, word,
 };
 
@@ -188,19 +188,12 @@ impl<'a> BagActions<'a> {
 
     pub fn inspect(&self, mut card: Column<'a, Message>, row: &'a Value) -> Column<'a, Message> {
         if self.cursor() == Slot::parse(row) {
-            let tip = &self.ctl["tip"];
-            card = tooltip(card, &tip["lines"]);
-            for comparison in rows(&tip["cmp"], 4) {
-                card = card.push(heading(tr("Equipped")).size(15));
-                card = tooltip(
-                    card,
-                    if comparison["diff"].is_array() {
-                        &comparison["diff"]
-                    } else {
-                        &comparison["lines"]
-                    },
-                );
-            }
+            card = card.push_maybe(item_tip::card(
+                &self.ctl["tip"],
+                item_tip::ROOM,
+                245.,
+                false,
+            ));
         }
         let Some(item) = Item::parse(row) else {
             return card;
@@ -371,14 +364,9 @@ impl<'a> BagActions<'a> {
             }
             Mode::Compare => {
                 let tip = &self.ctl["tip"];
-                let mut card = tooltip(
-                    column![heading(tr("Compare")), note(name())].spacing(8),
-                    &tip["lines"],
-                );
-                for comparison in rows(&tip["cmp"], 4) {
-                    card = card.push(heading(tr("Equipped")).size(15));
-                    card = tooltip(card, &comparison["lines"]);
-                }
+                let mut card = column![heading(tr("Compare")), note(name())]
+                    .spacing(8)
+                    .push_maybe(item_tip::card(tip, item_tip::ROOM, 340., true));
                 if tip["cmp"].is_null() {
                     card = card.push(note(tr("Waiting for WoW’s comparison.")));
                 }
@@ -521,32 +509,4 @@ fn stack_name(item: &Value) -> String {
         Some(count) if count > 1 => format!("{name} × {count}"),
         _ => name,
     }
-}
-
-fn tooltip<'a>(mut card: Column<'a, Message>, lines: &Value) -> Column<'a, Message> {
-    for line in rows(lines, 40) {
-        card = card.push_maybe(tooltip_line(line, 14.));
-    }
-    card
-}
-
-pub(crate) fn tooltip_line<'a, M: 'a>(line: &Value, size: f32) -> Option<Row<'a, M>> {
-    let left = clean(&line["t"], 350, false);
-    let right = clean(&line["r"], 120, false);
-    (!left.is_empty() || !right.is_empty()).then(|| {
-        row![
-            text(left).size(size).width(Fill).color(tint(&line["c"])),
-            text(right).size(size).color(tint(&line["rc"])),
-        ]
-        .spacing(6)
-    })
-}
-
-fn tint(value: &Value) -> Color {
-    value
-        .as_str()
-        .filter(|rgb| rgb.len() == 6)
-        .and_then(|rgb| u32::from_str_radix(rgb, 16).ok())
-        .map(|rgb| Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
-        .unwrap_or(INK)
 }

@@ -46,3 +46,17 @@ Append one line at a time from `fixtures/context.log` to the same log.
 5. Append line 4. Check the **Party** wheel and close it. Select **Home** and check the Pause wheel.
 
 The standalone companion can inspect the menus. Run `luajit armada/tests/context-wheel.lua` from the repository root to check simulated movement, controller capture, and secure actions.
+
+## Interrupt Hold to Talk with a game dialog
+
+Use a disposable companion session with a fake `pw-record` that writes its PID and waits, a fake `whisper-cli` that records any invocation, and an empty local model file. Verify both executable paths before pressing the button.
+
+1. Load `world.log`, open Chat with `Alt+Left` and hold **Hold to Talk**. Confirm the fake recorder started.
+2. While still holding, append a fresh WCB1 record with the following payload.
+
+   ```json
+   {"type":"dialogs","dv":"d37","mode":true,"touch":true,"list":[{"i":1,"focus":true,"padAB":true,"which":"RESURRECT","text":"Trailkeeper wants to resurrect you.","buttons":[{"k":1,"key":"PAD1","label":"Accept","on":true},{"k":2,"key":"PAD2","label":"Decline","on":true}],"cells":{"b1":0,"b2":1}}]}
+   ```
+
+3. Check that the recorder exits when the dialog appears. Release the button. The dialog must remain unanswered.
+4. Append a new `dialogs` record with an empty `list`. Chat should show **Recording cancelled.** with the draft unchanged. The recognizer must never have run.
