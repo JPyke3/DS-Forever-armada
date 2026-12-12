@@ -1282,7 +1282,11 @@ fn spellbook_routes_advertised_cells_and_all_eight_bar_slots() {
         if combat {
             ctl["bcf"] = json!(1);
         }
-        guarded_request(&mut f, Slot(spell, combat, slot), ctl);
+        guarded_request(
+            &mut f,
+            Slot(spell, combat, spellbook::BarSlot::new(slot).unwrap()),
+            ctl,
+        );
         let x = 360. + 6. * f64::from(27 + slot);
         assert_eq!(coordinates(&f.receive()), (x, 18., x + 6., 20.));
     }
@@ -1347,7 +1351,11 @@ fn spellbook_rejects_changed_dialog_maps_and_disabled_bars() {
         let (mut f, spell) = spell_fixture();
         let mut ctl = json!({"pg":"book","via":"touch","on":true,"bind":331,"sel":331,"mode":"bind","bcb":1,"guard":2,"note":"armada-ready","mapRev":6});
         ctl[field] = value;
-        guarded_request(&mut f, spellbook::SpellAction::Slot(spell, false, 1), ctl);
+        guarded_request(
+            &mut f,
+            spellbook::SpellAction::Slot(spell, false, spellbook::BarSlot::new(1).unwrap()),
+            ctl,
+        );
         assert!(f.taps.try_recv().is_err(), "{field}");
         assert!(!f.controls.spell_status().is_empty(), "{field}");
     }
@@ -2769,4 +2777,192 @@ fn journal_watch_requires_the_current_slot_and_confirms_the_quest() {
     fixture.observe(report);
     assert!(watch(&mut fixture, false).is_err());
     assert!(fixture.taps.try_recv().is_err());
+}
+
+fn bar_report() -> Value {
+    json!({"type":"castbar","n":8,"pp":[39,19],"armadaRev":27,"any":1,
+        "e":[{"s":1,"id":331,"c":0}],"fl":1,"show":1,"f":[{"s":1,"id":332,"c":9}],
+        "pl":1,"ps":1,"p":[{"s":1,"id":333,"c":17}]})
+}
+
+#[test]
+fn cast_bar_posts_only_a_current_built_cell_on_its_own_layer() {
+    use spellbook::{BarLayer::*, BarSlot, BarTarget};
+    let target = BarTarget {
+        slot: BarSlot::new(1).unwrap(),
+        revision: 27,
+    };
+    for (layer, x) in [(Base, 360.), (Combat, 414.), (Party, 462.)] {
+        let mut f = Fixture::new();
+        let mut live = hub();
+        live["hub"]["combat"] = json!(true);
+        live["hub"]["pad"]["rows"]["castbar"] = json!(31);
+        live["hub"]["pad"]["sizes"]["castbar"] = json!(25);
+        f.observe(live.clone());
+        f.observe(bar_report());
+        f.controls.cast_bar_at(target, layer, f.now).unwrap();
+        assert_eq!(coordinates(&f.receive()), (x, 74., x + 6., 76.));
+        for (field, value) in [("q", 1), ("miss", 1), ("c", 8)] {
+            let mut bad = bar_report();
+            bad[layer.key()][0][field] = json!(value);
+            f.observe(bad);
+            assert!(f.controls.cast_bar_at(target, layer, f.now).is_err());
+        }
+        let mut duplicate = bar_report();
+        duplicate[layer.key()]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"s":1,"id":459,"c":8}));
+        f.observe(duplicate);
+        assert!(f.controls.cast_bar_at(target, layer, f.now).is_err());
+        let mut changed = bar_report();
+        changed["armadaRev"] = json!(28);
+        f.observe(changed);
+        assert!(f.controls.cast_bar_at(target, layer, f.now).is_err());
+        f.observe(bar_report());
+        f.advance(FRESH_TIME);
+        f.observe(live);
+        assert!(f.controls.cast_bar_at(target, layer, f.now).is_err());
+        assert!(f.taps.try_recv().is_err());
+    }
+}
+
+#[test]
+fn cast_bar_places_only_on_the_same_slot_revision_and_layer() {
+    use spellbook::{BarLayer::*, BarSlot, BarTarget};
+    let target = BarTarget {
+        slot: BarSlot::new(1).unwrap(),
+        revision: 27,
+    };
+    let mut f = Fixture::new();
+    let mut live = cast_hub();
+    live["hub"]["pad"]["rows"]["castbar"] = json!(31);
+    live["hub"]["pad"]["sizes"]["castbar"] = json!(25);
+    f.observe(live);
+    f.observe(cast_hud());
+    f.observe(bar_report());
+
+    f.controls.cast_bar_at(target, Base, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (360., 74., 366., 76.));
+    f.advance(COOLDOWN);
+    f.observe_at(aim_on(1), f.now.wall);
+    f.controls.cast_bar_at(target, Base, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (478., 212.5, 482., 216.5));
+    assert!(f.controls.cast_bar_at(target, Base, f.now).is_err());
+
+    f.advance(COOLDOWN);
+    f.observe_at(aim_off(1), f.now.wall);
+    f.cast(20).unwrap();
+    assert_eq!(coordinates(&f.receive()), (480., 80., 486., 82.));
+    f.advance(COOLDOWN);
+    f.observe_at(aim_on(2), f.now.wall);
+    f.controls.cast_bar_at(target, Base, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (360., 74., 366., 76.));
+    f.advance(COOLDOWN);
+    f.observe_at(aim_on(3), f.now.wall);
+    f.controls.cast_bar_at(target, Combat, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (414., 74., 420., 76.));
+    f.advance(COOLDOWN);
+    f.observe_at(aim_on(4), f.now.wall);
+    let mut changed = bar_report();
+    changed["armadaRev"] = json!(28);
+    f.observe_at(changed, f.now.wall);
+    let updated = BarTarget {
+        revision: 28,
+        ..target
+    };
+    f.controls.cast_bar_at(updated, Combat, f.now).unwrap();
+    assert_eq!(coordinates(&f.receive()), (414., 74., 420., 76.));
+}
+
+#[test]
+fn home_plus_waits_for_capture_and_the_exact_base_slot_receipt() {
+    use spellbook::{BarSlot, BarTarget};
+    let mut f = controller_fixture();
+    let target = BarTarget {
+        slot: BarSlot::new(5).unwrap(),
+        revision: 27,
+    };
+    f.controls.add_to_bar(target);
+    f.observe(bar_report());
+    f.controls.tick_at(true, f.now);
+    // The initial lease reset may run while the room is still opening.
+    assert_eq!(coordinates(&f.receive()), (606., 32., 612., 34.));
+    assert!(!f.controls.spell_request_pending());
+    f.advance(COOLDOWN);
+    let mut ctl = controller_report();
+    ctl["armadaBar"] = json!(27);
+    f.observe_at(json!({"type":"spellsctl","ctl":ctl}), f.now.wall);
+    f.controls.tick_at(true, f.now);
+    assert_eq!(coordinates(&f.receive()), (396., 18., 402., 20.));
+    f.advance(Duration::from_millis(100));
+    ctl["guard"] = json!(12);
+    ctl["note"] = json!("armada-ready");
+    f.observe_at(json!({"type":"spellsctl","ctl":ctl}), f.now.wall);
+    f.controls.tick_at(true, f.now);
+    assert_eq!(coordinates(&f.receive()), (516., 18., 522., 20.));
+    assert_eq!(coordinates(&f.receive()), (468., 18., 474., 20.));
+    let ack = json!({"type":"castbarack","op":"put","ok":true,"s":5});
+    f.observe_at(ack.clone(), f.now.wall);
+    assert!(!f.controls.bar_added());
+    f.observe_at(json!({"type":"padtabctl","c":{"on":true,"pos":5,"view":"castbar","chooser":{"list":"spells"}}}),f.now.wall);
+    f.observe(ack.clone());
+    assert!(!f.controls.bar_added());
+    for (field, bad) in [
+        ("op", json!("move")),
+        ("ok", json!(false)),
+        ("s", json!(4)),
+        ("f", json!(1)),
+        ("p", json!(1)),
+        ("q", json!(1)),
+    ] {
+        let mut wrong = ack.clone();
+        wrong[field] = bad;
+        f.observe_at(wrong, f.now.wall);
+        assert!(!f.controls.bar_added());
+    }
+    f.observe_at(ack, f.now.wall);
+    assert!(f.controls.bar_added());
+    f.controls.leave_spellbook_at(f.now.wall);
+    assert!(!f.controls.bar_added());
+}
+
+#[test]
+fn bar_drop_checks_revision_and_keeps_order_until_the_game_replies() {
+    use spellbook::{BarSlot, BarTarget, SpellAction};
+    for (to, revision) in [(Some(8), 27), (None, 27), (None, 28)] {
+        let (mut f, _) = spell_fixture();
+        let mut win = json!({"armada":"c1", "guard":6, "mapRev":6});
+        for g in 0..13 {
+            win[format!("vb{g}")] = json!(14 + g);
+        }
+        f.observe(json!({"type":"spells","s":{"win":win}}));
+        f.observe(bar_report());
+        let action = SpellAction::Arrange {
+            from: BarTarget {
+                slot: BarSlot::new(1).unwrap(),
+                revision: 27,
+            },
+            to: to.and_then(BarSlot::new),
+        };
+        let ctl = json!({"pg":"book","mode":"book","on":false,"note":"armada-ready","guard":9,"mapRev":6,"armadaBar":revision});
+        guarded_request(&mut f, action, ctl);
+        if revision != 27 {
+            assert!(!f.controls.spell_request_pending());
+            assert!(f.taps.try_recv().is_err());
+            continue;
+        }
+        assert_eq!(coordinates(&f.receive()), (444., 18., 450., 20.));
+        let x = if to.is_some() { 492. } else { 498. };
+        assert_eq!(coordinates(&f.receive()), (x, 18., x + 6., 20.));
+        assert!(f.controls.spell_action_at(action, f.now).is_err());
+        f.observe_at(
+            json!({"type":"spellsctl","ctl":{"armadaAck":9}}),
+            f.now.wall,
+        );
+        f.controls.tick_at(true, f.now);
+        assert!(!f.controls.spell_request_pending());
+        assert!(f.controls.spell_action_at(action, f.now).is_err());
+        assert!(f.taps.try_recv().is_err());
+    }
 }

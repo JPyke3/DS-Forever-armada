@@ -1,7 +1,14 @@
 use std::time::{Instant, SystemTime};
 
+use super::spellbook::{BarLayer, BarTarget};
 use super::{Clock, POST_TIME, TouchAim, TouchCast};
 use crate::world::Placement;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CastCell {
+    Touch(TouchCast),
+    Bar(BarTarget, BarLayer),
+}
 
 #[derive(Default)]
 pub(super) struct CastPlacement {
@@ -10,7 +17,7 @@ pub(super) struct CastPlacement {
 }
 
 struct Cast {
-    cell: TouchCast,
+    cell: CastCell,
     viewport: (u32, u32),
     started: SystemTime,
     aim: Option<Aim>,
@@ -23,7 +30,7 @@ struct Aim {
 }
 
 impl CastPlacement {
-    pub(super) fn started(&mut self, cell: TouchCast, viewport: (u32, u32), at: SystemTime) {
+    pub(super) fn started(&mut self, cell: CastCell, viewport: (u32, u32), at: SystemTime) {
         self.cast = Some(Cast {
             cell,
             viewport,
@@ -58,7 +65,7 @@ impl CastPlacement {
 
     pub(super) fn target(
         &self,
-        cell: TouchCast,
+        cell: CastCell,
         viewport: (u32, u32),
         now: Clock,
     ) -> Result<Option<(TouchAim, SystemTime)>, &'static str> {

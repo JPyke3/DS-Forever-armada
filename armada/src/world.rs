@@ -3801,6 +3801,7 @@ pub struct PadChooser {
 
 #[derive(Debug, PartialEq)]
 pub struct PadChoice {
+    pub folded: bool,
     pub kind: String,
     pub name: Option<String>,
     pub key: Option<String>,
@@ -3885,6 +3886,7 @@ impl PadTabs {
                 entries: doc_rows(chooser, "entries", 12)
                     .into_iter()
                     .map(|entry| PadChoice {
+                        folded: doc_flag(entry, "folded"),
                         kind: doc_text(entry, "kind", 32).unwrap_or_default(),
                         key: doc_text(entry, "key", 120),
                         id: doc_whole(entry, "id"),

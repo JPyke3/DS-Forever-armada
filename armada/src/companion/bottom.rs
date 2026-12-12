@@ -364,6 +364,10 @@ impl State {
         self.store.preferences()
     }
 
+    pub(super) fn first_cast_hint(&mut self) -> bool {
+        !self.store.cast_hinted() && self.apply(Edit::CastHint)
+    }
+
     pub(super) fn step_minimap_zoom(&mut self, indoors: bool, step: isize) {
         if let Some(zoom) = self.preferences().minimap_zoom(indoors).step(step) {
             let setting = if indoors {

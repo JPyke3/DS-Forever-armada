@@ -1,8 +1,8 @@
-use super::{Art, PAD_POSITIONS, button_name, cast_belt, pad_badge};
+use super::{Art, PAD_POSITIONS, button_name, cast_belt, cast_slot_name, pad_badge};
 use crate::companion::controller::{Display, skills};
 use crate::input_controls::{
     InputControls,
-    spellbook::{Edit, Side, Situation, SpellAction},
+    spellbook::{BarLayer, BarSlot, BarTarget, Edit, Side, Situation, SpellAction},
 };
 use crate::localization::{tr, tr_format};
 use crate::rooms::{
@@ -61,6 +61,7 @@ pub(super) struct Editor<'a> {
     tab: Situation,
     set: u8,
     pos: u8,
+    bar: Option<BarSlot>,
     focus: Focus<'a>,
 }
 
@@ -92,6 +93,12 @@ impl<'a> Editor<'a> {
             tab,
             set: c.shown.filter(|v| (1..=4).contains(v)).unwrap_or(1) as u8,
             pos: c.position.filter(|v| (1..=10).contains(v)).unwrap_or(1) as u8,
+            bar: match c.view.as_deref() {
+                Some("castbar" | "cbfight" | "pbar") => {
+                    Some(BarSlot::new(u8::try_from(c.position?).ok()?)?)
+                }
+                _ => None,
+            },
             focus: Focus::read(c),
         })
     }
@@ -286,8 +293,9 @@ impl<'a> Editor<'a> {
                         .height(58)
                         .align_x(Alignment::Center)
                         .align_y(Alignment::Center),
-                    pos == self.pos,
-                    (!locked).then_some(Edit::Select(pos)),
+                    self.bar.is_none() && pos == self.pos,
+                    (!locked && !(self.bar.is_some() && matches!(self.focus, Focus::Moving(..))))
+                        .then_some(Edit::Select(pos)),
                 );
                 band = band.push(container(button).width(Fill));
             }
@@ -411,6 +419,62 @@ impl<'a> Editor<'a> {
         detail.into()
     }
 
+    fn layer(&self) -> BarLayer {
+        match self.tab {
+            Situation::Normal => BarLayer::Base,
+            Situation::Combat => BarLayer::Combat,
+            Situation::Party => BarLayer::Party,
+            Situation::Radial => unreachable!("radials have no cast bar"),
+        }
+    }
+
+    fn bar_edit(&self, slot: BarSlot) -> Option<Edit> {
+        let bar = &self.world.fields["castbar"];
+        if !self.layer().available(bar)
+            || bar["fight"] == true
+            || bar["any"] != 1
+            || self.layer().entry(bar, slot).is_some_and(|e| e["q"] == 1)
+            || (self.bar.is_none() && matches!(self.focus, Focus::Moving(..)))
+        {
+            return None;
+        }
+        Some(Edit::Bar(BarTarget {
+            slot,
+            revision: bar["armadaRev"].as_u64()?,
+        }))
+    }
+
+    fn target_name(&self) -> String {
+        if let Some(slot) = self.bar {
+            tr_format("Tap-to-cast bar · {slot}", &[("slot", &slot.number())])
+        } else {
+            self.name(self.pos).into()
+        }
+    }
+
+    fn bar_details(&self, slot: BarSlot) -> Pane<'static> {
+        let fields = &self.world.fields;
+        let entry = self.layer().entry(&fields["castbar"], slot);
+        let mut detail = column![heading(self.target_name()).size(20)].spacing(8);
+        if let Some(e) = entry {
+            detail = detail.push(text(cast_slot_name(e, &fields["spellbook"])).size(18));
+        }
+        if let Focus::Moving(_, from) = self.focus {
+            detail = detail
+                .push(note(tr_format("Moving slot {slot}", &[("slot", &from)])))
+                .push(note(tr("Select a destination to move or swap.")));
+        } else if let Some(edit) = self.bar_edit(slot) {
+            let mut actions = row![self.choice("A · Bind", false, edit)].spacing(6);
+            if entry.is_some() {
+                actions = actions.push(self.choice("X · Move", false, Edit::Move));
+            }
+            detail = detail.push(actions);
+        } else {
+            detail = detail.push(note(tr("Locked")));
+        }
+        detail.push(self.choice("Back", false, Edit::Back)).into()
+    }
+
     fn choice_name(&self, item: &crate::world::PadChoice) -> String {
         if let Some(n) = &item.name {
             return n.clone();
@@ -446,7 +510,7 @@ impl<'a> Editor<'a> {
 
     fn chooser(&self, ch: &PadChooser) -> Pane<'static> {
         let mut content = column![].spacing(6);
-        if self.tab != Situation::Party {
+        if self.tab != Situation::Party || self.bar.is_some() {
             // PadTabCtl only allows spells for the out-of-combat side of a combat button.
             let spells_only = self.cursor.view.as_deref() == Some("normal")
                 && !ch.hold
@@ -470,21 +534,65 @@ impl<'a> Editor<'a> {
                 }),
             ));
         }
-        for (group, items) in ch.entries.chunks(4).enumerate() {
-            content = content.push(
-                row(items.iter().enumerate().map(|(i, item)| {
-                    let offset = group * 4 + i;
-                    let active = !ch.tabs && ch.first.saturating_add(offset as i64) == ch.row;
-                    container(self.choice(
-                        &self.choice_name(item),
+        let mut offset = 0;
+        while offset < ch.entries.len() {
+            let items = &ch.entries[offset..];
+            let count = if items[0].kind == "head" || ch.list.as_deref() == Some("extra") {
+                1
+            } else {
+                items
+                    .iter()
+                    .take(4)
+                    .take_while(|item| item.kind != "head" && item.kind != "clear")
+                    .count()
+                    .max(1)
+            };
+            let mut band = row![].spacing(4);
+            for item in &items[..count] {
+                let active = !ch.tabs && ch.first.saturating_add(offset as i64) == ch.row;
+                let name = self.choice_name(item);
+                let edit = Edit::Choose(offset as u8 + 1);
+                let cell = if item.kind == "head" {
+                    self.choice(
+                        &format!("{} {name}", if item.folded { "+" } else { "−" }),
                         active,
-                        Edit::Choose(offset as u8 + 1),
-                    ))
-                    .width(Fill)
-                    .into()
-                }))
-                .spacing(4),
-            );
+                        edit,
+                    )
+                } else if let Some(icon) = item
+                    .id
+                    .and_then(|id| {
+                        rows(&self.world.fields["spellbook"]["items"], 1000)
+                            .find(|e| e["id"] == id || e["a"] == id)
+                    })
+                    .and_then(|e| self.art.icon(icon_id(&e["i"])))
+                    .filter(|_| {
+                        matches!(
+                            item.kind.as_str(),
+                            "spell" | "combat" | "otherwise" | "cface"
+                        )
+                    })
+                {
+                    self.control(
+                        row![image_at(icon, 24), text(name).size(15)]
+                            .spacing(4)
+                            .align_y(Alignment::Center),
+                        active,
+                        Some(edit),
+                    )
+                } else {
+                    self.choice(&name, active, edit)
+                };
+                band = band.push(container(cell).width(Fill));
+                offset += 1;
+            }
+            if count < 4
+                && items[0].kind != "head"
+                && items[0].kind != "clear"
+                && ch.list.as_deref() != Some("extra")
+            {
+                band = band.push(Space::new(Length::FillPortion(4 - count as u16), 1));
+            }
+            content = content.push(band);
         }
         let mut buttons = row![self.choice("Back", false, Edit::Back)].spacing(6);
         if ch.first > 1 {
@@ -540,7 +648,7 @@ impl<'a> Editor<'a> {
                     heading(tr(title)),
                     text(format!(
                         "{} · {}",
-                        self.name(self.pos),
+                        self.target_name(),
                         target.or(b.what.clone()).unwrap_or_default()
                     ))
                 ]
@@ -553,59 +661,48 @@ impl<'a> Editor<'a> {
                 panel(dialog).into()
             }
             Focus::Choosing(ch) => column![
-                heading(format!(
-                    "{} · {} · {}",
-                    tr("Bind"),
-                    self.name(self.pos),
-                    self.side_label(if ch.hold {
-                        Side::Alternate
-                    } else {
-                        Side::Press
-                    })
-                ))
+                heading(if self.bar.is_some() {
+                    format!("{} · {}", tr("Bind"), self.target_name())
+                } else {
+                    format!(
+                        "{} · {} · {}",
+                        tr("Bind"),
+                        self.name(self.pos),
+                        self.side_label(if ch.hold {
+                            Side::Alternate
+                        } else {
+                            Side::Press
+                        })
+                    )
+                })
                 .size(20),
                 self.chooser(ch)
             ]
             .spacing(6)
             .into(),
             Focus::Sheet(side) => self.sheet(*side),
-            _ if matches!(
-                self.cursor.view.as_deref(),
-                Some("castbar" | "cbfight" | "pbar")
-            ) =>
-            {
-                column![
-                    heading(tr_format(
-                        "Tap-to-cast bar · {slot}",
-                        &[("slot", &self.pos)]
-                    ))
-                    .size(20),
-                    self.choice("Back", false, Edit::Back)
+            _ => {
+                let details = self
+                    .bar
+                    .map_or_else(|| self.details(), |slot| self.bar_details(slot));
+                row![
+                    container(self.grid()).width(Length::FillPortion(6)),
+                    panel(details).width(Length::FillPortion(5))
                 ]
-                .spacing(6)
+                .spacing(10)
                 .into()
             }
-            _ => row![
-                container(self.grid()).width(Length::FillPortion(6)),
-                panel(self.details()).width(Length::FillPortion(5))
-            ]
-            .spacing(10)
-            .into(),
         };
         page = page.push(pane_scroll(content));
         if !matches!(
             self.focus,
             Focus::Sheet(_) | Focus::Choosing(_) | Focus::Confirm(_)
         ) {
-            let key = match self.tab {
-                Situation::Normal => "e",
-                Situation::Combat => "f",
-                _ => "p",
-            };
             page = page.push(cast_belt(
-                &self.world.fields["castbar"][key],
+                &self.world.fields["castbar"][self.layer().key()],
                 &self.world.fields["spellbook"],
                 self.art,
+                |slot, face| self.control(face, self.bar == Some(slot), self.bar_edit(slot)),
             ));
         }
         page.into()

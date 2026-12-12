@@ -144,16 +144,17 @@ const LEFT_ROOMS: &[Room] = &[
         title: "Group Finder",
     },
 ];
+const CONTROLLER: Room = Room {
+    key: "controller",
+    title: "Controller",
+};
 const RIGHT_ROOMS: &[Room] = &[
     Room {
         key: "character",
         title: "Character",
     },
     BAGS,
-    Room {
-        key: "controller",
-        title: "Controller",
-    },
+    CONTROLLER,
     Room {
         key: "social",
         title: "Social",
@@ -227,6 +228,7 @@ enum Message {
     Settings(settings::Event),
     Bottom(bottom::Event),
     TouchCast(TouchCast),
+    Belt(dashboard::belt::Event),
     Room(rooms::Message),
     PortraitLoaded(SystemTime, Option<iced::widget::image::Handle>),
     DashboardMap(terrain_view::Message),
@@ -461,13 +463,15 @@ impl Companion {
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
-            iced::time::every(Duration::from_millis(if self.dashboard.charging() {
-                33
-            } else if self.relayed_pad {
-                50
-            } else {
-                150
-            }))
+            iced::time::every(Duration::from_millis(
+                if self.dashboard.charging() || self.dashboard.editor.animating() {
+                    33
+                } else if self.relayed_pad {
+                    50
+                } else {
+                    150
+                },
+            ))
             .map(|_| Message::Tick),
             platform::termination().map(|()| Message::Close),
             event::listen_with(|event, status, id| match event {
@@ -547,6 +551,7 @@ impl Companion {
                 }
                 self.sync_local_pad();
                 if !focused {
+                    self.dashboard.editor.dismiss();
                     self.wheel_keys.clear();
                     if self.power == Power::Idle {
                         return self.close_wheel();
@@ -581,6 +586,7 @@ impl Companion {
                 platform::place(self.window, self.display.name()).discard()
             }
             Message::Resized(size) => {
+                self.dashboard.editor.dismiss();
                 self.viewport = size;
                 window::get_scale_factor(self.window).map(Message::ScaleFactor)
             }
@@ -644,10 +650,12 @@ impl Companion {
             Message::Tool(_) => Task::none(),
             Message::Settings(event) => self.update_settings(event),
             Message::Bottom(event) => self.update_bottom(event),
+            Message::Belt(event) => self.belt_event(event),
             Message::TouchCast(cell) => {
                 if self.page == Page::Home
                     && self.wheel.is_none()
                     && self.log.world.in_world
+                    && !self.dashboard.editor.editing()
                     && let Some(controls) = &mut self.controls
                     && let Err(error) = controls.touch_cast(cell)
                 {
@@ -949,7 +957,7 @@ impl Companion {
             && self
                 .controls
                 .as_ref()
-                .is_some_and(InputControls::controller_released)
+                .is_some_and(|c| c.controller_released() || c.bar_added())
         {
             self.show(Page::Home)
         } else if matches!(self.page, Page::Room(LEGACY | COLLECTIONS))
@@ -991,6 +999,9 @@ impl Companion {
                     &Value::Null
                 }),
         );
+        if !in_world || editor_closed {
+            self.dashboard.editor.dismiss();
+        }
         if was_in_world != in_world || (in_world && changed) {
             self.dashboard
                 .update(&self.log.world.fields, &self.log.world.docs);
@@ -1003,7 +1014,14 @@ impl Companion {
         }
 
         if let Some(controls) = &mut self.controls {
+            if self.dashboard.editor.editing() {
+                controls.clear_touch_placement();
+            }
+            let arranging = controls.arranging_bar();
             controls.tick(in_world);
+            if arranging && !controls.arranging_bar() && !controls.spell_status().is_empty() {
+                self.dashboard.editor.hint(controls.spell_status());
+            }
             if self.page == Page::Room(BUFFS) {
                 controls.advance_aura(self.log.world.visible_auras().map(|(a, _)| a));
             }
@@ -1116,6 +1134,7 @@ impl Companion {
             self.dungeon_visit.moved();
         }
         let blocked = self.wheel.is_some()
+            || self.dashboard.editor.editing()
             || self.keyboard.is_open()
             || self.trackpad.is_open()
             || matches!(
@@ -1476,6 +1495,13 @@ impl Companion {
             }
             self.rooms.leave_room(room.key);
         }
+        self.dashboard.editor.dismiss();
+        if self.page == Page::Home
+            && let Some(controls) = &mut self.controls
+            && controls.arranging_bar()
+        {
+            controls.cancel_spell_request();
+        }
         self.close_tools();
         self.wheel = None;
         self.power = Power::Idle;
@@ -1558,6 +1584,9 @@ impl Companion {
     }
 
     fn back(&mut self) -> Task<Message> {
+        if self.dashboard.editor.dismiss() {
+            return Task::none();
+        }
         if self.wheel.is_some() {
             return self.back_wheel();
         }
@@ -1942,7 +1971,7 @@ impl Companion {
             ),
             _ => self.waiting(scale),
         };
-        column![main]
+        let page = column![main]
             .push_maybe(self.log.world.in_world.then(|| {
                 self.navigation.view(
                     &self.dashboard,
@@ -1952,7 +1981,18 @@ impl Companion {
                     layout.xp_bar,
                 )
             }))
-            .height(Fill)
+            .height(Fill);
+        stack![page]
+            .push_maybe(
+                (self.page == Page::Home
+                    && self.log.world.in_world
+                    && layout.belt != bottom::Belt::Off)
+                    .then(|| {
+                        canvas(dashboard::belt::Overlay(&self.dashboard))
+                            .width(Fill)
+                            .height(Fill)
+                    }),
+            )
             .into()
     }
 

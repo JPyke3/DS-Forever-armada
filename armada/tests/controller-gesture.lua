@@ -8,6 +8,7 @@ CreateFrame = function() return { SetScript = noop, RegisterEvent = noop } end
 C_SpellBook = { GetNumSpellBookSkillLines = function() return 0 end }
 dofile("armada/assets/addons/WowCompanion/Safety.lua")
 local wc = WowCompanion
+local encode = wc.encode
 wc.encode, wc.send, wc.push = function(doc) return doc end, function(doc) docs[doc.type] = doc end, noop
 wc.pad = {
     slotFor = function() column = column + 1; return column end,
@@ -137,3 +138,102 @@ leased = false
 timers[7]()
 assert(not holder and not cursor().on)
 print("Close, physical Back and a lost companion lease released the capture.")
+
+-- Exercise the packaged bar store and receipts, including its real document deduplication.
+SlashCmdList = {}
+wc.charKey = function() return "Proof" end
+C_Spell = { GetSpellName = function(id) if id ~= 777 then return "Spell " .. id end end }
+dofile("armada/assets/addons/WowCompanion/ActionBar.lua")
+local cb = wc.castBar
+cb.ready, leased = true, true
+wc.encode = function(doc) return doc.type == "castbar" and encode(doc) or doc end
+wc.send = function(doc)
+    if type(doc) == "string" then docs.castbar = doc else docs[doc.type] = doc end
+end
+spells = {{id=331,slot=1}, {id=332,slot=2}, {id=333,slot=3,gen=true}, {id=334,slot=4,prof=true}}
+wc.padMap.extraList = function() return {{kind="mount",id=5,n="Brown Horse"}} end
+assert(cb.put(1, "spell", 331))
+local bar = docs.castbar
+assert(bar:find("Spell 331", 1, true))
+ops.spells("croom")
+edit(12, 1, nil, true)
+edit(12, 5)
+assert(docs.castbar == bar and cursor().view == "castbar" and cursor().pos == 5 and cursor().chooser.row == 1)
+press("PADDRIGHT")
+assert(cursor().chooser.row == 2 and cursor().pos == 5)
+spells[2].slot = 12
+press("PAD1")
+assert(cursor().note == "changed" and not cb.at(5))
+press("PAD1")
+assert(cb.at(5).id == 332 and docs.castbarack.ok and docs.castbarack.op == "put" and docs.castbarack.s == 5)
+assert(docs.castbar ~= bar and not cursor().chooser)
+print("Home opened slot 5 in the game chooser. D-pad Right and A placed the displayed spell there.")
+edit(11, 6)
+edit(10, 2)
+local entries = cursor().chooser.entries
+assert(entries[1].key == "gen" and entries[2].id == 333 and entries[3].key == "prof" and entries[4].id == 334)
+assert(entries[5].key == "mount" and entries[6].n == "Brown Horse")
+edit(9, 3)
+assert(cursor().chooser.entries[3].folded and cursor().chooser.entries[4].key == "mount")
+press("PAD1")
+assert(cursor().chooser.entries[4].id == 334)
+press("PADDDOWN")
+assert(cursor().chooser.row == 4)
+edit(9, 4)
+assert(cb.at(6).id == 334)
+edit(11, 7)
+edit(10, 2)
+edit(9, 6, nil, true)
+assert(not cb.at(7) and not docs.castbarack.ok and cursor().placementRefused)
+print("General, Professions and Mounts shared a folding chooser. A refused mount was not applied.")
+edit(11, 1)
+edit(3, 3)
+press("PADDRIGHT")
+press("PAD1")
+assert(cb.at(2).id == 331 and not cb.at(1))
+press("PAD3")
+edit(11, 5)
+assert(cb.at(2).id == 332 and cb.at(5).id == 331 and docs.castbarack.op == "swap")
+edit(11, 5)
+edit(9, 3)
+assert(cursor().box.kind == "clear")
+edit(3, 5, function() cb.put(5,"spell",335) end, true)
+assert(cb.at(5).id == 335)
+edit(11, 5)
+edit(9, 3)
+edit(3, 5)
+assert(not cb.at(5) and docs.castbarack.op == "clear")
+print("Touch and pad shared move, swap and clear. A stale confirmation kept the replacement skill.")
+edit(0, 2)
+edit(11, 1, nil, true)
+WowCompanionSpellsDB.castBarShow = true
+edit(11, 1)
+edit(9, 1)
+assert(cb.at(1,"f").id == 331 and not cb.at(1))
+edit(0, 3)
+edit(11, 2)
+edit(9, 2)
+assert(cb.at(2,"p").id == 332 and cb.at(2).id == 332)
+edit(2, 8)
+assert(cursor().view == "party" and cursor().focus == "pright")
+guard()
+ops.spells("vo0")
+assert(not holder)
+local function drop(src, dest, during, refused)
+    ops.spells("suggest")
+    local key = control().guard
+    ops.spells("vb" .. (src - 1))
+    if during then during() end
+    ops.spells("vb" .. ((src - 1 + dest) % 13))
+    assert(control().armadaAck == key and (control().note == "armada-refused") == (refused or false))
+end
+drop(2, 8, function() combat = true end, true)
+combat = false
+assert(not cb.at(8) and #cb.queue == 0)
+drop(2, 8, function() cb.put(8,"spell",336) end, true)
+assert(cb.at(8).id == 336 and cb.at(2).id == 332)
+drop(2, 8)
+assert(cb.at(8).id == 332 and cb.at(2).id == 336)
+drop(8, 9)
+assert(not cb.at(8) and cb.at(2,"p").id == 332 and cb.at(1,"f").id == 331)
+print("Home drops swap and remove only base slots. A fight or changed bar refused the entire gesture.")
