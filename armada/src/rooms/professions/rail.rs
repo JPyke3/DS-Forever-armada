@@ -1,4 +1,5 @@
 use super::*;
+use crate::companion::paint;
 use iced::widget::canvas;
 use std::cmp::Reverse;
 
@@ -15,21 +16,13 @@ impl canvas::Program<Message> for Star {
         bounds: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let shape = canvas::Path::new(|path| {
-            let center = frame.center();
-            for i in 0..10 {
-                let angle = i as f32 * std::f32::consts::PI / 5.;
-                let r = if i % 2 == 0 { 9. } else { 4. };
-                let point = center + iced::Vector::new(r * angle.sin(), -r * angle.cos());
-                if i == 0 {
-                    path.move_to(point);
-                } else {
-                    path.line_to(point);
-                }
-            }
-            path.close();
-        });
+        let mut frame = paint::frame(renderer, bounds);
+        let center = iced::Point::new(bounds.width / 2., bounds.height / 2.);
+        let shape = paint::polygon((0..10).map(|i| {
+            let angle = i as f32 * std::f32::consts::PI / 5.;
+            let r = if i % 2 == 0 { 9. } else { 4. };
+            center + iced::Vector::new(r * angle.sin(), -r * angle.cos())
+        }));
         if self.0 {
             frame.fill(&shape, GOLD);
         } else {

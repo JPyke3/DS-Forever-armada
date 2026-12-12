@@ -34,7 +34,7 @@ mod dashboard;
 pub(crate) mod focus;
 pub(crate) mod icons;
 mod navigation;
-mod paint;
+pub(crate) mod paint;
 mod power;
 mod settings;
 mod trackpad;
