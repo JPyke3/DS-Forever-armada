@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::appearance::{Appearance, Presentation};
 use crate::appimage::{self, AppImage, RestartNotice};
+use crate::companion::controller::Glyphs;
 use crate::launch::{
     self, Game, LaunchChoice, LaunchPreferences, LoginCredentials, Region, Settings,
 };
@@ -244,7 +245,8 @@ struct Launcher {
     shortcut_epoch: u64,
     monitor_count: u32,
     quit_after_play: bool,
-    input: PadInput,
+    input: Option<PadInput>,
+    pad_glyphs: Glyphs,
     focus: Option<Action>,
     page: Page,
     overlay: Option<Overlay>,
@@ -309,7 +311,8 @@ impl Launcher {
                 || options.game_root.is_some()
                 || options.download
                 || options.update,
-            input: PadInput::new(),
+            input: None,
+            pad_glyphs: Glyphs::saved(),
             focus: None,
             page: Page::Working,
             overlay: None,
@@ -427,6 +430,7 @@ impl Launcher {
     }
 
     fn open_windows(&mut self) -> Task<Message> {
+        self.input = Some(PadInput::launcher());
         self.scene.advance();
         let checks = self.open_checks_window();
         let (id, open) = window::open(self.window_settings());
@@ -462,7 +466,7 @@ impl Launcher {
     }
 
     fn hide_windows(&mut self) -> Task<Message> {
-        self.input.set_active(false);
+        self.input = None;
         Task::batch(
             [self.main_window.take(), self.checks_window.take()]
                 .into_iter()
@@ -564,8 +568,10 @@ impl Launcher {
                 Task::none()
             }
             Message::WindowFocused(id, focused) => {
-                if self.main_window == Some(id) {
-                    self.input.set_active(focused);
+                if self.main_window == Some(id)
+                    && let Some(input) = &self.input
+                {
+                    input.set_active(focused);
                 }
                 Task::none()
             }
@@ -643,7 +649,7 @@ impl Launcher {
                     }
                     None => {}
                 }
-                while let Some(button) = self.input.take() {
+                while let Some(button) = self.input.as_ref().and_then(PadInput::take) {
                     tasks.push(self.navigate(button));
                 }
                 self.open_game_when_ready();
@@ -734,22 +740,30 @@ impl Launcher {
                     }
                     _ => None,
                 },
-                Page::Folder(_) => self.region.map(|_| Action::Install),
+                Page::Folder(_) => Some(if self.region.is_some() {
+                    Action::Install
+                } else {
+                    Action::Region(Region::ALL[0])
+                }),
                 Page::Ready => Some(Action::Play),
                 Page::Menu => Some(Action::Choose),
                 Page::Graphics => Some(Action::Back),
                 Page::Failed(_) | Page::UpdateCheckFailed => Some(Action::Retry),
                 Page::UpdateRequired(_) => Some(Action::Update),
+                Page::Working if !self.cancelled() => Some(Action::CancelSetup),
                 Page::Working | Page::Opening { .. } => None,
             }
         })
     }
 
     fn navigate(&mut self, button: PadButton) -> Task<Message> {
-        if matches!(button, PadButton::Back) {
-            return self.back();
-        }
         let actions = view::actions(self);
+        if button == PadButton::Back {
+            return view::back_shortcut(&self.page, self.overlay.is_some(), &actions)
+                .map_or_else(Task::none, |(action, _)| {
+                    Task::batch([self.activate(action), view::reveal_focus()])
+                });
+        }
         if actions.is_empty() {
             return Task::none();
         }
@@ -757,7 +771,12 @@ impl Launcher {
             .focused_action()
             .and_then(|action| actions.iter().position(|candidate| *candidate == action));
         let next = match button {
-            PadButton::Accept => return self.activate(actions[current.unwrap_or(0)]),
+            PadButton::Accept => {
+                return Task::batch([
+                    self.activate(actions[current.unwrap_or(0)]),
+                    view::reveal_focus(),
+                ]);
+            }
             PadButton::Up | PadButton::Left => current.map_or(actions.len() - 1, |index| {
                 (index + actions.len() - 1) % actions.len()
             }),
@@ -771,7 +790,7 @@ impl Launcher {
             Action::Edit(field) => field.id(),
             _ => text_input::Id::new("launcher-no-text-field"),
         };
-        text_input::focus(field)
+        Task::batch([text_input::focus(field), view::reveal_focus()])
     }
 
     fn activate(&mut self, action: Action) -> Task<Message> {
@@ -984,30 +1003,19 @@ impl Launcher {
     }
 
     fn back(&mut self) -> Task<Message> {
-        if matches!(&self.overlay, Some(Overlay::Login(form)) if form.busy) {
-            return Task::none();
-        }
-        if self.overlay.take().is_some() {
+        if let Some(overlay) = self.overlay.take() {
             self.shortcut_epoch += 1;
             self.folder_dialog = None;
-            self.focus = None;
-        } else {
-            match self.page {
-                Page::Graphics => {
-                    self.show(Page::Menu);
-                    self.focus = Some(Action::Graphics);
-                }
-                Page::Menu => self.show(Page::Ready),
-                Page::ArmadaUpdate {
-                    state:
-                        ArmadaUpdate::Checking(_) | ArmadaUpdate::Available(_) | ArmadaUpdate::Failed(_),
-                    ..
-                } => {
-                    return self.skip_armada_update();
-                }
-                Page::Working => return self.close(),
-                _ => {}
-            }
+            self.focus = Some(match overlay {
+                Overlay::Folder { .. } => Action::Choose,
+                Overlay::Login(_) => Action::ConfigureLogin,
+            });
+        } else if matches!(self.page, Page::Graphics) {
+            self.show(Page::Menu);
+            self.focus = Some(Action::Graphics);
+        } else if matches!(self.page, Page::Menu) {
+            self.show(Page::Ready);
+            self.focus = Some(Action::Menu);
         }
         Task::none()
     }

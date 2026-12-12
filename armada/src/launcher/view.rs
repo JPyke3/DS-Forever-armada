@@ -1,14 +1,17 @@
 use std::sync::LazyLock;
 
+use iced::advanced::widget::{Id, Operation, operate, operation};
 use iced::widget::{
-    Button, Column, Space, button, checkbox, column, container, image, progress_bar, row,
-    scrollable, stack, text, text_input,
+    Column, Space, button, checkbox, column, container, image, progress_bar, row, scrollable,
+    stack, text, text_input,
 };
 use iced::{
-    Alignment, Border, Color, Element, Fill, Font, Length, Shadow, Shrink, Size, Vector, window,
+    Alignment, Border, Color, Element, Fill, Font, Length, Rectangle, Shadow, Shrink, Size, Task,
+    Vector, window,
 };
 
 use crate::appearance::Presentation;
+use crate::companion::controller::Face;
 use crate::launch::{LaunchChoice, LaunchPreferences};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::{tr, tr_format};
@@ -21,6 +24,8 @@ use super::{
 };
 
 const UPDATE_CHECK_WARNING: &str = "The installed version may be too old to connect.";
+const PANEL_SCROLL: &str = "launcher-panel";
+const FOCUSED_CONTROL: &str = "launcher-focused-control";
 
 #[derive(Clone, Copy)]
 struct Layout {
@@ -77,10 +82,14 @@ pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message
         Some(Overlay::Login(form)) => login_form(launcher, form, layout),
         None => page(launcher, layout),
     };
-    let panel = container(scrollable(content).width(layout.width(width)))
-        .width(Fill)
-        .align_bottom(Fill)
-        .padding(layout.margin);
+    let panel = container(
+        scrollable(content)
+            .id(scrollable::Id::new(PANEL_SCROLL))
+            .width(layout.width(width)),
+    )
+    .width(Fill)
+    .align_bottom(Fill)
+    .padding(layout.margin);
     let screen = if launcher.split() || size.width / size.height > 1.4 {
         Screen::Top
     } else {
@@ -92,6 +101,60 @@ pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message
         panel,
     ]
     .into()
+}
+
+pub(super) fn reveal_focus() -> Task<Message> {
+    #[derive(Default)]
+    struct Reveal {
+        viewport: Option<(Rectangle, f32)>,
+        focused: Option<Rectangle>,
+    }
+
+    impl Operation<Message> for Reveal {
+        fn container(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            children: &mut dyn FnMut(&mut dyn Operation<Message>),
+        ) {
+            if id == Some(&Id::new(FOCUSED_CONTROL)) {
+                self.focused = Some(bounds);
+            } else {
+                children(self);
+            }
+        }
+
+        fn scrollable(
+            &mut self,
+            _: &mut dyn operation::Scrollable,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            _: Rectangle,
+            translation: Vector,
+        ) {
+            if id == Some(&Id::new(PANEL_SCROLL)) {
+                self.viewport = Some((bounds, translation.y));
+            }
+        }
+
+        fn finish(&self) -> operation::Outcome<Message> {
+            let (Some((viewport, offset)), Some(focused)) = (self.viewport, self.focused) else {
+                return operation::Outcome::None;
+            };
+            let top = focused.y - viewport.y;
+            let bottom = top + focused.height - viewport.height;
+            if top >= offset && bottom <= offset {
+                return operation::Outcome::None;
+            }
+            let y = if top < offset { top } else { bottom };
+            operation::Outcome::Chain(Box::new(operation::scrollable::scroll_to(
+                Id::new(PANEL_SCROLL),
+                scrollable::AbsoluteOffset { x: 0.0, y },
+            )))
+        }
+    }
+
+    operate(Reveal::default())
 }
 
 fn fallback_art(launcher: &Launcher, layout: Layout) -> Element<'static, Message> {
@@ -215,6 +278,33 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
     }
 }
 
+pub(super) fn back_shortcut(
+    page: &Page,
+    overlay: bool,
+    actions: &[Action],
+) -> Option<(Action, &'static str)> {
+    actions
+        .iter()
+        .copied()
+        .find_map(|action| back_label(page, overlay, action).map(|label| (action, label)))
+}
+
+fn back_label(page: &Page, overlay: bool, action: Action) -> Option<&'static str> {
+    match action {
+        Action::Back if overlay => Some("Cancel"),
+        Action::Back => Some("Back"),
+        Action::CancelSetup => Some("Cancel"),
+        Action::SkipArmadaUpdate => match page {
+            Page::ArmadaUpdate {
+                state: ArmadaUpdate::Failed(_),
+                ..
+            } => Some("Continue"),
+            _ => Some("Skip for this launch"),
+        },
+        _ => None,
+    }
+}
+
 fn menu_actions(launcher: &Launcher) -> Vec<Action> {
     let mut actions = vec![Action::Choose, Action::ConfigureLogin];
     if launcher
@@ -268,7 +358,7 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
                 "Armada update failed",
                 column![
                     body_text(error, layout),
-                    control_with_label(launcher, Action::SkipArmadaUpdate, "Continue", Shrink, true, layout),
+                    control(launcher, Action::SkipArmadaUpdate, Shrink, true, layout),
                 ],
             ),
         },
@@ -412,15 +502,15 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             ],
         ),
     };
-    panel(title, content, layout)
+    panel(launcher, title, content, layout)
 }
 
 fn region_options(launcher: &Launcher, layout: Layout) -> Element<'static, Message> {
     row![
         body_text("Game region", layout).width(Shrink),
-        row(Region::ALL.into_iter().map(|region| {
-            control(launcher, Action::Region(region), Shrink, true, layout).into()
-        }))
+        row(Region::ALL
+            .into_iter()
+            .map(|region| { control(launcher, Action::Region(region), Shrink, true, layout) }))
         .spacing(layout.px(5)),
     ]
     .align_y(Alignment::Center)
@@ -474,7 +564,6 @@ fn graphics_options(launcher: &Launcher, layout: Layout) -> Element<'static, Mes
                     true,
                     layout,
                 )
-                .into()
             }))
             .spacing(layout.px(5))
             .wrap(),
@@ -508,7 +597,7 @@ fn graphics_options(launcher: &Launcher, layout: Layout) -> Element<'static, Mes
 fn buttons(launcher: &Launcher, actions: &[Action], layout: Layout) -> Element<'static, Message> {
     row(actions
         .iter()
-        .map(|&action| control(launcher, action, Shrink, true, layout).into()))
+        .map(|&action| control(launcher, action, Shrink, true, layout)))
     .spacing(layout.px(7))
     .wrap()
     .into()
@@ -528,6 +617,7 @@ fn folder_picker<'a>(
         )
         .style(skin::muted_text),
         field(
+            launcher,
             Field::Folder,
             "/path/to/WoW Forever",
             path,
@@ -543,12 +633,12 @@ fn folder_picker<'a>(
         row![
             control(launcher, Action::UseFolder, Shrink, true, layout),
             control(launcher, Action::Browse, Shrink, !browsing, layout),
-            control_with_label(launcher, Action::Back, "Cancel", Shrink, true, layout),
+            control(launcher, Action::Back, Shrink, true, layout),
         ]
         .spacing(layout.px(7))
         .wrap(),
     );
-    panel("Select WoW Forever folder", content, layout)
+    panel(launcher, "Select WoW Forever folder", content, layout)
 }
 
 fn login_form<'a>(
@@ -571,14 +661,7 @@ fn login_form<'a>(
             layout,
         ));
     }
-    buttons = buttons.push(control_with_label(
-        launcher,
-        Action::Back,
-        "Cancel",
-        Shrink,
-        enabled,
-        layout,
-    ));
+    buttons = buttons.push(control(launcher, Action::Back, Shrink, enabled, layout));
     let notice = form.notice.as_deref().unwrap_or(
         "Save your login in system password storage for this client, or use it once. Armada writes a temporary login.txt beside the client when you play.",
     );
@@ -591,6 +674,7 @@ fn login_form<'a>(
             }
         }),
         field(
+            launcher,
             Field::Email,
             "Battle.net email",
             &form.email,
@@ -599,6 +683,7 @@ fn login_form<'a>(
             layout,
         ),
         field(
+            launcher,
             Field::Password,
             "Password",
             &form.password,
@@ -608,17 +693,18 @@ fn login_form<'a>(
         ),
         buttons.spacing(layout.px(7)).wrap(),
     ];
-    panel("Configure Login", content, layout)
+    panel(launcher, "Configure Login", content, layout)
 }
 
 fn field<'a>(
+    launcher: &Launcher,
     field: Field,
     placeholder: &'static str,
     value: &'a str,
     submit: Action,
     enabled: bool,
     layout: Layout,
-) -> text_input::TextInput<'a, Message> {
+) -> Element<'a, Message> {
     let input = text_input(tr(placeholder), value)
         .id(field.id())
         .secure(field == Field::Password)
@@ -649,13 +735,18 @@ fn field<'a>(
                 selection: colors.edge,
             }
         });
-    if enabled {
+    let input = if enabled {
         input
             .on_input(move |value| Message::Edit(Edit { field, value }))
             .on_submit(Message::Action(submit))
     } else {
         input
-    }
+    };
+    focus_bounds(
+        input,
+        Fill,
+        enabled && launcher.focused_action() == Some(Action::Edit(field)),
+    )
 }
 
 fn toggle(
@@ -690,7 +781,7 @@ fn toggle(
                 text_color: Some(if checked { colors.accent } else { colors.text }),
             }
         });
-    container(toggle)
+    let toggle = container(toggle)
         .padding([layout.px(6), layout.px(8)])
         .style(move |theme| {
             container::Style::default().border(Border {
@@ -702,8 +793,8 @@ fn toggle(
                 width: 2.0,
                 radius: 4.0.into(),
             })
-        })
-        .into()
+        });
+    focus_bounds(toggle, Shrink, focused)
 }
 
 fn control<'a>(
@@ -712,7 +803,7 @@ fn control<'a>(
     width: Length,
     enabled: bool,
     layout: Layout,
-) -> Button<'a, Message> {
+) -> Element<'a, Message> {
     let label = match action {
         Action::Install => "Install directly",
         Action::Choose => "Choose folder",
@@ -720,13 +811,13 @@ fn control<'a>(
         Action::ManualLogin => "Use game sign-in",
         Action::Update => "Update",
         Action::UpdateArmada => "Update and restart",
-        Action::SkipArmadaUpdate => "Skip for this launch",
+        Action::SkipArmadaUpdate | Action::CancelSetup | Action::Back => {
+            back_label(&launcher.page, launcher.overlay.is_some(), action).unwrap()
+        }
         Action::Retry => "Try again",
-        Action::CancelSetup => "Cancel",
         Action::Play => "Play",
         Action::PlayAnyway => "Play anyway",
         Action::Menu => "Menu",
-        Action::Back => "Back",
         Action::Graphics => "Graphics",
         Action::LaunchChoice(LaunchChoice::RecommendedGraphics) => LaunchChoice::RECOMMENDED_LABEL,
         Action::Region(region) => region.label(),
@@ -754,8 +845,8 @@ fn control_with_label<'a>(
     width: Length,
     enabled: bool,
     layout: Layout,
-) -> Button<'a, Message> {
-    let focused = launcher.focused_action() == Some(action);
+) -> Element<'a, Message> {
+    let focused = enabled && launcher.focused_action() == Some(action);
     let kind = match action {
         Action::Region(region) if launcher.region == Some(region) => skin::Button::Selected,
         Action::LaunchChoice(choice)
@@ -814,21 +905,92 @@ fn control_with_label<'a>(
     } else {
         button(content).padding(padding).style(style)
     };
-    button
+    let button = button
         .width(width)
         .height(layout.px(height))
-        .on_press_maybe(enabled.then_some(Message::Action(action)))
+        .on_press_maybe(enabled.then_some(Message::Action(action)));
+    focus_bounds(button, width, focused)
 }
 
-fn panel<'a>(title: &'a str, content: Column<'a, Message>, layout: Layout) -> Element<'a, Message> {
-    framed(
-        column![
-            title_text(title, layout.px(31)),
-            content.width(Fill).spacing(layout.px(10)),
+fn focus_bounds<'a>(
+    content: impl Into<Element<'a, Message>>,
+    width: Length,
+    focused: bool,
+) -> Element<'a, Message> {
+    let bounds = container(content).width(width);
+    if focused {
+        bounds.id(container::Id::new(FOCUSED_CONTROL)).into()
+    } else {
+        bounds.into()
+    }
+}
+
+fn panel<'a>(
+    launcher: &Launcher,
+    title: &'a str,
+    content: Column<'a, Message>,
+    layout: Layout,
+) -> Element<'a, Message> {
+    let mut body = column![
+        title_text(title, layout.px(31)),
+        content.width(Fill).spacing(layout.px(10)),
+    ]
+    .spacing(layout.px(9));
+    let actions = actions(launcher);
+    if !actions.is_empty() {
+        body = body.push(controller_legend(launcher, &actions, layout));
+    }
+    framed(body, layout)
+}
+
+fn controller_legend(
+    launcher: &Launcher,
+    actions: &[Action],
+    layout: Layout,
+) -> Element<'static, Message> {
+    let hint = |symbol, ink, label| {
+        let glyph = container(
+            text(symbol)
+                .size(layout.px(13))
+                .shaping(text::Shaping::Advanced)
+                .color(ink),
+        )
+        .center(layout.px(19))
+        .style(|theme| {
+            let colors = skin::colors(theme);
+            container::Style::default()
+                .background(colors.raised)
+                .border(Border {
+                    color: colors.edge,
+                    width: 1.0,
+                    radius: 99.0.into(),
+                })
+        });
+        row![
+            glyph,
+            body_text(label, layout)
+                .size(layout.px(13))
+                .width(Shrink)
+                .style(skin::muted_text)
         ]
-        .spacing(layout.px(9)),
-        layout,
-    )
+        .align_y(Alignment::Center)
+        .spacing(layout.px(5))
+    };
+    let mut legend = row![].spacing(layout.px(12)).align_y(Alignment::Center);
+    if actions.len() > 1 {
+        legend = legend.push(hint(
+            "✚",
+            launcher.pad_glyphs.badge(Face::A).ink,
+            "Navigate",
+        ));
+    }
+    let select = launcher.pad_glyphs.badge(Face::A);
+    legend = legend.push(hint(select.symbol, select.ink, "Select"));
+    if let Some((_, label)) = back_shortcut(&launcher.page, launcher.overlay.is_some(), actions) {
+        let back = launcher.pad_glyphs.badge(Face::B);
+        legend = legend.push(hint(back.symbol, back.ink, label));
+    }
+    legend.wrap().into()
 }
 
 fn framed<'a>(content: Column<'a, Message>, layout: Layout) -> Element<'a, Message> {
@@ -1040,4 +1202,54 @@ fn check_row(
     .align_y(Alignment::Center)
     .spacing(layout.px(6))
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launcher::{Operation, Request};
+
+    #[test]
+    fn back_only_offers_the_available_exit_action() {
+        assert_eq!(
+            back_shortcut(&Page::Ready, false, &[Action::Play, Action::Menu]),
+            None
+        );
+        assert_eq!(back_shortcut(&Page::Ready, true, &[]), None);
+        assert_eq!(
+            back_shortcut(&Page::Ready, true, &[Action::UseOnce, Action::Back]),
+            Some((Action::Back, "Cancel"))
+        );
+        assert_eq!(
+            back_shortcut(
+                &Page::Graphics,
+                false,
+                &[Action::SmartGraphics, Action::Back]
+            ),
+            Some((Action::Back, "Back"))
+        );
+        assert_eq!(
+            back_shortcut(&Page::Working, false, &[Action::CancelSetup]),
+            Some((Action::CancelSetup, "Cancel"))
+        );
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let checking = Page::ArmadaUpdate {
+            request: Request::new("game".into(), Operation::Check),
+            state: ArmadaUpdate::Checking(rx),
+        };
+        assert_eq!(
+            back_shortcut(&checking, false, &[Action::SkipArmadaUpdate]),
+            Some((Action::SkipArmadaUpdate, "Skip for this launch"))
+        );
+        drop(tx);
+        let failed = Page::ArmadaUpdate {
+            request: Request::new("game".into(), Operation::Check),
+            state: ArmadaUpdate::Failed("Update failed".into()),
+        };
+        assert_eq!(
+            back_shortcut(&failed, false, &[Action::SkipArmadaUpdate]),
+            Some((Action::SkipArmadaUpdate, "Continue"))
+        );
+    }
 }

@@ -165,6 +165,10 @@ where
 }
 
 impl Preferences {
+    fn path() -> PathBuf {
+        Settings::config_dir().join("controller.json")
+    }
+
     fn read(path: &Path) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
@@ -309,6 +313,13 @@ pub(crate) struct Badge {
 }
 
 impl Glyphs {
+    pub(crate) fn saved() -> Self {
+        Preferences::read(&Preferences::path())
+            .unwrap_or_default()
+            .glyphs
+            .unwrap_or_default()
+    }
+
     pub(crate) fn badge(self, face: Face) -> Badge {
         let (letter, shape, name) = match face {
             Face::X => ("X", "□", "Square"),
@@ -372,7 +383,7 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn new() -> Self {
-        let path = Settings::config_dir().join("controller.json");
+        let path = Preferences::path();
         let prefs = Preferences::read(&path).unwrap_or_default();
         Self {
             path,

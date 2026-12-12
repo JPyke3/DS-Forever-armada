@@ -9,6 +9,7 @@ license = "GPL-3.0-only"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "string"] }
 env_logger = { version = "0.11", default-features = false }
+evdev = "0.13.2"
 flate2 = "1"
 gdk-pixbuf = "0.21"
 gio = "0.21"
