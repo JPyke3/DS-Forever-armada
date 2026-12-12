@@ -972,8 +972,23 @@ impl Docs {
             "coll" => self.collections.collect(&doc),
             "collack" => keep(&mut self.collections.ack, CollectionAck::parse(&doc)),
             "collpad" => keep(&mut self.collections.press, CollectionPress::parse(&doc)),
-            "legacy" => keep(&mut self.legacy.room, LegacyRoom::parse(&doc)),
-            "legacyack" => keep(&mut self.legacy.ack, LegacyAck::parse(&doc)),
+            "legacy" => {
+                let changed = keep(&mut self.legacy.room, LegacyRoom::parse(&doc));
+                if changed {
+                    self.legacy.revision += 1;
+                }
+                changed
+            }
+            "legacyack" => {
+                let answer = LegacyAck::parse(&doc);
+                let completed = answer.as_ref().is_some_and(|ack| ack.op == "applied")
+                    && self
+                        .legacy
+                        .ctl
+                        .as_mut()
+                        .is_some_and(|ctl| std::mem::take(&mut ctl.busy));
+                keep(&mut self.legacy.ack, answer) || completed
+            }
             "legacysel" => keep(&mut self.legacy.detail, LegacyDetail::parse(&doc)),
             "legacyctl" => keep(&mut self.legacy.ctl, LegacyCtl::parse(&doc)),
             "padtabctl" => keep(&mut self.pad_tabs, PadTabs::parse(&doc)),
@@ -1026,7 +1041,7 @@ fn clean_text(value: &Value) -> Option<String> {
 
 /// A wire id that may arrive as text or as a number (the pad's and the
 /// collections' rows write both).
-fn doc_id(doc: &Map<String, Value>, key: &str) -> Option<String> {
+pub(crate) fn doc_id(doc: &Map<String, Value>, key: &str) -> Option<String> {
     doc_text(doc, key, 60).or_else(|| doc_whole(doc, key).map(|value| value.to_string()))
 }
 
@@ -3453,13 +3468,31 @@ pub struct LegacyReward {
     pub toast: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LegacySection {
+    #[default]
+    Trees = 1,
+    Challenges,
+    Rewards,
+}
+
+impl LegacySection {
+    fn parse(doc: &Map<String, Value>) -> Self {
+        match doc_whole(doc, "sec") {
+            Some(2) => Self::Challenges,
+            Some(3) => Self::Rewards,
+            _ => Self::Trees,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct LegacyRoom {
     pub version: Option<String>,
     pub unlocked: bool,
     pub lock_text: Option<String>,
     pub combat: bool,
-    pub section: i64,
+    pub section: LegacySection,
     pub tree: i64,
     pub config: Option<i64>,
     pub editable: Option<bool>,
@@ -3485,7 +3518,7 @@ impl LegacyRoom {
             unlocked: doc_flag(room, "u"),
             lock_text: doc_text(room, "lockw", 200),
             combat: doc_flag(room, "combat"),
-            section: doc_bounded(room, "sec", 1, 3).unwrap_or(1),
+            section: LegacySection::parse(room),
             tree: doc_bounded(room, "tree", 1, 3).unwrap_or(1),
             config: doc_whole(room, "cfg"),
             editable: room.get("edit").and_then(Value::as_bool),
@@ -3625,16 +3658,23 @@ impl LegacyDetail {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LegacyFocus {
+    Sections,
+    Trees,
+    Grid,
+    Footer(i64),
+    Category(i64),
+    Challenge(i64),
+    Reward(i64),
+}
+
 #[derive(Debug, PartialEq)]
 pub struct LegacyCtl {
-    pub focus: String,
-    pub section: i64,
+    pub focus: LegacyFocus,
+    pub section: LegacySection,
     pub tree: i64,
-    pub foot: i64,
     pub boxed: Option<String>,
-    pub row: i64,
-    pub item: i64,
-    pub card: i64,
     pub busy: bool,
     pub locked: bool,
     pub note: Option<String>,
@@ -3644,15 +3684,19 @@ impl LegacyCtl {
     fn parse(doc: &Map<String, Value>) -> Option<Self> {
         let ctl = doc_object(doc, "c")?;
         Some(Self {
-            focus: doc_text(ctl, "focus", 24).unwrap_or_else(|| "sections".into()),
-            section: doc_bounded(ctl, "sec", 1, 3).unwrap_or(1),
+            focus: match ctl.get("focus").and_then(Value::as_str) {
+                Some("trees") => LegacyFocus::Trees,
+                Some("grid") => LegacyFocus::Grid,
+                Some("foot") => LegacyFocus::Footer(doc_bounded(ctl, "foot", 1, 3).unwrap_or(1)),
+                Some("cats") => LegacyFocus::Category(doc_whole(ctl, "row").unwrap_or(1)),
+                Some("list") => LegacyFocus::Challenge(doc_whole(ctl, "item").unwrap_or(1)),
+                Some("cards") => LegacyFocus::Reward(doc_whole(ctl, "card").unwrap_or(1)),
+                _ => LegacyFocus::Sections,
+            },
+            section: LegacySection::parse(ctl),
             tree: doc_bounded(ctl, "tree", 1, 3).unwrap_or(1),
-            foot: doc_bounded(ctl, "foot", 1, 3).unwrap_or(1),
             boxed: doc_text(ctl, "box", 16)
                 .filter(|boxed| matches!(boxed.as_str(), "apply" | "undo")),
-            row: doc_whole(ctl, "row").unwrap_or(1).max(1),
-            item: doc_whole(ctl, "item").unwrap_or(1).max(1),
-            card: doc_whole(ctl, "card").unwrap_or(1).max(1),
             busy: doc_flag(ctl, "busy"),
             locked: doc_flag(ctl, "lock"),
             note: doc_text(ctl, "note", 200),
@@ -3681,6 +3725,7 @@ impl LegacyAck {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Legacy {
+    pub revision: u64,
     pub room: Option<LegacyRoom>,
     pub detail: Option<LegacyDetail>,
     pub ctl: Option<LegacyCtl>,

@@ -12,6 +12,7 @@ use iced::{Border, Color, Element, Fill, Font, Size, Subscription, Task, event, 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::input_controls::book::Page as BookPage;
 use crate::input_controls::{
     HUD_CLOSE_TIME, HudPlacement, InputControls, PadEvent, PadPhase, PadPress, PauseAction,
     TouchCast, WheelShortcut,
@@ -91,6 +92,14 @@ impl PauseTool {
     }
 }
 
+const LEGACY: Room = Room {
+    key: "legacy",
+    title: "Legacy",
+};
+const TALENTS: Room = Room {
+    key: "talents",
+    title: "Talents",
+};
 const BUFFS: Room = Room {
     key: "buffs",
     title: "Buffs",
@@ -121,10 +130,7 @@ const LEFT_ROOMS: &[Room] = &[
         key: "spellbook",
         title: "Spellbook",
     },
-    Room {
-        key: "talents",
-        title: "Talents",
-    },
+    TALENTS,
     Room {
         key: "professions",
         title: "Professions",
@@ -620,6 +626,18 @@ impl Companion {
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
                     match message {
+                        rooms::Message::OpenLegacy if room == TALENTS => {
+                            return self.show(Page::Room(LEGACY));
+                        }
+                        rooms::Message::Legacy(event)
+                            if room == LEGACY && self.log.world.in_world =>
+                        {
+                            self.rooms.legacy.update(
+                                event,
+                                &self.log.world.docs.legacy,
+                                self.controls.as_mut(),
+                            );
+                        }
                         rooms::Message::CapturePortrait
                             if room.key == "character" && self.log.world.in_world =>
                         {
@@ -809,6 +827,8 @@ impl Companion {
         if changed || was_in_world != self.log.world.in_world {
             self.rooms.quests.sync(&self.log.world);
         }
+        self.pause.legacy_lock =
+            rooms::legacy::locked(&self.log.world.docs.legacy).map(str::to_owned);
         let current_bags = &self.log.world.fields["bagsctl"];
         let bags_opened = !bags_were_open && current_bags["on"] == true;
         let bags_closed = bags_were_open && current_bags["note"] == "left-B";
@@ -870,6 +890,10 @@ impl Companion {
                 .controls
                 .as_ref()
                 .is_some_and(InputControls::controller_released)
+        {
+            self.show(Page::Home)
+        } else if self.page == Page::Room(LEGACY)
+            && self.controls.as_mut().is_some_and(InputControls::book_back)
         {
             self.show(Page::Home)
         } else if bags_closed && matches!(self.page, Page::Room(room) if room.key == "bags") {
@@ -960,6 +984,7 @@ impl Companion {
         if !relayed
             && !self.relayed_pad
             && !self.game_has_spellbook_pad()
+            && !(self.page == Page::Room(LEGACY) && self.controls.is_some())
             && !(matches!(self.page, Page::Room(room) if room.key == "bags")
                 && self.log.world.fields["bagsctl"]["on"] == true
                 && self.controls.is_some())
@@ -1205,6 +1230,7 @@ impl Companion {
         self.close_tools();
         if let Some(controls) = &mut self.controls {
             controls.cancel_settings();
+            controls.book_page(None);
             controls.release_armada_pad();
             if matches!(self.page, Page::Room(room) if matches!(room.key, "spellbook" | "controller"))
             {
@@ -1227,7 +1253,7 @@ impl Companion {
         let released = self.controls.as_mut().is_none_or(|controls| {
             let spellbook_released = controls.finish_spellbook();
             let pad_releasing = controls.service_pad_release();
-            spellbook_released && controls.finish_bags() && !pad_releasing
+            spellbook_released && controls.finish_book() && controls.finish_bags() && !pad_releasing
         });
         released && self.hud_restored()
     }
@@ -1246,6 +1272,19 @@ impl Companion {
         };
         if self.page == page {
             return Task::none();
+        }
+        if self.page == Page::Room(LEGACY)
+            && let Some(controls) = &mut self.controls
+        {
+            controls.book_page(None);
+        }
+        if page == Page::Room(LEGACY) {
+            self.release_relayed_pad();
+            self.rooms.legacy = Default::default();
+            self.rooms.legacy.from_talents = self.page == Page::Room(TALENTS);
+            if let Some(controls) = &mut self.controls {
+                controls.book_page(Some(BookPage::Legacy));
+            }
         }
         if self.page == Page::Room(BUFFS)
             && let Some(controls) = &mut self.controls
@@ -1411,6 +1450,20 @@ impl Companion {
             } else {
                 self.aura_event(AuraEvent::Close)
             };
+        }
+        if self.page == Page::Room(LEGACY) {
+            if self
+                .rooms
+                .legacy
+                .back(&self.log.world.docs.legacy, self.controls.as_mut())
+            {
+                return Task::none();
+            }
+            if self.rooms.legacy.from_talents {
+                return self
+                    .show(Page::Room(TALENTS))
+                    .chain(focus::set("talents-legacy"));
+            }
         }
         if let Page::Room(room) = self.page {
             if let Some(task) = self.rooms.back_journal(room.key, &self.log.world.docs) {
