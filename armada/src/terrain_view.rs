@@ -180,7 +180,9 @@ impl TerrainView {
         {
             worker.request_frame(previous, None);
         }
-        if view == MapView::Room && self.place["mapID"] != place["mapID"] {
+        if view == MapView::Room
+            && (self.place["mapID"] != place["mapID"] || self.place["indoors"] != place["indoors"])
+        {
             self.viewport = Viewport::default();
         }
         self.mode = Some(view);
@@ -242,7 +244,9 @@ impl TerrainView {
                 self.wider_minimap_frame = previous
                     .into_iter()
                     .chain(wider)
-                    .filter(|frame| frame.projection.width() > width)
+                    .filter(|other| {
+                        other.interior == frame.interior && other.projection.width() > width
+                    })
                     .max_by(|a, b| a.projection.width().total_cmp(&b.projection.width()));
             }
         }
@@ -725,7 +729,7 @@ impl TerrainView {
             } else {
                 Color::from_rgb(0.22, 0.31, 0.46)
             };
-            if room || frame.is_none() {
+            if frame.is_none_or(|frame| room && frame.interior.is_none()) {
                 draw_grid(
                     layer,
                     size,
