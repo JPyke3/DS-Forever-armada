@@ -29,6 +29,7 @@ mod inventory;
 mod journal;
 pub(crate) mod legacy;
 pub(crate) mod portrait;
+pub(crate) mod professions;
 mod quests;
 mod records;
 
@@ -37,6 +38,7 @@ type Pane<'a> = Element<'a, Message>;
 #[derive(Clone, Debug)]
 pub enum Message {
     Aura(auras::Event),
+    Profession(professions::Event),
     OpenLegacy,
     Legacy(legacy::Event),
     Collections(collections::Event),
@@ -65,6 +67,7 @@ pub struct RoomState {
     pub(crate) legacy: legacy::State,
     pub(crate) collections: collections::State,
     pub(crate) chat: chat::State,
+    pub(crate) professions: professions::State,
     pub(crate) quests: quests::State,
     journal: journal::State,
     bags: inventory::BagState,
@@ -86,6 +89,7 @@ impl RoomState {
             legacy: Default::default(),
             collections: Default::default(),
             chat: chat::State::default(),
+            professions: Default::default(),
             quests: Default::default(),
             journal: journal::State::new(addons),
             bags: Default::default(),
@@ -135,7 +139,8 @@ impl RoomState {
             Message::Equipment(slot) => self.equipment = slot,
             Message::Calendar(message) => self.calendar.update(message),
             Message::Record(message) => self.records.update(message),
-            Message::OpenLegacy
+            Message::Profession(_)
+            | Message::OpenLegacy
             | Message::Legacy(_)
             | Message::Collections(_)
             | Message::Aura(_)
@@ -263,6 +268,7 @@ pub fn view<'a>(
         "quests" => state
             .quests
             .view(world, &art, controller.glyphs.badge(controller::Face::A)),
+        "professions" => state.professions.view(world, &art),
         "collections" => {
             collections::view(&world.docs.collections, &state.collections, &art, controls)
         }

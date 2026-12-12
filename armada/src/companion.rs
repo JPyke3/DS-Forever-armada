@@ -124,6 +124,10 @@ const BAGS: Room = Room {
     key: "bags",
     title: "Bags",
 };
+const PROFESSIONS: Room = Room {
+    key: "professions",
+    title: "Professions",
+};
 const LEFT_ROOMS: &[Room] = &[
     MAP,
     Room {
@@ -135,10 +139,7 @@ const LEFT_ROOMS: &[Room] = &[
         title: "Spellbook",
     },
     TALENTS,
-    Room {
-        key: "professions",
-        title: "Professions",
-    },
+    PROFESSIONS,
     Room {
         key: "groupfinder",
         title: "Group Finder",
@@ -630,6 +631,11 @@ impl Companion {
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
                     match message {
+                        rooms::Message::Profession(event)
+                            if room == PROFESSIONS && self.log.world.in_world =>
+                        {
+                            self.rooms.professions.update(event, &self.log.world);
+                        }
                         rooms::Message::Collections(event)
                             if room == COLLECTIONS && self.log.world.in_world =>
                         {
@@ -839,6 +845,11 @@ impl Companion {
         let previous_grid = grid_position(&previous_bags["bulk"]);
         let previous_bag_cursor = crate::input_controls::bags::Slot::parse(&previous_bags["cur"]);
         let changed = self.poll_log();
+        let opened = std::mem::take(&mut self.log.world.profession_opened)
+            && rooms::professions::active(&self.log.world).is_some();
+        if opened && self.page == Page::Room(PROFESSIONS) {
+            self.rooms.professions.enter(&self.log.world);
+        }
         if changed || was_in_world != self.log.world.in_world {
             self.rooms.quests.sync(&self.log.world);
         }
@@ -894,6 +905,11 @@ impl Companion {
             } else {
                 self.show(Page::Home)
             }
+        } else if opened
+            && (self.page == Page::Home
+                || matches!(self.page, Page::Room(room) if matches!(room.key, "spellbook" | "controller")))
+        {
+            self.show(Page::Room(PROFESSIONS))
         } else if self.page == Page::Room(BUFFS) {
             if self.rooms.auras.selected.is_some()
                 && self.log.world.visible_auras().is_none_or(|(a, _)| {
@@ -1354,6 +1370,9 @@ impl Companion {
             && let Some(controls) = &mut self.controls
         {
             controls.leave_auras();
+        }
+        if page == Page::Room(PROFESSIONS) {
+            self.rooms.professions.enter(&self.log.world);
         }
         if page == Page::Room(BUFFS) {
             self.rooms.auras = Default::default();
