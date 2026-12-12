@@ -136,7 +136,7 @@ impl InputControls {
                     .space()
                     .filter(|_| {
                         docs.interact.as_ref().is_some_and(|i| {
-                            matches!(i.version.as_deref(), Some("i193" | "i194")) && !i.fighting
+                            crate::world::interact::supported(i.version.as_deref()) && !i.fighting
                         })
                     })
                     .ok_or_else(invalid)?;

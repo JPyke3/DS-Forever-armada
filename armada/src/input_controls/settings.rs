@@ -406,7 +406,7 @@ impl Feed {
     pub(super) fn observe(&mut self, doc: &Map<String, Value>, stamp: SystemTime, now: Clock) {
         let (report, data) = match doc.get("type").and_then(Value::as_str) {
             Some("interact")
-                if matches!(doc.get("iv").and_then(Value::as_str), Some("i193" | "i194")) =>
+                if crate::world::interact::supported(doc.get("iv").and_then(Value::as_str)) =>
             {
                 (
                     &mut self.interact,

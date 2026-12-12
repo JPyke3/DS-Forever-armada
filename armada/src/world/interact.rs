@@ -3,6 +3,10 @@ use serde_json::{Map, Value};
 
 pub(crate) mod commerce;
 
+pub(crate) fn supported(version: Option<&str>) -> bool {
+    matches!(version, Some("i193" | "i194"))
+}
+
 impl Docs {
     pub(crate) fn dialog(&self) -> Option<&Dialog> {
         let dialogs = self.dialogs.as_ref()?;
@@ -269,7 +273,7 @@ impl Docs {
         }
         self.interact
             .as_ref()
-            .filter(|i| i.version.as_deref() == Some("i193"))?
+            .filter(|i| supported(i.version.as_deref()))?
             .space
             .as_ref()
     }

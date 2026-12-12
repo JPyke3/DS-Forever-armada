@@ -4458,7 +4458,7 @@ fn window_hub() -> Value {
 }
 
 fn auction_doc() -> Value {
-    json!({"type":"interact","iv":"i193","holder":"npc","nav":{"on":true,"cur":"ahrow 3"},"pad":window_hub()["hub"]["pad"],
+    json!({"type":"interact","iv":"i194","holder":"npc","nav":{"on":true,"cur":"ahrow 3"},"pad":window_hub()["hub"]["pad"],
         "auction":{"tab":"browse","ready":true,"money":80000,"qty":1,"act":{"list":7,"review":19,"back":4,"search":24,"buy":9},
         "item":{"name":"Pauldrons","id":20,"commodity":false,"rows":[{"i":3,"auction":80001,"price":14500,"count":1,"mine":false}]}}})
 }
