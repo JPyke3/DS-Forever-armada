@@ -2950,7 +2950,7 @@ impl DeathAdvice {
 
 // ------------------------------------------------------------ LevelSmith's guide
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GuideMat {
     pub item: i64,
     pub name: Option<String>,
@@ -2958,7 +2958,7 @@ pub struct GuideMat {
     pub have: i64,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GuideTrain {
     pub rank: String,
     pub status: String,
@@ -2969,7 +2969,7 @@ pub struct GuideTrain {
     pub how: Option<String>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LevelSmith {
     pub who: Option<String>,
     pub profession: String,

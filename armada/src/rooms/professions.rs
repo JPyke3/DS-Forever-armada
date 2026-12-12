@@ -1,3 +1,4 @@
+mod guide;
 mod tracking;
 pub(crate) use tracking::Target;
 mod rail;
@@ -142,6 +143,14 @@ impl State {
             Event::Recipe(id, rid)
                 if self.page == Some(id) && recipe(book(world, id).0, rid).is_some() =>
             {
+                if self.category == Some(Category::Guide)
+                    || (self.category.is_none()
+                        && self.recipe.is_none()
+                        && guide::current(world, id).is_some())
+                {
+                    self.category = None;
+                    self.filter = Filter::default();
+                }
                 self.recipe = Some(rid);
                 self.count = 1;
                 if let Some(controls) = controls
@@ -208,6 +217,14 @@ impl State {
                 let id = self.page?;
                 let rid = self.recipe?;
                 favorite(world, id, rid)
+            }
+            PadPress::FaceTop
+                if self.category == Some(Category::Guide)
+                    || (self.category.is_none()
+                        && self.recipe.is_none()
+                        && guide::current(world, self.page?).is_some()) =>
+            {
+                Some(self.tracker.toggle(Target::Guide(self.page?)))
             }
             PadPress::FaceTop => Some(
                 self.tracker
@@ -360,7 +377,8 @@ impl State {
                 .push(pane_scroll(details))
                 .into();
         }
-        if !book["r"].is_array() {
+        let guide = guide::current(world, id).or_else(|| self.tracker.saved_guide(id));
+        if !book["r"].is_array() && guide.is_none() {
             let reason = if active(world) == Some(id) {
                 "Waiting for WoW to send the open recipe book."
             } else {
@@ -390,17 +408,45 @@ impl State {
             ]
             .spacing(5),
         );
-        let groups = rail::groups(world, book, live, &self.filter);
+        let mut groups = rail::groups(world, book, live, &self.filter);
+        if let Some(g) = guide {
+            groups.insert(
+                0,
+                rail::Group {
+                    category: Category::Guide,
+                    name: if g.steps > 0 && !g.done {
+                        format!("{}  {}/{}", tr("Guide"), g.step, g.steps)
+                    } else {
+                        tr("Guide").into()
+                    },
+                    items: Vec::new(),
+                },
+            );
+        }
         let Some(group) = rail::shown(&groups, self.category, self.recipe) else {
             return page.push(note("No matching recipes.")).into();
         };
         let mut rail = column![].spacing(3);
         for entry in &groups {
-            let label = format!("{}  {}", entry.name, entry.items.len());
+            let label = if entry.category == Category::Guide {
+                entry.name.clone()
+            } else {
+                format!("{}  {}", entry.name, entry.items.len())
+            };
             rail = rail.push(press(
                 action(text(label).size(15), entry.category == group.category).width(Fill),
                 Message::Profession(Event::Category(entry.category)),
             ));
+        }
+        let rail = container(pane_scroll(rail)).width(Length::FillPortion(3));
+        if let Some(g) = guide.filter(|_| group.category == Category::Guide) {
+            return page
+                .push(
+                    row![rail, self.guide_page(world, id, g)]
+                        .spacing(5)
+                        .height(Fill),
+                )
+                .into();
         }
         let mut entries = column![].spacing(3);
         if group.items.is_empty() {
@@ -516,7 +562,7 @@ impl State {
         };
         page.push(
             row![
-                container(pane_scroll(rail)).width(Length::FillPortion(3)),
+                rail,
                 surface(pane_scroll(entries), Surface::List).width(Length::FillPortion(5)),
                 surface(pane_scroll(details), Surface::Detail).width(Length::FillPortion(6))
             ]

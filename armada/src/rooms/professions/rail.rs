@@ -3,6 +3,7 @@ use std::cmp::Reverse;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Category {
+    Guide,
     Favorites,
     Named(u32),
     Other,

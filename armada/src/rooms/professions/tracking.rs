@@ -1,18 +1,29 @@
 use super::*;
 use crate::launch::{Settings, edit_profile};
+use crate::world::LevelSmith;
 use iced::widget::column;
 use serde::{Deserialize, Serialize};
 use std::{fs, io};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Recipe(u32, u32),
+    Guide(u32),
 }
 
 #[derive(Serialize, Deserialize)]
-struct Tracked {
-    target: Target,
-    data: Value,
+enum Tracked {
+    Recipe(u32, u32, Value),
+    Guide(u32, Box<LevelSmith>),
+}
+
+impl Tracked {
+    fn target(&self) -> Target {
+        match self {
+            Self::Recipe(id, rid, _) => Target::Recipe(*id, *rid),
+            Self::Guide(id, _) => Target::Guide(*id),
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -41,7 +52,7 @@ impl Default for Tracker {
     }
 }
 
-fn who(world: &World) -> &str {
+pub(super) fn who(world: &World) -> &str {
     world.fields["professions"]["who"]
         .as_str()
         .unwrap_or("")
@@ -79,6 +90,17 @@ impl Tracker {
             self.release();
         }
         self.last_quest = focus;
+        // Update the saved step in place. Only an explicit Track action takes focus.
+        for entry in &mut self.tasks.entries {
+            if let Tracked::Guide(id, saved) = entry
+                && let Some(current) = guide::current(world, *id)
+                && current != saved.as_ref()
+            {
+                **saved = current.clone();
+                self.save();
+                break;
+            }
+        }
     }
 
     fn save(&mut self) {
@@ -100,15 +122,21 @@ impl Tracker {
     }
 
     fn contains(&self, key: Target) -> bool {
-        self.tasks.entries.iter().any(|entry| entry.target == key)
+        self.tasks.entries.iter().any(|entry| entry.target() == key)
     }
 
     pub(super) fn snapshot(&self, target: Target) -> Option<&Value> {
-        self.tasks
-            .entries
-            .iter()
-            .find(|entry| entry.target == target)
-            .map(|entry| &entry.data)
+        self.tasks.entries.iter().find_map(|entry| match entry {
+            Tracked::Recipe(_, _, data) if entry.target() == target => Some(data),
+            _ => None,
+        })
+    }
+
+    pub(super) fn saved_guide(&self, id: u32) -> Option<&LevelSmith> {
+        self.tasks.entries.iter().find_map(|entry| match entry {
+            Tracked::Guide(key, data) if *key == id => Some(data.as_ref()),
+            _ => None,
+        })
     }
 
     pub(super) fn change(&mut self, world: &World, owner: &str, target: Target, on: bool) {
@@ -120,24 +148,37 @@ impl Tracker {
             return;
         }
         if on {
-            let data = match target {
+            let entry = match target {
+                Target::Guide(id) => {
+                    let Some(g) = guide::current(world, id) else {
+                        return;
+                    };
+                    self.tasks
+                        .entries
+                        .retain(|entry| !matches!(entry, Tracked::Guide(..)));
+                    Tracked::Guide(id, Box::new(g.clone()))
+                }
                 Target::Recipe(id, rid) => {
                     let (book, _) = book(world, id);
                     let Some(r) = recipe(book, rid) else { return };
                     if book["who"] != owner || book["foreign"] == true {
                         return;
                     }
-                    recipe_snapshot(r)
+                    Tracked::Recipe(id, rid, recipe_snapshot(r))
                 }
             };
-            self.tasks.entries.insert(0, Tracked { target, data });
-            self.tasks.entries.truncate(10);
+            self.tasks.entries.insert(0, entry);
+            let mut recipes = 0;
+            self.tasks.entries.retain(|entry| {
+                recipes += usize::from(matches!(entry, Tracked::Recipe(..)));
+                recipes <= 10 || matches!(entry, Tracked::Guide(..))
+            });
             self.tasks.focused = true;
         } else {
             if self.focus() == Some(target) {
                 self.tasks.focused = false;
             }
-            self.tasks.entries.retain(|entry| entry.target != target);
+            self.tasks.entries.retain(|entry| entry.target() != target);
         }
         self.save();
     }
@@ -147,7 +188,7 @@ impl Tracker {
             .entries
             .first()
             .filter(|_| self.tasks.focused)
-            .map(|entry| entry.target)
+            .map(Tracked::target)
     }
 
     pub(super) fn toggle(&self, target: Target) -> Event {
@@ -155,10 +196,11 @@ impl Tracker {
     }
 
     pub(super) fn button(&self, target: Target) -> Pane<'static> {
-        let label = if self.contains(target) {
-            "Untrack recipe"
-        } else {
-            "Track recipe"
+        let label = match (target, self.contains(target)) {
+            (Target::Recipe(..), true) => "Untrack recipe",
+            (Target::Recipe(..), false) => "Track recipe",
+            (Target::Guide(_), true) => "Untrack guide",
+            (Target::Guide(_), false) => "Track guide",
         };
         let button = action(text(tr(label)).size(15), self.contains(target));
         if self.owner.is_empty() {
@@ -169,14 +211,14 @@ impl Tracker {
     }
 
     pub(crate) fn home(&self, world: &World) -> Option<(String, Vec<String>)> {
-        let target = self.focus()?;
+        self.focus()?;
         if who(world) != self.owner {
             return None;
         }
-        let entry = self.tasks.entries.first()?;
-        match target {
-            Target::Recipe(id, rid) => {
-                let r = recipe(book(world, id).0, rid).unwrap_or(&entry.data);
+        match self.tasks.entries.first()? {
+            Tracked::Guide(_, g) => Some(guide::card(g)),
+            Tracked::Recipe(id, rid, saved) => {
+                let r = recipe(book(world, *id).0, *rid).unwrap_or(saved);
                 let mut lines = Vec::new();
                 let mut can = None;
                 for item in rows(&r["reag"], 32) {
@@ -199,17 +241,17 @@ impl Tracker {
         }
         let mut list = column![].spacing(3);
         for entry in &self.tasks.entries {
-            let key = entry.target;
+            let key = entry.target();
+            let title = match entry {
+                Tracked::Guide(_, g) => format!("{} guide · {}", g.profession, guide::title(g)),
+                Tracked::Recipe(_, _, data) => word(&data["name"]),
+            };
             let open = Message::OpenTracked(self.owner.clone(), key);
             let untrack = Message::Profession(self.toggle(key));
             list = list.push(
                 row![
                     press(
-                        action(
-                            text(word(&entry.data["name"])).size(16),
-                            self.focus() == Some(key)
-                        )
-                        .width(Fill),
+                        action(text(title).size(16), self.focus() == Some(key)).width(Fill),
                         open
                     ),
                     confirm_button(action(text("Untrack").size(15), false), untrack)
@@ -227,7 +269,7 @@ impl Tracker {
 
 impl State {
     pub(crate) fn can_open_tracked(&self, world: &World, owner: &str, key: Target) -> bool {
-        let Target::Recipe(id, _) = key;
+        let (Target::Recipe(id, _) | Target::Guide(id)) = key;
         world.in_world
             && owner == who(world)
             && owner == self.tracker.owner
@@ -236,9 +278,12 @@ impl State {
     }
 
     pub(crate) fn open_tracked(&mut self, world: &World, key: Target) {
-        let Target::Recipe(id, rid) = key;
+        let (Target::Recipe(id, _) | Target::Guide(id)) = key;
         self.update(Event::Page(Some(id)), world, None);
-        self.recipe = Some(rid);
+        match key {
+            Target::Recipe(_, rid) => self.recipe = Some(rid),
+            Target::Guide(_) => self.update(Event::Category(Category::Guide), world, None),
+        }
     }
 }
 
@@ -281,5 +326,76 @@ mod tests {
         restored.change(&w, "Test-Realm", Target::Recipe(165, 2), false);
         assert!(restored.focus().is_none());
         assert!(restored.contains(Target::Recipe(165, 1)));
+    }
+}
+
+#[cfg(test)]
+mod guide_tests {
+    use super::*;
+    use crate::world::WorldLog;
+    use std::io::Write;
+
+    #[test]
+    fn guide_follows_matching_steps_without_displacing_a_newer_recipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("General.log");
+        let mut input = fs::File::create(&log).unwrap();
+        let mut reader = WorldLog::new(log);
+        let mut lines =
+            include_str!("../../../../.agents/skills/verify-armada/fixtures/professions.log")
+                .lines();
+        for line in lines.by_ref().take(4) {
+            writeln!(input, "{line}").unwrap();
+        }
+        assert!(reader.poll());
+        let mut state = State::default();
+        state.tracker.path = dir.path().join("tasks.json");
+        let t = &mut state.tracker;
+        let owner = "Proofrunner-Realm";
+        let recipe = Target::Recipe(165, 10);
+        let guide = Target::Guide(165);
+        t.sync(&reader.world);
+        t.change(&reader.world, owner, recipe, true);
+        assert_eq!(t.focus(), Some(recipe));
+        t.change(&reader.world, owner, guide, true);
+        assert_eq!(t.focus(), Some(guide));
+        let (name, detail) = t.home(&reader.world).unwrap();
+        assert_eq!(name, "Cured Hide");
+        assert_eq!(
+            detail,
+            [
+                "Craft 4 more (to skill 235)",
+                "2/4 Heavy Hide",
+                "Train Artisan now · Trainer, Stormwind",
+                "Step 12/40 · 231/300"
+            ]
+        );
+        t.change(&reader.world, owner, recipe, false);
+        t.change(&reader.world, owner, recipe, true);
+        writeln!(input, "{}", lines.next().unwrap()).unwrap();
+        assert!(reader.poll());
+        t.sync(&reader.world);
+        assert_eq!(t.home(&reader.world).unwrap().0, "Hill Belt");
+        assert_eq!(t.saved_guide(165).unwrap().step, 13);
+        let g = reader.world.docs.levelsmith.as_mut().unwrap();
+        g.who = Some("Other-Realm".into());
+        g.step = 99;
+        t.sync(&reader.world);
+        assert!(guide::current(&reader.world, 165).is_none());
+        assert_eq!(t.saved_guide(165).unwrap().step, 13);
+        reader.world.docs.levelsmith = None;
+        let mut restored = Tracker {
+            path: t.path.clone(),
+            ..Default::default()
+        };
+        restored.sync(&reader.world);
+        assert_eq!(restored.focus(), Some(recipe));
+        assert_eq!(restored.saved_guide(165).unwrap().step, 13);
+        state.tracker = restored;
+        state.open_tracked(&reader.world, guide);
+        assert_eq!(state.category, Some(Category::Guide));
+        assert_eq!(state.recipe, None);
+        state.tracker.change(&reader.world, owner, recipe, false);
+        assert_eq!(state.tracker.focus(), None);
     }
 }
