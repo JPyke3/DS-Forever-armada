@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use regex::bytes::Regex;
 pub(crate) mod holds;
 mod log_padding;
+pub(crate) mod social;
 use serde_json::{Map, Value};
 
 pub(crate) use log_padding::open_session_log;
@@ -921,19 +922,11 @@ impl World {
         let Some(part) = doc.remove("k") else {
             return false;
         };
-        let Some(part @ ("me" | "friends" | "guild" | "group" | "ignore")) = part.as_str() else {
+        let Some(part) = part.as_str() else {
             return false;
         };
-        snapshot(&mut doc, "s", |data| {
-            nonempty_object(data)
-                && (part == "me"
-                    || data["failed"].as_bool() == Some(true)
-                    || data["inGuild"].is_boolean()
-                    || matches!(data["kind"].as_str(), Some("none" | "party" | "raid"))
-                    || data["list"].is_array()
-                    || data["bn"].is_array())
-        })
-        .is_some_and(|data| self.merge("social", Map::from_iter([(part.into(), data)])))
+        snapshot(&mut doc, "s", |data| social::valid_part(part, data))
+            .is_some_and(|data| self.merge("social", Map::from_iter([(part.into(), data)])))
     }
 
     fn update_calendar(&mut self, calendar: Value) -> bool {
@@ -5294,6 +5287,35 @@ mod tests {
         log.send(3, json!({"type": "chat", "chat":{"s":2,"lines":[]}}));
         assert!(reader.poll());
         assert_eq!(reader.world.fields["chat"]["lines"], json!([]));
+    }
+
+    #[test]
+    fn social_subviews_replace_stale_rows_even_while_loading() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        log.send(1, json!({"type":"social","v":"so17","k":"allies","s":{"on":true,"ready":true,"list":[{"n":"Scout"}]}}));
+        log.send(2, json!({"type":"social","v":"so17","k":"requests","s":{"n":1,"list":[{"rk":8,"days":1}]}}));
+        assert!(reader.poll());
+        assert_eq!(
+            reader.world.fields["social"]["allies"]["list"][0]["n"],
+            "Scout"
+        );
+        log.send(
+            3,
+            json!({"type":"social","v":"so17","k":"allies","s":{"on":true,"ready":false}}),
+        );
+        assert!(reader.poll());
+        assert!(reader.world.fields["social"]["allies"]["list"].is_null());
+        assert_eq!(
+            reader.world.fields["social"]["requests"]["list"][0]["rk"],
+            8
+        );
+        log.send(
+            4,
+            json!({"type":"social","v":"so17","k":"requests","s":{"n":0,"list":[]}}),
+        );
+        assert!(reader.poll());
+        assert_eq!(reader.world.fields["social"]["requests"]["list"], json!([]));
     }
 
     #[test]

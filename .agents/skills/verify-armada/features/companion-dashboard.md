@@ -106,3 +106,15 @@ head -n 4 "$prof" | sed "s#^#$(date '+%-m/%-d %H:%M:%S.%3N  ')#" >> "$log"
 4. Open the belt. Append line 6 to show **Make Space** with the cursor on Thick Leather and Disenchant available for inspection. Append line 7 to return to the recipe.
 
 Standalone mode cannot send game actions. The simulated transport tests cover the recipe selection, craft, Make Space, Disenchant return and Skills reset cells. A return checks for room once. Creating the item requires a new press.
+
+## Social
+
+Replay the world fixture and append the first seven lines of `fixtures/social.log`. Open **Social** from the bottom strip.
+
+1. Check the two online and two offline friends. Select **Ash** and check the fishing note. Select **Sort** to put Ash first, then **All** to hide the offline group.
+2. Open **Requests (2)**. Press Down twice and Enter. The second request shows **Today** and the Deadmines note. Append line 8. Both the selection and the requests should disappear.
+3. Open **Recent Allies** and select Scout-Field. Check the pin, activity and last meeting. Append lines 9 and 10 separately to see **Loading** and **No recent allies**.
+4. Escape returns to Friends. Page Down opens **Guild**. Cycle **Sort** to **Rank** and check that the officer comes first. Page Down opens **Party / Raid**.
+5. Return to Friends, select Ash and choose **Whisper**. Chat should show the draft hint for Ash. No message is sent.
+
+Standalone sessions can inspect rows. The simulated transport tests cover the pick window, acknowledgements and action cells.
