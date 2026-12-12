@@ -2542,7 +2542,7 @@ pub struct JournalHeader {
     pub dungeons: Vec<JournalEntry>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct JournalItem {
     pub id: u32,
     pub name: Option<String>,
@@ -2551,7 +2551,7 @@ pub struct JournalItem {
     pub icon: Option<u32>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct JournalBoss {
     pub name: String,
     pub level: i64,
@@ -2568,14 +2568,15 @@ pub enum JournalQuestStatus {
     Completed,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct JournalQuestSpot {
+    pub world: Option<(u32, f64, f64)>,
     pub map: u32,
     pub coordinates: (f64, f64),
     pub label: Option<String>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct JournalQuest {
     pub id: i64,
     pub name: String,
@@ -2603,6 +2604,16 @@ pub struct Journal {
 }
 
 impl Journal {
+    pub(crate) fn named_page(&self, name: &str) -> Option<&JournalPage> {
+        let entry = self
+            .header
+            .as_ref()?
+            .dungeons
+            .iter()
+            .find(|d| d.name == name)?;
+        self.page(entry.key)
+    }
+
     pub fn page(&self, key: i64) -> Option<&JournalPage> {
         let header = self.header.as_ref().filter(|header| header.ok)?;
         self.pages.get(&key).filter(|page| page.set == header.set)
@@ -2726,7 +2737,15 @@ impl Journal {
                                 _ => None,
                             });
                     let start = quest.get(8).and_then(Value::as_object).and_then(|spot| {
+                        let world = spot.get("c").and_then(integer).and_then(|continent| {
+                            Some((
+                                u32::try_from(continent).ok()?,
+                                number(spot.get("wx"))?,
+                                number(spot.get("wy"))?,
+                            ))
+                        });
                         Some(JournalQuestSpot {
+                            world,
                             map: positive_id(spot.get("m")?)?,
                             coordinates: position(spot.get("x"), spot.get("y"))?,
                             label: doc_text(spot, "t", 240),

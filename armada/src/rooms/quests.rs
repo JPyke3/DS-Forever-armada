@@ -102,6 +102,10 @@ fn moved(index: usize, delta: isize, len: usize) -> usize {
 }
 
 impl State {
+    pub(super) fn take_error(&mut self) -> Option<String> {
+        self.error.take()
+    }
+
     pub(crate) fn sync(&mut self, world: &World) {
         if !world.in_world {
             *self = Self::default();
@@ -317,6 +321,13 @@ pub struct QuestKey {
 }
 
 impl QuestKey {
+    pub(super) fn by_id(id: u64) -> Self {
+        Self {
+            id: Some(id),
+            title: String::new(),
+        }
+    }
+
     fn matches(&self, other: &Self) -> bool {
         self.id == other.id && (self.id.is_some() || self.title == other.title)
     }
@@ -421,6 +432,23 @@ fn log<'a>(doc: &'a Value, selected: Option<&QuestKey>) -> Log<'a> {
         quests,
         index: selected_index,
     }
+}
+
+pub(super) fn linked_log<'a>(doc: &Value, art: &Art, key: &QuestKey) -> Pane<'a> {
+    let entries = log(doc, Some(key));
+    if !entries
+        .quests
+        .get(entries.index)
+        .is_some_and(|q| key.matches(&q.key))
+    {
+        return note(tr("This quest is no longer in your log.")).into();
+    }
+    log_view(doc, art, entries).map(|message| match message {
+        Message::Quest(Action::Select(next)) => {
+            Message::Journal(journal::Message::Section(journal::Section::Log(next)))
+        }
+        other => other,
+    })
 }
 
 fn log_view<'a>(doc: &Value, art: &Art, log: Log<'_>) -> Pane<'a> {

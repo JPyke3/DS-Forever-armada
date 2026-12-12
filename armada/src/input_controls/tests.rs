@@ -2739,3 +2739,34 @@ fn disenchant_rare_prompt_and_secure_cell_require_the_same_live_item() {
         );
     }
 }
+
+#[test]
+fn journal_watch_requires_the_current_slot_and_confirms_the_quest() {
+    let mut fixture = Fixture::new();
+    let mut report = hub();
+    for (row, n) in [("qpick", 5), ("qact", 6)] {
+        report["hub"]["pad"]["rows"][row] = json!(n);
+        report["hub"]["pad"]["sizes"][row] = json!(40);
+    }
+    fixture.observe(report.clone());
+    let watch = |f: &mut Fixture, on| f.controls.watch_quest_at(101, on, f.now);
+    assert!(watch(&mut fixture, true).is_err());
+    fixture.observe(json!({"type":"quests","q":{"list":[{"id":101,"slot":7}]}}));
+    watch(&mut fixture, true).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (402., 22., 408., 24.));
+    assert_eq!(coordinates(&fixture.receive()), (360., 24., 366., 26.));
+    fixture.observe(json!({"type":"questack","op":"watch","id":101,"ok":false,"why":"full"}));
+    assert_eq!(fixture.controls.quest_status(), "full");
+    fixture.advance(seconds(1));
+    fixture.observe(json!({"type":"quests","q":{"list":[{"id":101,"slot":7,"watch":0}]}}));
+    assert!(watch(&mut fixture, true).is_err());
+    watch(&mut fixture, false).unwrap();
+    assert_eq!(coordinates(&fixture.receive()), (402., 22., 408., 24.));
+    assert_eq!(coordinates(&fixture.receive()), (366., 24., 372., 26.));
+    fixture.observe(json!({"type":"questack","op":"unwatch","id":101,"ok":true}));
+    fixture.advance(seconds(1));
+    report["hub"]["combat"] = json!(true);
+    fixture.observe(report);
+    assert!(watch(&mut fixture, false).is_err());
+    assert!(fixture.taps.try_recv().is_err());
+}

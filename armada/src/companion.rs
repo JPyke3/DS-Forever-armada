@@ -282,6 +282,36 @@ pub fn run(
     Ok(quit_launcher.get())
 }
 
+#[derive(Default)]
+struct DungeonVisit {
+    map: Option<u32>,
+    pending: bool,
+    before: Option<Page>,
+}
+
+impl DungeonVisit {
+    fn observe(&mut self, map: Option<u32>, blocked: bool) -> Option<Page> {
+        if self.map != map {
+            self.map = map;
+            self.pending = map.is_some() || self.before.is_some();
+        }
+        if blocked || !self.pending {
+            return None;
+        }
+        self.pending = false;
+        if map.is_some() {
+            Some(Page::Room(MAP))
+        } else {
+            self.before.take()
+        }
+    }
+
+    fn moved(&mut self) {
+        self.pending = false;
+        self.before = None;
+    }
+}
+
 struct Companion {
     window: window::Id,
     display: Display,
@@ -296,6 +326,7 @@ struct Companion {
     loading: LoadingScene,
     button_art: skin::ButtonArt,
     page: Page,
+    dungeon_visit: DungeonVisit,
     settings: settings::State,
     dashboard: Dashboard,
     keyboard: Keyboard,
@@ -399,6 +430,7 @@ impl Companion {
                 loading,
                 button_art,
                 page: Page::Home,
+                dungeon_visit: Default::default(),
                 settings,
                 dashboard,
                 keyboard,
@@ -626,7 +658,7 @@ impl Companion {
             Message::Room(rooms::Message::Aura(event)) => self.aura_event(event),
             Message::Room(message @ rooms::Message::JournalPortraitsLoaded(_)) => self
                 .rooms
-                .update(message, &self.log.world.docs)
+                .update(message, &self.log.world, self.controls.as_mut())
                 .map(Message::Room),
             Message::Room(message) => {
                 if let Page::Room(room) = self.page {
@@ -721,13 +753,16 @@ impl Companion {
                                 .update(room.key, action, &self.log.world, self.controls.as_mut())
                                 .map(Message::Room);
                         }
-                        rooms::Message::Map(message) if room == MAP => {
+                        rooms::Message::Map(message)
+                            if room == MAP
+                                || self.rooms.journal_map(&self.log.world.docs).is_some() =>
+                        {
                             self.room_map.update(message)
                         }
                         message => {
                             return self
                                 .rooms
-                                .update(message, &self.log.world.docs)
+                                .update(message, &self.log.world, self.controls.as_mut())
                                 .map(Message::Room);
                         }
                     }
@@ -845,15 +880,6 @@ impl Companion {
         }
         self.pause.legacy_lock =
             rooms::legacy::locked(&self.log.world.docs.legacy).map(str::to_owned);
-        self.rooms.atlas.poll(
-            self.log
-                .world
-                .docs
-                .dungeon
-                .as_ref()
-                .filter(|r| r.instance)
-                .and_then(|r| u32::try_from(r.id?).ok()),
-        );
         let current_bags = &self.log.world.fields["bagsctl"];
         let bulk = &current_bags["bulk"];
         let follow_grid = if self.page == Page::Room(BAGS)
@@ -937,8 +963,10 @@ impl Companion {
         } else {
             Task::none()
         };
+        let dungeon_focus = self.dungeon_navigation();
         let map = &self.log.world.fields["map"];
-        let room_open = self.page == Page::Room(MAP);
+        let spot = self.rooms.journal_map(&self.log.world.docs);
+        let room_open = self.page == Page::Room(MAP) || spot.is_some();
         let zoom = self
             .settings
             .bottom
@@ -956,7 +984,12 @@ impl Companion {
         self.room_map.refresh(
             self.terrain.as_ref(),
             MapView::Room,
-            if room_open { map } else { &Value::Null },
+            spot.as_ref()
+                .unwrap_or(if room_open && self.rooms.quest_room("map") {
+                    map
+                } else {
+                    &Value::Null
+                }),
         );
         if was_in_world != in_world || (in_world && changed) {
             self.dashboard
@@ -1064,12 +1097,56 @@ impl Companion {
             Task::none()
         };
         Task::batch([
-            page_focus.chain(navigation),
+            page_focus.chain(dungeon_focus).chain(navigation),
             hud,
             portrait,
             journal,
             follow_grid,
         ])
+    }
+
+    fn dungeon_navigation(&mut self) -> Task<Message> {
+        let docs = &self.log.world.docs;
+        let map = self.rooms.atlas_run(docs);
+        if !self.log.world.in_world {
+            self.dungeon_visit = Default::default();
+            return Task::none();
+        }
+        if self.dungeon_visit.before.is_some() && self.rooms.quest_room("map") {
+            self.dungeon_visit.moved();
+        }
+        let blocked = self.wheel.is_some()
+            || self.keyboard.is_open()
+            || self.trackpad.is_open()
+            || matches!(
+                self.page,
+                Page::Settings
+                    | Page::EditHome(_)
+                    | Page::HomeMenu
+                    | Page::Room(LEGACY | COLLECTIONS)
+            )
+            || self
+                .controls
+                .as_ref()
+                .is_some_and(InputControls::busy_in_game)
+            || self.log.world.fields["actionbar"]["hudS"]["c"] == true
+            || self.log.world.fields["bagsctl"]["on"] == true
+            || docs
+                .dialogs
+                .as_ref()
+                .is_some_and(|d| !d.list.is_empty() || !d.rolls.is_empty())
+            || docs.interact.as_ref().is_some_and(|d| d.open || d.fighting);
+        let Some(next) = self.dungeon_visit.observe(map, blocked) else {
+            return Task::none();
+        };
+        if map.is_none() {
+            self.rooms.close_journal();
+            return self.show(next);
+        }
+        let before = self.dungeon_visit.before.unwrap_or(self.page);
+        let task = self.show(next);
+        self.dungeon_visit.before = Some(before);
+        task.chain(self.rooms.open_journal(&self.log.world).map(Message::Room))
     }
 
     fn controller_room(&self) -> bool {
@@ -1251,6 +1328,16 @@ impl Companion {
                 }
             } else if press == Navigate(PadButton::Back) {
                 return self.back();
+            } else if matches!(
+                press,
+                PadPress::PageLeft
+                    | PadPress::PageRight
+                    | Navigate(PadButton::Left | PadButton::Right)
+            ) && let Some(message) = self.rooms.step_floor(
+                &self.log.world.docs,
+                matches!(press, PadPress::PageRight | Navigate(PadButton::Right)),
+            ) {
+                return self.update(Message::Room(message));
             }
         }
         match press {
@@ -1365,6 +1452,7 @@ impl Companion {
         {
             controls.book_page(book);
         }
+        self.dungeon_visit.moved();
         if self.page == Page::Room(BUFFS)
             && let Some(controls) = &mut self.controls
         {
@@ -1553,7 +1641,7 @@ impl Companion {
             }
         }
         if let Page::Room(room) = self.page {
-            if let Some(task) = self.rooms.back_journal(room.key, &self.log.world.docs) {
+            if let Some(task) = self.rooms.back_journal(room.key, &self.log.world) {
                 return task.map(Message::Room);
             }
             if self.rooms.quest_room(room.key)
@@ -1965,5 +2053,29 @@ impl Companion {
             message,
             id,
         )
+    }
+}
+
+#[cfg(test)]
+mod dungeon_tests {
+    use super::*;
+
+    #[test]
+    fn dungeon_entry_waits_and_manual_navigation_cancels_the_return() {
+        let mut visit = DungeonVisit::default();
+        assert_eq!(visit.observe(Some(33), true), None);
+        assert_eq!(visit.observe(None, false), None);
+        assert_eq!(visit.observe(Some(33), true), None);
+        assert_eq!(visit.observe(Some(33), false), Some(Page::Room(MAP)));
+        visit.before = Some(Page::Room(CHAT));
+        assert_eq!(visit.observe(Some(33), false), None);
+        assert_eq!(visit.observe(Some(389), false), Some(Page::Room(MAP)));
+        assert_eq!(visit.observe(None, true), None);
+        assert_eq!(visit.observe(None, false), Some(Page::Room(CHAT)));
+        assert_eq!(visit.observe(Some(33), false), Some(Page::Room(MAP)));
+        visit.before = Some(Page::Home);
+        visit.moved();
+        assert_eq!(visit.observe(Some(33), false), None);
+        assert_eq!(visit.observe(None, false), None);
     }
 }

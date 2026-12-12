@@ -107,11 +107,24 @@ impl RoomState {
         }
     }
 
-    pub fn update(&mut self, message: Message, docs: &Docs) -> Task<Message> {
+    pub fn update(
+        &mut self,
+        message: Message,
+        world: &World,
+        controls: Option<&mut crate::input_controls::InputControls>,
+    ) -> Task<Message> {
         match message {
             Message::Chat(message) => return self.chat.update(message),
             Message::Quest(_) => {}
-            Message::Journal(message) => return self.journal.update(message, docs),
+            Message::Journal(message) => {
+                return self.journal.update(
+                    message,
+                    world,
+                    &self.atlas,
+                    &mut self.quests,
+                    controls,
+                );
+            }
             Message::JournalPortraitsLoaded(result) => self.journal.finish_portraits(result),
             Message::BagQuery(query) => {
                 self.bags.query = query;
@@ -174,18 +187,54 @@ impl RoomState {
         }
     }
 
+    pub(crate) fn journal_map(&self, docs: &Docs) -> Option<Value> {
+        let spot = self.journal.spot(docs)?;
+        let (x, y) = spot.coordinates;
+        Some(match spot.world {
+            Some((c, wx, wy)) => {
+                serde_json::json!({"mapID":spot.map,"x":x,"y":y,"cont":c,"wx":wx,"wy":wy})
+            }
+            None => serde_json::json!({"mapID":spot.map,"x":x,"y":y}),
+        })
+    }
+
+    pub(crate) fn step_floor(&self, docs: &Docs, next: bool) -> Option<Message> {
+        self.journal.step(&self.atlas, docs, next)
+    }
+
+    pub(crate) fn atlas_run(&mut self, docs: &Docs) -> Option<u32> {
+        let run = docs
+            .dungeon
+            .as_ref()
+            .filter(|r| r.instance)
+            .and_then(|r| u32::try_from(r.id?).ok());
+        if self.atlas.building {
+            self.atlas
+                .poll(self.journal.selected_map(&self.atlas, docs).or(run));
+        }
+        run.filter(|id| self.atlas.dungeons.iter().any(|d| d.map == *id))
+    }
+
+    pub(crate) fn open_journal(&mut self, world: &World) -> Task<Message> {
+        self.update(Message::Journal(journal::Message::Open), world, None)
+    }
+
+    pub(crate) fn close_journal(&mut self) {
+        self.journal.close();
+    }
+
     pub(crate) fn poll_journal(&mut self, room: &str, docs: &Docs) -> Task<Message> {
         if self.journal.is_open(room) {
-            self.journal.poll(docs)
+            self.journal.poll(docs, &self.atlas)
         } else {
             Task::none()
         }
     }
 
-    pub(crate) fn back_journal(&mut self, room: &str, docs: &Docs) -> Option<Task<Message>> {
+    pub(crate) fn back_journal(&mut self, room: &str, world: &World) -> Option<Task<Message>> {
         self.journal
             .is_open(room)
-            .then(|| self.journal.update(journal::Message::Back, docs))
+            .then(|| self.update(Message::Journal(journal::Message::Back), world, None))
     }
 
     pub(crate) fn leave_room(&mut self, room: &str) {
@@ -243,7 +292,7 @@ pub fn view<'a>(
     let fields = &world.fields;
     let contents = match room.to_ascii_lowercase().as_str() {
         "map" | "quests" if state.journal.is_open(room) => {
-            journal::view(room, &world.docs, &art, &state.journal)
+            journal::view(room, world, &art, state, map, controls)
         }
         "map" => state.quests.map_view(
             world,
