@@ -32,6 +32,7 @@ pub(crate) mod portrait;
 pub(crate) mod professions;
 mod quests;
 mod records;
+mod search;
 pub(crate) mod typing;
 
 pub(crate) use bag_actions::tooltip_line;
@@ -51,7 +52,7 @@ pub enum Message {
     Quest(quests::Action),
     Journal(journal::Message),
     JournalPortraitsLoaded(journal::PortraitResult),
-    BagQuery(String),
+    Search(search::Event),
     BagToggle(u64),
     BagItem(Option<(u64, usize)>),
     BagGrouped,
@@ -135,10 +136,7 @@ impl RoomState {
                 );
             }
             Message::JournalPortraitsLoaded(result) => self.journal.finish_portraits(result),
-            Message::BagQuery(query) => {
-                self.bags.query = query;
-                self.bags.item = None;
-            }
+            Message::Search(_) => {}
             Message::BagToggle(bag) => {
                 if !self.bags.closed.remove(&bag) {
                     self.bags.closed.insert(bag);
@@ -251,7 +249,60 @@ impl RoomState {
     pub(crate) fn leave_room(&mut self, room: &str) {
         self.journal.close();
         self.quests.leave();
+        self.bags.search.dismiss();
         self.dismiss_detail(room);
+    }
+
+    pub(crate) fn update_search(
+        &mut self,
+        room: &str,
+        event: search::Event,
+        world: &World,
+        options: typing::Options,
+    ) {
+        match room {
+            "collections" => {
+                self.collections
+                    .update_search(event, &world.docs.collections, options)
+            }
+            "bags" => {
+                if self
+                    .bags
+                    .search
+                    .update(event, options, || inventory::item_names(&world.fields))
+                {
+                    self.bags.item = None;
+                }
+            }
+            "professions" => self.professions.update_search(event, world, options),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn bag_search_mode(&mut self, fields: &Value, open: bool) {
+        if open {
+            self.bags.search.open(inventory::item_names(fields));
+        } else {
+            self.bags.search.dismiss();
+        }
+    }
+
+    pub(crate) fn navigate_search(
+        &mut self,
+        room: &str,
+        press: crate::input_controls::PadPress,
+    ) -> Option<Task<Message>> {
+        let search = match room {
+            "collections" => self.collections.search_mut(),
+            "bags" => &mut self.bags.search,
+            "professions" => &mut self.professions.search,
+            _ => return None,
+        };
+        search.is_open().then(|| {
+            search
+                .navigate(press)
+                .map_or_else(Task::none, |event| Task::done(Message::Search(event)))
+        })
     }
 
     pub(crate) fn follow_bag_cursor(&mut self) {
@@ -261,7 +312,8 @@ impl RoomState {
 
     pub fn dismiss_detail(&mut self, room: &str) -> bool {
         match room {
-            "bags" => self.bags.item.take().is_some(),
+            "bags" => self.bags.search.dismiss() || self.bags.item.take().is_some(),
+            "professions" => self.professions.search.dismiss(),
             "character" => self.equipment.take().is_some(),
             "calendar" => self.calendar.dismiss_detail(),
             "chat" => self.chat.dismiss_board(),
@@ -336,7 +388,7 @@ pub fn view<'a>(
             )
             .spacing(5)
             .into(),
-        "professions" => state.professions.view(world, &art, controls),
+        "professions" => state.professions.view(world, &art, controls, typing),
         "collections" => {
             collections::view(&world.docs.collections, &state.collections, &art, controls)
         }
@@ -351,6 +403,20 @@ pub fn view<'a>(
         "chat" => state.chat.view(&fields["chat"], ui_scale, controls, typing),
         "controller" => records::controller(world, &art, state, controller, controls),
         name => records::view(name, fields, &art, &state.records, &state.spell_status),
+    };
+    let search = match room {
+        "bags" => Some(&state.bags.search),
+        "collections" => Some(state.collections.search()),
+        _ => None,
+    };
+    let contents = if let Some(search) = search {
+        column![contents]
+            .push_maybe(search.keyboard(typing))
+            .height(Fill)
+            .spacing(4)
+            .into()
+    } else {
+        contents
     };
     container(contents)
         .padding([0, 4])
