@@ -73,7 +73,7 @@ impl Cursor {
         }
     }
 
-    pub(in crate::rooms::quests) fn close_map(self) -> Option<Action> {
+    pub(in crate::rooms::quests) fn close_map(&self) -> Option<Action> {
         match self.mode {
             Mode::Map {
                 origin,
@@ -90,7 +90,7 @@ impl Cursor {
         }
     }
 
-    pub(in crate::rooms::quests) fn map_press(self, key: PadPress) -> Option<Message> {
+    pub(in crate::rooms::quests) fn map_press(&self, key: PadPress) -> Option<Message> {
         use PadButton::*;
         use PadPress::*;
         let Mode::Map { origin, layers } = self.mode else {
@@ -104,7 +104,7 @@ impl Cursor {
                     if key == Navigate(Up) { -1 } else { 1 },
                     GuideLayer::ALL.len(),
                 ),
-                ..self
+                ..self.clone()
             }),
             Navigate(Accept | Left | Right) if layers => {
                 Action::GuideMap(MapAction::Layer(GuideLayer::ALL[self.selected].0))
@@ -122,17 +122,27 @@ impl Cursor {
         Some(msg(action))
     }
 
-    pub(in crate::rooms::quests) fn reveal_map(self) -> Task<Message> {
+    pub(in crate::rooms::quests) fn reveal_map(&self) -> Task<Message> {
         reveal(self.selected, GuideLayer::ALL.len())
     }
 
-    pub(super) fn inline<'a>(self, map: &'a TerrainView) -> Pane<'a> {
-        let terrain = map.view(1.).map(|event| match event {
-            terrain_view::Message::ExpandGuide => {
-                msg(Action::GuideMap(MapAction::Open(Origin::Guide, false)))
-            }
+    pub(super) fn inline<'a>(&self, map: &'a TerrainView) -> Pane<'a> {
+        let open = || msg(Action::GuideMap(MapAction::Open(Origin::Guide, false)));
+        let terrain = map.view(1.).map(move |event| match event {
+            terrain_view::Message::ExpandGuide => open(),
             e => Message::Map(e),
         });
+        let terrain = press(
+            button(terrain)
+                .padding(0)
+                .width(Fill)
+                .height(Fill)
+                .style(|_, _| button::Style {
+                    text_color: INK,
+                    ..Default::default()
+                }),
+            open(),
+        );
         let layers = button_row(
             "layers",
             "Layers",
@@ -147,7 +157,7 @@ impl Cursor {
     }
 
     pub(in crate::rooms::quests) fn map_view<'a>(
-        self,
+        &self,
         world: &'a World,
         map: &'a TerrainView,
         options: GuideOptions,

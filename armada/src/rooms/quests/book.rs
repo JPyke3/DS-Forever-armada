@@ -247,7 +247,6 @@ impl Cursor {
                     ),
                 )
             }
-            Up if index == 0 => Action::FocusTabs(Tab::Questie),
             Up | Down => Action::Book(Self {
                 index: moved(index, if button == Up { -1 } else { 1 }, entries.len()),
                 ..self
@@ -278,13 +277,14 @@ impl Cursor {
         let Some(h) = book.header.as_ref() else {
             return note(tr("Waiting for Questie")).into();
         };
-        let tabs = tabs(PAGES.map(|(page, title)| {
-            tab(
+        let tabs = row(PAGES.map(|(page, title)| {
+            section_tab(
                 tr(title),
                 page == self.page,
-                msg(Action::Book(self.switch(page))),
+                Action::Book(self.switch(page)),
             )
-        }));
+        }))
+        .spacing(4);
         let page = column![tabs].spacing(6).height(Fill);
         let entries = self.entries(book);
         let visible = self.page != Page::Available || map.is_none_or(|m| m as i64 == h.here_map);
@@ -313,8 +313,19 @@ impl Cursor {
         let mut list = column![].spacing(4);
         for (i, entry) in entries.iter().enumerate().skip(start).take(PAGE_SIZE) {
             list = list.push(press(
-                action(text(entry.title(book)).size(16), i == index).width(Fill),
-                msg(Action::Book(Self { index: i, ..self })),
+                choice_row(
+                    heading(entry.title(book))
+                        .size(18)
+                        .color(if i == index { GOLD } else { INK }),
+                    i == index,
+                ),
+                msg(Action::Book(if i == index {
+                    entry
+                        .follow(self, book)
+                        .unwrap_or(Self { index: i, ..self })
+                } else {
+                    Self { index: i, ..self }
+                })),
             ));
         }
         let mut footer = row![].spacing(8).align_y(iced::Alignment::Center);
@@ -347,13 +358,12 @@ impl Cursor {
         }
         page.push(
             row![
-                surface(list_scroll(list), Surface::List),
-                surface(details(entry.detail(self, book, badge)), Surface::Detail)
+                column![list_scroll(list), footer].spacing(5).width(Fill),
+                details(container(entry.detail(self, book, badge)).padding([10, 8]))
             ]
             .spacing(8)
             .height(Fill),
         )
-        .push(footer)
         .into()
     }
 }
