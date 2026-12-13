@@ -8,7 +8,7 @@ use std::path::Path;
 use iced::widget::{canvas, image};
 use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, font, mouse, touch};
 
-use super::{Destination, SKY, Tab, bundled_image, draw_glyph, icon_art, kit_art};
+use super::{Destination, SKY, Tab, draw_glyph, icon_art, kit_art};
 use crate::companion::controller::{Badge, ButtonGlyph, Display, Face};
 use crate::companion::{
     BUFFS, CALENDAR, CHAT, COLLECTIONS, LEFT_ROOMS, LEGACY, Message, Page, RIGHT_ROOMS, focus,
@@ -155,7 +155,6 @@ pub(in crate::companion) struct PauseWheel {
     pub(in crate::companion) focus: WheelControl,
     screens: Screens,
     art: HashMap<&'static str, image::Handle>,
-    stone: image::Handle,
     swirl: image::Handle,
     display: Display,
     back: Option<image::Handle>,
@@ -199,7 +198,6 @@ impl PauseWheel {
                     Some((entry.key, handle))
                 })
                 .collect(),
-            stone: bundled_image(include_bytes!("../../../art/home_stone_rough_b.png")),
             swirl: super::lit_swirl(
                 include_bytes!("../../../art/home_live_base.png"),
                 include_bytes!("../../../art/home_live_flare.png"),
@@ -642,7 +640,7 @@ impl PauseWheel {
         highlight: Highlight,
         slices: [Option<RingEntry>; 8],
         compact: bool,
-    ) -> (canvas::Frame, canvas::Frame) {
+    ) -> canvas::Frame {
         use paint::{at, outline};
         let colors = skin::colors(theme);
         let chrome = |classic, themed| {
@@ -836,25 +834,33 @@ impl PauseWheel {
                 18.2 * scale,
                 colors.text,
             );
-            return (frame, paint::frame(renderer, bounds));
-        }
-        frame.draw_image(at(center, 240.0 * scale), &self.stone);
-        if let Some(back) = &self.back {
-            frame.draw_image(at(center, 84.0 * scale), back);
-        }
-        let mut front = paint::frame(renderer, bounds);
-        let ring = canvas::Path::circle(center, 36.0 * scale);
-        if self.back.is_none() {
-            front.fill(&ring, chrome(Color::from_rgb8(30, 28, 25), colors.raised));
-            outline(&mut front, &ring, colors.text, 2.0 * scale);
-            ButtonGlyph::Face(self.badge).draw_mark(&mut front, center, 35. * scale);
-        }
-        if highlight.hover == Some(WheelControl::Resume) {
-            let rim = canvas::Path::circle(center, 41.0 * scale);
-            outline(&mut front, &rim, colors.accent, 2.0 * scale);
+            return frame;
         }
 
-        (frame, front)
+        let hub = canvas::Path::circle(center, layout.hub);
+        let hover = highlight.hover == Some(WheelControl::Resume);
+        frame.fill(&hub, if hover { colors.selected } else { colors.panel });
+        outline(
+            &mut frame,
+            &hub,
+            if hover { colors.accent } else { colors.edge },
+            3. * scale,
+        );
+        let key = center - Vector::new(0., 18. * scale);
+        if let Some(back) = &self.back {
+            frame.draw_image(at(key, 84. * scale), back);
+        } else {
+            ButtonGlyph::Face(self.badge).draw_badge(&mut frame, key, 39. * scale);
+        }
+        label(
+            &mut frame,
+            tr("Back"),
+            center + Vector::new(0., 49. * scale),
+            24. * scale,
+            colors.text,
+            SERIF,
+        );
+        frame
     }
 }
 
@@ -965,7 +971,7 @@ impl canvas::Program<Message> for PauseWheel {
                 enabled: self.selectable(index),
             })
         });
-        let (mut frame, front) = self.draw_ring(renderer, theme, bounds, highlight, slices, false);
+        let mut frame = self.draw_ring(renderer, theme, bounds, highlight, slices, false);
         let highlight_key = |frame: &mut canvas::Frame, control, center| {
             if self.focus == control {
                 let plate = canvas::Path::rounded_rectangle(
@@ -1088,7 +1094,7 @@ impl canvas::Program<Message> for PauseWheel {
                 );
             }
         }
-        vec![frame.into_geometry(), front.into_geometry()]
+        vec![frame.into_geometry()]
     }
 }
 

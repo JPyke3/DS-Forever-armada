@@ -548,7 +548,7 @@ impl canvas::Program<Message> for View<'_> {
                 }
             })
         });
-        let (mut frame, front) = self
+        let mut frame = self
             .companion
             .pause
             .draw_ring(renderer, theme, bounds, highlight, art, true);
@@ -596,7 +596,7 @@ impl canvas::Program<Message> for View<'_> {
                 colors.accent,
             );
         }
-        vec![frame.into_geometry(), front.into_geometry()]
+        vec![frame.into_geometry()]
     }
 }
 
