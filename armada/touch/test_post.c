@@ -14,7 +14,7 @@ static uint64_t now, birth;
 static int have_wow, have_duplicate, gone_on_move, gone_on_hold, resize_on_move, expire_on_move;
 static Dword refused_message;
 static Rect area;
-static struct { Dword msg; uintptr_t state; intptr_t point; } sent[3];
+static struct { Dword msg; uintptr_t state; intptr_t point; } sent[72];
 static unsigned sent_count;
 
 static FileTime filetime(uint64_t n) { return (FileTime){(Dword)n, (Dword)(n >> 32)}; }
@@ -61,7 +61,7 @@ int GetClientRect(Handle window, Rect *rect) {
     return 1;
 }
 int PostMessageW(Handle window, Dword msg, uintptr_t state, intptr_t point) {
-    assert(window == wow && have_wow && sent_count < 3);
+    assert(window == wow && have_wow && sent_count < 72);
     if (msg == refused_message) return 0;
     sent[sent_count].msg = msg;
     sent[sent_count].state = state;
@@ -71,7 +71,10 @@ int PostMessageW(Handle window, Dword msg, uintptr_t state, intptr_t point) {
     if (msg == WM_MOUSEMOVE && expire_on_move) now += FRESH_TICKS;
     return 1;
 }
-void Sleep(Dword ms) { assert(ms == 16); if (gone_on_hold) have_wow = 0; }
+void Sleep(Dword ms) {
+    now += ms * 10000ULL;
+    if (gone_on_hold) have_wow = 0;
+}
 
 static Request request(void) {
     Request r = { .published = 1000000000, .deadline = 1010000000, .width = 960, .height = 540,
@@ -134,7 +137,28 @@ static void test_pointer(void) {
     assert(pointer(&p, &bound) == 6 && sent_count == 2);
 }
 
+static void test_sequence(void) {
+    Request r = request();
+    RowRequest row = { .published = r.published, .deadline = r.deadline, .tag = ROW_TAG,
+                       .count = 3, .width = r.width, .height = r.height, .top = r.top, .bottom = r.bottom };
+    memcpy(row.path, game, sizeof(game));
+    Cell cells[] = {{360, 366}, {366, 372}, {360, 366}};
+    uint64_t start = now;
+    assert(post_row(&row, cells) == 0 && sent_count == 9);
+    assert(sent[1].point == (27 << 16 | 727) && sent[4].point == (27 << 16 | 739));
+    assert(sent[7].point == sent[1].point && now - start > 2500000);
+    request(); cells[2].right = 1200;
+    assert(post_row(&row, cells) == 2 && !sent_count);
+    cells[2].right = 366; row.count = 25;
+    assert(post_row(&row, cells) == 2 && !sent_count);
+    row.count = 3; row.deadline = now + 200000;
+    assert(post_row(&row, cells) != 0 && sent_count == 3);
+    request(); row.deadline = r.deadline; resize_on_move = 1;
+    assert(post_row(&row, cells) == 3 && sent_count == 1);
+}
+
 int main(void) {
+    test_sequence();
     Request r = request();
     assert(click(&r) == 0 && sent_count == 3);
     assert(sent[0].msg == 0x200 && sent[1].msg == 0x201 && sent[2].msg == 0x202);

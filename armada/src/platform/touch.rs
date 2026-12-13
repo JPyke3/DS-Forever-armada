@@ -887,6 +887,53 @@ printf 'closed\n' > "$CAPTURE.closed"
     }
 
     #[test]
+    fn one_helper_receives_the_entire_row_in_order() {
+        let f = fixture();
+        let helper = f.scratch.path().join("post-fixture.sh");
+        fs::write(
+            helper,
+            r#"
+set -eu
+pipe=$(printf '%s' "${1#Z:}" | tr '\134' '/')
+dd if="$pipe" bs=4096 count=1 status=none >> "$CAPTURE"
+"#,
+        )
+        .unwrap();
+        let a = TouchAim {
+            width: 1280,
+            height: 720,
+            left: 760.,
+            right: 766.,
+            top: 18.,
+            bottom: 20.,
+        };
+        let b = TouchAim {
+            left: 766.,
+            right: 772.,
+            ..a
+        };
+        let now = SystemTime::now();
+        assert!(
+            f.post
+                .post_sequence(&[a, TouchAim { top: 20., ..b }], now, now + POST_TIME)
+                .is_err()
+        );
+        assert!(!f.capture.exists());
+        f.post
+            .post_sequence(&[a, b, a], now, now + POST_TIME)
+            .unwrap();
+        let packet = fs::read(f.capture).unwrap();
+        assert_eq!(packet.len(), 2104 + 3 * 16);
+        assert_eq!(&packet[16..20], b"DSFR");
+        assert_eq!(&packet[20..24], &3u32.to_le_bytes());
+        assert_eq!(&packet[32..40], &18f64.to_le_bytes());
+        for (cell, aim) in packet[2104..].chunks_exact(16).zip([a, b, a]) {
+            assert_eq!(cell[..8], aim.left.to_le_bytes());
+            assert_eq!(cell[8..], aim.right.to_le_bytes());
+        }
+    }
+
+    #[test]
     fn keyboard_worker_posts_ordered_keys_to_one_helper_and_reaps_it() {
         let Fixture {
             scratch,
