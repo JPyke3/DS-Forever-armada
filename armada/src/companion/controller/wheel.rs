@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::f32::consts::TAU;
 
 use super::{Kind, Open, Pick, Rules};
-use crate::companion::{Companion, Message, Page, WheelControl, settings};
+use crate::companion::{Companion, Message, Page, WheelControl, focus, settings};
 use crate::{rooms, skin};
 
 #[derive(Clone, Copy, Debug)]
@@ -308,19 +308,19 @@ impl Wheel {
                 row(cells.into_iter().enumerate().map(|(x, index)| {
                     let face: Element<'_, Message> = if let Some(i) = index {
                         let entry = &page.entries[i];
-                        let style = if self.focus == Some(i) {
-                            skin::Button::Selected
-                        } else {
-                            skin::Button::Bronze
-                        };
                         let label = text(&entry.name).size(15).center().width(Fill).height(Fill);
-                        button(label)
-                            .on_press(Message::Wheel(Action::Inspect(i)))
-                            .style(move |theme, status| skin::button_style(theme, style, status))
-                            .padding(4)
-                            .width(Fill)
-                            .height(Fill)
-                            .into()
+                        focus::highlight(
+                            button(label)
+                                .on_press(Message::Wheel(Action::Inspect(i)))
+                                .style(|theme, status| {
+                                    skin::button_style(theme, skin::Button::Bronze, status)
+                                }),
+                            self.focus == Some(i),
+                        )
+                        .padding(4)
+                        .width(Fill)
+                        .height(Fill)
+                        .into()
                     } else if (x, y) == (2, 2) {
                         skin::heading(&page.label, 19)
                             .center()
@@ -409,11 +409,11 @@ impl Companion {
         match self.wheel.take() {
             Some(active) if active.input.kind == Kind::Pause => {
                 let previous = self.navigation.before_menu;
-                if self.relayed_pad && previous != Page::Home {
+                if self.pad_focus.active() && previous != Page::Home {
                     return self.show(previous);
                 }
-                if self.relayed_pad {
-                    self.release_relayed_pad();
+                if self.pad_focus.active() {
+                    self.release_controller();
                 } else if let Some(controls) = &mut self.controls {
                     controls.close_armada_pad();
                 }
@@ -525,7 +525,7 @@ impl Companion {
                 Named::Enter | Named::Space | Named::Escape | Named::Backspace
             )
         {
-            let revision = self.log.world.fields["spellsctl"]["wings"]["rev"].as_u64();
+            let revision = self.rooms.book.gesture(&self.log.world.fields);
             if pressed {
                 self.spellbook_keys.entry(key).or_insert(revision);
                 return Task::none();
@@ -563,6 +563,19 @@ impl Companion {
         let collections = self.page == Page::Room(crate::companion::COLLECTIONS);
         let social = self.page == Page::Room(crate::companion::SOCIAL);
         let bags = self.page == Page::Room(crate::companion::BAGS);
+        if spellbook && self.rooms.book.local_binding() {
+            use crate::input_controls::PadPress;
+            if key == Named::Tab {
+                return self.navigate_pad(if modifiers.shift() {
+                    PadPress::CancelAim
+                } else {
+                    PadPress::Start
+                });
+            }
+            if matches!(key, Named::Escape | Named::Backspace) && modifiers.is_empty() {
+                return self.back();
+            }
+        }
         if key == Named::Tab && modifiers.is_empty() && self.can_browse() && !buffs {
             return self.navigate_pad(crate::input_controls::PadPress::Select);
         }
@@ -735,7 +748,7 @@ impl Companion {
                         .as_ref()
                         .is_some_and(|preview| !preview.showing_entries()) =>
             {
-                if self.relayed_pad
+                if self.pad_focus.active()
                     && active.input.kind == Kind::Pause
                     && self.pause.focus == WheelControl::Resume
                 {
@@ -760,7 +773,7 @@ impl Companion {
             ) => {
                 if active.input.kind != Kind::Pause {
                     self.move_wheel_focus(matches!(button, PadButton::Up | PadButton::Left));
-                } else if !self.relayed_pad {
+                } else if !self.pad_focus.active() {
                     return self.wheel_shortcut(match button {
                         PadButton::Up => WheelShortcut::Emotes,
                         PadButton::Down => WheelShortcut::SitStand,

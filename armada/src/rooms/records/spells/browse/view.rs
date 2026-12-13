@@ -183,7 +183,7 @@ impl Browser<'_> {
             Some((name, msg))
         };
         style::Pager {
-            keys: display.glyphs.shoulders().1,
+            glyphs: display.glyphs,
             turns: [turn(TriggerLeft), turn(TriggerRight)],
             filter: current,
             open: if filters { None } else { self.press(FaceTop) },

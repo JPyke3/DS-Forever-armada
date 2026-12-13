@@ -1,4 +1,5 @@
 use super::*;
+use crate::companion::focus;
 use crate::rooms::{collection_style as style, search};
 use iced::widget::{button, column};
 use iced::{Degrees, Shadow, color, gradient::Linear};
@@ -150,7 +151,7 @@ impl Spread<'_> {
                 .map(|key| (String::new(), Event::Select(key).into()))
         };
         style::Pager {
-            keys: glyphs.shoulders().1,
+            glyphs,
             turns: [turn(false), turn(true)],
             filter: group.label(),
             open: Some(Event::Show(Sheet::Filter(group)).into()),
@@ -205,7 +206,7 @@ impl Spread<'_> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Icon {
-    Slot { selected: bool },
+    Slot,
     Row,
     Preview,
     Inspect,
@@ -246,14 +247,13 @@ impl Entry<'_> {
     fn icon<'a>(&self, art: &Art, kind: Icon) -> Pane<'a> {
         let size = match kind {
             Icon::Row => 44,
-            Icon::Slot { .. } => 76,
+            Icon::Slot => 76,
             Icon::Preview => 73,
             Icon::Inspect => 86,
         };
         let tint = self.tint();
         let rim = match kind {
-            Icon::Slot { selected: true } => color!(0xfffacb),
-            Icon::Slot { selected: false } | Icon::Row => Color::from_rgb(
+            Icon::Slot | Icon::Row => Color::from_rgb(
                 tint.r * 0.5 + 0.14,
                 tint.g * 0.5 + 0.10,
                 tint.b * 0.5 + 0.07,
@@ -293,16 +293,6 @@ impl Entry<'_> {
         }
         let face = container(layers);
         match kind {
-            Icon::Slot { selected: true } => face.padding(1.5).style(|_| {
-                container::Style::default()
-                    .background(color!(0xffcc53))
-                    .border(iced::border::rounded(8).width(1).color(color!(0xfffacb)))
-                    .shadow(Shadow {
-                        color: color!(0xffaf3d),
-                        blur_radius: 13.,
-                        ..Default::default()
-                    })
-            }),
             Icon::Preview => face.padding(3).style(|_| {
                 container::Style::default()
                     .background(color!(0x25170b))
@@ -337,17 +327,28 @@ impl Entry<'_> {
                 .spacing(10);
             style::tile(face, selected)
         } else {
-            let icon = self.icon(art, Icon::Slot { selected });
+            let icon = self.icon(art, Icon::Slot);
             button(container(icon).center(Fill))
                 .width(Fill)
                 .height(Fill)
-                .padding(if selected { 0. } else { 2.5 })
-                .style(|_, status| button::Style {
-                    background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                .padding(2.5)
+                .style(move |_, status| {
+                    if selected {
+                        return button::Style {
+                            border: focus::border().rounded(8),
+                            ..focus::style()
+                        };
+                    }
+                    button::Style {
+                        background: matches!(
+                            status,
+                            button::Status::Hovered | button::Status::Pressed
+                        )
                         .then(|| color!(0xffd58a, 0.28).into()),
-                    border: iced::border::rounded(8),
-                    text_color: INK,
-                    ..Default::default()
+                        border: iced::border::rounded(8),
+                        text_color: INK,
+                        ..Default::default()
+                    }
                 })
         };
         press(tile, event.into())

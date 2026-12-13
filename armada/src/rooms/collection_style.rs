@@ -65,70 +65,31 @@ pub(super) fn tile<'a>(content: impl Into<Pane<'a>>, selected: bool) -> Button<'
         .padding([0, 11])
         .center_y(Fill)
         .width(Fill);
-    let mut layers = stack![face];
-    if selected {
-        for (angle, depth) in [(0., 0.16), (90., 0.04)] {
-            layers = layers.push(container(Space::new(Fill, Fill)).style(move |_| {
-                let glow = color!(0xffb73a, 0.22);
-                container::background(
-                    Linear::new(Degrees(angle))
-                        .add_stop(0., glow)
-                        .add_stop(depth, glow.scale_alpha(0.))
-                        .add_stop(1. - depth, glow.scale_alpha(0.))
-                        .add_stop(1., glow),
-                )
-            }));
-        }
-    }
-    button(layers)
+    let tile = button(face)
         .padding(0)
         .width(Fill)
         .height(Fill)
         .clip(true)
-        .style(move |theme, state| {
-            let active =
-                selected || matches!(state, button::Status::Hovered | button::Status::Pressed);
+        .style(|theme, state| {
+            let hover = matches!(state, button::Status::Hovered | button::Status::Pressed);
             let colors = skin::colors(theme);
-            let (background, edge) = if active && skin::is_classic(theme) {
-                (
-                    Linear::new(Degrees(110.))
-                        .add_stop(0., color!(0xa65226, 0.73))
-                        .add_stop(0.75, color!(0x783118, 0.48))
-                        .add_stop(1., color!(0x9d5e27, 0.46)),
-                    color!(0xffd58a),
-                )
-            } else if active {
-                (
-                    Linear::new(Degrees(110.))
-                        .add_stop(0., colors.selected)
-                        .add_stop(1., colors.panel),
-                    colors.focus,
-                )
+            let (background, edge) = if hover {
+                (colors.selected, colors.edge)
             } else {
-                (
-                    Linear::new(Degrees(90.))
-                        .add_stop(0., color!(0x0b0909, 0.36))
-                        .add_stop(1., color!(0x181316, 0.26)),
-                    color!(0xcbb185, 0.17),
-                )
+                (color!(0x0b0909, 0.32), color!(0xcbb185, 0.17))
             };
             button::Style {
                 background: Some(background.into()),
                 text_color: colors.text,
-                border: iced::border::color(edge).width(if selected {
-                    1.5
-                } else if active {
-                    1.
-                } else {
-                    0.5
-                }),
+                border: iced::border::color(edge).width(if hover { 1. } else { 0.5 }),
                 ..Default::default()
             }
-        })
+        });
+    focus::highlight(tile, selected)
 }
 
 pub(super) struct Pager<'a> {
-    pub keys: [&'static str; 2],
+    pub glyphs: controller::Glyphs,
     pub turns: [Option<(String, Message)>; 2],
     pub filter: &'a str,
     pub open: Option<Message>,
@@ -188,7 +149,9 @@ impl Pager<'_> {
                 return Space::new(width, Fill).into();
             }
             let opacity = if target.is_some() { 1. } else { 0.35 };
-            let cap = keycap(self.keys[next as usize], opacity);
+            let cap = self.glyphs.triggers()[next as usize]
+                .opacity(opacity)
+                .view(26.);
             let arrow = label(if next { "›" } else { "‹" }, 32.)
                 .font(skin::BOOK)
                 .color(color!(0xffdf9f, opacity));
@@ -248,28 +211,4 @@ fn strip<'a>(content: Pane<'a>, width: Length) -> Button<'a, Message> {
             .then(|| color!(0x38251a, 0.6).into()),
         ..Default::default()
     })
-}
-
-fn keycap<'a>(symbol: &str, opacity: f32) -> Pane<'a> {
-    let key = label(symbol, 13.5)
-        .font(BOLD)
-        .color(color!(0xeedfc1, opacity));
-    container(key)
-        .center_x(29)
-        .center_y(26)
-        .style(move |_| {
-            container::Style::default()
-                .background(color!(0x1a1613, opacity))
-                .border(
-                    iced::border::rounded(5)
-                        .width(1)
-                        .color(color!(0x9f907a, opacity)),
-                )
-                .shadow(Shadow {
-                    color: color!(0x000000, opacity),
-                    offset: Vector::new(0., 2.),
-                    blur_radius: 1.,
-                })
-        })
-        .into()
 }

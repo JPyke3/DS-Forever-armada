@@ -3098,6 +3098,7 @@ dependencies = [
  "glib",
  "hex",
  "iced",
+ "iced_runtime",
  "image",
  "libc",
  "libloading 0.8.9",

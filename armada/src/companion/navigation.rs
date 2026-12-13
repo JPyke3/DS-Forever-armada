@@ -2,9 +2,7 @@ use std::f32::consts::FRAC_PI_4;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{Space, button, canvas, column, container, image, row, stack, text};
-use iced::{
-    Border, Color, Element, Fill, Font, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
-};
+use iced::{Color, Element, Fill, Font, Point, Rectangle, Renderer, Size, Theme, Vector, mouse};
 
 use super::{
     BAGS, CHARACTER, CHAT, Companion, Display, Message, NPC, Page, QUESTS, SOCIAL, SPELLBOOK,
@@ -475,26 +473,10 @@ impl Companion {
         } else {
             None
         };
-        let (shoulders, _) = self.controller.display().glyphs.shoulders();
+        let bumpers = self.controller.display().glyphs.bumpers();
         let neighbor = |forward: bool| {
             let next = current.adjacent(forward, self.pause.polestar);
-            let badge = container(
-                text(shoulders[forward as usize])
-                    .size(22. * scale)
-                    .font(BOLD)
-                    .style(book_title),
-            )
-            .padding([6. * scale, 10. * scale])
-            .style(move |theme| {
-                container::Style::default()
-                    .background(Color::BLACK.scale_alpha(0.50))
-                    .border(
-                        Border::default()
-                            .color(skin::colors(theme).edge)
-                            .rounded(10. * scale)
-                            .width(1.),
-                    )
-            });
+            let badge = bumpers[forward as usize].view(38. * scale);
             let name = text(groups.map_or_else(
                 || tr(next.title()),
                 |names| names[if forward { 2 } else { 0 }],
@@ -744,10 +726,6 @@ fn book_title(theme: &Theme) -> text::Style {
     }
 }
 
-const BOLD: Font = Font {
-    weight: iced::font::Weight::Bold,
-    ..Font::DEFAULT
-};
 const SKY_BYTES: &[u8] = include_bytes!("../../art/polestar-sky.jpg");
 static HALL: LazyLock<image::Handle> = LazyLock::new(|| {
     let image =
@@ -1266,18 +1244,18 @@ mod tests {
         app.log.world.in_world = true;
         let _ = app.show(Page::Room(SOCIAL));
         let _ = app.show(Page::Home);
-        let _ = app.handle_relayed_pad(PadEvent::Browse);
+        let _ = app.handle_pad(PadEvent::Browse);
         assert_eq!(app.page, Page::Room(SOCIAL));
-        let _ = app.handle_relayed_pad(PadEvent::Press(PadPress::PageLeft));
+        let _ = app.handle_pad(PadEvent::Press(PadPress::PageLeft));
         assert_eq!(app.page, Page::Room(BAGS));
-        assert!(app.relayed_pad);
-        let _ = app.handle_relayed_pad(PadEvent::Press(PadPress::Navigate(PadButton::Back)));
+        assert!(app.pad_focus.active());
+        let _ = app.handle_pad(PadEvent::Press(PadPress::Navigate(PadButton::Back)));
         assert_eq!(app.page, Page::Home);
-        assert!(!app.relayed_pad);
-        let _ = app.handle_relayed_pad(PadEvent::Browse);
+        assert!(!app.pad_focus.active());
+        let _ = app.handle_pad(PadEvent::Browse);
         assert_eq!(app.page, Page::Room(BAGS));
-        let _ = app.handle_relayed_pad(PadEvent::Press(PadPress::FaceLeft));
+        let _ = app.handle_pad(PadEvent::Press(PadPress::FaceLeft));
         assert!(app.rooms.bag_options_open());
-        assert!(!app.relayed_pad);
+        assert!(!app.pad_focus.active());
     }
 }

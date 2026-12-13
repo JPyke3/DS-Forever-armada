@@ -34,7 +34,9 @@ mod single;
 pub(crate) mod social;
 pub(crate) use single::PartyAction;
 pub(crate) mod spellbook;
-pub(crate) use pad::{PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut};
+pub(crate) use pad::{
+    PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut, native::NativePad,
+};
 use pad::{PadLayout, PadRelay, PadTap};
 use placement::CastCell;
 use settings::{Attempt, Cell, Feed, Lane, Progress};
@@ -83,6 +85,7 @@ struct Tap {
 
 enum Request {
     Tap(Tap),
+    TapSequence(Vec<Tap>),
     GameMenuKey {
         pressed: SystemTime,
         expires: SystemTime,
@@ -127,6 +130,7 @@ enum PostOrigin {
     Portrait(SystemTime),
     Pad(PadTap, u32),
     Spell,
+    SpellSave,
     Bag,
     Aura,
     Profession,
@@ -177,6 +181,21 @@ impl InputControls {
             };
             match request {
                 Request::Tap(tap) => bound.post(tap.aim, tap.published, tap.expires),
+                Request::TapSequence(taps) => {
+                    let Some(first) = taps.first() else {
+                        return Err(io::Error::other("Empty WoW input sequence."));
+                    };
+                    if taps
+                        .iter()
+                        .any(|t| t.published != first.published || t.expires != first.expires)
+                    {
+                        return Err(io::Error::other(
+                            "WoW input timing changed during the sequence.",
+                        ));
+                    }
+                    let cells: Vec<_> = taps.iter().map(|t| t.aim).collect();
+                    bound.post_sequence(&cells, first.published, first.expires)
+                }
                 Request::GameMenuKey { pressed, expires } => {
                     bound.post_key(TouchKey::Escape, pressed, expires)
                 }
@@ -751,6 +770,7 @@ impl InputControls {
                     self.cancel_spell_request();
                     self.state.spells.status = error.to_string();
                 }
+                PostOrigin::SpellSave => self.spell_save_transport_failed(error),
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
                 PostOrigin::Social => self.state.social.finish(&error.to_string()),
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
@@ -904,7 +924,7 @@ impl ControlState {
 
     fn invalidate_log(&mut self) {
         self.hub = None;
-        self.spells = Default::default();
+        self.spells.invalidate();
         self.bags.reset_reports();
         self.portrait_cell = None;
         self.live_cast_hud = false;
@@ -998,7 +1018,7 @@ impl ControlState {
                 if let Some(on) = doc.get("on").and_then(Value::as_bool) {
                     self.hub = None;
                     self.live_cast_hud = false;
-                    self.spells = Default::default();
+                    self.spells.invalidate();
                     self.bags.reset_reports();
                     self.portrait_cell = None;
                     self.feed.clear_loading();
@@ -1039,7 +1059,7 @@ impl ControlState {
                     if self.boot.is_some() {
                         self.interrupt_quit();
                         self.single = Default::default();
-                        self.spells = Default::default();
+                        self.spells.invalidate();
                         self.bags.reset_reports();
                         self.portrait_cell = None;
                         self.feed = Feed::default();

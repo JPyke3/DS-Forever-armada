@@ -25,6 +25,7 @@ use std::{
 };
 
 const POST_TIME: Duration = Duration::from_secs(3);
+const MAX_ROW_CELLS: usize = 24;
 const PATH_CHARS: usize = 1024;
 const PATH_OFFSET: usize = 56;
 const PACKET_SIZE: usize = PATH_OFFSET + 2 * PATH_CHARS;
@@ -288,7 +289,7 @@ pub(crate) fn bind_selected_game(
         })?;
     let home = glib::home_dir();
     let runtime = crate::launch::runtime_at(&home).map_err(io::Error::other)?;
-    let mut command = crate::launch::proton_command(&runtime, &game, prefix)?;
+    let mut command = crate::launch::proton_command(&runtime, &game, prefix, None)?;
     game_x11_environment(&mut command, |key| env::var_os(key));
     WinePost::bind(&command, helper)
 }
@@ -508,14 +509,57 @@ impl WinePost {
             bytes.copy_from_slice(&coordinate.to_le_bytes());
         }
 
+        self.run_packet(&packet, POST_TIME)
+    }
+
+    pub(crate) fn post_sequence(
+        &self,
+        cells: &[TouchAim],
+        published: SystemTime,
+        expires: SystemTime,
+    ) -> io::Result<()> {
+        self.check_server()?;
+        let Some(first) = cells.first() else {
+            return Err(io::Error::other("Empty WoW input sequence."));
+        };
+        if cells.len() > MAX_ROW_CELLS
+            || cells.iter().any(|cell| {
+                cell.top != first.top
+                    || cell.bottom != first.bottom
+                    || cell.width != first.width
+                    || cell.height != first.height
+            })
+        {
+            return Err(io::Error::other(
+                "WoW input sequence does not fit one TapPad row.",
+            ));
+        }
+        let mut packet = make_packet(published, expires, &self.process.game_path)?.to_vec();
+        packet[16..20].copy_from_slice(b"DSFR");
+        packet[20..24].copy_from_slice(&(cells.len() as u32).to_le_bytes());
+        packet[24..28].copy_from_slice(&first.width.to_le_bytes());
+        packet[28..32].copy_from_slice(&first.height.to_le_bytes());
+        packet[32..40].copy_from_slice(&first.top.to_le_bytes());
+        packet[40..48].copy_from_slice(&first.bottom.to_le_bytes());
+        for cell in cells {
+            packet.extend_from_slice(&cell.left.to_le_bytes());
+            packet.extend_from_slice(&cell.right.to_le_bytes());
+        }
+        let remaining = expires
+            .duration_since(SystemTime::now())
+            .map_err(io::Error::other)?;
+        self.run_packet(&packet, remaining.min(Duration::from_secs(8)) + POST_TIME)
+    }
+
+    fn run_packet(&self, packet: &[u8], timeout: Duration) -> io::Result<()> {
         let directory = tempfile::Builder::new()
             .prefix(".dsf-input-")
             .tempdir_in(self.compatibility_data())?;
         let pipe = directory.path().join("input");
         let mut channel = open_fifo(&pipe)?;
-        write_packet(&mut channel, &packet)?;
+        write_packet(&mut channel, packet)?;
         let mut helper = self.spawn_helper(&pipe)?;
-        let status = wait_with_timeout(&mut helper.0, POST_TIME)?;
+        let status = wait_with_timeout(&mut helper.0, timeout)?;
         match status.code() {
             Some(0) => Ok(()),
             Some(2) => Err(io::Error::other(
@@ -761,7 +805,7 @@ fn make_packet(
     Ok(packet)
 }
 
-fn write_packet(channel: &mut File, packet: &[u8; PACKET_SIZE]) -> io::Result<()> {
+fn write_packet(channel: &mut File, packet: &[u8]) -> io::Result<()> {
     if channel.write(packet)? == packet.len() {
         Ok(())
     } else {
@@ -883,6 +927,53 @@ printf 'closed\n' > "$CAPTURE.closed"
             capture,
             windows,
             _listener: listener,
+        }
+    }
+
+    #[test]
+    fn one_helper_receives_the_entire_row_in_order() {
+        let f = fixture();
+        let helper = f.scratch.path().join("post-fixture.sh");
+        fs::write(
+            helper,
+            r#"
+set -eu
+pipe=$(printf '%s' "${1#Z:}" | tr '\134' '/')
+dd if="$pipe" bs=4096 count=1 status=none >> "$CAPTURE"
+"#,
+        )
+        .unwrap();
+        let a = TouchAim {
+            width: 1280,
+            height: 720,
+            left: 760.,
+            right: 766.,
+            top: 18.,
+            bottom: 20.,
+        };
+        let b = TouchAim {
+            left: 766.,
+            right: 772.,
+            ..a
+        };
+        let now = SystemTime::now();
+        assert!(
+            f.post
+                .post_sequence(&[a, TouchAim { top: 20., ..b }], now, now + POST_TIME)
+                .is_err()
+        );
+        assert!(!f.capture.exists());
+        f.post
+            .post_sequence(&[a, b, a], now, now + POST_TIME)
+            .unwrap();
+        let packet = fs::read(f.capture).unwrap();
+        assert_eq!(packet.len(), 2104 + 3 * 16);
+        assert_eq!(&packet[16..20], b"DSFR");
+        assert_eq!(&packet[20..24], &3u32.to_le_bytes());
+        assert_eq!(&packet[32..40], &18f64.to_le_bytes());
+        for (cell, aim) in packet[2104..].chunks_exact(16).zip([a, b, a]) {
+            assert_eq!(cell[..8], aim.left.to_le_bytes());
+            assert_eq!(cell[8..], aim.right.to_le_bytes());
         }
     }
 

@@ -130,12 +130,15 @@ impl Search {
                 style.background = colors.panel.into();
                 style.value = colors.text;
                 style.placeholder = colors.muted;
-                style.border.color =
-                    if focused || self.is_open() || status == text_editor::Status::Focused {
+                if focused || status == text_editor::Status::Focused {
+                    style.border = crate::companion::focus::border();
+                } else {
+                    style.border.color = if self.is_open() {
                         colors.accent
                     } else {
                         colors.edge
                     };
+                }
                 style
             })
             .into()

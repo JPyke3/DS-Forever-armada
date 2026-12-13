@@ -263,24 +263,38 @@ impl View<'_> {
     fn control(
         &self,
         face: impl Into<Pane<'static>>,
-        selected: bool,
+        focused: bool,
         op: Action,
         allowed: bool,
     ) -> Pane<'static> {
-        let button = action(face, selected).width(Fill);
+        self.command(cursor_action(face, focused), op, allowed)
+    }
+
+    fn command(
+        &self,
+        button: Button<'static, Message>,
+        op: Action,
+        allowed: bool,
+    ) -> Pane<'static> {
+        let button = button.width(Fill);
         match self.capture.filter(|_| allowed) {
             Some(capture) => confirm_button(button, Message::Macro(Event::Tap(capture, op))),
             None => button.into(),
         }
     }
 
-    fn button(&self, label: impl Into<String>, op: Action, selected: bool) -> Pane<'static> {
+    fn button(&self, label: impl Into<String>, op: Action, focused: bool) -> Pane<'static> {
         self.control(
             text(label.into()).size(15).center().width(Fill),
-            selected,
+            focused,
             op,
             true,
         )
+    }
+
+    fn active_button(&self, label: impl Into<String>, op: Action, selected: bool) -> Pane<'static> {
+        let face = text(label.into()).size(15).center().width(Fill);
+        self.command(action(face, selected), op, true)
     }
 
     fn face(&self, item: &Value, label: String) -> Pane<'static> {
@@ -315,7 +329,7 @@ impl View<'_> {
                 Some((n, max)) => format!("{label}   {n} / {max}"),
                 None => label.into(),
             };
-            self.button(label, op, m["tab"] == key)
+            self.active_button(label, op, m["tab"] == key)
         };
         let cells = list(&m["cells"], 24)
             .enumerate()
@@ -502,7 +516,11 @@ impl View<'_> {
                     Some("sl") => "Slots",
                     _ => "Spells",
                 };
-                tabs = tabs.push(self.button(tr(title), Action::Pick(i as u32), pop["tab"] == *t));
+                tabs = tabs.push(self.active_button(
+                    tr(title),
+                    Action::Pick(i as u32),
+                    pop["tab"] == *t,
+                ));
             }
             contents = contents.push(tabs).push(self.button(
                 joined([tr("Search").into(), word(&pop["q"])]),
@@ -521,16 +539,15 @@ impl View<'_> {
             .enumerate()
             .map(|(i, r)| {
                 let label = option(kind, r);
-                let selected =
-                    pop["cur"] == format!("r{}", i + 1) || r["on"] == true || r["s"] == 1;
+                let focused = pop["cur"] == format!("r{}", i + 1);
+                let selected = r["on"] == true || r["s"] == 1;
                 let allowed = !label.is_empty()
                     && !flag(&r["off"])
                     && pop["base"] == base as u64
                     && (!matches!(kind, "icon") || self.writable)
                     && (r["o"] != "del" || self.writable);
-                self.control(
-                    self.face(r, label),
-                    selected,
+                self.command(
+                    focus::highlight(action(self.face(r, label), selected), focused),
                     Action::Pick((base + i) as u32),
                     allowed,
                 )
@@ -662,7 +679,7 @@ impl View<'_> {
                 heading(prompt),
                 preview,
                 row![
-                    self.button("Cancel", Action::Back, true),
+                    self.active_button("Cancel", Action::Back, true),
                     self.control(text(tr(ask)), false, Action::Confirm, self.writable)
                 ]
                 .spacing(8)

@@ -4,6 +4,7 @@ mod display;
 mod gamepad;
 mod log_watch;
 pub(crate) mod overlay;
+pub(crate) mod pad_link;
 pub(crate) mod touch;
 
 pub(crate) use display::{

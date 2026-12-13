@@ -222,7 +222,7 @@ impl State {
                 _ => " ",
             };
             confirm_button(
-                action(
+                crate::rooms::cursor_action(
                     row![
                         text(mark)
                             .shaping(Shaping::Advanced)

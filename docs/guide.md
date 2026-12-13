@@ -63,9 +63,9 @@ In Thor Gaming Mode, the upper display shows setup, Battle.net entry, and the la
 
 On a single Steam display with X11 or XWayland, the companion appears over the game when you enter the world. Tap **Chat**, **Quests**, the map or **Bags** to open a room. In Chat, **Type** opens the companion keyboard. On the map, **Y** switches between the compact view and the larger map with buffs, debuffs and mail. Press **B** to close a detail or return to the game. Hold a party row to set focus. Starting Respec outside Steam on one display keeps the companion windowed.
 
-In Desktop Mode or Gaming Mode, press **Start** while WoW has focus and you're out of combat to open the companion's ring. Aim at a room and let the stick return to center. Use the bumpers to change ring pages and the D-pad for the four shortcuts below the ring. To confirm with a button, choose the button under **Settings → Controller → Pause menu → Pick**.
+With standard controls in Desktop Mode or Gaming Mode, press **Start** while WoW has focus and you're out of combat to open the companion's ring. Aim at a room and let the stick return to center. Use the bumpers to change ring pages and the D-pad for the four shortcuts below the ring. To confirm with a button, choose the button under **Settings → Controller → Pause menu → Pick**.
 
-On two screens, tap **Browse** on Home or press **Select** to return to the last main room. The shortcut uses the default UI-focus key when it's available. Party mode and pending invitations keep priority. Tap the room title or press **Start** to reopen the ring. Combat returns the controller to WoW.
+With standard controls on two screens, tap **Browse** on Home or press **Select** to return to the last main room. The shortcut uses the default UI-focus key when it's available. Party mode and pending invitations keep priority. Tap the room title or press **Start** to reopen the ring. Combat returns the controller to WoW.
 
 - **Bumpers** follow the room names in the header. In Polestar, the header also shows neighboring action groups.
 - **Triggers** or a horizontal swipe turn pages in Bags, Spellbook and Friends. Use the D-pad within the grid. Press the filter button twice to switch between Overview and Details.
@@ -99,6 +99,16 @@ APPIMAGE_EXTRACT_AND_RUN=1 %command%
 ```
 
 To open setup directly from Steam, use `%command% --choose`. Put any ARM64 Proton or graphics environment variables before `%command%`. This AppImage requires AArch64 Armada Linux. [Tested compatibility stack](ui-parity.md#current-thor-checkpoint)
+
+### Controller focus on Thor
+
+Dual-screen Gaming Mode enables experimental controller focus when you use the companion. Use one Steam Input gamepad with the **Gamepad** layout. Respec reserves **Start** and **Select** for the whole session.
+
+Once you enter the world, press **Start** for the ring or **Select** for the last room, even in combat. A blue halo surrounds the lower screen and an arrow points down from the darkened edge of the upper screen. Click the left stick on the ring for power options.
+
+Press **Select** again to return control to WoW. Opening live bag actions also returns control to WoW. Release held buttons and center the sticks before using them again.
+
+Rumble is unavailable in this mode. If Steam disconnects the virtual pad, relaunch the game to reconnect it. To restore standard controls, set the shortcut’s **Launch Options** to `DSF_CONTROLLER_FOCUS=0 %command%`. If you already have launch options, prefix them with `DSF_CONTROLLER_FOCUS=0`.
 
 ## Build the AppImage
 

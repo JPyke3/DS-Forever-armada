@@ -519,14 +519,17 @@ pub(super) fn view<'a>(
     if state.tab.favorites() {
         let favorites = state.favorites[state.tab as usize];
         tools = tools.push(press(
-            action(
-                text(if favorites {
-                    "Favorites only"
-                } else {
-                    "All items"
-                })
-                .size(15),
-                favorites || state.focus == Focus::Favorites,
+            focus::highlight(
+                action(
+                    text(if favorites {
+                        "Favorites only"
+                    } else {
+                        "All items"
+                    })
+                    .size(15),
+                    favorites,
+                ),
+                state.focus == Focus::Favorites,
             ),
             message(Event::Favorites),
         ));
@@ -573,7 +576,11 @@ pub(super) fn view<'a>(
             .spacing(8)
             .align_y(iced::Alignment::Center);
         rows = rows.push(press(
-            action(line, i == Some(index)).width(Fill),
+            focus::highlight(
+                action(line, i == Some(index)),
+                i == Some(index) && state.focus == Focus::List,
+            )
+            .width(Fill),
             message(Event::Select(item.key())),
         ));
     }
@@ -618,7 +625,8 @@ pub(super) fn view<'a>(
         details = details.push(note("WoW’s heirloom filter is on."));
     }
     for (n, (label, op)) in state.buttons(data, selected).into_iter().enumerate() {
-        let button = action(text(label).size(15), state.focus == Focus::Button(n)).width(Fill);
+        let button =
+            cursor_action(text(label).size(15), state.focus == Focus::Button(n)).width(Fill);
         let control: Pane = if let Some(c) = controls
             && c.collection_enabled(data, &op)
             && let Some(capture) = c.book_capture(Page::Collections)

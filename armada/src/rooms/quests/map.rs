@@ -272,7 +272,7 @@ impl State {
                     face = face.push(note(status));
                 }
                 list = list.push(press(
-                    action(face, i == log.index && in_list).width(Fill),
+                    cursor_action(face, i == log.index && in_list).width(Fill),
                     msg(Action::Select(q.key.clone())),
                 ));
             }

@@ -47,6 +47,10 @@ IMPORT int PostMessageW(Handle, Dword, uintptr_t, intptr_t);
 #define MK_LBUTTON 1
 #define MK_RBUTTON 2
 #define HOLD_MS 16
+#define ROW_TAG 0x52465344u
+#define ROW_LIMIT 24
+#define TAPPAD_DEBOUNCE_MS 300
+#define ROW_STEP_MS 48
 #define FRESH_TICKS 200000000ULL
 #define KEYBOARD_TAG 0x44534b42u
 #define POINTER_TAG 0x44535054u
@@ -72,6 +76,19 @@ typedef struct {
     Dword tag, kind, x, y, reserved[6];
     Wide path[PATH_CHARS];
 } PointerRequest;
+
+typedef struct {
+    uint64_t published, deadline;
+    Dword tag, count, width, height;
+    double top, bottom;
+    uint64_t reserved;
+    Wide path[PATH_CHARS];
+} RowRequest;
+
+typedef struct { double left, right; } Cell;
+
+_Static_assert(sizeof(RowRequest) == sizeof(Request), "Row header layout");
+_Static_assert(sizeof(Cell) == 16, "Row cell layout");
 
 enum PointerAction { MOVE, LEFT_CLICK, RIGHT_CLICK };
 
@@ -180,21 +197,52 @@ static int post_point(const Target *first, uint64_t published, uint64_t deadline
     return 0;
 }
 
-static int click(const Request *r) {
-    if (!game_path(r->path) || r->width < 100 || r->width > 16384 || r->height < 100 || r->height > 16384
-            || !(0 <= r->left && r->left + 1 < r->right && r->right <= r->width
-              && 0 <= r->top && r->top + 1 < r->bottom && r->bottom <= r->height)
-            || !fresh(r->published, r->deadline)) return 2;
+static int post_cells(const Wide *path, uint64_t published, uint64_t deadline, Dword width,
+                      Dword height, double top, double bottom, const Cell *cells, Dword count) {
+    if (!count || count > ROW_LIMIT || !game_path(path) || width < 100 || width > 16384
+            || height < 100 || height > 16384 || !(0 <= top && top + 1 < bottom && bottom <= height)
+            || !fresh(published, deadline)) return 2;
     Target first;
-    if (!SetProcessDpiAwarenessContext((Handle)(intptr_t)-4) || !find(r->path, r->published, &first)) return 3;
+    if (!SetProcessDpiAwarenessContext((Handle)(intptr_t)-4) || !find(path, published, &first)) return 3;
     int w = first.rect.right, h = first.rect.bottom;
     if (!valid_rect(first.rect)) return 4;
-    double shape = (double)w / h - (double)r->width / r->height;
+    double shape = (double)w / h - (double)width / height;
     if (shape < -0.02 || shape > 0.02) return 4;
-    int x = client_pixel(r->left, r->right, r->width, w);
-    int y = client_pixel(r->top, r->bottom, r->height, h);
-    if (x < 0 || y < 0) return 4;
-    return post_point(&first, r->published, r->deadline, x, y, LEFT_CLICK);
+    int y = client_pixel(top, bottom, height, h), x[ROW_LIMIT];
+    if (y < 0) return 4;
+    for (unsigned i = 0; i < count; ++i) {
+        double left = cells[i].left, right = cells[i].right;
+        if (!(0 <= left && left + 1 < right && right <= width)) return 2;
+        x[i] = client_pixel(left, right, width, w);
+        if (x[i] < 0) return 4;
+    }
+    unsigned at[ROW_LIMIT], elapsed = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (i) {
+            unsigned next = elapsed + ROW_STEP_MS;
+            for (unsigned j = 0; j < i; ++j)
+                if (x[i] == x[j] && next < at[j] + TAPPAD_DEBOUNCE_MS)
+                    next = at[j] + TAPPAD_DEBOUNCE_MS;
+            Sleep(next - elapsed - HOLD_MS);
+            elapsed = next;
+        }
+        at[i] = elapsed;
+        int result = post_point(&first, published, deadline, x[i], y, LEFT_CLICK);
+        if (result) return result;
+    }
+    return 0;
+}
+
+static int click(const Request *r) {
+    Cell cell = {r->left, r->right};
+    return post_cells(r->path, r->published, r->deadline, r->width, r->height,
+                      r->top, r->bottom, &cell, 1);
+}
+
+static int post_row(const RowRequest *r, const Cell *cells) {
+    if (r->tag != ROW_TAG || r->reserved) return 2;
+    return post_cells(r->path, r->published, r->deadline, r->width, r->height,
+                      r->top, r->bottom, cells, r->count);
 }
 
 static int pointer(const PointerRequest *r, Target *bound) {
@@ -266,7 +314,7 @@ static int read_packet(Handle input, void *packet, Dword size) {
     return 1;
 }
 
-typedef union { Request tap; KeyRequest key; PointerRequest pointer; } Packet;
+typedef union { RowRequest row; Request tap; KeyRequest key; PointerRequest pointer; } Packet;
 
 static int channel(Handle input, Wide *name, Packet *request) {
     static const Wide suffix[] = u".ack";
@@ -297,9 +345,17 @@ void entry(void) {
     static Wide name[PATH_CHARS];
     Handle input = input_channel(name);
     Dword status = 9;
-    if (read_packet(input, &request, sizeof(request)))
-        status = request.key.tag == KEYBOARD_TAG || request.key.tag == POINTER_TAG
-            ? channel(input, name, &request) : click(&request.tap);
+    if (read_packet(input, &request, sizeof(request))) {
+        if (request.key.tag == ROW_TAG) {
+            Cell cells[ROW_LIMIT];
+            Dword count = request.row.count;
+            if (count && count <= ROW_LIMIT && read_packet(input, cells, count * sizeof(Cell)))
+                status = post_row(&request.row, cells);
+        } else {
+            status = request.key.tag == KEYBOARD_TAG || request.key.tag == POINTER_TAG
+                ? channel(input, name, &request) : click(&request.tap);
+        }
+    }
     CloseHandle(input);
     ExitProcess(status);
 }

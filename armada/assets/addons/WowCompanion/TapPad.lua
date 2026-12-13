@@ -538,7 +538,7 @@ function pad.secureRow(name, ncols, init, onClick, opts)
         end
         r.secure = true
     end
-    r.n = math.max(0, math.min(ncols or 0, COLS))
+    r.n = math.max(0, math.min(ncols or 0, name == "spells" and 60 or COLS))
     r.init, r.onClick, r.built = init, onClick, false
     r.onPress = type(opts) == "table" and opts.onPress == true
     pad.buildSecure()

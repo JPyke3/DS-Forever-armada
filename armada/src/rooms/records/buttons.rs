@@ -1,5 +1,6 @@
 use super::{Art, PAD_POSITIONS, button_name, cast_belt, cast_slot_name, pad_badge};
 use crate::companion::controller::{Display, Face, skills};
+use crate::companion::focus;
 use crate::input_controls::{
     InputControls,
     spellbook::{BarLayer, BarSlot, BarTarget, Edit, Side, Situation, SpellAction},
@@ -110,10 +111,20 @@ impl<'a> Editor<'a> {
     fn control(
         &self,
         content: impl Into<Pane<'static>>,
-        selected: bool,
+        focused: bool,
         edit: Option<Edit>,
     ) -> Pane<'static> {
-        let button = action(content, selected).padding([6, 8]);
+        self.option(content, false, focused, edit)
+    }
+
+    fn option(
+        &self,
+        content: impl Into<Pane<'static>>,
+        selected: bool,
+        focused: bool,
+        edit: Option<Edit>,
+    ) -> Pane<'static> {
+        let button = focus::highlight(action(content, selected), focused).padding([6, 8]);
         let edit = edit.filter(|e| {
             !matches!(e, Edit::Tab(_))
                 || !matches!(
@@ -137,8 +148,17 @@ impl<'a> Editor<'a> {
         }
     }
 
-    fn choice(&self, caption: &str, selected: bool, edit: Edit) -> Pane<'static> {
-        self.control(text(tr(caption).to_string()).size(15), selected, Some(edit))
+    fn choice(&self, caption: &str, focused: bool, edit: Edit) -> Pane<'static> {
+        self.control(text(tr(caption).to_string()).size(15), focused, Some(edit))
+    }
+
+    fn tab(&self, caption: &str, active: bool, focused: bool, edit: Edit) -> Pane<'static> {
+        self.option(
+            text(tr(caption).to_string()).size(15),
+            active,
+            focused,
+            Some(edit),
+        )
     }
 
     pub(super) fn tabs(&self) -> Pane<'static> {
@@ -152,7 +172,17 @@ impl<'a> Editor<'a> {
             ]
             .into_iter()
             .filter(|(tab, _)| *tab != Party || self.cursor.party_enabled || self.tab == Party)
-            .map(|(tab, name)| self.choice(name, self.tab == tab, Edit::Tab(tab))),
+            .map(|(tab, name)| {
+                let active = self.tab == tab;
+                self.tab(
+                    name,
+                    active,
+                    active
+                        && self.focus == Focus::Buttons
+                        && self.cursor.focus.as_deref() == Some("tabs"),
+                    Edit::Tab(tab),
+                )
+            }),
         )
     }
 
@@ -231,20 +261,19 @@ impl<'a> Editor<'a> {
     fn grid(&self) -> Pane<'static> {
         let set_count = if self.tab == Situation::Party { 3 } else { 4 };
         let mut grid = column![tabs(
-            ["Base", "ZL", "ZR", "ZL + ZR"]
-                .into_iter()
+            self.display
+                .glyphs
+                .layers()
+                .iter()
                 .take(set_count)
                 .enumerate()
                 .map(|(i, name)| {
                     let set = i as u8 + 1;
                     let on_set = matches!(self.cursor.focus.as_deref(), Some("sets" | "psets"));
-                    self.choice(
+                    self.tab(
                         name,
-                        if on_set {
-                            self.cursor.row == Some(i as i64 + 1)
-                        } else {
-                            set == self.set
-                        },
+                        set == self.set,
+                        on_set && self.cursor.row == Some(i as i64 + 1),
                         Edit::Layer(set),
                     )
                 })
@@ -287,13 +316,17 @@ impl<'a> Editor<'a> {
                     };
                     face = face.push(text(label).size(12).center());
                 }
-                let button = self.control(
+                let active = self.bar.is_none() && pos == self.pos;
+                let on_grid = matches!(self.cursor.focus.as_deref(), Some("buttons" | "pdiam"))
+                    || matches!(self.focus, Focus::Moving(..));
+                let button = self.option(
                     container(face)
                         .width(Fill)
                         .height(58)
                         .align_x(Alignment::Center)
                         .align_y(Alignment::Center),
-                    self.bar.is_none() && pos == self.pos,
+                    active,
+                    active && on_grid,
                     (!locked && !(self.bar.is_some() && matches!(self.focus, Focus::Moving(..))))
                         .then_some(Edit::Select(pos)),
                 );
@@ -393,7 +426,7 @@ impl<'a> Editor<'a> {
                         ("button", &self.name(pos.clamp(1, 8) as u8)),
                         (
                             "layer",
-                            &tr(["Base", "ZL", "ZR", "ZL + ZR"][set.clamp(1, 4) as usize - 1]),
+                            &tr(&self.display.glyphs.layers()[set.clamp(1, 4) as usize - 1]),
                         ),
                     ],
                 )))
@@ -546,11 +579,8 @@ impl<'a> Editor<'a> {
                 .take(if spells_only { 2 } else { 4 })
                 .enumerate()
                 .map(|(i, (key, name))| {
-                    self.choice(
-                        name,
-                        ch.list.as_deref() == Some(key),
-                        Edit::List(i as u8 + 1),
-                    )
+                    let active = ch.list.as_deref() == Some(key);
+                    self.tab(name, active, active && ch.tabs, Edit::List(i as u8 + 1))
                 }),
             ));
         }
@@ -751,9 +781,10 @@ impl<'a> Editor<'a> {
                     } else {
                         Edit::Timing(val)
                     };
-                    self.control(
+                    self.option(
                         text(tr(name).to_string()).size(14),
                         i == chosen,
+                        selected && i == chosen,
                         (!(edit == Edit::Timing(4) && self.set == 4)).then_some(edit),
                     )
                 });

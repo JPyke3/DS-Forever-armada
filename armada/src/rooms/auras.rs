@@ -2,7 +2,8 @@ use super::{
     Art, GOLD, INK, MUTED, Message, Pane, SERIF, World, action, heading, image_at, note,
     pane_scroll, panel, press, skin, tr,
 };
-use crate::companion::controller::{Display, Face};
+use crate::companion::controller::{ButtonGlyph, Display, Face};
+use crate::companion::focus;
 use crate::input_controls::InputControls;
 use crate::platform::PadButton;
 use crate::world::{Aura, Auras};
@@ -579,16 +580,15 @@ fn grid_view(
                         .padding(4)
                         .width(pitch)
                         .style(move |_, status| {
+                            if active {
+                                return focus::style();
+                            }
                             let hover =
                                 matches!(status, button::Status::Hovered | button::Status::Pressed);
                             button::Style {
-                                background: (active || hover)
+                                background: hover
                                     .then(|| Color::from_rgba(0.9, 0.65, 0.08, 0.17).into()),
-                                border: Border {
-                                    color: GOLD,
-                                    width: if active { 3. } else { 0. },
-                                    radius: 5.into(),
-                                },
+                                border: iced::border::rounded(5),
                                 ..Default::default()
                             }
                         })
@@ -686,7 +686,9 @@ fn details<'a>(
         && controls.is_some_and(|c| c.can_remove_buff(auras, id))
     {
         let badge = display.command_badge(Face::A);
-        let remove = row![text(badge.symbol).color(badge.ink), text(tr("Remove"))].spacing(8);
+        let remove = row![ButtonGlyph::Face(badge).view(20.), text(tr("Remove"))]
+            .align_y(Alignment::Center)
+            .spacing(8);
         footer = footer
             .push(horizontal_space())
             .push(action(remove, false).on_press(Message::Aura(Event::Remove(id))));
@@ -705,8 +707,7 @@ fn details<'a>(
         .style(move |theme| {
             let mut style = skin::panel(theme);
             if focused {
-                style.border.color = GOLD;
-                style.border.width = 3.;
+                style.border = focus::border();
             }
             style
         })

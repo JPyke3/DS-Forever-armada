@@ -564,17 +564,8 @@ impl Companion {
                 .padding([7, 12])
                 .width(Fill)
                 .height(58)
-                .style(move |theme, status| {
-                    skin::button_style(
-                        theme,
-                        if selected {
-                            skin::Button::Selected
-                        } else {
-                            skin::Button::Bronze
-                        },
-                        status,
-                    )
-                });
+                .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status));
+                let face = focus::highlight(face, selected);
                 let row: Element<_> =
                     if !space.blocked && entry.cell.is_some() && (space.quest_log || selected) {
                         focus::guarded_press(
@@ -692,24 +683,26 @@ impl Companion {
             } else {
                 None
             };
-            let label = hint.map_or_else(
-                || label.to_owned(),
-                |face| format!("{}   {label}", display.command_badge(face).symbol),
-            );
-            let face =
-                button(text(label).size(17))
-                    .padding([10, 18])
-                    .style(move |theme, status| {
-                        skin::button_style(
-                            theme,
-                            if primary {
-                                skin::Button::Selected
-                            } else {
-                                skin::Button::Bronze
-                            },
-                            status,
-                        )
-                    });
+            let caption = row![]
+                .push_maybe(hint.map(|face| {
+                    controller::ButtonGlyph::Face(display.command_badge(face)).view(22.)
+                }))
+                .push(text(label).size(17))
+                .spacing(8)
+                .align_y(iced::Alignment::Center);
+            let face = button(caption)
+                .padding([10, 18])
+                .style(move |theme, status| {
+                    skin::button_style(
+                        theme,
+                        if primary {
+                            skin::Button::Selected
+                        } else {
+                            skin::Button::Bronze
+                        },
+                        status,
+                    )
+                });
             let choice = if self.controls.is_some()
                 && self
                     .log

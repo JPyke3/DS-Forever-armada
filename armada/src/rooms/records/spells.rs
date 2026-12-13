@@ -11,10 +11,14 @@ use iced::{Alignment, Border, Color};
 use std::time::Instant;
 
 mod browse;
+mod local;
+mod local_dialog;
 mod wings;
 
 use browse::Browser;
 pub(crate) use browse::Cursor;
+pub(crate) use local::Stamp;
+use local::{Edit, Phase, Snapshot};
 
 // Book.lua still reports a two-column, three-row page within one skill line.
 const WIRE_PAGE: usize = 6;
@@ -23,6 +27,15 @@ const WIRE_PAGE: usize = 6;
 pub(crate) enum Event {
     Select(Cursor),
     Preview(u8),
+    Begin(Spell, Cursor),
+    Edit(Stamp, Edit),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gesture {
+    Browse,
+    Local(Stamp),
+    Captured(u64),
 }
 
 #[derive(Default)]
@@ -31,6 +44,9 @@ pub(crate) struct State {
     followed: Option<Selection>,
     trigger: u8,
     preview: wings::Preview,
+    local: Option<local::Session>,
+    generation: u64,
+    local_notice: String,
 }
 
 #[derive(PartialEq)]
@@ -87,11 +103,68 @@ fn target(fields: &Value) -> Option<Target<'_>> {
 }
 
 impl State {
-    pub(crate) fn update(&mut self, event: Event) {
+    pub(crate) fn update(&mut self, event: Event, fields: &Value) -> Option<SpellAction> {
         match event {
-            Event::Select(cursor) => self.cursor = cursor,
-            Event::Preview(set) => self.preview.select(set),
+            Event::Select(cursor) if !self.binding(fields) => {
+                self.cursor = cursor;
+                self.local_notice.clear();
+            }
+            Event::Preview(set @ 1..=4) if self.local.is_none() => self.preview.select(set),
+            Event::Begin(spell, cursor) => self.begin(fields, spell, cursor),
+            Event::Edit(stamp, edit) => return self.apply_edit(fields, stamp, edit),
+            _ => {}
         }
+        None
+    }
+
+    pub(crate) fn local_binding(&self) -> bool {
+        self.local.is_some()
+    }
+
+    pub(crate) fn local_saving(&self) -> bool {
+        self.local
+            .as_ref()
+            .is_some_and(|session| matches!(session.phase, Phase::Saving))
+    }
+
+    pub(crate) fn local_reviewing(&self) -> bool {
+        self.local
+            .as_ref()
+            .is_some_and(|session| matches!(session.phase, Phase::Review { .. }))
+    }
+
+    pub(crate) fn accepts_pad_press(&self, at: Instant) -> bool {
+        self.local
+            .as_ref()
+            .is_none_or(|session| match session.phase {
+                Phase::Review { opened, .. } => at >= opened,
+                _ => true,
+            })
+    }
+
+    pub(crate) fn local_back(&self, fields: &Value) -> Option<Msg> {
+        self.local_binding().then(|| {
+            Msg::Book(Event::Edit(
+                self.stamp(Snapshot::read(fields).as_ref()),
+                Edit::Back,
+            ))
+        })
+    }
+
+    pub(crate) fn gesture(&self, fields: &Value) -> Gesture {
+        if self.local_binding() {
+            return Gesture::Local(self.stamp(Snapshot::read(fields).as_ref()));
+        }
+        fields["spellsctl"]["wings"]["rev"]
+            .as_u64()
+            .map_or(Gesture::Browse, Gesture::Captured)
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.local = None;
+        self.local_notice.clear();
+        self.followed = None;
+        self.generation += 1;
     }
 
     pub(crate) fn trigger(&mut self, layer: Option<TriggerLayer>) {
@@ -113,7 +186,8 @@ impl State {
     }
 
     pub(crate) fn binding(&self, fields: &Value) -> bool {
-        fields["spellsctl"]["wings"]["rev"].is_u64() && target(fields).is_some()
+        self.local_binding()
+            || (fields["spellsctl"]["wings"]["rev"].is_u64() && target(fields).is_some())
     }
 
     pub(crate) fn follow(&mut self, fields: &Value) {
@@ -126,6 +200,11 @@ impl State {
             tabs: ctl["tabs"] == true,
             binding: ctl["mode"] == "bind",
         });
+        if self.local_binding() {
+            self.followed = next;
+            self.sync_local(fields, Snapshot::read(fields).as_ref());
+            return;
+        }
         if self.followed == next {
             return;
         }
@@ -146,6 +225,9 @@ impl State {
         use PadPress::*;
         let ctl = &fields["spellsctl"];
         let book = &fields["spellbook"];
+        if let Some(session) = &self.local {
+            return self.local_press(session, fields, key);
+        }
         if let Some(Target { dest, spell, .. }) = target(fields) {
             if key == Navigate(Back)
                 && (self.trigger <= 1
@@ -200,9 +282,17 @@ impl State {
         status: &str,
         animate: bool,
     ) -> Pane<'a> {
+        if let Some(session) = &self.local {
+            return self.local_dialog(session, fields, art, display);
+        }
         if let Some(binding) = target(fields) {
             return self.dialog(binding, fields, art, display, status);
         }
+        let status = if self.local_notice.is_empty() {
+            status
+        } else {
+            &self.local_notice
+        };
         let room = spellbook(&fields["spellbook"], self.cursor.rank);
         let Some(browser) = Browser::new(&room, fields, self.cursor) else {
             let message = if !status.is_empty() {
@@ -315,17 +405,9 @@ impl State {
         let mut header = row![picture(art, icon, &name, 45), title.width(Fill)]
             .spacing(12)
             .align_y(Alignment::Center);
-        let command = |face, caption| {
-            row![
-                ButtonGlyph::Face(display.command_badge(face)).view(23.),
-                text(tr(caption)).size(16),
-            ]
-            .align_y(Alignment::Center)
-            .spacing(8)
-        };
         if let Some(back) = intent(ctl, spell, BindingOp::Back) {
             header = header.push(
-                action(command(Face::B, "Cancel"), false)
+                action(command(display, Face::B, "Cancel"), false)
                     .padding([8, 16])
                     .on_press_maybe(w["review"].is_null().then_some(back)),
             );
@@ -423,44 +505,22 @@ impl State {
                 .into();
         };
         let review = &w["review"];
-        let diagram = wings::Diagram::new(&self.preview, spell, revision, w, display, art);
-        let active = diagram.active;
-        page = page.push(canvas(diagram).width(Fill).height(Fill));
+        let diagram = wings::Diagram::new(
+            &self.preview,
+            wings::Input::Captured { spell, revision },
+            w,
+            count(&review["set"])
+                .filter(|i| (1..=4).contains(i))
+                .map(|i| i as u8),
+            display,
+            art,
+        );
         let help = if info.is_empty() {
             tr("Tap a slot or press a button. Hold to assign its alternate.")
         } else {
             tr(info)
         };
-        page = page
-            .push(iced::widget::horizontal_rule(1))
-            .push(row![
-                heading(layer(active, display))
-                    .size(18)
-                    .color(wings::accent(active))
-                    .width(Fill),
-                text(tr("D-pad on left    /    Face on right"))
-                    .size(14)
-                    .color(MUTED)
-            ])
-            .push(row![
-                text(help.to_string()).size(14).width(Fill),
-                text(tr("H   Hold      2×   Double tap"))
-                    .size(13)
-                    .color(MUTED)
-            ]);
-        let page = container(page)
-            .padding(9)
-            .width(Fill)
-            .height(Fill)
-            .style(|_| {
-                container::Style::default()
-                    .background(color("#100f12"))
-                    .border(Border {
-                        color: color("#967343"),
-                        radius: 9.0.into(),
-                        width: 1.0,
-                    })
-            });
+        let page = wing_page(page, diagram, help, display);
         let (Some(set), Some(pos)) = (
             count(&review["set"]).filter(|s| (1..=4).contains(s)),
             count(&review["pos"]).filter(|p| (1..=10).contains(p)),
@@ -488,32 +548,18 @@ impl State {
         ]
         .spacing(9)
         .align_y(Alignment::Center);
-        let skill = |icon, name: &str, rank: &Value| {
-            column![
-                picture(art, icon, name, 60),
-                text(name.to_owned()).center().font(SERIF).size(18)
-            ]
-            .push_maybe(
-                rank.as_str()
-                    .filter(|rank| !rank.is_empty())
-                    .map(|rank| text(rank.to_owned()).size(14).color(MUTED)),
-            )
-            .width(Fill)
-            .spacing(5)
-            .align_x(Alignment::Center)
-        };
         let mut modal = column![
             heading(tr_format("Replace {name}?", &[("name", &old_name)]))
                 .center()
                 .size(26),
             target,
             row![
-                skill(icon_id(&old["i"]), &old_name, &review["rank"]),
+                skill(art, icon_id(&old["i"]), &old_name, &review["rank"]),
                 text("→")
                     .shaping(text::Shaping::Advanced)
                     .size(30)
                     .color(GOLD),
-                skill(icon, &name, &item["sub"])
+                skill(art, icon, &name, &item["sub"])
             ]
             .align_y(Alignment::Center),
         ]
@@ -531,13 +577,19 @@ impl State {
         if !info.is_empty() {
             modal = modal.push(note(tr(info).to_owned()));
         }
-        let back = action(container(command(Face::B, "Back")).center_x(Fill), true)
-            .width(Fill)
-            .padding(9);
-        let replace = action(container(command(Face::A, "Replace")).center_x(Fill), false)
-            .padding(9)
-            .style(|t, s| skin::button_style(t, skin::Button::Red, s))
-            .width(Fill);
+        let back = action(
+            container(command(display, Face::B, "Back")).center_x(Fill),
+            true,
+        )
+        .width(Fill)
+        .padding(9);
+        let replace = action(
+            container(command(display, Face::A, "Replace")).center_x(Fill),
+            false,
+        )
+        .padding(9)
+        .style(|t, s| skin::button_style(t, skin::Button::Red, s))
+        .width(Fill);
         modal = modal.push(
             row![
                 focus::confirm_button(back, intent(ctl, spell, BindingOp::Back).unwrap()),
@@ -545,28 +597,102 @@ impl State {
             ]
             .spacing(16),
         );
-        let panel = container(modal)
-            .padding(22)
-            .width(Fill)
-            .max_width(485)
-            .style(|_| {
-                container::Style::default()
-                    .background(color("#251d18"))
-                    .border(Border {
-                        color: GOLD,
-                        width: 1.5,
-                        radius: 10.0.into(),
-                    })
-            });
-        stack![
-            page,
-            container(panel)
-                .center_x(Fill)
-                .center_y(Fill)
-                .style(|_| container::Style::default().background(Color::BLACK.scale_alpha(0.7)))
-        ]
-        .into()
+        review_panel(page, modal)
     }
+}
+
+fn command(display: Display, face: Face, caption: &'static str) -> iced::widget::Row<'static, Msg> {
+    row![
+        ButtonGlyph::Face(display.command_badge(face)).view(23.),
+        text(tr(caption)).size(16),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(8)
+}
+
+fn skill<'a>(
+    art: &Art,
+    icon: Option<u32>,
+    name: &str,
+    rank: &Value,
+) -> iced::widget::Column<'a, Msg> {
+    column![
+        picture(art, icon, name, 60),
+        text(name.to_owned()).center().font(SERIF).size(18)
+    ]
+    .push_maybe(
+        rank.as_str()
+            .filter(|rank| !rank.is_empty())
+            .map(|rank| text(rank.to_owned()).size(14).color(MUTED)),
+    )
+    .width(Fill)
+    .spacing(5)
+    .align_x(Alignment::Center)
+}
+
+fn wing_page<'a>(
+    mut page: iced::widget::Column<'a, Msg>,
+    diagram: wings::Diagram,
+    help: &str,
+    display: Display,
+) -> Pane<'a> {
+    let active = diagram.active;
+    page = page.push(canvas(diagram).width(Fill).height(Fill));
+    page = page
+        .push(iced::widget::horizontal_rule(1))
+        .push(row![
+            heading(layer(active, display))
+                .size(18)
+                .color(wings::accent(active))
+                .width(Fill),
+            text(tr("D-pad on left    /    Face on right"))
+                .size(14)
+                .color(MUTED)
+        ])
+        .push(row![
+            text(help.to_string()).size(14).width(Fill),
+            text(tr("H   Hold      2×   Double tap"))
+                .size(13)
+                .color(MUTED)
+        ]);
+    container(page)
+        .padding(9)
+        .width(Fill)
+        .height(Fill)
+        .style(|_| {
+            container::Style::default()
+                .background(color("#100f12"))
+                .border(Border {
+                    color: color("#967343"),
+                    radius: 9.0.into(),
+                    width: 1.0,
+                })
+        })
+        .into()
+}
+
+fn review_panel<'a>(page: Pane<'a>, modal: iced::widget::Column<'a, Msg>) -> Pane<'a> {
+    let panel = container(modal)
+        .padding(22)
+        .width(Fill)
+        .max_width(485)
+        .style(|_| {
+            container::Style::default()
+                .background(color("#251d18"))
+                .border(Border {
+                    color: GOLD,
+                    width: 1.5,
+                    radius: 10.0.into(),
+                })
+        });
+    stack![
+        page,
+        container(panel)
+            .center_x(Fill)
+            .center_y(Fill)
+            .style(|_| container::Style::default().background(Color::BLACK.scale_alpha(0.7)))
+    ]
+    .into()
 }
 
 #[cfg(test)]
@@ -584,21 +710,173 @@ mod tests {
         ]}})
     }
 
+    fn cached_fields() -> Value {
+        let mut fields = fields();
+        let wing = |form, fight| {
+            json!({"form":form,"fight":fight,"page":1,"sets":[
+                [{},{"locked":true}],
+                [{"canHold":true,"press":{"id":90,"n":"Old press"},"alt":{"id":91,"n":"Old hold"}}],
+                [],
+                []
+            ]})
+        };
+        fields["spellbook"]["binding"] = json!({
+            "rev":8,"active":1,"forms":[{"id":31,"n":"Cat"}],
+            "normal":[wing(0,false),wing(31,false)],"combat":[wing(0,true),wing(31,true)],
+            "barRev":4,"cboff":false
+        });
+        fields["castbar"] = json!({
+            "armadaRev":4,"n":8,"pp":[39,19],"fl":1,"show":1,
+            "e":[{"s":1,"id":3,"n":"Nova"}],"f":[]
+        });
+        fields
+    }
+
     fn browse(state: &mut State, fields: &Value, keys: &[PadPress]) {
         for &key in keys {
             let Some(Msg::Book(event)) = state.press(fields, key) else {
                 panic!("expected local navigation for {key:?}");
             };
-            state.update(event);
+            assert_eq!(state.update(event, fields), None);
         }
     }
 
     fn bind_id(state: &State, fields: &Value) -> Option<u32> {
         match state.press(fields, FaceLeft) {
-            Some(Msg::Spell(SpellAction::Start(spell))) => Some(spell.id),
+            Some(Msg::Book(Event::Begin(spell, _))) => Some(spell.id),
             None => None,
             _ => panic!("unexpected binding action"),
         }
+    }
+
+    fn begin(state: &mut State, fields: &Value) {
+        browse(state, fields, &[Navigate(Right), FaceLeft]);
+        assert!(state.local_binding());
+    }
+
+    fn apply(state: &mut State, fields: &Value, message: Msg) -> Option<SpellAction> {
+        let Msg::Book(event) = message else {
+            panic!("expected a local Spellbook event");
+        };
+        state.update(event, fields)
+    }
+
+    #[test]
+    fn spellbook_controller_only_submits_a_reviewed_target_once() {
+        use crate::input_controls::spellbook::SaveTarget;
+        let fields = cached_fields();
+        let mut state = State::default();
+        begin(&mut state, &fields);
+        browse(&mut state, &fields, &[PageRight, Start, CancelAim]);
+        state.trigger(Some(TriggerLayer::Left));
+        browse(&mut state, &fields, &[Navigate(Left)]);
+        assert!(state.local_reviewing());
+        let save = state.press(&fields, Navigate(Accept)).unwrap();
+        state.trigger(Some(TriggerLayer::Both));
+        let expected = SpellAction::Save {
+            spell: Spell::from_entry(&fields["spellbook"]["items"][2], false).unwrap(),
+            revision: 8,
+            target: SaveTarget::Controller {
+                combat: true,
+                form: 0,
+                set: 2,
+                pos: 1,
+                side: Side::Alternate,
+            },
+        };
+        assert_eq!(apply(&mut state, &fields, save.clone()), Some(expected));
+        assert!(state.binding(&fields));
+        assert!(state.press(&fields, Navigate(Accept)).is_none());
+        assert_eq!(apply(&mut state, &fields, save), None);
+        state.finish_save(Ok(()), &fields);
+        assert!(!state.binding(&fields));
+        assert_eq!(bind_id(&state, &fields), Some(3));
+    }
+
+    #[test]
+    fn spellbook_empty_slots_still_need_review_and_failures_keep_the_binding_open() {
+        use crate::input_controls::spellbook::SaveTarget;
+        let fields = cached_fields();
+        let mut state = State::default();
+        begin(&mut state, &fields);
+        assert!(state.press(&fields, Navigate(Up)).is_none());
+        browse(&mut state, &fields, &[Navigate(Left)]);
+        assert!(state.local_reviewing());
+        browse(&mut state, &fields, &[Navigate(Back), Navigate(Left)]);
+        let save = state.press(&fields, Navigate(Accept)).unwrap();
+        assert!(matches!(
+            apply(&mut state, &fields, save),
+            Some(SpellAction::Save {
+                target: SaveTarget::Controller {
+                    form: 1,
+                    combat: false,
+                    set: 1,
+                    pos: 1,
+                    side: Side::Press
+                },
+                ..
+            })
+        ));
+        state.finish_save(Err("WoW declined the binding.".into()), &fields);
+        assert!(state.local_binding() && !state.local_reviewing());
+        assert_eq!(state.local_status(&fields), "WoW declined the binding.");
+        browse(&mut state, &fields, &[Navigate(Back)]);
+        assert!(!state.local_binding());
+    }
+
+    #[test]
+    fn spellbook_bar_removal_requires_review_again_if_the_revision_changes() {
+        use crate::input_controls::spellbook::SaveTarget;
+        let mut fields = cached_fields();
+        let mut state = State::default();
+        begin(&mut state, &fields);
+        browse(
+            &mut state,
+            &fields,
+            &[PageRight, PageRight, Navigate(Accept)],
+        );
+        assert!(state.local_reviewing());
+        let item = &fields["spellbook"]["items"][2];
+        let spell = Spell::from_entry(item, false).unwrap();
+        assert!(local::removes_spell(
+            &fields["castbar"]["e"][0],
+            item,
+            spell
+        ));
+        let save = state.press(&fields, Navigate(Accept)).unwrap();
+        fields["castbar"]["armadaRev"] = json!(5);
+        fields["spellbook"]["binding"]["barRev"] = json!(5);
+        fields["spellbook"]["binding"]["rev"] = json!(9);
+        fields["castbar"]["e"][0]["id"] = json!(90);
+        assert_eq!(apply(&mut state, &fields, save), None);
+        assert!(!state.local_reviewing());
+        assert!(state.local_status(&fields).contains("changed"));
+        browse(&mut state, &fields, &[Navigate(Accept)]);
+        let save = state.press(&fields, Navigate(Accept)).unwrap();
+        assert_eq!(
+            apply(&mut state, &fields, save),
+            Some(SpellAction::Save {
+                spell,
+                revision: 9,
+                target: SaveTarget::Bar {
+                    combat: false,
+                    slot: BarSlot::ALL[0]
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn spellbook_without_slots_opens_locally_and_can_cancel() {
+        let fields = fields();
+        let mut state = State::default();
+        begin(&mut state, &fields);
+        assert!(state.local_status(&fields).contains("unavailable"));
+        for key in [PageRight, Start, Navigate(Left), Navigate(Accept)] {
+            assert!(state.press(&fields, key).is_none());
+        }
+        browse(&mut state, &fields, &[Navigate(Back)]);
+        assert_eq!(bind_id(&state, &fields), Some(3));
     }
 
     #[test]

@@ -23,17 +23,17 @@ enum Style {
 }
 
 fn control<'a>(content: impl Into<Pane<'a>>, style: Style, selected: bool) -> Button<'a, Message> {
-    button(content).padding([6, 10]).style(move |_, status| {
+    let control = button(content).padding([6, 10]).style(move |_, status| {
         let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let background = match style {
             Style::Tracked => color("#193235"),
-            _ if selected || hover => color("#3a3020"),
+            _ if hover => color("#3a3020"),
             Style::Tile => color("#29231c"),
             Style::Plain => Color::TRANSPARENT,
         };
         let edge = match style {
-            Style::Tracked if !selected => color("#649a9b"),
-            _ if selected || hover => GOLDEN,
+            Style::Tracked => color("#649a9b"),
+            _ if hover => GOLDEN,
             Style::Tile => color("#63533b"),
             _ => Color::TRANSPARENT,
         };
@@ -41,13 +41,14 @@ fn control<'a>(content: impl Into<Pane<'a>>, style: Style, selected: bool) -> Bu
             background: Some(background.into()),
             text_color: CREAM,
             border: Border {
-                width: if selected { 1.5 } else { 1. },
+                width: 1.,
                 radius: 6.into(),
                 color: edge,
             },
             ..Default::default()
         }
-    })
+    });
+    focus::highlight(control, selected)
 }
 
 fn clickable<'a>(button: Button<'a, Message>, action: Action) -> Pane<'a> {
@@ -310,8 +311,9 @@ impl Cursor {
         display: Option<Display>,
         inline: bool,
     ) -> Pane<'a> {
-        let tabs = display.map(|_| {
-            let mut tabs = row![caption("LB")].align_y(Center).spacing(4);
+        let tabs = display.map(|pad| {
+            let [left, right] = pad.glyphs.bumpers();
+            let mut tabs = row![left.view(24.)].align_y(Center).spacing(4);
             for choice in Group::ALL {
                 tabs = tabs.push(section_tab(
                     choice.label(),
@@ -319,7 +321,7 @@ impl Cursor {
                     self.group(choice),
                 ));
             }
-            tabs.push(caption("RB"))
+            tabs.push(right.view(24.))
         });
         let items = self.items(ps, g);
         let selected = self.selected.min(items.len().saturating_sub(1));
@@ -538,14 +540,14 @@ impl Cursor {
                 container::Style::default().background(color("#a78848").scale_alpha(0.3))
             });
             control(
-                column![divider, container(line).padding([14, 0])],
+                column![divider, container(line).padding([14, 6])],
                 Style::Plain,
-                false,
+                selected,
             )
             .padding(0)
         } else {
             let padding = match self.mode {
-                _ if read_note => [10, 0],
+                _ if read_note => [10, 6],
                 Mode::Settings => [5, 10],
                 Mode::Confirm(_) => [9, 17],
                 _ => [6, 10],
@@ -697,7 +699,13 @@ impl Cursor {
             } else if matches!(status, Some(b'k' | b's')) {
                 line = line.push(mark("skip", DIM, 14.));
             }
-            list = list.push(press(choice_row(line, i == step), msg(self.browse(i))));
+            list = list.push(press(
+                choice_row(
+                    line,
+                    i == step && matches!(self.mode, Mode::Steps { detail: false, .. }),
+                ),
+                msg(self.browse(i)),
+            ));
         }
         row![
             container(list_scroll(list)).width(Length::FillPortion(46)),

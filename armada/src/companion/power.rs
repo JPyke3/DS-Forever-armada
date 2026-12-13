@@ -49,7 +49,7 @@ impl Companion {
                 match result {
                     Ok(()) => {
                         self.power = Power::Waiting;
-                        self.release_relayed_pad();
+                        self.release_controller();
                     }
                     Err(error) => self.power = Power::Failed(error),
                 }

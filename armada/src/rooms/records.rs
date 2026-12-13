@@ -1170,8 +1170,7 @@ pub(super) fn controller<'a>(
     {
         return editor.view(&room.spell_status);
     }
-    const LAYERS: [(&str, &str); 4] =
-        [("n", "Base"), ("lt", "ZL"), ("rt", "ZR"), ("lr", "ZL + ZR")];
+    const LAYERS: [&str; 4] = ["n", "lt", "rt", "lr"];
     let actionbar = &fields["actionbar"];
     let padmap = &fields["padmap"];
     let party = &fields["partycfg"];
@@ -1218,13 +1217,14 @@ pub(super) fn controller<'a>(
         initial = if kind == "live" {
             LAYERS
                 .iter()
-                .position(|(key, _)| Some(*key) == actionbar["activeLayer"].as_str())
+                .position(|key| Some(*key) == actionbar["activeLayer"].as_str())
                 .unwrap_or(0)
         } else {
             0
         };
         prompt = tr("Select a button");
-        for (index, (key, layer)) in LAYERS.into_iter().enumerate() {
+        let labels = controller.glyphs.layers();
+        for (index, (key, layer)) in LAYERS.into_iter().zip(&labels).enumerate() {
             let mut entries = Vec::new();
             if kind == "live" {
                 for action in rows(&layouts[key], 8) {

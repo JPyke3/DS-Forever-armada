@@ -1,4 +1,4 @@
-use super::{Clock, Dispatch, InputControls, PostOrigin, TapRow, io};
+use super::{Clock, Dispatch, InputControls, PostOrigin, Request, TapRow, io};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Command {
@@ -156,18 +156,10 @@ impl InputControls {
             .columns()
             .ok_or_else(|| io::Error::other("Invalid Polestar destination."))?
             .into_iter()
-            .map(|column| {
-                Ok((
-                    ("pnav", column),
-                    hub.tap(row.aim(column).map_err(io::Error::other)?, now),
-                ))
-            })
+            .map(|column| Ok(hub.tap(row.aim(column).map_err(io::Error::other)?, now)))
             .collect::<io::Result<_>>()?;
         self.send(
-            Dispatch::Spaced {
-                taps,
-                cancelled: None,
-            },
+            Dispatch::One(Request::TapSequence(taps)),
             PostOrigin::Polestar,
             now.steady,
         )

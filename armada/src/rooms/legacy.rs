@@ -113,7 +113,24 @@ impl View<'_> {
         selected: bool,
         confirm: bool,
     ) -> Pane<'static> {
-        let button = action(text(label.into()).size(15), selected);
+        let focused = self
+            .data
+            .ctl
+            .as_ref()
+            .is_some_and(|ctl| match (ctl.focus, op) {
+                (Focus::Sections, Action::Section(section)) => ctl.section == section,
+                (Focus::Trees, Action::Tree(tree)) => ctl.tree == tree,
+                (Focus::Category(index), Action::Category(id)) if index > 0 => self
+                    .room
+                    .categories
+                    .get((index - 1) as usize)
+                    .is_some_and(|cat| cat.id == id),
+                (Focus::Footer(1), Action::Undo)
+                | (Focus::Footer(2), Action::Reset)
+                | (Focus::Footer(3), Action::Apply) => !confirm,
+                _ => false,
+            });
+        let button = focus::highlight(action(text(label.into()).size(15), selected), focused);
         let enabled = self.controls.map_or(
             matches!(op, Action::Section(_) | Action::Tree(_) | Action::Node(_)),
             |c| c.legacy_enabled(self.data, op),
@@ -175,6 +192,11 @@ impl View<'_> {
                 false,
             )
         }));
+        let on_grid = self
+            .data
+            .ctl
+            .as_ref()
+            .is_some_and(|ctl| ctl.focus == Focus::Grid);
         let mut grid = column![].spacing(5);
         let nodes = || room.nodes.iter().filter(|n| n.tree == tree);
         for r in 0..4 {
@@ -208,7 +230,10 @@ impl View<'_> {
                                         INK
                                     },
                                 ));
-                        let button = action(tile, selected == Some(n.id)).width(Fill).padding(5);
+                        let current = selected == Some(n.id);
+                        let button = focus::highlight(action(tile, current), current && on_grid)
+                            .width(Fill)
+                            .padding(5);
                         if self
                             .controls
                             .is_none_or(|ctl| ctl.legacy_enabled(self.data, Action::Node(n.id)))
@@ -264,21 +289,10 @@ impl View<'_> {
         } else {
             details = details.push(note("Select a talent to inspect its ranks."));
         }
-        let focus = self.data.ctl.as_ref().map(|c| c.focus);
         let buttons = row![
-            self.button("Undo", Action::Undo, focus == Some(Focus::Footer(1)), false),
-            self.button(
-                "Reset tree",
-                Action::Reset,
-                focus == Some(Focus::Footer(2)),
-                false
-            ),
-            self.button(
-                "Apply",
-                Action::Apply,
-                focus == Some(Focus::Footer(3)),
-                false
-            )
+            self.button("Undo", Action::Undo, false, false),
+            self.button("Reset tree", Action::Reset, false, false),
+            self.button("Apply", Action::Apply, false, false)
         ]
         .spacing(6);
         let message = if room.combat {
@@ -311,7 +325,7 @@ impl View<'_> {
     fn challenges(&self) -> Pane<'static> {
         let ctl = self.data.ctl.as_ref();
         let mut cats = column![].spacing(4);
-        for (i, cat) in self.room.categories.iter().enumerate() {
+        for cat in &self.room.categories {
             let prefix = if cat.open {
                 "− "
             } else if cat.kids.is_some() {
@@ -321,11 +335,10 @@ impl View<'_> {
             } else {
                 ""
             };
-            let focus = ctl.is_some_and(|c| c.focus == Focus::Category(i as i64 + 1));
             cats = cats.push(self.button(
                 format!("{prefix}{}   {} / {}", cat.name, cat.done, cat.count),
                 Action::Category(cat.id),
-                focus || self.room.category == Some(cat.id),
+                self.room.category == Some(cat.id),
                 false,
             ));
         }
@@ -374,7 +387,7 @@ impl View<'_> {
         let copy = column![text(title).size(18).font(SERIF).color(GOLD), note(progress)]
             .push_maybe(description.map(|s| text(s.to_owned()).size(15)))
             .spacing(3);
-        panel(
+        let card = panel(
             row![]
                 .push_maybe(
                     self.art
@@ -383,8 +396,17 @@ impl View<'_> {
                 )
                 .push(copy)
                 .spacing(10),
-        )
-        .into()
+        );
+        if focused {
+            card.style(|theme| {
+                skin::panel(theme)
+                    .background(focus::GROUND)
+                    .border(focus::border())
+            })
+            .into()
+        } else {
+            card.into()
+        }
     }
 
     fn rewards(&self) -> Pane<'static> {

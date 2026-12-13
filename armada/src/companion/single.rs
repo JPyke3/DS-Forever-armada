@@ -587,7 +587,7 @@ impl Companion {
         let mut nav = row![].spacing(8).align_y(iced::Alignment::Center);
         if !combat(&self.log.world) {
             if room != BAGS {
-                nav = nav.push(text("LT").size(16).color(skin::GOLD));
+                nav = nav.push(self.controller.display().glyphs.triggers()[0].view(24.));
             }
             for target in PODS {
                 nav = nav.push(chip(
@@ -597,7 +597,7 @@ impl Companion {
                 ));
             }
             if room != BAGS {
-                nav = nav.push(text("RT").size(16).color(skin::GOLD));
+                nav = nav.push(self.controller.display().glyphs.triggers()[1].view(24.));
             }
         }
         glass(contents.push(nav), 1.)
