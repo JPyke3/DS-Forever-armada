@@ -431,14 +431,14 @@ impl SpellFeed {
                     until,
                 }) = self.save
                     && (sent..until).contains(&stamp)
-                    && doc["rev"] == revision
-                    && doc["nonce"] == nonce
-                    && let Some(ok) = doc["ok"].as_bool()
+                    && doc.get("rev").and_then(Value::as_u64) == Some(revision)
+                    && doc.get("nonce").and_then(Value::as_u64) == Some(u64::from(nonce))
+                    && let Some(ok) = doc.get("ok").and_then(Value::as_bool)
                 {
                     let result = if ok {
                         Ok(())
                     } else {
-                        Err(match doc["why"].as_str() {
+                        Err(match doc.get("why").and_then(Value::as_str) {
                             Some("stale" | "slot" | "spell") => DIALOG_CHANGED,
                             Some("bar") => BAR_CHANGED,
                             Some("combat") => "WoW is in combat.",
