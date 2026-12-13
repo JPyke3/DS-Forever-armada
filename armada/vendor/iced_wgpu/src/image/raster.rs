@@ -7,76 +7,25 @@ use crate::image::atlas::{self, Atlas};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use std::collections::VecDeque;
-use std::path::Path;
-use std::time::SystemTime;
 
 const MAX_RECENT_IMAGES: usize = 64;
 const MAX_RECENT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_RECENT_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct FileStamp {
-    modified: SystemTime,
-    len: u64,
-    #[cfg(unix)]
-    identity: (u64, u64, i64, i64),
-}
-
-impl FileStamp {
-    fn read(path: &Path) -> Option<Self> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-
-        let metadata = std::fs::metadata(path).ok()?;
-        if !metadata.is_file() {
-            return None;
-        }
-        Some(Self {
-            modified: metadata.modified().ok()?,
-            len: metadata.len(),
-            #[cfg(unix)]
-            identity: (
-                metadata.dev(),
-                metadata.ino(),
-                metadata.ctime(),
-                metadata.ctime_nsec(),
-            ),
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Source {
-    InMemory,
-    Path(Option<FileStamp>),
-}
-
-impl Source {
-    fn read(handle: &image::Handle) -> Self {
-        match handle {
-            image::Handle::Path(_, path) => Self::Path(FileStamp::read(path)),
-            _ => Self::InMemory,
-        }
-    }
-
-    fn matches(self, handle: &image::Handle) -> bool {
-        match (self, handle) {
-            (Self::Path(Some(stamp)), image::Handle::Path(_, path)) => {
-                FileStamp::read(path) == Some(stamp)
-            }
-            (Self::InMemory, _) => true,
-            (Self::Path(_), _) => false,
-        }
-    }
-}
-
 #[derive(Debug)]
 struct DeviceImage {
     entry: atlas::Entry,
-    source: Source,
+    reusable: bool,
 }
 
 impl DeviceImage {
+    fn new(handle: &image::Handle, entry: atlas::Entry) -> Self {
+        Self {
+            entry,
+            reusable: !matches!(handle, image::Handle::Path(..)),
+        }
+    }
+
     fn bytes(&self) -> u64 {
         let size = self.entry.size();
         u64::from(size.width) * u64::from(size.height) * 4
@@ -87,10 +36,7 @@ impl DeviceImage {
 #[derive(Debug)]
 enum Memory {
     /// Image data on host
-    Host(
-        image_rs::ImageBuffer<image_rs::Rgba<u8>, image::Bytes>,
-        Source,
-    ),
+    Host(image_rs::ImageBuffer<image_rs::Rgba<u8>, image::Bytes>),
     /// Storage entry
     Device(DeviceImage),
     /// Image not found
@@ -103,7 +49,7 @@ impl Memory {
     /// Width and height of image
     pub fn dimensions(&self) -> Size<u32> {
         match self {
-            Memory::Host(image, _) => {
+            Memory::Host(image) => {
                 let (width, height) = image.dimensions();
 
                 Size::new(width, height)
@@ -136,9 +82,7 @@ impl Recent {
         mut release: impl FnMut(&atlas::Entry),
     ) {
         let bytes = image.bytes();
-        if bytes > MAX_RECENT_IMAGE_BYTES
-            || matches!(image.source, Source::Path(None))
-        {
+        if !image.reusable || bytes > MAX_RECENT_IMAGE_BYTES {
             release(&image.entry);
             return;
         }
@@ -165,33 +109,19 @@ pub struct Cache {
 }
 
 impl Cache {
-    pub fn measure(
-        &mut self,
-        handle: &image::Handle,
-        atlas: &mut Atlas,
-    ) -> Size<u32> {
-        self.load(handle, |entry| atlas.remove(entry)).dimensions()
+    pub fn measure(&mut self, handle: &image::Handle) -> Size<u32> {
+        self.load(handle).dimensions()
     }
 
-    fn load(
-        &mut self,
-        handle: &image::Handle,
-        release: impl FnOnce(&atlas::Entry),
-    ) -> &mut Memory {
+    fn load(&mut self, handle: &image::Handle) -> &mut Memory {
         let id = handle.id();
         let _ = self.hits.insert(id);
         self.map.entry(id).or_insert_with(|| {
             if let Some(image) = self.recent.take(id) {
-                if image.source.matches(handle) {
-                    return Memory::Device(image);
-                }
-
-                release(&image.entry);
+                return Memory::Device(image);
             }
-
-            let source = Source::read(handle);
             match graphics::image::load(handle) {
-                Ok(image) => Memory::Host(image, source),
+                Ok(image) => Memory::Host(image),
                 Err(image_rs::error::ImageError::IoError(_)) => {
                     Memory::NotFound
                 }
@@ -208,17 +138,14 @@ impl Cache {
         handle: &image::Handle,
         atlas: &mut Atlas,
     ) -> Option<&atlas::Entry> {
-        let memory = self.load(handle, |entry| atlas.remove(entry));
+        let memory = self.load(handle);
 
-        if let Memory::Host(image, source) = memory {
+        if let Memory::Host(image) = memory {
             let (width, height) = image.dimensions();
 
             let entry = atlas.upload(device, encoder, width, height, image)?;
 
-            *memory = Memory::Device(DeviceImage {
-                entry,
-                source: *source,
-            });
+            *memory = Memory::Device(DeviceImage::new(handle, entry));
         }
 
         if let Memory::Device(image) = memory {
@@ -243,20 +170,19 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     fn add_device(cache: &mut Cache, handle: &image::Handle, size: Size<u32>) {
         let id = handle.id();
         let _ = cache.hits.insert(id);
         let _ = cache.map.insert(
             id,
-            Memory::Device(DeviceImage {
-                entry: atlas::Entry::Fragmented {
+            Memory::Device(DeviceImage::new(
+                handle,
+                atlas::Entry::Fragmented {
                     size,
                     fragments: Vec::new(),
                 },
-                source: Source::read(handle),
-            }),
+            )),
         );
     }
 
@@ -277,11 +203,8 @@ mod tests {
         cache.trim(|_| panic!("current image was released"));
         cache.trim(|entry| assert_eq!(entry.size(), terrain_size));
 
-        assert!(matches!(
-            cache.load(&art, |_| panic!("recent art was released")),
-            Memory::Device(_)
-        ));
-        assert!(matches!(cache.load(&terrain, |_| ()), Memory::Host(_, _)));
+        assert!(matches!(cache.load(&art), Memory::Device(_)));
+        assert!(matches!(cache.load(&terrain), Memory::Host(_)));
     }
 
     #[test]
@@ -294,17 +217,14 @@ mod tests {
             add_device(&mut cache, handle, Size::new(1, 1));
             leave(&mut cache);
         }
-        assert!(matches!(cache.load(&handles[0], |_| ()), Memory::Device(_)));
+        assert!(matches!(cache.load(&handles[0]), Memory::Device(_)));
         leave(&mut cache);
         add_device(&mut cache, &handles[MAX_RECENT_IMAGES], Size::new(1, 1));
         leave(&mut cache);
 
         assert_eq!(cache.recent.images.len(), MAX_RECENT_IMAGES);
-        assert!(matches!(cache.load(&handles[0], |_| ()), Memory::Device(_)));
-        assert!(matches!(
-            cache.load(&handles[1], |_| ()),
-            Memory::Host(_, _)
-        ));
+        assert!(matches!(cache.load(&handles[0]), Memory::Device(_)));
+        assert!(matches!(cache.load(&handles[1]), Memory::Host(_)));
     }
 
     #[test]
@@ -325,51 +245,24 @@ mod tests {
         cache.trim(|entry| released.push(entry.size()));
         assert_eq!(released, [Size::new(512, 1024)]);
         assert!(cache.recent.bytes <= MAX_RECENT_BYTES);
-        assert!(matches!(
-            cache.load(&handles[0], |_| ()),
-            Memory::Host(_, _)
-        ));
-        assert!(matches!(cache.load(&handles[1], |_| ()), Memory::Device(_)));
+        assert!(matches!(cache.load(&handles[0]), Memory::Host(_)));
+        assert!(matches!(cache.load(&handles[1]), Memory::Device(_)));
     }
 
     #[test]
-    fn idle_paths_are_revalidated_and_missing_files_are_retried() {
+    fn idle_paths_and_missing_files_are_not_retained() {
         let mut cache = Cache::default();
-        let directory = std::env::temp_dir().join(format!(
-            "armada-iced-raster-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        fs::create_dir(&directory).unwrap();
-        let path = directory.join("art.png");
-        let handle = image::Handle::from_path(&path);
-        assert!(matches!(cache.load(&handle, |_| ()), Memory::NotFound));
+        let path = image::Handle::from_path("");
+        assert!(matches!(cache.load(&path), Memory::NotFound));
         leave(&mut cache);
+        assert!(!cache.map.contains_key(&path.id()));
 
-        fs::write(&path, b"original").unwrap();
-        assert!(matches!(cache.load(&handle, |_| ()), Memory::Invalid));
-        add_device(&mut cache, &handle, Size::new(1, 1));
-        leave(&mut cache);
-        assert!(matches!(cache.load(&handle, |_| ()), Memory::Device(_)));
-        leave(&mut cache);
-
-        fs::write(&path, b"updated file").unwrap();
-        let mut released = false;
-        assert!(matches!(
-            cache.load(&handle, |_| released = true),
-            Memory::Invalid
-        ));
-        assert!(released);
-
-        add_device(&mut cache, &handle, Size::new(1, 1));
-        leave(&mut cache);
-        fs::remove_file(path).unwrap();
-        released = false;
-        assert!(matches!(
-            cache.load(&handle, |_| released = true),
-            Memory::NotFound
-        ));
-        assert!(released);
-        fs::remove_dir(directory).unwrap();
+        let size = Size::new(96, 96);
+        add_device(&mut cache, &path, size);
+        cache.trim(|_| panic!("active art was released"));
+        let mut released = Vec::new();
+        cache.trim(|entry| released.push(entry.size()));
+        assert_eq!(released, [size]);
+        assert!(matches!(cache.load(&path), Memory::NotFound));
     }
 }

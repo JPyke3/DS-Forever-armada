@@ -37,7 +37,7 @@ impl Cache {
 
     #[cfg(feature = "image")]
     pub fn measure_image(&mut self, handle: &core::image::Handle) -> Size<u32> {
-        self.raster.measure(handle, &mut self.atlas)
+        self.raster.measure(handle)
     }
 
     #[cfg(feature = "svg")]

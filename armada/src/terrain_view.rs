@@ -93,6 +93,7 @@ pub(crate) enum Navigation<'a> {
 }
 
 pub(crate) struct MinimapOverlay {
+    pub record_size: bool,
     pub header: f32,
     pub shade: iced::Background,
     pub bottom: f32,
@@ -340,20 +341,11 @@ impl TerrainView {
     }
 
     pub(crate) fn view(&self, scale: f32, overlay: Option<MinimapOverlay>) -> Element<'_, Message> {
-        self.render(scale, None, overlay, true)
-    }
-
-    pub(crate) fn dashboard_view(
-        &self,
-        scale: f32,
-        overlay: Option<MinimapOverlay>,
-        record_size: bool,
-    ) -> Element<'_, Message> {
-        self.render(scale, None, overlay, record_size)
+        self.render(scale, None, overlay)
     }
 
     pub(crate) fn room_view<'a>(&'a self, navigation: Navigation<'a>) -> Element<'a, Message> {
-        self.render(1.0, Some(navigation), None, true)
+        self.render(1.0, Some(navigation), None)
     }
 
     fn render<'a>(
@@ -361,7 +353,6 @@ impl TerrainView {
         scale: f32,
         navigation: Option<Navigation<'a>>,
         overlay: Option<MinimapOverlay>,
-        record_size: bool,
     ) -> Element<'a, Message> {
         let room = self.mode == Some(MapView::Room);
         let guide_map = matches!(navigation, Some(Navigation::Room { expanded: true, .. }));
@@ -378,6 +369,7 @@ impl TerrainView {
             .map_or(f64::from(MinimapZoom::OUTDOORS.yards()), |scale| {
                 scale.range(Instant::now())
             });
+        let record_size = overlay.as_ref().is_none_or(|o| o.record_size);
         let minimap = MinimapLayout {
             header: overlay.as_ref().map_or(0., |o| o.header),
             range,

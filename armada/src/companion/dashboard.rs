@@ -936,11 +936,14 @@ impl Dashboard {
             self.grow.eased()
         };
         let thin = layout.rest == Rest::Thin;
-        let (compact, reveal) = match mode {
+        let (compact, reveal, record_size) = match mode {
             Mode::Play {
-                compact, reveal, ..
-            } => (compact, reveal),
-            Mode::Preview(_) => (0., 1.),
+                compact,
+                reveal,
+                record_map_size,
+                ..
+            } => (compact, reveal, record_map_size),
+            Mode::Preview(_) => (0., 1., true),
         };
         let rest_height = hud::band_height(thin, compact);
         let band_height = rest_height + grow * (hud::COMBAT_HEIGHT - rest_height);
@@ -1038,21 +1041,15 @@ impl Dashboard {
                 (shade, 0.)
             };
             MinimapOverlay {
+                record_size,
                 header: MAP_HEADER_HEIGHT * scale,
                 shade: shade.into(),
                 bottom,
             }
         };
-        let record_map_size = match mode {
-            Mode::Play {
-                record_map_size, ..
-            } => record_map_size,
-            _ => true,
-        };
-        let map = stack![Space::new(Fill, Fill)].push_maybe(map_hold()).push(
-            map.dashboard_view(scale, Some(overlay), record_map_size)
-                .map(Message::DashboardMap),
-        );
+        let map = stack![Space::new(Fill, Fill)]
+            .push_maybe(map_hold())
+            .push(map.view(scale, Some(overlay)).map(Message::DashboardMap));
         let actions = container(map_header)
             .center_y(MAP_HEADER_HEIGHT * scale)
             .padding([0., 25. * scale])
