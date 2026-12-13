@@ -1180,8 +1180,8 @@ impl Dashboard {
                     iced::gradient::Linear::new(iced::Degrees(180.))
                         .add_stop(0., Color::BLACK.scale_alpha(0.38))
                         .add_stop(0.34, Color::TRANSPARENT)
-                        .add_stop(0.77, Color::TRANSPARENT)
-                        .add_stop(1., Color::BLACK.scale_alpha(0.44)),
+                        .add_stop(0.75, Color::TRANSPARENT)
+                        .add_stop(1., Color::from_rgba8(14, 10, 8, 0.84)),
                 )
             });
             let region = map

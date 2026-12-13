@@ -118,13 +118,21 @@ impl<'a> ControllerBand<'a> {
             let pitch = (width * 0.095).min(124.);
             (anchor(0.202) + offset * pitch, 75., pitch * 0.93)
         } else {
-            (anchor(0.197) + across * 140., 143. + down * 69., 131.)
+            (
+                anchor(0.197) + across * 140.,
+                rest_height(false) / 2. + down * 69.,
+                131.,
+            )
         };
         let (cx, cy, small) = if self.thin {
             let pitch = (width * 0.067).min(97.);
             (anchor(0.146) + offset * pitch, 66., pitch * 0.93)
         } else {
-            (anchor(0.142) + across * 89., 89. + down * 44., 84.)
+            (
+                anchor(0.142) + across * 89.,
+                band_height(false, 1.) / 2. + down * 44.,
+                84.,
+            )
         };
         let (x, y, size) = (
             x + t * (cx - x),
@@ -1277,6 +1285,11 @@ mod tests {
                 let bounds = Rectangle::new(Point::new(4., 20.), Size::new(620., 152.));
                 for i in 0..8 {
                     let slot = band.slot_bounds(i, 1240.);
+                    if !thin && i == 1 {
+                        let bottom = band.slot_bounds(3, 1240.);
+                        let margin = band_height(false, compact) - bottom.y - bottom.height;
+                        assert!((slot.y - margin).abs() < 0.001);
+                    }
                     let center = bounds.position() + (slot.center() - Point::ORIGIN) * 0.5;
                     assert_eq!(
                         band.slot_at(center, bounds),

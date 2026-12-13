@@ -67,7 +67,7 @@ pub(super) struct Navigation {
 impl Navigation {
     pub(super) const BAR: f32 = 126.0;
     const HEADING: f32 = 142.;
-    pub(super) const TRACK: f32 = 34.0;
+    pub(super) const TRACK: f32 = 16.0;
 
     pub(super) fn height(show_track: bool) -> f32 {
         Self::BAR + if show_track { Self::TRACK } else { 0.0 }
@@ -331,12 +331,18 @@ impl Companion {
                 (_, Some(m)) => format!("{} {m} HP", tr("Max")),
                 _ => unit["class"].as_str().unwrap_or_default().to_owned(),
             };
-            let gauge = |value: u64, max: u64, color| {
+            let gauge = |value: u64, max: u64, color: Color| {
+                let light = |v: f32| v + (1. - v) * 0.44;
+                let sheen = Color::from_rgb(light(color.r), light(color.g), light(color.b));
+                let fill = iced::gradient::Linear::new(iced::Degrees(180.))
+                    .add_stop(0., sheen)
+                    .add_stop(0.28, color)
+                    .add_stop(1., color.scale_alpha(0.67));
                 iced::widget::progress_bar(0.0..=1.0, (value.min(max) as f32) / (max as f32))
                     .height(15. * scale)
                     .style(move |theme| iced::widget::progress_bar::Style {
                         background: skin::colors(theme).ink.into(),
-                        bar: iced::Background::Color(color),
+                        bar: fill.into(),
                         border: Border {
                             color: skin::colors(theme).edge,
                             width: 0.7,
