@@ -497,8 +497,9 @@ pub fn view<'a>(
     } else {
         contents
     };
+    let flush = room == "quests" && state.quests.active_tab() == quests::Tab::Polestar;
     container(contents)
-        .padding([0, 4])
+        .padding([0, if flush { 0 } else { 4 }])
         .width(Fill)
         .height(Fill)
         .into()

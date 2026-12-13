@@ -8,7 +8,7 @@ use iced::{
 
 use super::{
     BAGS, CHARACTER, CHAT, Companion, Display, Message, NPC, Page, QUESTS, SOCIAL, SPELLBOOK,
-    controller::Face, dashboard::Slide, focus, paint,
+    controller::Face, focus, paint,
 };
 use crate::input_controls::PadPress;
 use crate::localization::tr;
@@ -19,16 +19,19 @@ use crate::rooms::{
 };
 use crate::skin::{self, BOOK};
 use iced::{Alignment, Task};
+use std::sync::LazyLock;
 use std::time::Instant;
 
-mod surface;
+mod motion;
+use motion::Motion;
+pub(super) mod surface;
 mod wheel;
 
 pub(super) use wheel::{PauseWheel, Screens, WheelControl, context};
 
 /// Commands displayed between the wings. Each label is dispatched through the
 /// same PadPress handler as its corresponding physical button.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Commands {
     pub a: Option<&'static str>,
     pub b: &'static str,
@@ -54,14 +57,14 @@ pub(super) struct Navigation {
     hall: image::Handle,
     pub(super) last: Page,
     pub(super) before_menu: Page,
-    pub(super) compact: Slide,
-    pub(super) reveal: Slide,
+    pub(super) compact: Motion,
+    pub(super) reveal: Motion,
     direction: f32,
 }
 
 impl Navigation {
     pub(super) const BAR: f32 = 126.0;
-    const HEADING: f32 = 132.;
+    const HEADING: f32 = 142.;
     pub(super) const TRACK: f32 = 34.0;
 
     pub(super) fn height(show_track: bool) -> f32 {
@@ -93,9 +96,9 @@ impl Navigation {
             hall: bundled_image(include_bytes!("../../thirdparty/sreyes/hall-of-thanes.jpg")),
             last: Page::Room(CHARACTER),
             before_menu: Page::Home,
-            compact: Slide::default(),
-            reveal: Slide::default(),
-            direction: 0.,
+            compact: Motion::new(410, 0.),
+            reveal: Motion::new(265, 1.),
+            direction: 1.,
         }
     }
 
@@ -104,7 +107,7 @@ impl Navigation {
             .width(Fill)
             .height(Fill)
             .content_fit(iced::ContentFit::Cover)
-            .opacity(0.12_f32);
+            .opacity(0.17_f32);
         container(stack![art, content])
             .width(Fill)
             .height(Fill)
@@ -148,12 +151,17 @@ impl Navigation {
         ) {
             self.last = next;
         }
-        let now = Instant::now();
-        self.compact.set(next != Page::Home, now);
-        self.reveal = Slide::default();
-        if motion && next != Page::Home && old != Page::Home {
-            self.reveal.set(true, now);
-        }
+        self.compact.travel(
+            if next == Page::Home { 0. } else { 1. },
+            Instant::now(),
+            motion,
+        );
+        self.reveal.replay(motion);
+    }
+
+    pub(super) fn turn(&mut self, forward: bool, motion: bool) {
+        self.direction = if forward { 1. } else { -1. };
+        self.reveal.replay(motion);
     }
 }
 
@@ -212,7 +220,7 @@ impl Destination {
 }
 
 impl Companion {
-    fn destination(&self) -> Destination {
+    pub(super) fn destination(&self) -> Destination {
         if self.page == Page::Room(QUESTS) {
             Destination::Quests(self.rooms.quests.active_tab())
         } else {
@@ -267,19 +275,26 @@ impl Companion {
         focus::button_with_id(
             button(
                 row![
-                    self.navigation.home_art.swirl(false, 64. * scale),
+                    self.navigation.home_art.swirl(false, 86. * scale),
                     text(tr("Start"))
                         .font(BOOK)
-                        .size(32. * scale)
-                        .style(skin::accent_text)
+                        .size(36. * scale)
+                        .color(Color::from_rgb8(255, 240, 203)),
+                    room_glyph("down", 28. * scale, true)
                 ]
                 .align_y(Alignment::Center)
                 .spacing(10. * scale),
             )
             .style(|theme, status| {
                 let mut style = button::text(theme, status);
-                style.background = Some(Color::BLACK.scale_alpha(0.69).into());
-                style.border.radius = 8.0.into();
+                style.background = Some(
+                    iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
+                        .add_stop(0., Color::BLACK.scale_alpha(0.25))
+                        .add_stop(0.64, Color::BLACK.scale_alpha(0.53))
+                        .add_stop(1., Color::TRANSPARENT)
+                        .into(),
+                );
+                style.border.radius = 48.0.into();
                 style
             })
             .padding([2. * scale, 9. * scale]),
@@ -314,7 +329,7 @@ impl Companion {
             };
             let gauge = |value: u64, max: u64, color| {
                 iced::widget::progress_bar(0.0..=1.0, (value.min(max) as f32) / (max as f32))
-                    .height(12. * scale)
+                    .height(15. * scale)
                     .style(move |theme| iced::widget::progress_bar::Style {
                         background: skin::colors(theme).ink.into(),
                         bar: iced::Background::Color(color),
@@ -335,10 +350,10 @@ impl Companion {
                     text(format!("{name}{level}"))
                         .font(BOOK)
                         .style(book_title)
-                        .size(31. * scale)
+                        .size(35. * scale)
                         .width(Fill)
                         .wrapping(text::Wrapping::None),
-                    text(stats).size(19. * scale)
+                    text(stats).size(20. * scale).wrapping(text::Wrapping::None)
                 ]
                 .align_y(Alignment::Center)
             ]
@@ -393,9 +408,21 @@ impl Companion {
         };
         let right = container(right).align_right(Fill);
         container(
-            row![left, browse, right]
-                .spacing(20. * scale)
-                .align_y(Alignment::Center),
+            row![
+                surface::surface(
+                    left.into(),
+                    Vector::new(-135. * scale * self.navigation.compact.eased(), 0.),
+                    false
+                ),
+                browse,
+                surface::surface(
+                    right.into(),
+                    Vector::new(135. * scale * self.navigation.compact.eased(), 0.),
+                    false
+                )
+            ]
+            .spacing(20. * scale)
+            .align_y(Alignment::Center),
         )
         .padding([0., 15. * scale])
         .center_y(Navigation::BAR * scale)
@@ -409,13 +436,21 @@ impl Companion {
         main: Element<'a, Message>,
         scale: f32,
     ) -> Element<'a, Message> {
-        let offset = if self.navigation.reveal.moving() && !self.reduced_motion() {
-            (1. - self.navigation.reveal.eased()) * self.navigation.direction * 48. * scale
-        } else {
-            0.
-        };
+        if self.page == Page::Home {
+            return main;
+        }
+        let t = self.reveal_progress();
+        let offset = (1. - t) * self.navigation.direction * 124. * scale;
         let swipe = self.can_browse() && matches!(self.page, Page::Room(BAGS | SOCIAL | SPELLBOOK));
-        surface::surface(main, Vector::new(offset, 0.), swipe)
+        surface::reveal(main, Vector::new(offset, 0.), swipe, t)
+    }
+
+    pub(super) fn reveal_progress(&self) -> f32 {
+        if self.reduced_motion() {
+            1.
+        } else {
+            self.navigation.reveal.eased()
+        }
     }
 
     pub(super) fn masthead(&self, scale: f32) -> Element<'_, Message> {
@@ -469,16 +504,26 @@ impl Companion {
             let next = current.adjacent(forward, self.pause.polestar);
             let badge = container(
                 text(shoulders[forward as usize])
-                    .size(21. * scale)
-                    .style(skin::accent_text),
+                    .size(22. * scale)
+                    .font(BOLD)
+                    .style(book_title),
             )
             .padding([6. * scale, 10. * scale])
-            .style(skin::panel);
+            .style(move |theme| {
+                container::Style::default()
+                    .background(Color::BLACK.scale_alpha(0.50))
+                    .border(
+                        Border::default()
+                            .color(skin::colors(theme).edge)
+                            .rounded(10. * scale)
+                            .width(1.),
+                    )
+            });
             let name = text(groups.map_or_else(
                 || tr(next.title()),
                 |names| names[if forward { 2 } else { 0 }],
             ))
-            .size(27. * scale)
+            .size(29. * scale)
             .wrapping(text::Wrapping::None);
             let body = if forward {
                 row![Space::with_width(Fill), name, badge]
@@ -487,7 +532,7 @@ impl Companion {
             };
             button(body.align_y(Alignment::Center).spacing(12. * scale))
                 .width(Fill)
-                .padding(12. * scale)
+                .padding([12. * scale, 26. * scale])
                 .style(button::text)
                 .on_press(if groups.is_some() {
                     Message::Command(if forward {
@@ -513,10 +558,15 @@ impl Companion {
             .and_then(|i| i.art.clone())
             .map_or_else(
                 || room_glyph(key, size * 0.8, true).into(),
-                |art| image(skin::icon::framed(art)).width(size).height(size).into(),
+                |art| {
+                    image(skin::icon::framed(art))
+                        .width(size)
+                        .height(size)
+                        .into()
+                },
             );
         let icon = if current == Destination::Quests(Tab::Polestar) {
-            rooms::polestar_mark("star", Color::from_rgb8(242, 211, 132), size * 0.94).into()
+            guide_icon(size).into()
         } else {
             icon
         };
@@ -555,10 +605,38 @@ impl Companion {
                 Space::with_width(Fill).into()
             }
         };
-        container(row![side(false), title, side(true)].align_y(Alignment::Center))
+        let t = self.reveal_progress();
+        let lockup = surface::reveal(
+            title.into(),
+            Vector::new(self.navigation.direction * (1. - t) * 76. * scale, 0.),
+            false,
+            t,
+        );
+        let height = Navigation::HEADING * scale;
+        let body = container(row![side(false), lockup, side(true)].align_y(Alignment::Center))
             .width(Fill)
-            .center_y(Navigation::HEADING * scale)
-            .style(shell)
+            .center_y(height);
+        let guide = current == Destination::Quests(Tab::Polestar);
+        let ground = container(Space::new(Fill, height)).style(move |theme| {
+            if guide && skin::is_classic(theme) {
+                container::Style::default().background(Color::from_rgb8(9, 19, 25))
+            } else {
+                shell(theme)
+            }
+        });
+        let edge = container(Space::new(Fill, (2. * scale).max(1.))).style(|theme| {
+            container::Style::default().background(skin::colors(theme).edge.scale_alpha(0.8))
+        });
+        stack![ground]
+            .push_maybe(guide.then(|| {
+                image(SKY.clone())
+                    .width(Fill)
+                    .height(height)
+                    .content_fit(iced::ContentFit::Cover)
+                    .opacity(0.52_f32)
+            }))
+            .push(body)
+            .push(container(edge).align_bottom(Fill))
             .into()
     }
 
@@ -588,16 +666,17 @@ impl Companion {
             };
             let mark = container(
                 text(badge.symbol)
-                    .size(22. * scale)
+                    .size(25. * scale)
+                    .font(BOLD)
                     .color(ink)
                     .shaping(text::Shaping::Advanced),
             )
-            .center_x(39. * scale)
-            .center_y(39. * scale)
+            .center_x(45. * scale)
+            .center_y(45. * scale)
             .style(move |_| {
                 container::Style::default().border(Border {
-                    radius: 20.0.into(),
-                    color: ink,
+                    radius: 34.0.into(),
+                    color: ink.scale_alpha(0.83),
                     width: 1.,
                 })
             });
@@ -605,7 +684,7 @@ impl Companion {
                 row![
                     mark,
                     text(tr(label))
-                        .size(25. * scale)
+                        .size(26. * scale)
                         .font(Font {
                             weight: iced::font::Weight::Semibold,
                             ..Font::DEFAULT
@@ -633,7 +712,7 @@ impl Companion {
         });
         column![primary]
             .push_maybe(others)
-            .width(490. * scale)
+            .width(506. * scale)
             .into()
     }
 
@@ -661,27 +740,34 @@ impl Companion {
             compact,
             casting,
         );
-        let controls = if !self.full_wings() && compact < 0.86 {
-            None
-        } else if wheel {
-            Some(self.pause.shortcuts(scale))
+        let controls = if wheel {
+            self.pause.shortcuts(scale)
         } else {
-            Some(self.commands(scale, back))
+            self.commands(scale, back)
         };
+        let progress = if self.full_wings() {
+            self.reveal_progress()
+        } else {
+            ((compact - 0.30) / 0.70)
+                .clamp(0., 1.)
+                .min(self.reveal_progress())
+        };
+        let controls = surface::reveal(
+            controls,
+            Vector::new(0., (1. - progress) * 84. * scale),
+            false,
+            progress,
+        );
         // Full wings need their own row. Compact wings frame the commands in the middle.
         let content = if self.full_wings() {
-            Element::from(
-                column![]
-                    .push_maybe(controls.map(|c| container(c).center_x(Fill)))
-                    .push(band),
-            )
+            Element::from(column![container(controls).center_x(Fill), band])
         } else {
-            Element::from(
-                stack![band]
-                    .push_maybe(controls.map(|c| container(c).center_x(Fill).center_y(Fill))),
-            )
+            Element::from(stack![
+                band,
+                container(controls).center_x(Fill).center_y(Fill)
+            ])
         };
-        container(content).style(shell).into()
+        content
     }
 }
 
@@ -695,15 +781,36 @@ fn book_title(theme: &Theme) -> text::Style {
     }
 }
 
+const BOLD: Font = Font {
+    weight: iced::font::Weight::Bold,
+    ..Font::DEFAULT
+};
+const SKY_BYTES: &[u8] = include_bytes!("../../art/polestar-sky.jpg");
+static SKY: LazyLock<image::Handle> = LazyLock::new(|| bundled_image(SKY_BYTES));
+
+pub(super) fn guide_icon(size: f32) -> iced::widget::Image {
+    static ICON: LazyLock<image::Handle> = LazyLock::new(|| {
+        let art = ::image::load_from_memory(SKY_BYTES)
+            .expect("bundled Polestar sky")
+            .crop_imm(608, 0, 192, 192)
+            .into_rgba8();
+        skin::icon::framed(image::Handle::from_rgba(192, 192, art.into_raw()))
+    });
+    image(ICON.clone()).width(size).height(size)
+}
+
 fn shell(theme: &Theme) -> container::Style {
     let colors = skin::colors(theme);
-    container::Style::default()
-        .background(colors.panel.scale_alpha(0.68))
-        .border(Border {
-            color: colors.edge.scale_alpha(0.52),
-            width: 1.,
-            ..Border::default()
-        })
+    let [top, bottom] = if skin::is_classic(theme) {
+        [Color::from_rgb8(33, 26, 23), Color::from_rgb8(16, 12, 14)]
+    } else {
+        [colors.panel, colors.ink]
+    };
+    container::Style::default().background(
+        iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+            .add_stop(0., top.scale_alpha(0.73))
+            .add_stop(1., bottom.scale_alpha(0.88)),
+    )
 }
 
 pub(in crate::companion) fn art_handle(assets: &Path, relative: &str) -> Option<image::Handle> {
@@ -879,6 +986,7 @@ fn draw_glyph(frame: &mut canvas::Frame, key: &str, center: Point, size: f32, co
         frame.translate(Vector::new(center.x, center.y));
         frame.scale(size / 24.0);
         let glyph = canvas::Path::new(|path| match key {
+            "down" => trace(path, &[(-7., -3.), (0., 4.), (7., -3.)], false),
             "more" => {
                 for x in [-7.0, 0.0, 7.0] {
                     path.circle(Point::new(x, 0.0), 1.5);

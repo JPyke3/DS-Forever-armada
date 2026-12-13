@@ -53,6 +53,7 @@ impl GuideOptions {
 pub(super) struct GuideOverlay {
     pins: Option<Arc<GuidePins>>,
     label: Option<String>,
+    title: Option<String>,
     objective: Option<String>,
     coords: Option<(i64, f64, f64)>,
 }
@@ -88,12 +89,16 @@ impl TerrainView {
             .or_else(|| detail?.title.as_ref())
             .or(g.title.as_ref())
             .cloned();
+        self.guide.title = step
+            .and_then(|s| s.quest_title.clone())
+            .or_else(|| detail?.title.clone());
         self.guide.objective = step.and_then(|s| s.action.clone());
         self.guide.coords = step.and_then(|s| Some((s.map, s.x?, s.y?)));
         if let Some(target) = ps.pins.as_ref().and_then(|pins| pins.target.as_ref()) {
             self.guide.coords = Some((target.map, target.x, target.y));
             if let Some(label) = &target.title {
                 self.guide.label = Some(label.clone());
+                self.guide.title = Some(label.clone());
             }
             if target.trip {
                 self.guide.objective = None;
@@ -227,7 +232,10 @@ impl TerrainView {
                         if let Some((first, last)) = clip(a, b, size) {
                             let delta = b - a;
                             let line = canvas::Path::line(a + delta * first, a + delta * last);
-                            for (ink, width) in [(INK.scale_alpha(0.8), 4.), (GOLD, 2.)] {
+                            for (ink, width) in [
+                                (INK.scale_alpha(0.72), 6.),
+                                (Color::from_rgb8(95, 58, 24), 3.),
+                            ] {
                                 layer.stroke(
                                     &line,
                                     canvas::Stroke::default().with_color(ink).with_width(width),
@@ -237,7 +245,7 @@ impl TerrainView {
                             while d <= last * len && budget > 0 {
                                 let pos = a + delta * (d / len);
                                 layer.fill(&canvas::Path::circle(pos, 5.), GOLD.scale_alpha(0.3));
-                                layer.fill(&canvas::Path::circle(pos, 2.2), Color::WHITE);
+                                layer.fill(&canvas::Path::circle(pos, 2.2), GOLD);
                                 budget -= 1;
                                 d += 17.;
                             }
@@ -257,39 +265,77 @@ impl TerrainView {
             .map(pixel)
             .and_then(|pt| edge(pt, size, if expanded { 19. } else { 14. }))
         {
-            let r = if expanded { 14. } else { 10. };
+            let r = if expanded {
+                15.
+            } else {
+                (size.height * 0.061).clamp(11., 21.)
+            };
             let pulse = (t * 3.).sin() * 0.5 + 0.5;
-            layer.fill(&canvas::Path::circle(pt, r + 6.), INK.scale_alpha(0.6));
-            layer.fill(&canvas::Path::circle(pt, r), AQUA);
-            ring(
-                layer,
-                pt,
-                r + 3. + pulse * 8.,
-                AQUA.scale_alpha(1. - pulse * 0.8),
-                1.5,
-            );
-            ring(layer, pt, r + 1., INK, 2.);
-            ring(layer, pt, r * 0.54, INK, 1.65);
-            layer.fill(&canvas::Path::circle(pt, 2.5), INK);
-            if expanded && let Some(name) = self.guide_label() {
-                let short: String = name.chars().take(24).collect();
-                let w = 16. + short.chars().count() as f32 * 7.6;
-                let x = if pt.x + 22. + w < size.width {
-                    pt.x + 19.
-                } else {
-                    pt.x - 19. - w
-                };
-                if x > 0. {
-                    let start = Point::new(x, pt.y - 11.);
-                    layer.fill_rectangle(start, Size::new(w, 22.), INK.scale_alpha(0.9));
-                    layer.fill_text(canvas::Text {
-                        content: short,
-                        position: start + Vector::new(7., 2.),
-                        size: 13.into(),
-                        color: AQUA,
-                        ..Default::default()
-                    });
+            let orbit = r * (1.86 + pulse * 0.21);
+            for n in 0..20 {
+                let angle = n as f32 * TAU / 20. + t * 0.19;
+                let tip = |a: f32| pt + Vector::new(a.cos(), a.sin()) * orbit;
+                let dash = canvas::Path::line(tip(angle), tip(angle + 0.20));
+                layer.stroke(
+                    &dash,
+                    canvas::Stroke::default()
+                        .with_width(2.8)
+                        .with_color(INK.scale_alpha(0.45)),
+                );
+                layer.stroke(
+                    &dash,
+                    canvas::Stroke::default().with_width(1.6).with_color(GOLD),
+                );
+            }
+            layer.fill(&canvas::Path::circle(pt, r + 3.), INK.scale_alpha(0.56));
+            layer.fill(&canvas::Path::circle(pt, r), Color::from_rgb8(78, 19, 10));
+            ring(layer, pt, r, GOLD, 1.7);
+            let label = |content, position, size: f32| canvas::Text {
+                content,
+                position,
+                size: size.into(),
+                font: skin::BOOK,
+                color: Color::from_rgb8(255, 227, 154),
+                horizontal_alignment: iced::alignment::Horizontal::Center,
+                vertical_alignment: iced::alignment::Vertical::Center,
+                ..Default::default()
+            };
+            layer.fill_text(label("?".into(), pt, 1.55 * r));
+            if let Some(name) = self.guide.title.as_deref().or_else(|| self.guide_label())
+                && size.width > 160.
+                && size.height > 124.
+            {
+                let font = (r * 0.99).max(14.);
+                let limit = ((size.width - 24.) / (0.6 * font)).min(26.) as usize;
+                let mut caption: String = name.chars().take(limit).collect();
+                if name.chars().count() > limit {
+                    caption.push('…');
                 }
+                let w = (caption.chars().count() as f32 * font * 0.54 + 22.).min(size.width - 12.);
+                let h = font * 1.78;
+                let above = pt.y - orbit - h - 4.;
+                let below = pt.y + orbit + 4.;
+                let player = pixel(projection.player());
+                let overlaps = (pt.x - player.x).abs() < w * 0.5 + 12.
+                    && (above + h * 0.5 - player.y).abs() < h * 0.5 + 12.;
+                let y = if above < 2. || (overlaps && below + h < size.height) {
+                    below
+                } else {
+                    above
+                };
+                let start = Point::new(
+                    (pt.x - w * 0.5).clamp(6., size.width - w - 6.),
+                    y.min(size.height - h - 4.),
+                );
+                let plaque = canvas::Path::rounded_rectangle(start, Size::new(w, h), 5.0.into());
+                layer.fill(&plaque, Color::from_rgba8(22, 13, 9, 0.91));
+                layer.stroke(
+                    &plaque,
+                    canvas::Stroke::default()
+                        .with_color(GOLD.scale_alpha(0.75))
+                        .with_width(1.),
+                );
+                layer.fill_text(label(caption, start + Vector::new(w * 0.5, h * 0.5), font));
             }
         }
     }

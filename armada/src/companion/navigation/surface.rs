@@ -1,7 +1,7 @@
 //! A translated page keeps its normal layout and hit boxes throughout a slide.
 use super::{Message, PadPress};
 use iced::advanced::{
-    Clipboard, Layout, Shell, Widget, layout, overlay, renderer,
+    Clipboard, Layout, Renderer as _, Shell, Widget, layout, overlay, renderer,
     widget::{Operation, Tree, tree},
 };
 use iced::{
@@ -14,7 +14,17 @@ pub(super) fn surface(
     offset: Vector,
     swipe: bool,
 ) -> Element<'_, Message> {
+    reveal(content, offset, swipe, 1.)
+}
+
+pub(in crate::companion) fn reveal(
+    content: Element<'_, Message>,
+    offset: Vector,
+    swipe: bool,
+    visibility: f32,
+) -> Element<'_, Message> {
     Element::new(Surface {
+        visibility,
         content,
         offset,
         swipe,
@@ -22,6 +32,7 @@ pub(super) fn surface(
 }
 
 struct Surface<'a> {
+    visibility: f32,
     content: Element<'a, Message>,
     offset: Vector,
     swipe: bool,
@@ -161,15 +172,35 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.content.as_widget().draw(
-            &tree.children[0],
-            renderer,
-            theme,
-            style,
-            layout.children().next().unwrap(),
-            cursor,
-            viewport,
-        );
+        let Some(clip) = viewport.intersection(&layout.bounds()) else {
+            return;
+        };
+        let body = layout.children().next().unwrap();
+        let draw = |renderer: &mut Renderer| {
+            self.content.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                body,
+                cursor,
+                &clip,
+            );
+            if self.visibility < 1. {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: body.bounds(),
+                        ..Default::default()
+                    },
+                    iced::Color::from_rgba8(13, 10, 13, 0.8 * (1. - self.visibility)),
+                );
+            }
+        };
+        if self.offset == Vector::ZERO {
+            draw(renderer);
+        } else {
+            renderer.with_layer(clip, draw);
+        }
     }
     fn mouse_interaction(
         &self,

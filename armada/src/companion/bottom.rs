@@ -165,7 +165,7 @@ record!(Preferences {
     bags: bool = true,
     ammo: bool = true,
     pet: bool = true,
-    outdoors: MinimapZoom = MinimapZoom::OUTDOORS,
+    outdoors: MinimapZoom = MinimapZoom::OVERVIEW,
     indoors: MinimapZoom = MinimapZoom::INDOORS,
 });
 

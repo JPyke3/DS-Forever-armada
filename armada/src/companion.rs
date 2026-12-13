@@ -678,11 +678,11 @@ impl Companion {
             );
         }
         if self.animating() {
-            subscriptions
-                .push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
+            subscriptions.push(iced::window::frames().map(|_| Message::Frame));
         } else if self.closing_at.is_none()
             && self.power == Power::Idle
             && !self.settings.prefs.lighter
+            && !self.reduced_motion()
             && (((self.page == Page::Home || self.inline_guide_map())
                 && self.dashboard_map.guide_animating())
                 || (self.page == Page::Room(MAP)
@@ -3157,6 +3157,8 @@ impl Companion {
             }
             WheelControl::Resume => self.back_wheel(),
             WheelControl::Previous | WheelControl::Next => {
+                self.navigation
+                    .turn(control == WheelControl::Next, !self.reduced_motion());
                 self.pause.turn(if control == WheelControl::Previous {
                     -1
                 } else {
@@ -3378,7 +3380,12 @@ impl Companion {
             } else {
                 self.room_bar(self.page_scale(), false, true)
             };
-            return column![self.pause.ring(), footer].height(Fill).into();
+            return column![
+                self.reveal_room(self.pause.ring(), self.page_scale()),
+                footer
+            ]
+            .height(Fill)
+            .into();
         }
         if let Some(tool) = self.pause_tool() {
             return self.pause_tool_view(tool);
@@ -3423,7 +3430,15 @@ impl Companion {
                 )
                 .map(Message::Room),
             )
-            .padding(8.0 * scale)
+            .padding(
+                if self.destination()
+                    == navigation::Destination::Quests(rooms::quests::Tab::Polestar)
+                {
+                    0.
+                } else {
+                    8. * scale
+                },
+            )
             .width(Fill)
             .height(Fill)
             .into(),
@@ -3440,6 +3455,7 @@ impl Companion {
                     .map(|widget| widget.map(Message::Room)),
                 Some(self.start(scale)),
                 DashboardMode::Play {
+                    reveal: self.reveal_progress(),
                     compact: if self.reduced_motion() || self.full_wings() {
                         0.
                     } else {

@@ -691,6 +691,7 @@ impl Companion {
                 if let Some(preview) = &mut active.preview {
                     preview.turn(direction);
                 } else {
+                    self.navigation.turn(direction > 0, !self.reduced_motion());
                     self.pause.turn(direction);
                 }
             }

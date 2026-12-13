@@ -121,6 +121,7 @@ fn round(value: f64, digits: f64) -> f64 {
 pub(crate) struct MinimapZoom(u16);
 
 impl MinimapZoom {
+    pub(crate) const OVERVIEW: Self = Self(1000);
     pub(crate) const OUTDOORS: Self = Self(120);
     pub(crate) const INDOORS: Self = Self(60);
     const STEPS: [u16; 12] = [20, 30, 40, 60, 80, 120, 160, 250, 400, 600, 1000, 1600];

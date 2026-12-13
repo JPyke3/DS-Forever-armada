@@ -489,47 +489,31 @@ impl TerrainView {
                 }),
                 Message::ExpandGuide,
             );
-            let goal = column![
-                text(label)
-                    .size((16. * scale).max(13.))
+            let info = format!(
+                "{label}  ·  {}  {}",
+                self.guide_coords(),
+                self.guide_distance().unwrap_or_default()
+            );
+            let control = iced::widget::tooltip(
+                expand,
+                text(info).size(14),
+                iced::widget::tooltip::Position::Left,
+            )
+            .style(|_| {
+                container::Style::default()
                     .color(Color::WHITE)
-                    .width(Fill)
-                    .wrapping(text::Wrapping::None),
-                iced::widget::row![
-                    text(self.guide_coords())
-                        .size((12. * scale).max(11.))
-                        .width(Fill),
-                    text(self.guide_distance().unwrap_or_default())
-                        .size((15. * scale).max(12.))
-                        .color(Color::from_rgb8(249, 202, 112))
-                ]
-            ]
-            .spacing(2);
-            map = map
-                .push(
-                    container(expand)
-                        .align_right(Fill)
-                        .align_bottom(Fill)
-                        .padding(
-                            iced::Padding::default()
-                                .bottom(126. * scale)
-                                .right(10. * scale),
-                        ),
-                )
-                .push(
-                    container(
-                        container(goal)
-                            .padding([6. * scale, 10. * scale])
-                            .width(Fill)
-                            .style(|_| {
-                                container::Style::default()
-                                    .background(Color::from_rgba(0.03, 0.06, 0.07, 0.88))
-                                    .color(Color::WHITE)
-                            }),
-                    )
+                    .background(Color::from_rgba8(13, 12, 13, 0.91))
+            });
+            map = map.push(
+                container(control)
+                    .align_right(Fill)
                     .align_bottom(Fill)
-                    .padding(iced::Padding::default().right(56. * scale)),
-                );
+                    .padding(
+                        iced::Padding::default()
+                            .bottom(126. * scale)
+                            .right(10. * scale),
+                    ),
+            );
         }
         column![map]
             .push_maybe(
@@ -1047,7 +1031,7 @@ impl TerrainView {
                 (
                     -12.0,
                     8.0,
-                    Color::from_rgb(0.84, 0.87, 0.89),
+                    Color::from_rgb8(119, 224, 249),
                     Color::from_rgb(0.05, 0.06, 0.08),
                     2.5,
                 )

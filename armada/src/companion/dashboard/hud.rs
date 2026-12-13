@@ -55,12 +55,43 @@ pub(super) fn rest_height(thin: bool) -> f32 {
     if thin { 178. } else { 304. }
 }
 
+pub(super) fn band_height(thin: bool, compact: f32) -> f32 {
+    let full = rest_height(thin);
+    let small = if thin { 146. } else { 190. };
+    full + (small - full) * compact
+}
+
 impl<'a> ControllerBand<'a> {
     pub(super) fn view(self, height: f32) -> iced::Element<'a, Message> {
         use iced::Fill;
         use iced::widget::{canvas, stack};
         // Keep the physical button identifiers above the spell art on both renderers.
-        stack![canvas(self).width(Fill).height(height)]
+        use iced::widget::{container, image};
+        use std::sync::LazyLock;
+        static GRAIN: LazyLock<image::Handle> = LazyLock::new(|| {
+            image::Handle::from_bytes(include_bytes!("../../../art/room_grain.png").as_slice())
+        });
+        let base = container(
+            image(GRAIN.clone())
+                .width(Fill)
+                .height(height)
+                .content_fit(iced::ContentFit::Cover)
+                .opacity(0.14_f32),
+        )
+        .style(|theme| {
+            let colors = skin::colors(theme);
+            let top = if skin::is_classic(theme) {
+                Color::from_rgb8(31, 25, 23)
+            } else {
+                colors.panel
+            };
+            container::Style::default().background(
+                iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                    .add_stop(0., top)
+                    .add_stop(1., colors.ink),
+            )
+        });
+        stack![base, canvas(self).width(Fill).height(height)]
             .push_maybe(
                 (self.grow < 0.8 && self.slide < 1.)
                     .then(|| canvas(Identifiers(self)).width(Fill).height(height)),
@@ -285,8 +316,9 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                         self.grow < 0.8,
                     );
                 }
-                if self.grow < 1. && self.compact == 0. {
-                    let opacity = 1. - self.grow;
+                if self.grow < 1. && self.compact < 1. {
+                    let opacity = (1. - self.grow) * (1. - self.compact);
+                    frame.translate(Vector::new(0., 72. * self.compact));
                     let x = width / 2.0;
                     if dashboard.controller_live {
                         use crate::platform::TriggerLayer::*;
@@ -298,12 +330,21 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                             let point = Point::new(x + [-61., 61.][i], y);
                             let rect =
                                 Rectangle::new(point - Vector::new(54., 29.), Size::new(108., 58.));
-                            let cap = bevel(rect, 9.);
-                            frame.fill(&cap, if lit { colors.selected } else { colors.panel });
+                            let cap = canvas::Path::rounded_rectangle(
+                                rect.position(),
+                                rect.size(),
+                                12.0.into(),
+                            );
+                            frame.fill(
+                                &cap,
+                                (if lit { colors.selected } else { colors.ink })
+                                    .scale_alpha(opacity),
+                            );
                             outline(
                                 frame,
                                 &cap,
-                                if lit { colors.accent } else { colors.edge },
+                                (if lit { colors.accent } else { colors.edge })
+                                    .scale_alpha(opacity),
                                 2.,
                             );
                             label(
@@ -327,8 +368,8 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                         label(
                             frame,
                             caption,
-                            Point::new(x, y + 54.),
-                            31.,
+                            Point::new(x, y + 55.),
+                            35.,
                             colors.text.scale_alpha(opacity),
                             skin::BOOK,
                         );
@@ -445,7 +486,8 @@ impl canvas::Program<Message> for Identifiers<'_> {
             let slot = band.slot_bounds(i, bounds.width / band.scale);
             let size = slot.width;
             let center = slot.center() - Vector::new(size * 0.36, size * 0.36);
-            let rim = canvas::Path::circle(center, size * 0.17);
+            let radius = size * (0.174 + 0.034 * band.compact);
+            let rim = canvas::Path::circle(center, radius);
             frame.fill(&rim, Color::from_rgb8(13, 11, 11));
             let gold = Color::from_rgb8(233, 194, 118);
             outline(&mut frame, &rim, gold, 1.6);
@@ -465,17 +507,20 @@ impl canvas::Program<Message> for Identifiers<'_> {
                         + Vector::new(
                             x * angle.cos() - y * angle.sin(),
                             x * angle.sin() + y * angle.cos(),
-                        ) * (size * 0.1)
+                        ) * (radius * 0.65)
                 });
-                frame.fill(&polygon(arrow), gold);
+                frame.fill(&polygon(arrow), Color::from_rgb8(255, 238, 201));
             } else if let Some(glyph) = band.controller.badge_at(i) {
                 label(
                     &mut frame,
                     glyph.symbol,
                     center,
-                    size * 0.245,
+                    radius * 1.39,
                     glyph.ink,
-                    Font::DEFAULT,
+                    Font {
+                        weight: iced::font::Weight::Bold,
+                        ..Font::DEFAULT
+                    },
                 );
             }
         }
@@ -641,18 +686,33 @@ impl BandArt<'_> {
         let center = square.center();
         let size = square.width;
         if simple {
-            let plate = bevel(square, 7.);
-            frame.fill(&plate, colors.ink);
-            outline(
-                frame,
-                &plate,
-                if slot.checked {
-                    colors.accent
-                } else {
-                    colors.edge
-                },
-                2.5,
+            for (pad, alpha) in [(6., 0.16), (3., 0.34)] {
+                let rect = square.expand(pad) + Vector::new(0., 4.);
+                let shade = canvas::Path::rounded_rectangle(
+                    rect.position(),
+                    rect.size(),
+                    (size * 0.15 + pad).into(),
+                );
+                frame.fill(&shade, Color::BLACK.scale_alpha(alpha));
+            }
+            let plate = canvas::Path::rounded_rectangle(
+                square.position(),
+                square.size(),
+                (size * 0.15).into(),
             );
+            frame.fill(&plate, colors.ink);
+            if slot.checked || dashboard.slot_art(slot).is_none() {
+                outline(
+                    frame,
+                    &plate,
+                    if slot.checked {
+                        colors.accent
+                    } else {
+                        colors.edge
+                    },
+                    if slot.checked { 5. } else { 2. },
+                );
+            }
         } else if let Some(plate) = dashboard.plates[controller.artwork_at(index)]
             .as_ref()
             .filter(|_| dashboard.controller_live)
@@ -678,7 +738,11 @@ impl BandArt<'_> {
             metal(frame, at(center, size * 0.79), !left, false, false, theme);
         }
         if let Some(art) = dashboard.slot_art(slot) {
-            frame.draw_image(at(center, size * if simple { 0.94 } else { 0.57 }), &art);
+            if simple {
+                frame.draw_image(square, &skin::icon::framed(art));
+            } else {
+                frame.draw_image(at(center, size * 0.57), &art);
+            }
         } else {
             slot_label(frame, &slot.label, center, size * 0.17, colors.text);
         }
