@@ -18,7 +18,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
-const MAX_SLOTS: u64 = 240;
+pub(super) const MAX_SLOTS: u64 = 240;
 const BAG_COLUMNS: usize = 6;
 const MAX_ITEM_QUESTS: usize = 64;
 
@@ -252,16 +252,6 @@ pub(super) struct Bags<'a> {
 }
 
 impl<'a> Bags<'a> {
-    pub(super) fn page(self) -> Pane<'a> {
-        let list = container(self.grid).width(Length::FillPortion(3));
-        let content = if let Some(inspection) = self.inspection {
-            row![list, container(inspection).width(Length::FillPortion(2))].spacing(8)
-        } else {
-            row![list]
-        };
-        self.header.push(content.height(Fill)).into()
-    }
-
     pub(super) fn pod(self) -> (Pane<'a>, Option<Pane<'a>>) {
         (self.header.push(self.grid).into(), self.inspection)
     }

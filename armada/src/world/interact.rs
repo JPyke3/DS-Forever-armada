@@ -85,6 +85,7 @@ impl Target {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Entry {
     pub target: Target,
+    pub item: Value,
     pub name: String,
     pub detail: String,
     pub cell: Option<u32>,
@@ -176,6 +177,7 @@ impl Space {
                 .join(" · ");
                 entries.push(Entry {
                     target: Target::Quest(id),
+                    item: Value::Null,
                     name: doc_text(q, "title", 160).unwrap_or_else(|| format!("Quest {id}")),
                     detail,
                     cell: cell(q, "slot"),
@@ -224,6 +226,7 @@ impl Space {
                         .and_then(|c| cell(c, "cell"));
                     entries.push(Entry {
                         target,
+                        item: Value::Object(item.clone()),
                         name: doc_text(item, "name", 160).unwrap_or_else(|| format!("Item {id}")),
                         detail: format!("Bag {bag} · Slot {slot} · Stack of {count}"),
                         cell,
@@ -259,10 +262,26 @@ impl Space {
         })
     }
 
+    pub(crate) fn look(&self, index: usize) -> Option<Target> {
+        let target = self.entries.get(index)?.target;
+        if self.rare || self.current == Some(target) {
+            return None;
+        }
+        self.entry(target)?.look.map(|_| target)
+    }
+
     pub(crate) fn entry(&self, target: Target) -> Option<&Entry> {
-        let mut matches = self.entries.iter().filter(|e| e.target == target);
+        let mut matches = self.entries.iter().filter(|e| match (e.target, target) {
+            (
+                Target::Item { bag, slot, .. },
+                Target::Item {
+                    bag: b, slot: s, ..
+                },
+            ) => (bag, slot) == (b, s),
+            _ => e.target == target,
+        });
         let e = matches.next()?;
-        matches.next().is_none().then_some(e)
+        (e.target == target && matches.next().is_none()).then_some(e)
     }
 }
 

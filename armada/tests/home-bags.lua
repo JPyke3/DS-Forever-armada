@@ -88,3 +88,39 @@ combat = true
 ops.bagsort(nil, home.tip)
 assert(not holder and not pad.sticks())
 print("Home inspects the current slot, keeps movement free and returns the stick and buttons on close.")
+
+combat = false
+wc._bagsTipForget()
+local items = {}
+for bag = 0, 5 do
+    for slot = 1, 40 do
+        local index = bag * 40 + slot
+        items[index] = { bag = bag, slot = slot, id = 1000 + index, count = 1 }
+    end
+end
+C_Container.GetContainerItemID = function(bag, slot) return items[bag * 40 + slot].id end
+C_Container.GetContainerItemLink = function(bag, slot) return "item:" .. C_Container.GetContainerItemID(bag, slot) end
+wc.tipOf = function(key) return { key = key, lines = { { t = key } } } end
+local function inspect(row)
+    ops.bmvq(nil, 27)
+    ops.bmvq(nil, 14)
+    assert(wc._bagsHomeTipTap(row.bag, row.slot))
+    assert(wc._bagsHomeTip().tip.key == "bag " .. row.bag .. " " .. row.slot .. " " .. row.id)
+end
+wc._bagsTipKeep(items)
+for _, row in ipairs(items) do inspect(row) end
+local reads = wc._bagsTipStats().reads
+assert(wc._bagsTipStats().n == #items, "all six bags must stay cached")
+wc._bagsTipKeep(items)
+for _, row in ipairs(items) do inspect(row) end
+assert(wc._bagsTipStats().reads == reads, "revisiting every page must reuse complete tooltips")
+items[1].id = 2000
+inspect(items[1])
+assert(wc._bagsTipStats().n == #items, "replacing a stack must replace its cache entry")
+items[2].count = 2
+items[#items] = nil
+wc._bagsTipKeep(items)
+assert(wc._bagsTipStats().n == #items - 1)
+inspect(items[2])
+assert(wc._bagsTipStats().reads == reads + 2)
+print("All current bag tooltips survive paging. Only changed and removed stacks are invalidated.")

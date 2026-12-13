@@ -1807,9 +1807,6 @@ local BAR = {}              -- below: the cursor on the room's top strip, closed
 -- reached it, if it is still there, and sent then.
 -- bags-tip1 (the user, 2026-11-13: "the tool tip shows one thing for a half second and has to load the rest and reloads the tool
 -- tip. I want it to feel fast and load that tool tip as its full description each time"; E:/wow-build/bags_design_1113.md 1):
---  * MANY ITEMS ARE KEPT (TIP.c, one per "bag <bag> <slot> <id>"), not one: a bags collect no longer forgets them all. An item's
---    tooltip is forgotten only when its id (the key) or its link changes, or when it leaves the bags (WC._bagsTipKeep); all of them
---    on PLAYER_EQUIPMENT_CHANGED / PLAYER_LEVEL_UP (the compare and the red lines depend on what is worn and the level).
 --  * A KEPT ONE RIDES WITH THE CURSOR'S OWN MESSAGE: no rest, no second send. One older than TIP.FRESH is still sent at once and read
 --    again behind it (the cooldown / durability text); a new read that says the same sends nothing.
 --  * READ AHEAD: while the room holds the grid, out of a fight, the slots nearest the cursor are read TIP.PER_TICK each TIP.TICK
@@ -1817,7 +1814,7 @@ local BAR = {}              -- below: the cursor on the room's top strip, closed
 --  * ONLY COMPLETE ONES ARE KEPT: no lines (none) or the game's "Retrieving item information" = still loading (sent with
 --    loading = true, never kept); ITEM_DATA_LOAD_RESULT / TOOLTIP_DATA_UPDATE read the cursor's again (TIP.TRIES at most).
 -- Read-only calls only (C_TooltipInfo through Interact); nothing happens in the game.
-local TIP = { REST = 0.12, FRESH = 8, TICK = 0.1, PER_TICK = 2, MAX = 200, TRIES = 6,
+local TIP = { REST = 0.12, FRESH = 8, TICK = 0.1, PER_TICK = 2, TRIES = 6,
               c = {}, n = 0, want = nil, wait = nil, loading = nil, tries = 0, queue = nil, qFor = nil, ticking = false,
               again = false, reads = 0, pre = 0, rows = {},
               NW = { nw = true } }         -- bags-nocmp1: Interact's compare without the worn pieces' tooltips (only the stat changes)
@@ -1849,8 +1846,13 @@ function TIP.complete(t)
 end
 -- the kept tooltip of key, if the slot still holds the same item (its link)
 function TIP.get(key, bag, slot)
-    local e = TIP.c[key]
-    if e and e.link ~= TIP.link(bag, slot) then TIP.c[key] = nil; TIP.n = TIP.n - 1; e = nil end
+    local at = bag .. " " .. slot
+    local e = TIP.c[at]
+    if e and (e.key ~= key or e.link ~= TIP.link(bag, slot)) then
+        TIP.c[at] = nil
+        TIP.n = TIP.n - 1
+        return nil
+    end
     return e
 end
 -- read key's tooltip now: (tooltip, kept). A loading one comes back marked loading and is not kept.
@@ -1859,9 +1861,9 @@ function TIP.read(key, bag, slot)
     local ok, t = pcall(WC.tipOf, key, TIP.NW)
     if not (ok and type(t) == "table") then return nil, false end
     if not TIP.complete(t) then t.loading = true; return t, false end
-    if TIP.n >= TIP.MAX then TIP.c, TIP.n = {}, 0 end            -- a long session: start again
-    if not TIP.c[key] then TIP.n = TIP.n + 1 end
-    TIP.c[key] = { link = TIP.link(bag, slot), val = t, at = GetTime(), sig = TIP.rows[key] }
+    local at = bag .. " " .. slot
+    if not TIP.c[at] then TIP.n = TIP.n + 1 end
+    TIP.c[at] = { key = key, link = TIP.link(bag, slot), val = t, at = GetTime(), sig = TIP.rows[key] }
     return t, true
 end
 -- read the cursor's item and send it when it says something new (old = the kept one it replaces, if any)
@@ -1969,7 +1971,7 @@ function WC._bagsTipKeep(items)
     for _, r in ipairs(items) do here["bag " .. r.bag .. " " .. r.slot .. " " .. r.id] = rowSig(r) end
     TIP.rows = here
     for k, e in pairs(TIP.c) do
-        local sig = here[k]
+        local sig = here[e.key]
         if not sig or (e.sig ~= nil and e.sig ~= sig) then TIP.c[k] = nil; TIP.n = TIP.n - 1 else e.sig = sig end
     end
     TIP.queue = nil                                      -- the bags changed: the read-ahead looks again
