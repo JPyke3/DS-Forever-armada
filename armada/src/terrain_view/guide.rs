@@ -302,33 +302,11 @@ impl TerrainView {
                 }
                 let w = (caption.chars().count() as f32 * font * 0.54 + 22.).min(size.width - 12.);
                 let h = font * 1.78;
-                let above = pt.y - r - h - 8.;
-                let below = pt.y + r + 8.;
-                let player = pixel(projection.player());
-                let overlaps = (pt.x - player.x).abs() < w * 0.5 + 12.
-                    && (above + h * 0.5 - player.y).abs() < h * 0.5 + 12.;
-                let bottom = size.height - bounds.footer;
-                let y = if above < bounds.header + 2. || (overlaps && below + h < bottom) {
-                    below
-                } else if overlaps {
-                    (player.y - 20. - h).max(bounds.header + 3.)
-                } else {
-                    above
+                let Some(start) =
+                    bounds.caption_origin(size, pt, r, pixel(projection.player()), Size::new(w, h))
+                else {
+                    return;
                 };
-                let mut start = Point::new(
-                    (pt.x - w * 0.5).clamp(6., size.width - w - 6.),
-                    y.min(bottom - h - 4.),
-                );
-                if Rectangle::new(start, Size::new(w, h)).intersects(&bounds.controls) {
-                    start.x = if bounds.controls.x == 0. {
-                        bounds.controls.width + 6.
-                    } else {
-                        bounds.controls.x - w - 6.
-                    };
-                    if start.x < 0. || start.x + w > size.width {
-                        return;
-                    }
-                }
                 let plaque = canvas::Path::rounded_rectangle(start, Size::new(w, h), 5.0.into());
                 layer.fill(&plaque, Color::from_rgba8(22, 13, 9, 0.91));
                 layer.stroke(
@@ -340,6 +318,39 @@ impl TerrainView {
                 layer.fill_text(label(caption, start + Vector::new(w * 0.5, h * 0.5), font));
             }
         }
+    }
+}
+
+impl GuideBounds {
+    fn caption_origin(
+        self,
+        map: Size,
+        pin: Point,
+        radius: f32,
+        player: Point,
+        caption: Size,
+    ) -> Option<Point> {
+        let Size { width, height } = caption;
+        let gap = radius + 8.;
+        let x = (pin.x - width / 2.).clamp(6., map.width - width - 6.);
+        let y = pin.y - height / 2.;
+        let player = Rectangle::new(player, Size::ZERO).expand(17.);
+        [
+            Point::new(x, pin.y - gap - height),
+            Point::new(x, pin.y + gap),
+            Point::new(pin.x + gap, y),
+            Point::new(pin.x - gap - width, y),
+        ]
+        .into_iter()
+        .find(|p| {
+            let plaque = Rectangle::new(*p, caption);
+            p.x >= 6.
+                && p.x + width <= map.width - 6.
+                && p.y >= self.header + 2.
+                && p.y + height <= map.height - self.footer - 4.
+                && !plaque.intersects(&player)
+                && !plaque.intersects(&self.controls)
+        })
     }
 }
 
@@ -573,6 +584,21 @@ mod tests {
         assert!((point + direction * 5f32.sqrt()).distance(Point::new(697., 356.5)) < 0.001);
         let local = Point::new(735., 198.);
         assert_eq!(edge(local, size, 25., bounds), Some(Target::Visible(local)));
+    }
+
+    #[test]
+    fn nearby_caption_fits_beside_the_pin_when_the_header_and_player_block_it() {
+        let bounds = GuideBounds {
+            header: 67.,
+            ..Default::default()
+        };
+        let player = Point::new(356., 150.);
+        let pin = Point::new(433., 102.);
+        let caption = Size::new(157., 32.);
+        let start = bounds
+            .caption_origin(Size::new(712., 300.), pin, 19., player, caption)
+            .unwrap();
+        assert_eq!(start, Point::new(460., 86.));
     }
 
     #[test]
