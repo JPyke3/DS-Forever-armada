@@ -235,6 +235,7 @@ impl RightClick {
             Some("mail") => Self::Attach,
             Some("trade") => Self::Trade,
             Some("auction") => Self::Auction,
+            _ if !ctx.is_null() => return None,
             _ if item["qstart"] == true => Self::StartQuest,
             _ if item["readable"] == true => Self::Read,
             _ if item["lockedBox"] == true => Self::Locked,
@@ -328,7 +329,7 @@ impl ReportKey {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Intent {
     key: Option<ReportKey>,
     action: Action,
@@ -539,6 +540,7 @@ fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<
             if RightClick::of(row, &bags["ctx"]) != Some(word)
                 || matches!(word, RightClick::Locked | RightClick::NoSale)
                 || row["locked"] == true
+                || (word == RightClick::Equip && row["nouse"] == true)
             {
                 return None;
             }

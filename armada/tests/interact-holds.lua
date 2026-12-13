@@ -29,6 +29,24 @@ loot.auto = noop
 loot.full, loot.ms, loot.CS.on = true, "craft", true
 nav.cur = "bag 0 1 101"
 local function cur() return nav.cur end
+local first, second = { bag=0, slots=4, items={} }, { bag=1, slots=32, items={} }
+for i=1,3 do first.items[i] = {slot=i, id=100+i, count=1, quality=1} end
+for i=1,25 do second.items[i] = {slot=i, id=200+i, count=1, quality=0} end
+nav.zones = { nav.msZone({bags={first,second}}) }
+nav.move("down")
+assert(cur() == "bag 1 3 203")
+nav.move("up")
+nav.move("next")
+assert(cur() == "bag 1 23 223")
+nav.move("up")
+assert(cur() == "bag 1 23 223")
+nav.move("prev")
+assert(cur() == "bag 0 1 101")
+loot.rare = { bag=0, slot=1, id=101 }
+nav.move("right")
+nav.move("next")
+assert(cur() == "bag 0 1 101")
+loot.rare = nil
 local function run(cmd)
     assert(cmd == "lootdel 0 1 101")
     act.lootdel(0, 1, 101)

@@ -635,11 +635,19 @@ impl Companion {
             ]
             .align_y(Alignment::Center)
             .spacing(10. * scale);
-            button(container(prompt).center_x(Fill))
+            let button = button(container(prompt).center_x(Fill))
                 .padding([10. * scale, 9. * scale])
                 .width(Fill)
-                .style(button::text)
-                .on_press(Message::Command(press))
+                .style(button::text);
+            if matches!(face, A)
+                && let Some(intent) = self.bag_accept_command()
+            {
+                return focus::confirm_button(
+                    button,
+                    Message::Room(rooms::Message::BagCommand(intent)),
+                );
+            }
+            button.on_press(Message::Command(press)).into()
         };
         let primary = row![]
             .push_maybe(
@@ -1228,7 +1236,7 @@ mod tests {
         assert_eq!(app.page, Page::Room(BAGS));
     }
     #[test]
-    fn select_captures_the_last_room_and_bags_hands_off_only_for_options() {
+    fn select_captures_the_last_room_and_bag_options_keep_the_controller() {
         use crate::input_controls::PadEvent;
         let temp = tempfile::tempdir().unwrap();
         let (mut app, _) = Companion::new(
@@ -1255,7 +1263,11 @@ mod tests {
         let _ = app.handle_pad(PadEvent::Browse);
         assert_eq!(app.page, Page::Room(BAGS));
         let _ = app.handle_pad(PadEvent::Press(PadPress::FaceLeft));
-        assert!(app.rooms.bag_options_open());
-        assert!(!app.pad_focus.active());
+        assert!(app.pad_focus.active());
+        let _ = app.handle_pad(PadEvent::Press(PadPress::Navigate(PadButton::Back)));
+        assert_eq!(app.page, Page::Room(BAGS));
+        assert!(app.pad_focus.active());
+        let _ = app.handle_pad(PadEvent::Press(PadPress::PageRight));
+        assert_eq!(app.page, Page::Room(SOCIAL));
     }
 }

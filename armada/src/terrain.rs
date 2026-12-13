@@ -550,17 +550,22 @@ impl TerrainWorker {
             .take()
     }
 
-    /// Queue an icon for the shared worker. A full queue can accept a later request.
-    pub(crate) fn request_icon(&self, fid: u32) {
+    /// Returns true when the worker has accepted this icon or already has it in flight.
+    pub(crate) fn request_icon(&self, fid: u32) -> bool {
         let mut queue = self.shared.queue.lock().unwrap();
-        if fid != 0
-            && queue.pending_icons.len() < MAX_ICON_QUEUE
-            && queue.icon_ids.len() < MAX_ICON_IDS
-            && queue.icon_ids.insert(fid)
-        {
-            queue.pending_icons.push_back(fid);
-            self.shared.ready.notify_one();
+        if queue.icon_ids.contains(&fid) {
+            return true;
         }
+        if fid == 0
+            || queue.pending_icons.len() >= MAX_ICON_QUEUE
+            || queue.icon_ids.len() >= MAX_ICON_IDS
+        {
+            return false;
+        }
+        queue.icon_ids.insert(fid);
+        queue.pending_icons.push_back(fid);
+        self.shared.ready.notify_one();
+        true
     }
 
     /// Drain icon completions from one consumer. A missing icon has no image.
@@ -819,6 +824,34 @@ mod tests {
                     thread::sleep(Duration::from_millis(5));
                 }
             })
+        }
+    }
+
+    #[test]
+    fn off_page_inventory_icons_load_even_when_the_queue_fills() {
+        let worker = TerrainWorker {
+            shared: Arc::new(Shared::default()),
+        };
+        let icons = crate::companion::icons::LiveIcons::new(true);
+        let ids = 1..241u32;
+        icons.inventory(ids.clone().collect(), |id| {
+            icons.get(id);
+        });
+        for _ in 0..=ids.len().div_ceil(MAX_ICON_QUEUE) {
+            icons.poll(&worker);
+            let mut queue = worker.shared.queue.lock().unwrap();
+            if queue.pending_icons.is_empty() {
+                break;
+            }
+            while let Some(Job::Icon(id)) = queue.pop() {
+                let image = RgbaImage {
+                    handle: Handle::from_rgba(1, 1, vec![0; 4]),
+                };
+                queue.icons.push_back((id, Some(image)));
+            }
+        }
+        for id in ids {
+            assert!(icons.get(id).is_some(), "icon {id} was never loaded");
         }
     }
 

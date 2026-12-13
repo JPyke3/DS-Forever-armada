@@ -67,6 +67,7 @@ pub enum Message {
     BagItem(Option<(u64, usize)>),
     BagGrouped,
     BagCommand(crate::input_controls::bags::Intent),
+    SpaceLook(crate::world::interact::Target),
     CharacterPage(usize),
     CharacterSection(usize),
     Equipment(Option<u64>),
@@ -212,6 +213,7 @@ impl RoomState {
             | Message::Aura(_)
             | Message::CapturePortrait
             | Message::BagCommand(_)
+            | Message::SpaceLook(_)
             | Message::Spell(_)
             | Message::Map(_)
             | Message::OpenSpellWheel => {}
@@ -389,6 +391,16 @@ impl RoomState {
 
     pub(crate) fn icon(&self, root: &Path, id: u32) -> Option<Handle> {
         self.art(root).icon(Some(id))
+    }
+
+    pub(crate) fn cache_bag_icons(&self, root: &Path, fields: &Value) {
+        let ids = rows(&fields["bags"]["items"], inventory::MAX_SLOTS as usize)
+            .filter_map(|row| icon_id(&row["icon"]))
+            .collect();
+        let art = self.art(root);
+        self.live_icons.inventory(ids, |id| {
+            art.icon(Some(id));
+        });
     }
 
     pub(crate) fn bag_pod<'a>(
@@ -862,6 +874,10 @@ impl Art {
         self.texture(&format!("ui/kit/{name}.png"))
     }
 
+    fn bag_icon(&self, id: Option<u32>, rim: Color) -> Option<Handle> {
+        Some(self.0.live_icons.bag_icon(id?, self.icon(id)?, rim))
+    }
+
     fn icon(&self, id: Option<u32>) -> Option<Handle> {
         let id = id?;
         if let Some(icon) = self.0.icons.borrow().get(&id) {
@@ -877,7 +893,7 @@ impl Art {
         });
         let mut icons = self.0.icons.borrow_mut();
         if icons.len() >= 2048 {
-            icons.clear();
+            icons.retain(|&id, _| self.0.live_icons.in_inventory(id));
         }
         icons.insert(id, icon.clone());
         icon.or_else(|| self.0.live_icons.get(id))
