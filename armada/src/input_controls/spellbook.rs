@@ -113,7 +113,6 @@ pub(crate) enum SpellAction {
         revision: u64,
         target: SaveTarget,
     },
-    Start(Spell),
     Binding {
         spell: Spell,
         revision: u64,
@@ -136,8 +135,7 @@ pub(crate) enum SpellAction {
 impl SpellAction {
     fn spell(self) -> Option<Spell> {
         match self {
-            Self::Start(s)
-            | Self::Save { spell: s, .. }
+            Self::Save { spell: s, .. }
             | Self::Binding { spell: s, .. }
             | Self::Tab(s, _)
             | Self::Slot(s, ..) => Some(s),
@@ -691,15 +689,6 @@ impl SpellFeed {
                 return Err(DIALOG_CHANGED);
             }
             return Ok(vec![column("vo0")?]);
-        }
-        if let SpellAction::Start(spell) = action {
-            if ctl["mode"] != "book" || !ctl["bind"].is_null() {
-                return Err(DIALOG_CHANGED);
-            }
-            return Ok(vec![
-                column(&format!("vb{}", spell.number / 13))?,
-                column(&format!("vo{}", spell.number % 13))?,
-            ]);
         }
         let spell = action.spell().expect("assignment requires a spell");
         if ctl["on"] != true || ctl["sel"] != spell.id {

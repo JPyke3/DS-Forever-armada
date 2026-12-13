@@ -1400,15 +1400,6 @@ fn spellbook_save_sends_one_sequence_and_accepts_only_the_matching_receipt() {
 #[test]
 fn spellbook_routes_advertised_cells_and_all_eight_bar_slots() {
     use spellbook::{Destination::*, SpellAction::*};
-    let (mut fixture, spell) = spell_fixture();
-    let book =
-        json!({"pg":"book","on":false,"mode":"book","note":"armada-ready","guard":5,"mapRev":6});
-    guarded_request(&mut fixture, Start(spell), book);
-    let first = fixture.receive();
-    let second = fixture.receive();
-    assert_eq!(coordinates(&first), (516., 18., 522., 20.));
-    assert_eq!(coordinates(&second), (594., 18., 600., 20.));
-    assert_eq!(first.expires, second.expires);
     let bind = json!({"pg":"book","on":true,"via":"touch","sel":331,"bind":331,"mode":"bind","note":"armada-ready","guard":7,"mapRev":6});
     for (dest, expected) in [
         (Controller { combat: false }, 13),
@@ -1518,10 +1509,9 @@ fn spellbook_clears_the_request_only_after_its_acknowledgement() {
     let (mut f, spell) = spell_fixture();
     guarded_request(
         &mut f,
-        spellbook::SpellAction::Start(spell),
-        json!({"pg":"book","on":false,"mode":"book","note":"armada-ready","guard":5,"mapRev":6}),
+        spellbook::SpellAction::Tab(spell, spellbook::Destination::Controller { combat: true }),
+        json!({"pg":"book","on":true,"sel":331,"bind":331,"mode":"bind","note":"armada-ready","guard":5,"mapRev":6}),
     );
-    f.receive();
     f.receive();
     f.observe_at(
         json!({"type":"spellsctl","ctl":{"note":"bind-select","armadaAck":4}}),
@@ -1595,7 +1585,7 @@ fn spellbook_ignores_old_receipts_and_requires_current_unique_rows() {
     let (mut f, spell) = spell_fixture();
     let ctl = json!({"type":"spellsctl","ctl":{"pg":"book","on":false,"mode":"book","note":"armada-ready","mapRev":6,"guard":1}});
     f.observe(ctl);
-    let action = spellbook::SpellAction::Start(spell);
+    let action = spellbook::SpellAction::Tab(spell, spellbook::Destination::Bar { combat: false });
     f.controls.spell_action_at(action, f.now).unwrap();
     f.receive();
     f.controls.tick_at(true, f.now);
