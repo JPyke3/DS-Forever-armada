@@ -671,6 +671,27 @@ mod tests {
     }
 
     #[test]
+    fn start_ring_back_prompt_matches_the_physical_spell_wing() {
+        let profile = tempfile::tempdir().unwrap();
+        fs::write(profile.path().join("controller.json"), r#"{"glyphs":"nintendo"}"#)
+            .unwrap();
+        let mut app = in_world_companion(profile.path());
+        app.controller.thor = true;
+
+        for (steam_swap, position, glyphs, symbol) in [
+            (Some(false), 6, Glyphs::Nintendo, "A"),
+            (Some(true), 7, Glyphs::Nintendo, "B"),
+            (Some(false), 6, Glyphs::PlayStation, "×"),
+        ] {
+            app.controller.steam_swap = steam_swap;
+            let _ = app.update_controller(Change::Glyphs(glyphs));
+            let wing = app.controller.display().badge_at(position).unwrap();
+            assert_eq!(wing.symbol, symbol);
+            assert_eq!(app.pause.back_badge().0.symbol, wing.symbol);
+        }
+    }
+
+    #[test]
     fn spell_chords_use_the_same_position_and_glyph_as_the_wings() {
         let display = Display {
             nintendo: false,
