@@ -42,12 +42,50 @@ pub(crate) struct CombatBars {
 }
 
 #[derive(Default)]
+struct Choice {
+    reported: Option<i64>,
+    sent: Option<(i64, Instant)>,
+    tries: u8,
+}
+
+impl Choice {
+    fn observe(&mut self, value: Option<i64>) {
+        self.reported = value;
+        if self
+            .sent
+            .is_some_and(|(code, _)| Some(code) == self.reported)
+        {
+            self.tries = 0;
+        }
+    }
+
+    fn due(&self, want: i64, now: Instant) -> bool {
+        if self.reported.is_none_or(|code| code == want) {
+            return false;
+        }
+        self.sent.is_none_or(|(code, at)| {
+            code != want
+                || (self.tries < 5 && now.duration_since(at) >= Duration::from_millis(2500))
+        })
+    }
+
+    fn posted(&mut self, want: i64, now: Instant) {
+        if self.sent.is_some_and(|(code, _)| code != want) {
+            self.tries = 0;
+        }
+        self.sent = Some((want, now));
+        self.tries = self.tries.saturating_add(1);
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Bars {
     numbers: Mirror,
     top: Mirror,
     cast: Mirror,
     swing: Mirror,
     wings: Mirror,
+    glyphs: Choice,
 }
 
 impl Bars {
@@ -57,6 +95,8 @@ impl Bars {
         self.cast.observe(&dpad["cc"]);
         self.swing.observe(&dpad["cs"]);
         self.wings.observe(&dpad["aw"]);
+        self.glyphs
+            .observe(dpad["gs"].as_i64().filter(|code| (-1..=2).contains(code)));
     }
 }
 
@@ -79,11 +119,22 @@ impl Flag {
 }
 
 impl InputControls {
-    pub(crate) fn sync_bars(&mut self, numbers: bool, combat: Option<CombatBars>) {
-        self.sync_bars_at(numbers, combat, Clock::now());
+    pub(crate) fn sync_bars(
+        &mut self,
+        numbers: bool,
+        combat: Option<CombatBars>,
+        glyphs: Option<u32>,
+    ) {
+        self.sync_bars_at(numbers, combat, glyphs, Clock::now());
     }
 
-    pub(super) fn sync_bars_at(&mut self, numbers: bool, combat: Option<CombatBars>, now: Clock) {
+    pub(super) fn sync_bars_at(
+        &mut self,
+        numbers: bool,
+        combat: Option<CombatBars>,
+        glyphs: Option<u32>,
+        now: Clock,
+    ) {
         if !self.book_idle(now) || !matches!(self.state.quit, Quit::Idle) {
             return;
         }
@@ -103,6 +154,13 @@ impl InputControls {
                 })
         {
             self.send_wings(app, now);
+            return;
+        }
+        // Upstream 28a7b41c (issue 699). None is Automatic: column 13 clears padGlyphs so the
+        // add-on follows the layout. 0/1/2 are Nintendo / Xbox / PlayStation (columns 10-12).
+        let want = glyphs.map(i64::from).unwrap_or(-1);
+        if self.state.bars.glyphs.due(want, now.steady) {
+            self.send_glyphs(want, now);
             return;
         }
         let combat = combat.filter(|_| hub.data["combat"] == false);
@@ -157,6 +215,22 @@ impl InputControls {
             .is_ok()
         {
             self.state.bars.wings.posted(on, now.steady);
+        }
+    }
+
+    fn send_glyphs(&mut self, want: i64, now: Clock) {
+        let Ok(hub) = self.state.fresh_hub(now) else {
+            return;
+        };
+        if hub.data["typing"] != false {
+            return;
+        }
+        let column = if want < 0 { 13 } else { 10 + want as u32 };
+        let Ok(taps) = book::taps(hub, now, "padtab", &[39, 38, 0, 33, column]) else {
+            return;
+        };
+        if self.post_batch(taps, PostOrigin::Hud, now.steady).is_ok() {
+            self.state.bars.glyphs.posted(want, now.steady);
         }
     }
 

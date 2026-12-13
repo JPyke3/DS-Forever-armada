@@ -1,6 +1,6 @@
 # Read the companion dashboard
 
-The companion shows a waiting screen before game data arrives. The dashboard and its rooms update as the WoW add-ons write `Logs/General.log`.
+The companion shows a waiting screen before game data arrives. The dashboard and its rooms update as the WoW add-ons write `Logs/General.log`. A sign-in line with `legalRequired="true"` replaces **Waiting for the world.** until a character enters the world; see [sign-in](sign-in.md).
 
 ## Sub-features
 

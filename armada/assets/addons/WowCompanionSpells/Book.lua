@@ -2879,6 +2879,16 @@ if type(pad) == "table" and type(pad.op) == "function" then
         P2.p4t = nil
         if P2.p4a and GetTime() - P2.p4a <= 2 then                       -- b99: the app's top Wings' value after its pick
             P2.p4a = nil
+            -- THE GLYPH SET (upstream 28a7b41c, issue 699): 10 / 11 / 12 after code 33 = Button glyphs
+            -- (Nintendo / Xbox / PlayStation). 13 clears it (Respec Automatic follows the layout again).
+            -- Display only, nothing protected.
+            if col == 10 or col == 11 or col == 12 or col == 13 then
+                local gm = WC.padMap
+                if type(gm) == "table" and type(gm.glyphSetTo) == "function" then
+                    pcall(gm.glyphSetTo, col == 13 and -1 or col - 10)
+                end
+                return
+            end
             local pm = WC.padMap
             if type(pm) == "table" and type(pm.appWings) == "function" then pcall(pm.appWings, col == 1) end
             return

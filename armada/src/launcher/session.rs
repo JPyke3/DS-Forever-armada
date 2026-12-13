@@ -578,12 +578,53 @@ fn play_game(
         let code = status
             .code()
             .map_or_else(|| status.to_string(), |code| code.to_string());
-        return Err(tr_format(
-            "Proton exited with status {code}. See {path}.",
-            &[("code", &code), ("path", &log.display())],
-        ));
+        return Err(proton_exit_detail(&code, &log));
     }
     Ok(companion_status.and_then(|status| status.code()) == Some(launch::COMPANION_POWER_EXIT))
+}
+
+fn proton_exit_detail(code: &str, log: &Path) -> String {
+    let notice = tr_format(
+        "Proton exited with status {code}. See {path}.",
+        &[("code", &code), ("path", &log.display())],
+    );
+    match proton_log_excerpt(log) {
+        Some(excerpt) => format!("{notice}\n{excerpt}"),
+        None => format!(
+            "{notice}\n{}",
+            crate::localization::tr("The Proton log has no game output.")
+        ),
+    }
+}
+
+/// Last game lines from the Proton log. Upstream 90550495 (issue 703) kept box64/Wine
+/// output when the game closed as it started. Launcher notes and credential-like lines stay out.
+fn proton_log_excerpt(log: &Path) -> Option<String> {
+    let text = fs::read_to_string(log).ok()?;
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .filter(|line| !line.starts_with("Respec Vela"))
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            !lower.contains("password") && !lower.contains("login.txt")
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let start = lines.len().saturating_sub(12);
+    let mut excerpt = lines[start..].join(" | ");
+    const MAX: usize = 480;
+    if excerpt.len() > MAX {
+        let mut cut = excerpt.len() - MAX;
+        while !excerpt.is_char_boundary(cut) {
+            cut += 1;
+        }
+        excerpt = excerpt[cut..].to_string();
+    }
+    Some(excerpt)
 }
 
 fn stop_companion(child: &mut std::process::Child, game_exited: bool) -> Option<ExitStatus> {
@@ -611,6 +652,26 @@ fn stop_companion(child: &mut std::process::Child, game_exited: bool) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_proton_start_keeps_the_game_output_and_drops_secrets() {
+        let directory = tempfile::tempdir().unwrap();
+        let log = directory.path().join("session.log");
+        fs::write(
+            &log,
+            "Respec Vela: saved=off, stub\nRespec Vela status: /tmp/vela\nwine: wow.exe failed to start\npassword=secret login.txt beside the client\n",
+        )
+        .unwrap();
+        let message = proton_exit_detail("1", &log);
+        assert!(message.contains("status 1"));
+        assert!(message.contains("wine: wow.exe failed to start"));
+        assert!(!message.to_ascii_lowercase().contains("password"));
+        assert!(!message.contains("login.txt"));
+        fs::write(&log, "Respec Vela: saved=off, stub\n").unwrap();
+        let empty = proton_exit_detail("125", &log);
+        assert!(empty.contains("no game output"));
+        assert!(empty.contains("status 125"));
+    }
 
     #[test]
     fn dual_screen_play_reserves_the_pad_without_launch_options() {

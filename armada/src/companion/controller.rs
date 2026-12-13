@@ -339,6 +339,16 @@ pub(crate) struct Badge {
 }
 
 impl Glyphs {
+    /// Add-on padGlyphs code from upstream 28a7b41c. Automatic stays unset so the add-on follows layout.
+    pub(crate) fn addon_code(self) -> Option<u32> {
+        match self {
+            Self::Auto => None,
+            Self::Nintendo => Some(0),
+            Self::Xbox => Some(1),
+            Self::PlayStation => Some(2),
+        }
+    }
+
     pub(crate) fn badge(self, face: Face) -> Badge {
         let (letter, shape, name) = match face {
             Face::X => ("X", "□", "Square"),

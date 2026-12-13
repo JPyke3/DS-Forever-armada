@@ -28,6 +28,16 @@ const MAX_PENDING: usize = 8;
 const MAGIC: &[u8] = b"WCB1|";
 static HEADER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([0-9]{1,10})\|([0-9]{1,4})/([0-9]{1,4})\|").unwrap());
+/// Upstream d41a164e (issue 696). The authenticator answer wins when both flags are set,
+/// matching HomeLogin.parse. The agreement page stays blank under Proton; accepting it
+/// in the Battle.net app or at battle.net clears the next sign-in.
+fn line_requests_agreement(line: &[u8]) -> bool {
+    let has = |needle: &[u8]| line.windows(needle.len()).any(|window| window == needle);
+    has(b"logon form submission response received")
+        && has(b"legalRequired=\"true\"")
+        && !has(b"authenticatorRequired=\"true\"")
+}
+
 pub(crate) static LOG_TIME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"^([0-9]{1,2})/([0-9]{1,2}) +([0-9]{2}):([0-9]{2}):([0-9]{2})\.([0-9]{3}) +\[N\]\[Lua\] +WCB1\|",
@@ -249,6 +259,7 @@ struct WcbAssembler {
     pending: VecDeque<Fragments>,
     last_sequence: Option<u32>,
     gaps: u64,
+    saw_agreement: bool,
 }
 
 pub enum LogObservation<'a> {
@@ -277,6 +288,9 @@ impl WcbAssembler {
                         line.extend(piece.iter().copied().filter(|&byte| byte != 0));
                     }
                     if complete {
+                        if line_requests_agreement(&line) {
+                            self.saw_agreement = true;
+                        }
                         let gaps = self.gaps;
                         let document = self.parse_line(&line);
                         if self.gaps != gaps || matches!(document, Some(Err(_))) {
@@ -297,6 +311,10 @@ impl WcbAssembler {
             }
         }
         self.line = line;
+    }
+
+    fn take_agreement(&mut self) -> bool {
+        std::mem::take(&mut self.saw_agreement)
     }
 
     fn parse_line(&mut self, line: &[u8]) -> Option<serde_json::Result<Map<String, Value>>> {
@@ -4894,6 +4912,8 @@ pub struct WorldLog {
     started: std::time::SystemTime,
     pub world: World,
     pub status: String,
+    /// Blizzard asked this client run to accept an updated agreement. Held until the world or a new log.
+    pub agreement: bool,
 }
 
 impl WorldLog {
@@ -4904,6 +4924,7 @@ impl WorldLog {
             started: std::time::SystemTime::now(),
             world: World::default(),
             status: String::new(),
+            agreement: false,
         }
     }
 
@@ -4926,6 +4947,8 @@ impl WorldLog {
                 skip_line: read.skip_line,
                 ..WcbAssembler::default()
             };
+            changed |= self.agreement;
+            self.agreement = false;
             changed |= self.world.reset(Session::Waiting);
         }
         if read.status.is_some() {
@@ -4980,6 +5003,14 @@ impl WorldLog {
         );
         if gap.get() {
             changed |= self.world.clear_live_controls();
+        }
+        if self.assembler.take_agreement() && !self.world.in_world && !self.agreement {
+            self.agreement = true;
+            changed = true;
+        }
+        if self.agreement && self.world.in_world {
+            self.agreement = false;
+            changed = true;
         }
         let status = read.status.unwrap_or_else(|| {
             let status = self.world.session.status();
@@ -5388,6 +5419,35 @@ mod tests {
             [json!({"type": "hello"})]
         );
         assert!(decoded(&mut assembler, &frame(8, 2, 2, b"\"cleared\"}")).is_empty());
+    }
+
+    #[test]
+    fn blizzard_agreement_is_held_until_the_world() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        log.append(
+            b"12/13 01:02:03.456  [N][Connection] Battle.net logon form submission response received result=\"ERROR_OK (0)\" authenticatorRequired=\"true\" legalRequired=\"true\"\n",
+        );
+        let _ = reader.poll();
+        assert!(!reader.agreement);
+        log.append(
+            b"12/13 01:02:04.456  [N][Connection] Battle.net logon form submission response received result=\"ERROR_OK (0)\" authenticatorRequired=\"false\" legalRequired=\"false\"\n",
+        );
+        let _ = reader.poll();
+        assert!(!reader.agreement);
+        log.append(
+            b"12/13 01:02:05.456  [N][Connection] Battle.net logon form submission response received result=\"ERROR_OK (0)\" authenticatorRequired=\"false\" legalRequired=\"true\"\n",
+        );
+        assert!(reader.poll());
+        assert!(reader.agreement);
+        assert!(!reader.world.in_world);
+        log.send(
+            1,
+            json!({"type": "full", "player": {"name": "Ada", "zone": "Elwynn Forest"}}),
+        );
+        assert!(reader.poll());
+        assert!(reader.world.in_world);
+        assert!(!reader.agreement);
     }
 
     #[test]

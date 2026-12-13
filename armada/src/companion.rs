@@ -2082,6 +2082,7 @@ impl Companion {
                                 && bottom.preferences().app_wings
                                 && secondary,
                         }),
+                    self.controller.display().glyphs.addon_code(),
                 );
             }
             if self.page == Page::Room(BUFFS) || self.single.sheet == single::Sheet::AuraDetail {
@@ -3670,10 +3671,21 @@ impl Companion {
 
     fn waiting(&self, scale: f32) -> Element<'_, Message> {
         let height = 98.0 * scale;
+        let agreement = self.log.agreement && !self.log.world.in_world;
+        let title = if agreement {
+            tr("Blizzard needs you to accept an updated agreement")
+        } else {
+            tr(WAITING_MESSAGE)
+        };
+        let tip = if agreement {
+            tr("Accept it in the Battle.net app or at battle.net, then restart the game")
+        } else {
+            tr(&self.log.status)
+        };
         let status = tooltip(
             container(
-                text(tr(WAITING_MESSAGE))
-                    .size(31.0 * scale)
+                text(title)
+                    .size(if agreement { 18.0 } else { 31.0 } * scale)
                     .font(Font {
                         weight: iced::font::Weight::Bold,
                         ..Font::DEFAULT
@@ -3695,7 +3707,7 @@ impl Companion {
                     radius: 4.0.into(),
                 })
             }),
-            text(tr(&self.log.status)).size(13),
+            text(tip).size(13),
             tooltip::Position::Top,
         );
         let strip = row![

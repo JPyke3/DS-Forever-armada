@@ -3967,9 +3967,19 @@ NB.PHYSICAL_FACE_LETTER = {
     plain = { PAD1 = "A", PAD2 = "B", PAD3 = "X", PAD4 = "Y" },
     swap = { PAD1 = "B", PAD2 = "A", PAD3 = "Y", PAD4 = "X" },
 }
-function WC.padGlyphAtlas(key)
+-- THE GLYPH SET ITS OWN (upstream 28a7b41c, issue 699: one screen mode showed Nintendo buttons with Xbox
+-- chosen because the glyphs followed the ABXY location). The companion's Button glyphs setting arrives as
+-- db.padGlyphs ("rev" Nintendo, "ltr" Xbox, "shp" PlayStation: the lettered set, the game has no PlayStation
+-- faces here), sent after Book's code 33. None yet = the old rule (the layout's).
+function WC.padGlyphsPlain()
     local db = rawget(_G, "WowCompanionSpellsDB")
-    local set = (type(db) == "table" and db.padLayout == "plain") and "Ltr_" or "Rev_"
+    if type(db) ~= "table" then return false end
+    if db.padGlyphs == "rev" then return false end
+    if db.padGlyphs == "ltr" or db.padGlyphs == "shp" then return true end
+    return db.padLayout == "plain"
+end
+function WC.padGlyphAtlas(key)
+    local set = WC.padGlyphsPlain() and "Ltr_" or "Rev_"
     local letter = NB.PHYSICAL_FACE_LETTER.plain[key]
     if letter then return { "Gamepad_" .. set .. letter .. "_64" } end
     local d = ({ PADDUP = "Up", PADDDOWN = "Down", PADDLEFT = "Left", PADDRIGHT = "Right" })[key]
@@ -3983,7 +3993,7 @@ function NB.glyphAtlas(key, pressed, lay)
     local face = NB.PHYSICAL_FACE_LETTER[lay][key]
     local atlases, prefix, heldSuffix
     if face then
-        local plain = lay == "plain"
+        local plain = WC.padGlyphsPlain()
         atlases = { "Gamepad_" .. (plain and "Ltr_" or "Rev_") .. face .. "_64" }
         prefix = (plain and "gamepad-xbox1-button" or "gamepad-switch-128x-face-") .. face:lower()
         heldSuffix = plain and "-down" or "-pressed"

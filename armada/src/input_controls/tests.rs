@@ -3510,25 +3510,46 @@ fn professions_skills_reset_is_bound_to_the_confirmed_character_and_receipt() {
 }
 
 #[test]
+fn button_glyphs_follow_the_setting_and_automatic_clears_them() {
+    let mut f = Fixture::new();
+    f.observe(book_hub(false));
+    f.controls.sync_bars_at(false, None, Some(1), f.now);
+    assert!(f.controls.pending.is_none());
+    f.observe(json!({"type":"padmap","m":{"dpad":{"gs":-1}}}));
+    f.controls.sync_bars_at(false, None, Some(1), f.now);
+    f.expect_cells(2, &[39, 38, 0, 33, 11]);
+    f.advance(seconds(1));
+    f.observe(json!({"type":"padmap","m":{"dpad":{"gs":1}}}));
+    f.controls.sync_bars_at(false, None, Some(1), f.now);
+    assert!(f.controls.pending.is_none());
+    f.controls.sync_bars_at(false, None, None, f.now);
+    f.expect_cells(2, &[39, 38, 0, 33, 13]);
+    f.advance(seconds(1));
+    f.observe(json!({"type":"padmap","m":{"dpad":{"gs":-1}}}));
+    f.controls.sync_bars_at(false, None, None, f.now);
+    assert!(f.controls.pending.is_none());
+}
+
+#[test]
 fn cooldown_numbers_mirror_only_a_live_padmap_mismatch() {
     let mut f = Fixture::new();
     f.observe(book_hub(false));
-    f.controls.sync_bars_at(true, None, f.now);
+    f.controls.sync_bars_at(true, None, None, f.now);
     assert!(f.controls.pending.is_none());
     f.observe(json!({"type":"padmap","m":{"dpad":{"cn":0}}}));
-    f.controls.sync_bars_at(true, None, f.now);
+    f.controls.sync_bars_at(true, None, None, f.now);
     f.expect_cells(2, &[39, 38, 0, 36]);
     f.advance(seconds(1));
-    f.controls.sync_bars_at(true, None, f.now);
+    f.controls.sync_bars_at(true, None, None, f.now);
     assert!(f.controls.pending.is_none());
     f.observe(json!({"type":"padmap","m":{"dpad":{"cn":1}}}));
     f.advance(seconds(3));
-    f.controls.sync_bars_at(true, None, f.now);
+    f.controls.sync_bars_at(true, None, None, f.now);
     assert!(f.controls.pending.is_none());
-    f.controls.sync_bars_at(false, None, f.now);
+    f.controls.sync_bars_at(false, None, None, f.now);
     f.expect_cells(2, &[39, 38, 0, 35]);
     f.advance(seconds(21));
-    f.controls.sync_bars_at(false, None, f.now);
+    f.controls.sync_bars_at(false, None, None, f.now);
     assert!(f.controls.pending.is_none());
 }
 
@@ -3547,13 +3568,13 @@ fn top_cast_uses_the_reported_character_out_of_combat_and_only_the_layout_cells(
         swing: false,
         app: false,
     });
-    f.controls.sync_bars_at(false, None, f.now);
+    f.controls.sync_bars_at(false, None, None, f.now);
     assert!(f.controls.pending.is_none());
-    f.controls.sync_bars_at(false, top, f.now);
+    f.controls.sync_bars_at(false, top, None, f.now);
     f.expect_cells(2, &[39, 38, 37, 23]);
     f.advance(seconds(1));
     f.observe(json!({"type":"padmap","m":{"dpad":{"ct":1,"cc":0,"cs":0}}}));
-    f.controls.sync_bars_at(false, top, f.now);
+    f.controls.sync_bars_at(false, top, None, f.now);
     f.expect_cells(2, &[39, 38, 37, 25]);
     f.advance(seconds(1));
     assert!(f.controls.save_cast_at(None, f.now).is_err());
@@ -3587,23 +3608,23 @@ fn wings_wait_for_the_character_renew_the_lease_and_release_in_combat() {
     f.observe(hub.clone());
     for dpad in [json!({"ct":1}), json!({"ct":0,"aw":0})] {
         f.observe(json!({"type":"padmap","m":{"dpad":dpad}}));
-        f.controls.sync_bars_at(false, Some(bars), f.now);
+        f.controls.sync_bars_at(false, Some(bars), None, f.now);
         assert!(f.controls.pending.is_none());
     }
     f.observe(json!({"type":"padmap","m":{"dpad":{"ct":1,"aw":0}}}));
-    f.controls.sync_bars_at(false, Some(bars), f.now);
+    f.controls.sync_bars_at(false, Some(bars), None, f.now);
     f.expect_cells(2, &[39, 38, 0, 33, 1]);
     f.advance(seconds(1));
     f.observe(json!({"type":"padmap","m":{"dpad":{"ct":1,"aw":1}}}));
-    f.controls.sync_bars_at(false, Some(bars), f.now);
+    f.controls.sync_bars_at(false, Some(bars), None, f.now);
     assert!(f.controls.pending.is_none());
     f.advance(seconds(600));
     f.observe(hub);
-    f.controls.sync_bars_at(false, Some(bars), f.now);
+    f.controls.sync_bars_at(false, Some(bars), None, f.now);
     f.expect_cells(2, &[39, 38, 0, 33, 1]);
     f.advance(seconds(1));
     bars.app = false;
-    f.controls.sync_bars_at(false, Some(bars), f.now);
+    f.controls.sync_bars_at(false, Some(bars), None, f.now);
     f.expect_cells(2, &[39, 38, 0, 33, 0]);
 }
 

@@ -4,7 +4,7 @@
 ## Category: Respec: Forever
 ## Notes: Bottom-screen companion bridge for the AYN Thor
 ## Author: DS Forever
-## Version: Set 531
+## Version: Set 533
 ## DefaultState: enabled
 ## SavedVariables: WowCompanionDB
 Safety.lua
