@@ -54,7 +54,7 @@ holder = "pad:armada"
 wc.armadaPad = { clear = function() holder = nil end }
 start(331)
 assert(last.armadaCapture)
-print("Binding took control from Armada's gamepad navigation.")
+print("Binding took control from Respec's gamepad navigation.")
 tab()
 local ticket = guard()
 wc._spellsBook.press("PAD2")
@@ -110,7 +110,7 @@ expire()
 ops.spells("vb0")
 ops.spells("vo" .. numbers[331])
 assert(not picked and placed[7] == 331)
-print("The Android slot picker remains usable after an abandoned Armada request.")
+print("The Android slot picker remains usable after an abandoned Respec request.")
 
 -- Drive the actual capture callback and the two-column touch protocol against
 -- the same map, including a slot changed while the question was open.

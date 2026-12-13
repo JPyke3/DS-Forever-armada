@@ -102,7 +102,7 @@ pub(super) struct Request {
 }
 
 impl Request {
-    pub(super) fn checks_armada_update(options: &LauncherOptions) -> bool {
+    pub(super) fn checks_app_update(options: &LauncherOptions) -> bool {
         options.game_root.is_none()
             && options.region.is_none()
             && !options.choose
@@ -154,12 +154,12 @@ impl Request {
     }
 }
 
-pub(super) fn start_armada_update_job<T: Send + 'static>(
+pub(super) fn start_app_update_job<T: Send + 'static>(
     job: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<mpsc::Receiver<io::Result<T>>> {
     let (send, result) = mpsc::channel();
     thread::Builder::new()
-        .name("armada-appimage-update".into())
+        .name("respec-appimage-update".into())
         .spawn(move || {
             let _ = send.send(job());
         })?;
@@ -182,7 +182,7 @@ pub(super) struct ArtHarvest {
 
 impl ArtHarvest {
     pub(super) fn start(paths: &Paths, root: &Path) -> Option<Self> {
-        if !paths.assets.join("harvest/dsf-casc-read").is_file()
+        if !paths.assets.join("harvest/respec-casc-read").is_file()
             || crate::art::cached_art(root).is_some()
         {
             return None;
@@ -193,7 +193,7 @@ impl ArtHarvest {
         let game_root = root.to_owned();
         let assets = paths.assets.clone();
         thread::Builder::new()
-            .name("armada-art".into())
+            .name("respec-art".into())
             .spawn(move || {
                 if let Err(error) =
                     crate::art::prepare_art_cancellable(&game_root, &assets, &worker_cancel, |_| {})
@@ -305,16 +305,16 @@ pub(super) fn setup(
         .open(paths.state.join("session.lock"))
         .map_err(|error| {
             tr_format(
-                "Could not open Armada’s session lock: {error}",
+                "Could not open Respec’s session lock: {error}",
                 &[("error", &error)],
             )
         })?;
     match lock.try_lock() {
         Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Err("DS Forever is already running.".into()),
+        Err(TryLockError::WouldBlock) => return Err("Respec is already running.".into()),
         Err(TryLockError::Error(error)) => {
             return Err(tr_format(
-                "Could not lock Armada’s session: {error}",
+                "Could not lock Respec’s session: {error}",
                 &[("error", &error)],
             )
             .into());
@@ -390,9 +390,9 @@ pub(super) fn setup(
     let preferences = if request.play {
         send(Event::Stage(Step::Addons));
         progress(if settings.enhancements {
-            "Installing the DS Forever add-ons…"
+            "Installing the Respec add-ons…"
         } else {
-            "Preparing the game without DS Forever add-ons…"
+            "Preparing the game without Respec add-ons…"
         });
         let preferences = launch::prepare_for_launch(
             &paths.assets.join("assets"),

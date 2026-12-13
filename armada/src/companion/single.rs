@@ -284,7 +284,7 @@ impl Companion {
                     }
                 } else {
                     self.single
-                        .hint("Start WoW with Armada to select a party member.");
+                        .hint("Start WoW with Respec to select a party member.");
                 }
                 self.focus_page()
             }

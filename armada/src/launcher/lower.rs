@@ -290,10 +290,11 @@ impl Surface {
                 if self.window.is_none() {
                     let (id, open) = window::open(window::Settings {
                         size: self.size,
+                        icon: Some(skin::WINDOW_ICON.clone()),
                         decorations: false,
                         exit_on_close_request: false,
                         platform_specific: window::settings::PlatformSpecific {
-                            application_id: "io.github.JPyke3.DSForeverArmada".into(),
+                            application_id: skin::APP_ID.into(),
                             ..Default::default()
                         },
                         ..window::Settings::default()
@@ -360,7 +361,7 @@ pub(crate) fn run_lower_status(assets: PathBuf) -> Result<(), String> {
     let size = platform::wayland_output_size().unwrap_or(WINDOW_SIZE);
     platform::pause_bottom_shell().map_err(|error| error.to_string())?;
     iced::daemon(
-        crate::localization::tr("DS Forever status"),
+        crate::localization::tr("Respec status"),
         Surface::update,
         Surface::view,
     )

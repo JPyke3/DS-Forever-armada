@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a private DS Forever UI asset pack from WoW Forever file data IDs."""
+"""Build a private Respec UI asset pack from WoW Forever file data IDs."""
 
 import argparse
 from collections import defaultdict
@@ -319,7 +319,7 @@ def main(argv=None):
     source.add_argument("--install", type=Path, help="user-owned game root containing .build.info")
     source.add_argument("--decoded", type=Path, help="directory of already decoded files named by decimal FileDataID")
     parser.add_argument("--cache", type=Path, help="optional read-only loose CDN cache for --install")
-    parser.add_argument("--helper", type=Path, default=Path(__file__).with_name("dsf-casc-read"))
+    parser.add_argument("--helper", type=Path, default=Path(__file__).with_name("respec-casc-read"))
     parser.add_argument("--locale", type=lambda s: int(s, 0), default=2, help="CASC locale mask (default: 0x2/enUS)")
     parser.add_argument("--out", type=Path, required=True, help="new private directory; its parent must exist")
     parser.add_argument("--fonts-only", action="store_true", help="skip the kit and its DB2 atlas tables")

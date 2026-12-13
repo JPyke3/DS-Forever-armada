@@ -204,7 +204,7 @@ impl State {
         let cursor = dialog.cursor.as_deref();
         let rare = &space["rare"];
         if controls.is_none() {
-            content = content.push(note("Inspect only. Start WoW with Armada to make space."));
+            content = content.push(note("Inspect only. Start WoW with Respec to make space."));
         } else if !rare.is_null() {
             content = content.push(
                 text(tr_format(

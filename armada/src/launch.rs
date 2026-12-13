@@ -303,7 +303,7 @@ impl Settings {
         })
         .map_err(|error| {
             crate::localization::tr_format(
-                "Could not save DS-Armada enhancements. {error}",
+                "Could not save Respec enhancements. {error}",
                 &[("error", &error)],
             )
         })
@@ -472,7 +472,7 @@ impl LaunchPreferences {
         edit_profile(path, |profile| {
             if Self::from_profile(profile, root).is_none() {
                 return Err(io::Error::other(
-                    "Set up this game in the Armada launcher first.",
+                    "Set up this game in the Respec launcher first.",
                 ));
             }
             if let Some((key, value)) = change {

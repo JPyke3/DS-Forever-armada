@@ -27,7 +27,7 @@ pub(crate) fn cached_art_path(game_root: &Path) -> Option<PathBuf> {
     cache_location(&read_build_info(game_root).ok()?)
 }
 
-/// Prepare the optional local art pack using the Armada resource root.
+/// Prepare the optional local art pack using the Respec resource root.
 pub(crate) fn prepare_art_cancellable(
     game_root: &Path,
     assets: &Path,
@@ -37,7 +37,7 @@ pub(crate) fn prepare_art_cancellable(
     if let Some(override_dir) = art_override() {
         return Ok(ready_pack(override_dir));
     }
-    let helper = assets.join("harvest/dsf-casc-read");
+    let helper = assets.join("harvest/respec-casc-read");
     let build = read_build_info(game_root).map_err(|err| format!("Read .build.info: {err}"))?;
     let Some(pack) = cache_location(&build) else {
         return Ok(None);

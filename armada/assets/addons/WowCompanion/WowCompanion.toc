@@ -1,7 +1,7 @@
 ## Interface: 16001
-## Title: DS Forever
-## IconTexture: Interface\AddOns\WowCompanion\Media\ds_forever_icon
-## Category: DS Forever
+## Title: Respec: Forever
+## IconTexture: Interface\AddOns\WowCompanion\Media\respec
+## Category: Respec: Forever
 ## Notes: Bottom-screen companion bridge for the AYN Thor
 ## Author: DS Forever
 ## Version: Set 531

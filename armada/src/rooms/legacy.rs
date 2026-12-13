@@ -456,7 +456,7 @@ pub(super) fn view(
         points += &format!("   ·   {} available", pool.have);
     }
     let status = match controls {
-        None => "Inspect only. Start WoW with Armada to change talents.",
+        None => "Inspect only. Start WoW with Respec to change talents.",
         Some(c) if !c.book_status().is_empty() => c.book_status(),
         Some(c) if c.book_capture(Page::Legacy).is_none() => "Waiting for the Legacy controller…",
         _ => "",

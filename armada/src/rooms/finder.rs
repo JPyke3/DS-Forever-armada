@@ -47,7 +47,7 @@ impl<'a> Dungeons<'a> {
                 )));
             }
         } else {
-            page = page.push(note(tr("Start WoW with Armada to edit this draft.")));
+            page = page.push(note(tr("Start WoW with Respec to edit this draft.")));
         }
         if draft["cat"] != 2 {
             return page

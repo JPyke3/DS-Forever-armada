@@ -34,7 +34,7 @@ pub(crate) use updates::{pick_release, version_compare};
 const IMPORT_OWNER: &str = "imported";
 
 pub(crate) fn game_for_log(log: &Path) -> Result<Game, String> {
-    let missing = "Select a valid WoW installation in the Armada launcher before changing add-ons.";
+    let missing = "Select a valid WoW installation in the Respec launcher before changing add-ons.";
     let flavor = log.ancestors().nth(2).ok_or(missing)?;
     let root = flavor.parent().ok_or(missing)?;
     let game = game_at(root)?.ok_or(missing)?;
@@ -443,7 +443,7 @@ impl Removal {
             }
         };
         if removals.is_empty() {
-            return Err("No Armada-owned add-on folders were found.".into());
+            return Err("No Respec-owned add-on folders were found.".into());
         }
         let backup = directory
             .backup(&removals)

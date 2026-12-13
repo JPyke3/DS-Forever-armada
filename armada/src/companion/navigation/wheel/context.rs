@@ -336,7 +336,7 @@ impl Companion {
             Outcome::Run(i) => {
                 let Some(controls) = &mut self.controls else {
                     wheel.note =
-                        tr("Inspect only. Start WoW with Armada to use menu actions.").into();
+                        tr("Inspect only. Start WoW with Respec to use menu actions.").into();
                     return iced::Task::none();
                 };
                 let entry = &wheel.entries().1[i];

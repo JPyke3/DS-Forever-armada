@@ -6162,7 +6162,7 @@ do
         if not (want and live and num(live)) or math.abs(live - want) <= FS.HALF then return false end
         local A = ns.Apply
         if type(A) ~= "table" or type(A.Write) ~= "function" then return false end
-        local ok, written = pcall(A.Write, "RenderScale", want, "smart mode off (DS Forever)")
+        local ok, written = pcall(A.Write, "RenderScale", want, "smart mode off (Respec)")
         return ok and written == true
     end
 

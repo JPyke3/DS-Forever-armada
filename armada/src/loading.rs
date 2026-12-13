@@ -70,7 +70,7 @@ impl LoadingScene {
     pub fn new(assets: &Path) -> Self {
         let fields = Fields::open(&assets.join("art/loading_fields.zip"))
             .inspect_err(|error| {
-                eprintln!("DS Forever Armada: loading animation unavailable: {error}")
+                eprintln!("Respec: loading animation unavailable: {error}")
             })
             .ok();
         let mut arrivals = [0.; 257];

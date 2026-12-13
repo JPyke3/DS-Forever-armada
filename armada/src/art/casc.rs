@@ -37,7 +37,7 @@ impl<'a> Reader<'a> {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|err| format!("Start dsf-casc-read: {err}"))?;
+            .map_err(|err| format!("Start respec-casc-read: {err}"))?;
         let input = child.stdin.take();
         let pipe = child.stdout.take().expect("piped stdout");
         let mut reader = Self {
@@ -103,11 +103,11 @@ impl<'a> Reader<'a> {
         (&mut self.output)
             .take(MAX_HEADER)
             .read_until(b'\n', &mut header)
-            .map_err(|err| format!("Read dsf-casc-read response: {err}"))?;
+            .map_err(|err| format!("Read respec-casc-read response: {err}"))?;
         if header.pop() != Some(b'\n') {
-            return Err("Incomplete dsf-casc-read response".into());
+            return Err("Incomplete respec-casc-read response".into());
         }
-        String::from_utf8(header).map_err(|_| "Invalid dsf-casc-read response".into())
+        String::from_utf8(header).map_err(|_| "Invalid respec-casc-read response".into())
     }
 
     pub(crate) fn finish(mut self) -> Result<(), String> {
@@ -117,7 +117,7 @@ impl<'a> Reader<'a> {
                 return if status.success() {
                     Ok(())
                 } else {
-                    Err(format!("dsf-casc-read exited with {status}"))
+                    Err(format!("respec-casc-read exited with {status}"))
                 };
             }
             self.check()?;

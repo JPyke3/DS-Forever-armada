@@ -1,11 +1,11 @@
 ---
 name: verify-armada
-description: Verify DS Forever Armada's launcher and second-screen WoW companion using a private graphical session, a disposable game log, and labeled UI evidence. Use when changing setup, sign-in, companion rooms, display placement, or input.
+description: Verify the Respec launcher and WoW companion using a private graphical session, a disposable game log, and labeled UI evidence. Use when changing setup, sign-in, companion rooms, display placement, or input.
 ---
 
-# Verify DS Forever Armada
+# Verify Respec: Forever
 
-Read the [feature map](features/README.md) and the entry for your change. Run commands from the Armada fork root, the directory containing `armada/Cargo.toml`. The separate upstream checkout contains the Android reference.
+Read the [feature map](features/README.md) and the entry for your change. Run commands from the Respec repository root, the directory containing `armada/Cargo.toml`. The separate upstream checkout contains the Android reference.
 
 ## Launch
 

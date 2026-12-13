@@ -63,7 +63,7 @@ fn layout_scale(size: Size, overlay: bool) -> f32 {
     if overlay { fit } else { fit.max(1.) }
 }
 
-const TITLE: &str = "DS Forever Companion";
+const TITLE: &str = "Respec Companion";
 const WAITING_MESSAGE: &str = "Waiting for the world.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,7 +342,7 @@ pub fn run(
             if id == c.window {
                 TITLE.to_owned()
             } else {
-                "Armada Wings".to_owned()
+                "Respec Wings".to_owned()
             }
         },
         Companion::update,
@@ -477,6 +477,11 @@ impl Companion {
         let ui_scale = layout_scale(size, overlay);
         let mut window_settings = window::Settings {
             size,
+            icon: Some(skin::WINDOW_ICON.clone()),
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: skin::APP_ID.into(),
+                ..Default::default()
+            },
             exit_on_close_request: false,
             ..Default::default()
         };
@@ -535,7 +540,7 @@ impl Companion {
         };
         let atlas = crate::art::dungeons::Atlas::start(game_root, &assets);
         let terrain = assets
-            .join("harvest/dsf-casc-read")
+            .join("harvest/respec-casc-read")
             .is_file()
             .then(|| TerrainWorker::start(game_root, &assets).ok())
             .flatten();
@@ -818,7 +823,7 @@ impl Companion {
         if let Some(controls) = &mut self.controls
             && let Err(error) = controls.touch_cast(cell)
         {
-            eprintln!("DS Forever touch cast: {error}");
+            eprintln!("Respec touch cast: {error}");
         }
     }
 
@@ -1053,7 +1058,7 @@ impl Companion {
                     && let Some(controls) = &mut self.controls
                     && let Err(error) = controls.read_menu(unit)
                 {
-                    eprintln!("DS Forever context menu: {error}");
+                    eprintln!("Respec context menu: {error}");
                 }
                 Task::none()
             }
@@ -1324,7 +1329,7 @@ impl Companion {
                                     .as_mut()
                                     .ok_or_else(|| {
                                         std::io::Error::other(tr(
-                                            "Start WoW with Armada to capture a character preview.",
+                                            "Start WoW with Respec to capture a character preview.",
                                         ))
                                     })
                                     .and_then(InputControls::capture_portrait);
@@ -2042,7 +2047,7 @@ impl Companion {
             Some(c) => c.shop_lock(),
             None => Some(match &self.log.world.docs.shop {
                 Some(crate::world::Shop::Off(line)) => line.to_owned(),
-                _ => "Start WoW with Armada to open Shop.".into(),
+                _ => "Start WoW with Respec to open Shop.".into(),
             }),
         };
         let mut transition = Task::none();
@@ -3301,7 +3306,7 @@ impl Companion {
                     self.sync_local_pad();
                     return self.show(Page::Home);
                 }
-                Err(error) => eprintln!("DS Forever pause action: {error}"),
+                Err(error) => eprintln!("Respec pause action: {error}"),
             }
         }
         self.close_wheel()

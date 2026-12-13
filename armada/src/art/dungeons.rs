@@ -89,18 +89,18 @@ impl Atlas {
         let Some(cache) = super::cache_root() else {
             return atlas;
         };
-        let helper = assets.join("harvest/dsf-casc-read");
+        let helper = assets.join("harvest/respec-casc-read");
         let root = root.to_owned();
         let (send, receive) = mpsc::channel();
         let priority = atlas.priority.clone();
         let cancelled = atlas.cancelled.clone();
         let result = std::thread::Builder::new()
-            .name("armada-dungeons".into())
+            .name("respec-dungeons".into())
             .spawn(move || {
                 if let Err(err) =
                     harvest(&root, &helper, &cache, &build, &priority, &cancelled, &send)
                 {
-                    eprintln!("DS Forever Dungeon Atlas: {err}");
+                    eprintln!("Respec Dungeon Atlas: {err}");
                 }
             });
         if result.is_ok() {

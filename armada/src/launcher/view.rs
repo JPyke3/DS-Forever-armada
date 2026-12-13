@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use iced::advanced::widget::{Id, Operation, operate, operation};
 use iced::widget::{
-    Column, Space, button, checkbox, column, container, image, progress_bar, row, scrollable,
+    Column, button, checkbox, column, container, image, progress_bar, row, scrollable,
     stack, text, text_input,
 };
 use iced::{
@@ -19,7 +19,7 @@ use crate::skin::{self, SERIF};
 
 use super::lower::{Context, Press, Shortcut, SignIn, Status};
 use super::{
-    Action, ArmadaUpdate, CheckState, Checks, Edit, Field, Launcher, Message, Overlay, Page,
+    Action, AppUpdate, CheckState, Checks, Edit, Field, Launcher, Message, Overlay, Page,
     Region, Step,
 };
 
@@ -82,6 +82,23 @@ pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message
         Some(Overlay::Login(form)) => login_form(launcher, form, layout),
         None => page(launcher, layout),
     };
+    let content = if launcher.scene.has_art() {
+        content
+    } else {
+        static MARK: LazyLock<image::Handle> =
+            LazyLock::new(|| image::Handle::from_bytes(skin::LOGO));
+        let size = layout.px(48);
+        let brand = row![
+            image(MARK.clone()).width(size).height(size),
+            text(skin::APP_TITLE)
+                .font(skin::BOOK)
+                .size(layout.px(24))
+                .color(skin::TEXT),
+        ]
+        .spacing(layout.px(12))
+        .align_y(Alignment::Center);
+        column![brand, content].spacing(layout.px(15)).into()
+    };
     let panel = container(
         scrollable(content)
             .id(scrollable::Id::new(PANEL_SCROLL))
@@ -97,7 +114,6 @@ pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message
     };
     stack![
         launcher.scene.view(screen, launcher.appearance.art_light),
-        fallback_art(launcher, layout),
         panel,
     ]
     .into()
@@ -157,26 +173,6 @@ pub(super) fn reveal_focus() -> Task<Message> {
     operate(Reveal::default())
 }
 
-fn fallback_art(launcher: &Launcher, layout: Layout) -> Element<'static, Message> {
-    if launcher.scene.has_art() {
-        return Space::new(Fill, Fill).into();
-    }
-    static HEARTHSTONE: LazyLock<image::Handle> = LazyLock::new(|| {
-        image::Handle::from_bytes(&include_bytes!("../../art/home_live_base.png")[..])
-    });
-    let size = launcher.main_size;
-    let diameter = (size.height * 0.64).min(size.width * 0.44).min(490.0);
-    let art = image(HEARTHSTONE.clone())
-        .width(diameter)
-        .height(diameter)
-        .opacity(launcher.appearance.art_light * 0.88);
-    container(art)
-        .align_right(Fill)
-        .center_y(Fill)
-        .padding([layout.margin[0], layout.margin[1] * 1.5])
-        .into()
-}
-
 pub(super) fn lower<'a>(
     scene: &'a LoadingScene,
     appearance: &Presentation,
@@ -226,9 +222,9 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
 
     let regions = Region::ALL.map(Action::Region);
     match launcher.page {
-        Page::ArmadaUpdate { ref state, .. } => match state {
-            ArmadaUpdate::Available(_) => vec![Action::UpdateArmada, Action::SkipArmadaUpdate],
-            ArmadaUpdate::Checking(_) | ArmadaUpdate::Failed(_) => vec![Action::SkipArmadaUpdate],
+        Page::AppUpdate { ref state, .. } => match state {
+            AppUpdate::Available(_) => vec![Action::UpdateApp, Action::SkipAppUpdate],
+            AppUpdate::Checking(_) | AppUpdate::Failed(_) => vec![Action::SkipAppUpdate],
             _ => Vec::new(),
         },
         Page::Folder(_) if launcher.region.is_none() => regions.to_vec(),
@@ -294,9 +290,9 @@ fn back_label(page: &Page, overlay: bool, action: Action) -> Option<&'static str
         Action::Back if overlay => Some("Cancel"),
         Action::Back => Some("Back"),
         Action::CancelSetup => Some("Cancel"),
-        Action::SkipArmadaUpdate => match page {
-            Page::ArmadaUpdate {
-                state: ArmadaUpdate::Failed(_),
+        Action::SkipAppUpdate => match page {
+            Page::AppUpdate {
+                state: AppUpdate::Failed(_),
                 ..
             } => Some("Continue"),
             _ => Some("Skip for this launch"),
@@ -324,16 +320,16 @@ fn can_forget_login(launcher: &Launcher) -> bool {
 
 fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
     let (title, content) = match &launcher.page {
-        Page::ArmadaUpdate { state, .. } => match state {
-            ArmadaUpdate::Checking(_) => (
-                "Checking for an Armada update",
-                status_line(&launcher.checks, true, layout).push(buttons(launcher, &[Action::SkipArmadaUpdate], layout)),
+        Page::AppUpdate { state, .. } => match state {
+            AppUpdate::Checking(_) => (
+                "Checking for a Respec update",
+                status_line(&launcher.checks, true, layout).push(buttons(launcher, &[Action::SkipAppUpdate], layout)),
             ),
-            ArmadaUpdate::Available(update) => (
-                "Armada update available",
+            AppUpdate::Available(update) => (
+                "Respec update available",
                 column![
                     text(tr_format(
-                        "DS Forever Armada {version} is ready to install. You have {current}. Armada restarts after it verifies the download.",
+                        "Respec: Forever {version} is ready to install. You have {current}. Respec restarts after it verifies the download.",
                         &[("version", update.version()), ("current", update.current_version())],
                     ))
                     .font(skin::body_font())
@@ -342,23 +338,23 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
                     .shaping(text::Shaping::Advanced),
                     buttons(
                         launcher,
-                        &[Action::UpdateArmada, Action::SkipArmadaUpdate],
+                        &[Action::UpdateApp, Action::SkipAppUpdate],
                         layout
                     ),
                 ],
             ),
-            ArmadaUpdate::Installing(_) => (
-                "Updating DS Forever Armada",
+            AppUpdate::Installing(_) => (
+                "Updating Respec: Forever",
                 column![body_text(
-                    "Downloading, verifying, and restarting Armada…",
+                    "Downloading, verifying, and restarting Respec…",
                     layout
                 )],
             ),
-            ArmadaUpdate::Failed(error) => (
-                "Armada update failed",
+            AppUpdate::Failed(error) => (
+                "Respec update failed",
                 column![
                     body_text(error, layout),
-                    control(launcher, Action::SkipArmadaUpdate, Shrink, true, layout),
+                    control(launcher, Action::SkipAppUpdate, Shrink, true, layout),
                 ],
             ),
         },
@@ -442,12 +438,12 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
                 region_options(launcher, layout),
                 toggle(
                     launcher,
-                    "DS-Armada enhancements",
+                    "Respec enhancements",
                     launcher.enhancements,
                     Action::Enhancements,
                     layout,
                 ),
-                body_text("Use the companion and DS Forever add-ons.", layout)
+                body_text("Use the companion and Respec add-ons.", layout)
                     .style(skin::muted_text),
             ];
             if let Some(error) = &launcher.enhancements_error {
@@ -663,7 +659,7 @@ fn login_form<'a>(
     }
     buttons = buttons.push(control(launcher, Action::Back, Shrink, enabled, layout));
     let notice = form.notice.as_deref().unwrap_or(
-        "Save your login in system password storage for this client, or use it once. Armada writes a temporary login.txt beside the client when you play.",
+        "Save your login in system password storage for this client, or use it once. Respec writes a temporary login.txt beside the client when you play.",
     );
     let content = column![
         body_text(notice, layout).style(move |theme| {
@@ -810,8 +806,8 @@ fn control<'a>(
         Action::ConfigureLogin => "Battle.net login",
         Action::ManualLogin => "Use game sign-in",
         Action::Update => "Update",
-        Action::UpdateArmada => "Update and restart",
-        Action::SkipArmadaUpdate | Action::CancelSetup | Action::Back => {
+        Action::UpdateApp => "Update and restart",
+        Action::SkipAppUpdate | Action::CancelSetup | Action::Back => {
             back_label(&launcher.page, launcher.overlay.is_some(), action).unwrap()
         }
         Action::Retry => "Try again",
@@ -859,7 +855,7 @@ fn control_with_label<'a>(
         Action::Play
         | Action::Install
         | Action::Update
-        | Action::UpdateArmada
+        | Action::UpdateApp
         | Action::Retry
         | Action::UseFolder
         | Action::SaveLogin => skin::Button::Red,
@@ -1127,7 +1123,7 @@ fn checks(
     let summary = match status.context {
         Context::FolderEntry => "Choose the game folder on the upper screen.",
         Context::BattleNet { busy: false } => "Enter your Battle.net login on the upper screen.",
-        Context::BattleNet { busy: true } => "Opening Armada’s password storage…",
+        Context::BattleNet { busy: true } => "Opening Respec’s password storage…",
         Context::Failed => "See the upper screen for error details.",
         Context::UpdateCheckFailed => UPDATE_CHECK_WARNING,
         Context::UpdateRequired => "Update WoW Forever on the upper screen.",
@@ -1234,22 +1230,22 @@ mod tests {
         );
 
         let (tx, rx) = std::sync::mpsc::channel();
-        let checking = Page::ArmadaUpdate {
+        let checking = Page::AppUpdate {
             request: Request::new("game".into(), Operation::Check),
-            state: ArmadaUpdate::Checking(rx),
+            state: AppUpdate::Checking(rx),
         };
         assert_eq!(
-            back_shortcut(&checking, false, &[Action::SkipArmadaUpdate]),
-            Some((Action::SkipArmadaUpdate, "Skip for this launch"))
+            back_shortcut(&checking, false, &[Action::SkipAppUpdate]),
+            Some((Action::SkipAppUpdate, "Skip for this launch"))
         );
         drop(tx);
-        let failed = Page::ArmadaUpdate {
+        let failed = Page::AppUpdate {
             request: Request::new("game".into(), Operation::Check),
-            state: ArmadaUpdate::Failed("Update failed".into()),
+            state: AppUpdate::Failed("Update failed".into()),
         };
         assert_eq!(
-            back_shortcut(&failed, false, &[Action::SkipArmadaUpdate]),
-            Some((Action::SkipArmadaUpdate, "Continue"))
+            back_shortcut(&failed, false, &[Action::SkipAppUpdate]),
+            Some((Action::SkipAppUpdate, "Continue"))
         );
     }
 }

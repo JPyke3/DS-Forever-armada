@@ -568,7 +568,7 @@ impl InputControls {
             && let Some(tap) = self.state.attack_tap(event, now)
             && let Err(error) = self.post(tap, PostOrigin::Attack, now.steady)
         {
-            eprintln!("DS Forever start attack: {error}");
+            eprintln!("Respec start attack: {error}");
         }
         self.service_armada_pad(true, now);
     }
@@ -618,7 +618,7 @@ impl InputControls {
 
     fn pad_post_error(&mut self, command: PadTap, error: io::Error) {
         match command {
-            PadTap::Action(_) => eprintln!("DS Forever pause action: {error}"),
+            PadTap::Action(_) => eprintln!("Respec pause action: {error}"),
             PadTap::Release | PadTap::Close => {}
             PadTap::Renew | PadTap::Phase(_) => {
                 self.state.armada_pad.request_release(Instant::now())
@@ -681,7 +681,7 @@ impl InputControls {
             HudSync::Post(tap, attempt) => {
                 match self.post(tap, PostOrigin::Hud, now.steady) {
                     Ok(()) => self.state.hud_attempt = Some(attempt),
-                    Err(error) => eprintln!("DS Forever controller HUD: {error}"),
+                    Err(error) => eprintln!("Respec controller HUD: {error}"),
                 }
                 false
             }
@@ -745,8 +745,8 @@ impl InputControls {
                             Some((attempt.choice.setting, error.to_string()));
                     }
                 }
-                PostOrigin::Attack => eprintln!("DS Forever start attack: {error}"),
-                PostOrigin::Hud => eprintln!("DS Forever controller HUD: {error}"),
+                PostOrigin::Attack => eprintln!("Respec start attack: {error}"),
+                PostOrigin::Hud => eprintln!("Respec controller HUD: {error}"),
                 PostOrigin::Spell => {
                     self.cancel_spell_request();
                     self.state.spells.status = error.to_string();
@@ -754,7 +754,7 @@ impl InputControls {
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
                 PostOrigin::Social => self.state.social.finish(&error.to_string()),
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),
-                PostOrigin::TipStick => eprintln!("DS Forever tooltip stick: {error}"),
+                PostOrigin::TipStick => eprintln!("Respec tooltip stick: {error}"),
                 PostOrigin::Interact => self.state.interact.error = Some(error.to_string()),
                 PostOrigin::Finder => self.state.finder.failed(error.to_string()),
                 PostOrigin::Shop => self.state.shop.failed(error),
@@ -764,14 +764,14 @@ impl InputControls {
                 }
                 PostOrigin::Aura => self.state.auras.finish(&error.to_string()),
                 PostOrigin::Quest => self.state.quests.failed(error),
-                PostOrigin::Context => eprintln!("DS Forever context menu: {error}"),
+                PostOrigin::Context => eprintln!("Respec context menu: {error}"),
                 PostOrigin::Polestar => self.polestar_error = Some(error.to_string()),
                 PostOrigin::Bag => self.state.bags.status = error.to_string(),
                 PostOrigin::Cast { starts_aim } => {
                     if starts_aim {
                         self.state.placement.cancel();
                     }
-                    eprintln!("DS Forever touch cast: {error}");
+                    eprintln!("Respec touch cast: {error}");
                 }
                 PostOrigin::Portrait(requested) => {
                     self.portrait_error = Some((requested, error.to_string()));
@@ -1453,7 +1453,7 @@ impl TapRow {
         let get = || {
             let rows = pad["rows"].as_object()?;
             let index = integer(rows.get(row)?, 0, 55)?;
-            // Armada: the pause row is 60 columns wide (its own cells sit at 40-59)
+            // Respec: the pause row is 60 columns wide (its own cells sit at 40-59)
             let total = integer(&pad["cols"], 1, 60)?;
             let size = integer(&pad["sizes"][row], 1, total)?;
             let unique = rows

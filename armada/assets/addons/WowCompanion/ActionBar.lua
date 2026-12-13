@@ -3090,9 +3090,9 @@ local NB = { V = "nbar53", on = false, built = false, B = 46, BC = 44, INSET = 3
              -- the place of each position in its diamond (D-pad diamond left, face diamond right)
              AT = { { -1, 0 }, { 0, 1 }, { 1, 0 }, { 0, -1 }, { -1, 0 }, { 0, 1 }, { 1, 0 }, { 0, -1 } },
              -- PadMap m29's DS toolbar on the bare D-pad (left chat, up radial, right map, down Home's bar): the commands' own icons
-             TOOLBAR = { 134332, 134829, 134269, "tex:Interface\\AddOns\\WowCompanion\\Media\\ds_forever_icon" },
+             TOOLBAR = { 134332, 134829, 134269, "tex:Interface\\AddOns\\WowCompanion\\Media\\respec" },
              -- nbar6: the same icons by the router's word (PadMap's `d`)
-             TOOLBAR_BY = { chat = 134332, radial = 134829, map = 134269, home = "tex:Interface\\AddOns\\WowCompanion\\Media\\ds_forever_icon" },
+             TOOLBAR_BY = { chat = 134332, radial = 134829, map = 134269, home = "tex:Interface\\AddOns\\WowCompanion\\Media\\respec" },
              dirs = nil }
 WC.nbar = NB
 WC.nbarOn = false

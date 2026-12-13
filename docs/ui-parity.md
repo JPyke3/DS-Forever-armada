@@ -1,6 +1,6 @@
 # UI parity for a stable release
 
-The Armada preview installs and launches the client and shows a read-only companion. Do not mark a release stable until the Thor can complete the following flows with the same controls and information as DS Forever for Android.
+Respec starts the client and runs the companion on Armada Linux. Do not mark a release stable until the Thor can complete the following flows with the same controls and information as DS Forever for Android.
 
 | Flow | Required behavior | Upstream reference |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ Capture both displays from the upstream Android build at native resolution. Capt
 | `play` | Character in-world, controller focus, and bottom screen with the dashboard open |
 | `interact` | Quest, bags, spell, and map views with representative data |
 
-Use one folder per capture, with `top.png` and `bottom.png` in each. Compare an Armada capture against its upstream counterpart:
+Use one folder per capture, with `top.png` and `bottom.png` in each. Compare a Respec capture against its upstream counterpart:
 
 ```sh
 armada/compare-screens.sh /path/to/android/home /path/to/armada/home

@@ -1,4 +1,4 @@
-# Armada TapPad transport
+# Respec TapPad transport
 
 `InputControls` maps four buttons to the game's `uisw` row for the player and target frames. The companion also uses the add-on's `ui` row to change the controller HUD layout bit while the mirrored HUD is available on the lower display. The same native helper posts individual key messages for the DS Forever keyboard. Both paths use a private FIFO and target the selected WoW executable.
 

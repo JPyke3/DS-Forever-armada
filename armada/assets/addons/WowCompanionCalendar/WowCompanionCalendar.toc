@@ -1,7 +1,7 @@
 ## Interface: 16001
-## Title: DS Forever: Calendar
-## IconTexture: Interface\AddOns\WowCompanion\Media\ds_forever_icon
-## Category: DS Forever
+## Title: Respec: Calendar
+## IconTexture: Interface\AddOns\WowCompanion\Media\respec
+## Category: Respec: Forever
 ## Group: WowCompanion
 ## Notes: Feeds the Calendar room on the Thor's bottom screen (months, holidays, invitations); reads only
 ## Author: DS Forever

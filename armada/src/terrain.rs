@@ -491,12 +491,12 @@ pub(crate) struct TerrainWorker {
 
 impl TerrainWorker {
     pub(crate) fn start(game_root: &Path, assets: &Path) -> io::Result<Self> {
-        let helper = assets.join("harvest/dsf-casc-read");
+        let helper = assets.join("harvest/respec-casc-read");
         let root = game_root.to_path_buf();
         let shared = Arc::new(Shared::default());
         let thread_state = shared.clone();
         thread::Builder::new()
-            .name("armada-terrain".into())
+            .name("respec-terrain".into())
             .spawn(move || {
                 run(
                     &thread_state,
@@ -774,7 +774,7 @@ mod tests {
         fn new() -> Self {
             let root = tempfile::tempdir().unwrap();
             let game = root.path().join("game");
-            let helper = root.path().join("dsf-casc-read");
+            let helper = root.path().join("respec-casc-read");
             fs::create_dir(&game).unwrap();
             fs::write(game.join(".build.info"), b"build one").unwrap();
             fs::write(

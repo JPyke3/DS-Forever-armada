@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from time import monotonic, sleep
 
-TITLES = {"launcher": "DS Forever Armada", "companion": "DS Forever Companion"}
+TITLES = {"launcher": "Respec: Forever", "companion": "Respec Companion"}
 
 
 def record(evidence, message):
@@ -41,7 +41,7 @@ def window_geometry(window):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Drive the Armada app started by session.")
+    parser = argparse.ArgumentParser(description="Drive the Respec app started by session.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor")
     commands.add_parser("window")

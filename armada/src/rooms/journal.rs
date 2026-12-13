@@ -182,7 +182,7 @@ impl State {
                     self.error = match controls {
                         Some(c) => c.watch_quest(id, on).err().map(|e| e.to_string()),
                         None => {
-                            Some(tr("Inspect only. Start WoW with Armada to track quests.").into())
+                            Some(tr("Inspect only. Start WoW with Respec to track quests.").into())
                         }
                     };
                 }

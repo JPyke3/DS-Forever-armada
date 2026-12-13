@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Respec: Forever</title>
+  <defs>
+    <linearGradient id="night" x2="0" y2="1">
+      <stop stop-color="#123955"/><stop offset="1" stop-color="#081829"/>
+    </linearGradient>
+    <linearGradient id="surf" gradientUnits="userSpaceOnUse" x1="44" x2="400" y1="390" y2="214">
+      <stop stop-color="#159ec3"/><stop offset=".52" stop-color="#48dacf"/><stop offset="1" stop-color="#97f8dc"/>
+    </linearGradient>
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="175" y1="70" x2="256" y2="410">
+      <stop stop-color="#fff7d7"/><stop offset="1" stop-color="#edbd79"/>
+    </linearGradient>
+  </defs>
+  <rect width="496" height="496" x="8" y="8" rx="116" fill="url(#night)"/>
+  <path fill="url(#gold)" d="M93 109 L249 84 C318 73 364 99 364 150 C364 171 355 190 341 206 C307 219 270 243 227 267 L221 258 V218 C274 208 304 190 304 156 C304 124 270 114 204 129 V280 Q170 299 144 303 V149Z M144 374 Q171 370 204 354 V391 L144 432Z"/>
+  <path fill="url(#surf)" d="M127 259 C95 241 65 254 65 283 C65 314 101 328 151 310 C244 276 329 200 400 208 C447 213 474 246 474 288 C474 347 424 393 367 393 C332 393 301 372 269 334 L314 302 C362 359 401 351 422 321 C444 289 431 251 396 249 C334 245 221 364 122 364 C68 364 34 332 34 289 C34 234 93 209 127 259Z"/>
+</svg>

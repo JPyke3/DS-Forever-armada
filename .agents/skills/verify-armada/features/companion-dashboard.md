@@ -27,7 +27,7 @@ The companion shows a waiting screen before game data arrives. The dashboard and
    ```
 
 3. Capture Home with Raven Hill and **Deliver the Letter**. The party and chat records should leave the map full width. The minimap shows **+** and **−** while the fixture has a position, and **Terrain unavailable** without client map tiles. Open **Map** and **Chat** and check Raven Hill and **Meet at the inn** in their respective rooms.
-4. Open **Character** and check for Proofrunner, level 22, Priest. **Capture preview** reports **Start WoW with Armada to capture a character preview.** when this session did not launch WoW. Open **Bags**, confirm **Inspect only. Start WoW with Armada to use bag controls.** appears in standalone mode, and inspect Linen Cloth; the detail shows **Stack of 7** (live bag actions appear when launched with Armada's game controls). Open **Quests** and check **Deliver the Letter**. Open **Calendar** using the button beside the zone and select **Patrol briefing**. Capture the room and detail states before returning home.
+4. Open **Character** and check for Proofrunner, level 22, Priest. **Capture preview** reports **Start WoW with Respec to capture a character preview.** when this session did not launch WoW. Open **Bags**, confirm **Inspect only. Start WoW with Respec to use bag controls.** appears in standalone mode, and inspect Linen Cloth; the detail shows **Stack of 7** (live bag actions appear when launched with Respec's game controls). Open **Quests** and check **Deliver the Letter**. Open **Calendar** using the button beside the zone and select **Patrol briefing**. Capture the room and detail states before returning home.
 5. Check display scaling on the dashboard: run `armada-ui resize 1240 1080` (Thor lower `31:27`) and `armada-ui resize 1920 1080` (`16:9` upper/desktop), capturing each and confirming the map, Home header, objective and wings scale cleanly without clipping, then `armada-ui resize 760 662` to return to the windowed reference size.
 6. Append the logout record.
 
@@ -42,7 +42,7 @@ To check other rooms, replay records for the room and capture the populated rows
 
 ## Check a saved Thor layout and live vitals
 
-Start a fresh companion session with the saved layout below. Use a temporary launcher so the settings exist before Armada reads them.
+Start a fresh companion session with the saved layout below. Use a temporary launcher so the settings exist before Respec reads them.
 
 ```bash
 (
@@ -56,7 +56,7 @@ cfg="$XDG_CONFIG_HOME/ds-forever-armada"
 mkdir -p "$cfg"
 echo '{"default_home":{"bag_dock":"Map","chat_side":"Left","rest":"Thin row"},"iced_home_layout":true}' > "$cfg/bottom-screen.json"
 echo '{"location":"nintendo","glyphs":"nintendo"}' > "$cfg/controller.json"
-exec "$PWD/armada/target/release/ds-forever-armada" "$@"
+exec "$PWD/armada/target/release/respec" "$@"
 EOF
     chmod 700 "$wrapper"
     ARMADA_BINARY="$wrapper" ARMADA_SCREEN_SIZE=1240x1080 .agents/skills/verify-armada/scripts/session companion
@@ -84,23 +84,23 @@ done
 
 ## Replay a dungeon
 
-Use the synthetic CASC reader in a disposable copy of the release build. The wrapper writes a build marker inside the session so Armada can resolve the fixture maps.
+Use the synthetic CASC reader in a disposable copy of the release build. The wrapper writes a build marker inside the session so Respec can resolve the fixture maps.
 
 ```bash
 (
     set -eu
     app=$(mktemp -d)
     trap 'rm -rf -- "$app"' EXIT
-    cp armada/target/release/ds-forever-armada "$app/"
+    cp armada/target/release/respec "$app/"
     ln -s "$PWD"/armada/{art,assets,thirdparty} "$app/"
     mkdir "$app/harvest"
     ln -s "$PWD/armada/harvest/kit.json" "$app/harvest/"
-    ln -s "$PWD/.agents/skills/verify-armada/fixtures/dungeon-casc.py" "$app/harvest/dsf-casc-read"
+    ln -s "$PWD/.agents/skills/verify-armada/fixtures/dungeon-casc.py" "$app/harvest/respec-casc-read"
     cat > "$app/launch" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 printf 'synthetic\n' > "$ARMADA_GAME_FLAVOR/../.build.info"
-exec "$(dirname "$0")/ds-forever-armada" "$@"
+exec "$(dirname "$0")/respec" "$@"
 EOF
     chmod 700 "$app/launch"
     ARMADA_BINARY="$app/launch" .agents/skills/verify-armada/scripts/session companion

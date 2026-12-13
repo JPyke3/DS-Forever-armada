@@ -75,7 +75,7 @@ static bool extract(HANDLE storage, unsigned id)
 int main(int argc, char **argv)
 {
     if (argc != 4 || std::strlen(argv[3]) >= sizeof(g_dsfCache) || std::strpbrk(argv[3], "\r\n")) {
-        std::fprintf(stderr, "usage: dsf-casc-read INSTALL LOCALE_MASK LOOSE_CACHE (empty disables)\n");
+        std::fprintf(stderr, "usage: respec-casc-read INSTALL LOCALE_MASK LOOSE_CACHE (empty disables)\n");
         return 2;
     }
     char *end = nullptr;

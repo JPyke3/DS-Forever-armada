@@ -142,7 +142,7 @@ pub(crate) static SETTINGS: &[Setting] = &[
     ),
     flag(
         Party,
-        "DS party frames",
+        "Respec party frames",
         "ufp",
         ("UFP_OFF", 18),
         ("UFP_ON", 19),
@@ -285,7 +285,7 @@ impl Cell {
     pub(super) fn aim(self, hub: &Value) -> Option<TouchAim> {
         let (row, index) = self.0.row();
         let pad = &hub["pad"];
-        // Armada: the pause row is 60 columns (its own cells at 40-59), the window row the band's 40
+        // Respec: the pause row is 60 columns (its own cells at 40-59), the window row the band's 40
         const PAUSE_COLUMNS: u32 = 60;
         let geometry = TapRow::parse(pad, row).ok()?;
         if pad["rows"][row].as_u64() != Some(index.into())
@@ -491,7 +491,7 @@ impl Feed {
                         "The Target bar takes precedence."
                     }
                     "party" if sw["ufp"].as_bool() == Some(true) => {
-                        "DS party frames take precedence outside raids."
+                        "Respec party frames take precedence outside raids."
                     }
                     _ => "",
                 };

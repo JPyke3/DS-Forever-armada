@@ -876,39 +876,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ds-forever-armada"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "clap",
- "env_logger",
- "evdev",
- "flate2",
- "gdk-pixbuf",
- "gio",
- "glib",
- "hex",
- "iced",
- "image",
- "libc",
- "libloading 0.8.9",
- "md5",
- "regex",
- "rfd",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tiny-skia",
- "tokio",
- "unicode-casefold",
- "wayland-client",
- "x11rb",
- "zip",
-]
-
-[[package]]
 name = "dtor"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3116,6 +3083,39 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "respec"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "env_logger",
+ "evdev",
+ "flate2",
+ "gdk-pixbuf",
+ "gio",
+ "glib",
+ "hex",
+ "iced",
+ "image",
+ "libc",
+ "libloading 0.8.9",
+ "md5",
+ "regex",
+ "rfd",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tiny-skia",
+ "tokio",
+ "unicode-casefold",
+ "wayland-client",
+ "x11rb",
+ "zip",
+]
 
 [[package]]
 name = "rfd"

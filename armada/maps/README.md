@@ -1,8 +1,8 @@
 # Local minimap terrain
 
-Armada's [terrain renderer](../src/terrain.rs) draws a player-centered, north-up view of WoW Forever. It reads the selected game installation through `armada/harvest/dsf-casc-read`. Armada can fetch supported missing objects into the player's private loose CASC cache.
+Respec's [terrain renderer](../src/terrain.rs) draws a player-centered, north-up view of WoW Forever. It reads the selected game installation through `armada/harvest/respec-casc-read`. Armada can fetch supported missing objects into the player's private loose CASC cache.
 
-Armada compiles `worldmap.json` into the executable. The recipe maps UI map IDs and coordinates to the world grid. The renderer reads terrain from the game files.
+Respec compiles `worldmap.json` into the executable. The recipe maps UI map IDs and coordinates to the world grid. The renderer reads terrain from the game files.
 
 ## Source anchors and scope
 

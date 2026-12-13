@@ -97,7 +97,7 @@ impl Trackpad {
         if !self.helper.is_file() {
             session.status = "This build does not include the WoW Track Pad transport.";
         } else if !self.enabled {
-            session.status = "Start WoW from DS Forever to use the Track Pad.";
+            session.status = "Start WoW from Respec to use the Track Pad.";
         } else {
             match GamePointer::open(&self.flavor, &self.prefix, &self.helper) {
                 Ok(transport) => {

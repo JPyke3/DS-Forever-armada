@@ -138,7 +138,7 @@ impl BuildRecord {
             .and_then(|rest| rest.strip_prefix('\n'))
             .and_then(|rest| rest.strip_suffix('\n'))
             .filter(|row| !row.contains('\n'))
-            .ok_or_else(|| invalid("Expected one DS-managed wowf row in .build.info"))?;
+            .ok_or_else(|| invalid("Expected one Respec-managed wowf row in .build.info"))?;
         let fields: Vec<_> = row.split('|').collect();
         let [
             region,
@@ -158,7 +158,7 @@ impl BuildRecord {
             product,
         ] = fields.as_slice()
         else {
-            return Err(invalid("Expected one DS-managed wowf row in .build.info"));
+            return Err(invalid("Expected one Respec-managed wowf row in .build.info"));
         };
         let numeric_version = version_number(version);
         if !REGIONS.contains(region)
@@ -170,7 +170,7 @@ impl BuildRecord {
             || !size.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(invalid(
-                "Expected an active DS-managed WoW Forever ARM64 build in .build.info",
+                "Expected an active Respec-managed WoW Forever ARM64 build in .build.info",
             ));
         }
         Ok(Self {
@@ -313,7 +313,7 @@ impl Root {
                 Ok(Some(record))
             }
             (_, _) if update => Err(invalid(format!(
-                "{} is missing its DS-managed streaming markers",
+                "{} is missing its Respec-managed streaming markers",
                 self.path.display()
             ))),
             (None, Some(_)) => Err(self.existing_conflict()),

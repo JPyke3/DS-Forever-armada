@@ -319,7 +319,7 @@ impl State {
             Phase::ConfirmRemoval(removal, name) => {
                 let detail = if matches!(removal, Removal::Managed(package) if std::ptr::eq(*package, &SPOKEN))
                 {
-                    "Armada-installed Spoken audio packs will also move to the backup."
+                    "Respec-installed Spoken audio packs will also move to the backup."
                 } else {
                     "Character and account SavedVariables stay in place."
                 };
@@ -428,7 +428,7 @@ impl State {
         }
         let mut imports = column![].spacing(8);
         if self.inventory.imports.is_empty() {
-            imports = imports.push(note("No add-ons imported through Armada."));
+            imports = imports.push(note("No add-ons imported through Respec."));
         }
         for addon in &self.inventory.imports {
             let mut detail = display_name(&addon.name, &addon.manifest.title);
@@ -492,7 +492,7 @@ fn package_row(
 ) -> Element<'static, Message> {
     let description = match status {
         PackageState::Missing => format!("Download {}", size(package.size)),
-        PackageState::Owned => "Installed by Armada".into(),
+        PackageState::Owned => "Installed by Respec".into(),
         PackageState::Partial { .. } => "Partial installation".into(),
         PackageState::External { .. } => "Existing copy. Manage it in WoW’s AddOns menu.".into(),
     };
@@ -526,7 +526,7 @@ fn package_row(
     }
     if remove {
         let label = if matches!(status, PackageState::External { .. }) {
-            "Remove Armada folders"
+            "Remove Respec folders"
         } else {
             "Remove"
         };

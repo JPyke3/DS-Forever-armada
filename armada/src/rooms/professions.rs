@@ -380,7 +380,7 @@ impl State {
         if let Some(controls) = controls {
             add_text(&mut page, controls.profession_status(), GOLD);
         } else {
-            page = page.push(note("Inspect only. Start WoW with Armada to craft."));
+            page = page.push(note("Inspect only. Start WoW with Respec to craft."));
         }
         let busy = &world.fields["professions"]["busy"];
         if let Some(n) = count(&busy["n"]).filter(|&n| n > 0) {

@@ -352,7 +352,7 @@ impl State {
                 ],
                 [7, 4, 4, 4]
             ),
-            note(tr("Reopen DS Forever to apply language changes.")),
+            note(tr("Reopen Respec to apply language changes.")),
         ]
         .spacing(5)
     }
@@ -541,7 +541,7 @@ impl Companion {
                             .as_mut()
                             .zip(skills.as_ref())
                             .ok_or(
-                                "Start WoW with Armada and wait for this character’s skill data.",
+                                "Start WoW with Respec and wait for this character’s skill data.",
                             )
                             .and_then(|(c, intent)| c.reset_skills(&self.log.world, intent));
                         self.settings.feedback = match posted {
@@ -578,7 +578,7 @@ impl Companion {
             }
             Event::Launch(choice) => {
                 let result = game_root(&self.log_path)
-                    .ok_or_else(|| tr("Set up this game in the Armada launcher first.").to_owned())
+                    .ok_or_else(|| tr("Set up this game in the Respec launcher first.").to_owned())
                     .and_then(|root| LaunchPreferences::update(&Settings::path(), &root, choice));
                 match result {
                     Ok(preferences) => {
@@ -632,7 +632,7 @@ impl Companion {
                     "Waiting for game data"
                 };
                 let report = format!(
-                    "DS Forever Armada problem report\nCompanion: {connection}\nDisplay: {}\nTheme: {}\n\nWhat happened?\n",
+                    "Respec: Forever problem report\nCompanion: {connection}\nDisplay: {}\nTheme: {}\n\nWhat happened?\n",
                     self.display,
                     self.settings.theme.preset()
                 );
@@ -895,7 +895,7 @@ impl Companion {
                 note(tr("Applies on the next game start.")),
             ],
             None => column![note(tr(
-                "Choose this game in the Armada launcher to change account preferences."
+                "Choose this game in the Respec launcher to change account preferences."
             ))],
         };
         column![
@@ -1029,7 +1029,7 @@ impl Companion {
                 })),
                 note(tr("Applies on the next game start.")),
             ],
-            None => column![note(tr("Set up this game in the Armada launcher first."))],
+            None => column![note(tr("Set up this game in the Respec launcher first."))],
         };
         cards::line("Tooltip at the reticle", content)
     }
@@ -1088,7 +1088,7 @@ impl Companion {
                     "Game launch options",
                     "Unavailable",
                     column![note(tr(
-                        "Choose this game in the Armada launcher to set its frame limit and video memory cap."
+                        "Choose this game in the Respec launcher to set its frame limit and video memory cap."
                     ))],
                 ),
                 None,
@@ -1173,7 +1173,7 @@ fn save_report(report: &str) -> io::Result<PathBuf> {
     let directory = storage("XDG_STATE_HOME", ".local/state");
     fs::create_dir_all(&directory)?;
     let mut file = tempfile::Builder::new()
-        .prefix("ds-forever-report-")
+        .prefix("respec-report-")
         .suffix(".txt")
         .tempfile_in(directory)?;
     file.write_all(report.as_bytes())?;

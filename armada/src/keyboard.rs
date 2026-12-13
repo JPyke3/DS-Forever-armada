@@ -94,7 +94,7 @@ impl Keyboard {
         self.status = if !self.helper.is_file() {
             "This build does not include the WoW keyboard transport."
         } else if !self.enabled {
-            "Start WoW from DS Forever to send keys to the game."
+            "Start WoW from Respec to send keys to the game."
         } else {
             match GameKeys::open(&self.flavor, &self.prefix, &self.helper) {
                 Ok(transport) => {

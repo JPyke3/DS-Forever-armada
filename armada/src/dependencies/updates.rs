@@ -192,7 +192,7 @@ fn fetch(url: &str) -> io::Result<String> {
             "--max-time",
             "30",
             "--user-agent",
-            "ds-forever-armada",
+            env!("CARGO_PKG_NAME"),
         ])
         .arg(url)
         .stdout(Stdio::from(file))

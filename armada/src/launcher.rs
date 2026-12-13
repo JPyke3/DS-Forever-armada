@@ -26,7 +26,7 @@ use crate::launch::{
 use crate::loading::LoadingScene;
 use crate::localization::{tr, tr_format};
 use crate::platform::{self, PadButton, PadInput};
-use crate::skin::ButtonArt;
+use crate::skin::{self, ButtonArt};
 
 use lower::{Context, LowerWindow, Press, Shortcut, SignIn, Snapshot, Status};
 use session::{
@@ -50,7 +50,7 @@ pub fn run(options: LauncherOptions, assets: PathBuf) -> Result<(), String> {
     let (restart, restarted) = mpsc::channel();
     iced::daemon(Launcher::title, Launcher::update, view::render)
         .settings(IcedSettings {
-            id: Some("io.github.JPyke3.DSForeverArmada".into()),
+            id: Some(skin::APP_ID.into()),
             ..IcedSettings::default()
         })
         .theme(|launcher: &Launcher, _| launcher.appearance.theme.clone())
@@ -61,7 +61,7 @@ pub fn run(options: LauncherOptions, assets: PathBuf) -> Result<(), String> {
     if let Ok(mut child) = restarted.try_recv() {
         let status = child.wait().map_err(|error| error.to_string())?;
         if !status.success() {
-            return Err(format!("The restarted Armada exited with {status}."));
+            return Err(format!("Respec restarted but exited with {status}."));
         }
     }
     Ok(())
@@ -117,8 +117,8 @@ enum Action {
     ConfigureLogin,
     ManualLogin,
     Update,
-    UpdateArmada,
-    SkipArmadaUpdate,
+    UpdateApp,
+    SkipAppUpdate,
     Retry,
     CancelSetup,
     Play,
@@ -158,9 +158,9 @@ enum Message {
 }
 
 enum Page {
-    ArmadaUpdate {
+    AppUpdate {
         request: Request,
-        state: ArmadaUpdate,
+        state: AppUpdate,
     },
     Folder(String),
     Working,
@@ -175,7 +175,7 @@ enum Page {
     UpdateCheckFailed,
 }
 
-enum ArmadaUpdate {
+enum AppUpdate {
     Checking(mpsc::Receiver<io::Result<Option<appimage::Update>>>),
     Available(appimage::Update),
     Installing(mpsc::Receiver<io::Result<Child>>),
@@ -371,15 +371,15 @@ impl Launcher {
             return (launcher, windows);
         }
         if launcher.restart_notice.is_none()
-            && Request::checks_armada_update(&options)
+            && Request::checks_app_update(&options)
             && let Some(image) = AppImage::running(&launcher.paths.assets)
         {
-            match session::start_armada_update_job(move || image.check()) {
+            match session::start_app_update_job(move || image.check()) {
                 Ok(result) => {
-                    launcher.show_armada_update(request, ArmadaUpdate::Checking(result));
+                    launcher.show_app_update(request, AppUpdate::Checking(result));
                     return (launcher, windows);
                 }
-                Err(error) => eprintln!("Could not start Armada’s update check: {error}"),
+                Err(error) => eprintln!("Could not start Respec’s update check: {error}"),
             }
         }
         let setup = launcher.begin(request);
@@ -388,9 +388,9 @@ impl Launcher {
 
     fn title(&self, id: window::Id) -> String {
         if self.checks_window == Some(id) {
-            tr("DS Forever status").into()
+            tr("Respec status").into()
         } else {
-            "DS Forever Armada".into()
+            skin::APP_TITLE.into()
         }
     }
 
@@ -410,10 +410,11 @@ impl Launcher {
     fn window_settings(&self) -> window::Settings {
         window::Settings {
             size: WINDOW_SIZE,
+            icon: Some(skin::WINDOW_ICON.clone()),
             decorations: !self.desktop_split && !launch::launched_by_steam(),
             exit_on_close_request: false,
             platform_specific: window::settings::PlatformSpecific {
-                application_id: "io.github.JPyke3.DSForeverArmada".into(),
+                application_id: skin::APP_ID.into(),
                 ..Default::default()
             },
             ..window::Settings::default()
@@ -554,7 +555,7 @@ impl Launcher {
                     && let Some(notice) = self.restart_notice.take()
                     && let Err(error) = notice.ready(&self.paths.assets)
                 {
-                    eprintln!("Could not confirm the restarted Armada is ready: {error}");
+                    eprintln!("Could not confirm that Respec restarted: {error}");
                     return iced::exit();
                 }
                 Task::none()
@@ -633,7 +634,7 @@ impl Launcher {
             }
             Message::Tick => {
                 let mut tasks = vec![
-                    self.poll_armada_update(),
+                    self.poll_app_update(),
                     self.poll_worker(),
                     self.poll_art(),
                 ];
@@ -733,10 +734,10 @@ impl Launcher {
                 return None;
             }
             match self.page {
-                Page::ArmadaUpdate { ref state, .. } => match state {
-                    ArmadaUpdate::Available(_) => Some(Action::UpdateArmada),
-                    ArmadaUpdate::Checking(_) | ArmadaUpdate::Failed(_) => {
-                        Some(Action::SkipArmadaUpdate)
+                Page::AppUpdate { ref state, .. } => match state {
+                    AppUpdate::Available(_) => Some(Action::UpdateApp),
+                    AppUpdate::Checking(_) | AppUpdate::Failed(_) => {
+                        Some(Action::SkipAppUpdate)
                     }
                     _ => None,
                 },
@@ -833,8 +834,8 @@ impl Launcher {
                 })
             }
             Action::Update => self.begin_ready(Operation::Update),
-            Action::UpdateArmada => self.install_armada_update(),
-            Action::SkipArmadaUpdate => self.skip_armada_update(),
+            Action::UpdateApp => self.install_app_update(),
+            Action::SkipAppUpdate => self.skip_app_update(),
             Action::Retry => self
                 .last_request
                 .clone()
@@ -958,7 +959,7 @@ impl Launcher {
         let executable = game.executable.clone();
         if save {
             form.busy = true;
-            form.notice = Some("Opening Armada’s password storage…".into());
+            form.notice = Some("Opening Respec’s password storage…".into());
             Self::store_login(move || {
                 crate::keyring::save(executable.clone(), credentials)?;
                 Ok(Some(executable))
@@ -977,7 +978,7 @@ impl Launcher {
         if !form.confirm_forget {
             form.confirm_forget = true;
             form.notice = Some(
-                "Press Forget saved login again to remove it from Armada’s password storage."
+                "Press Forget saved login again to remove it from Respec’s password storage."
                     .into(),
             );
             return Task::none();
@@ -985,7 +986,7 @@ impl Launcher {
         form.email.clear();
         form.password.clear();
         form.busy = true;
-        form.notice = Some("Opening Armada’s password storage…".into());
+        form.notice = Some("Opening Respec’s password storage…".into());
         let marker = self.paths.config.join("use-saved-login");
         Self::store_login(move || crate::keyring::forget(&marker).map(|()| None))
     }
@@ -1024,8 +1025,8 @@ impl Launcher {
         if matches!(&self.overlay, Some(Overlay::Login(form)) if form.busy)
             || matches!(
                 self.page,
-                Page::ArmadaUpdate {
-                    state: ArmadaUpdate::Installing(_),
+                Page::AppUpdate {
+                    state: AppUpdate::Installing(_),
                     ..
                 }
             )
@@ -1068,69 +1069,69 @@ impl Launcher {
         self.show(Page::Folder(detail.into()));
     }
 
-    fn show_armada_update(&mut self, request: Request, state: ArmadaUpdate) {
+    fn show_app_update(&mut self, request: Request, state: AppUpdate) {
         self.checks.status = match state {
-            ArmadaUpdate::Checking(_) => "Checking GitHub for a newer DS Forever Armada…",
-            ArmadaUpdate::Available(_) => "Choose whether to update Armada on the upper screen.",
-            ArmadaUpdate::Installing(_) => "Updating DS Forever Armada",
-            ArmadaUpdate::Failed(_) => "See the upper screen for error details.",
+            AppUpdate::Checking(_) => "Checking GitHub for Respec updates…",
+            AppUpdate::Available(_) => "Choose whether to update Respec on the upper screen.",
+            AppUpdate::Installing(_) => "Updating Respec: Forever",
+            AppUpdate::Failed(_) => "See the upper screen for error details.",
         }
         .into();
-        self.show(Page::ArmadaUpdate { request, state });
+        self.show(Page::AppUpdate { request, state });
     }
 
-    fn install_armada_update(&mut self) -> Task<Message> {
-        let Page::ArmadaUpdate {
+    fn install_app_update(&mut self) -> Task<Message> {
+        let Page::AppUpdate {
             request,
-            state: ArmadaUpdate::Available(update),
+            state: AppUpdate::Available(update),
         } = std::mem::replace(&mut self.page, Page::Working)
         else {
-            unreachable!("UpdateArmada is available only when there is an update");
+            unreachable!("UpdateApp is available only when there is an update");
         };
-        let state = match session::start_armada_update_job(move || update.install()) {
-            Ok(result) => ArmadaUpdate::Installing(result),
-            Err(error) => ArmadaUpdate::Failed(error.to_string()),
+        let state = match session::start_app_update_job(move || update.install()) {
+            Ok(result) => AppUpdate::Installing(result),
+            Err(error) => AppUpdate::Failed(error.to_string()),
         };
-        self.show_armada_update(request, state);
+        self.show_app_update(request, state);
         Task::none()
     }
 
-    fn skip_armada_update(&mut self) -> Task<Message> {
-        if let Page::ArmadaUpdate { request, .. } = &self.page {
+    fn skip_app_update(&mut self) -> Task<Message> {
+        if let Page::AppUpdate { request, .. } = &self.page {
             return self.begin(request.clone());
         }
         Task::none()
     }
 
-    fn poll_armada_update(&mut self) -> Task<Message> {
-        let Page::ArmadaUpdate { request, state } = &self.page else {
+    fn poll_app_update(&mut self) -> Task<Message> {
+        let Page::AppUpdate { request, state } = &self.page else {
             return Task::none();
         };
         let state = match state {
-            ArmadaUpdate::Checking(result) => match result.try_recv() {
-                Ok(Ok(Some(update))) => ArmadaUpdate::Available(update),
-                Ok(Ok(None)) => return self.skip_armada_update(),
+            AppUpdate::Checking(result) => match result.try_recv() {
+                Ok(Ok(Some(update))) => AppUpdate::Available(update),
+                Ok(Ok(None)) => return self.skip_app_update(),
                 Ok(Err(error)) => {
-                    eprintln!("Could not check for Armada updates: {error}");
-                    return self.skip_armada_update();
+                    eprintln!("Could not check for Respec updates: {error}");
+                    return self.skip_app_update();
                 }
-                Err(mpsc::TryRecvError::Disconnected) => return self.skip_armada_update(),
+                Err(mpsc::TryRecvError::Disconnected) => return self.skip_app_update(),
                 Err(mpsc::TryRecvError::Empty) => return Task::none(),
             },
-            ArmadaUpdate::Installing(result) => match result.try_recv() {
+            AppUpdate::Installing(result) => match result.try_recv() {
                 Ok(Ok(child)) => {
                     let _ = self.restart.send(child);
                     return iced::exit();
                 }
-                Ok(Err(error)) => ArmadaUpdate::Failed(error.to_string()),
+                Ok(Err(error)) => AppUpdate::Failed(error.to_string()),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    ArmadaUpdate::Failed("The Armada update worker stopped unexpectedly.".into())
+                    AppUpdate::Failed("The Respec update worker stopped unexpectedly.".into())
                 }
                 Err(mpsc::TryRecvError::Empty) => return Task::none(),
             },
             _ => return Task::none(),
         };
-        self.show_armada_update(request.clone(), state);
+        self.show_app_update(request.clone(), state);
         Task::none()
     }
 
@@ -1198,7 +1199,7 @@ impl Launcher {
         let monitor_count = self.monitor_count;
         let paths = self.paths.clone();
         let worker = thread::Builder::new()
-            .name("armada-setup".into())
+            .name("respec-setup".into())
             .spawn(move || {
                 let send = |event| {
                     let _ = sender.send(event);

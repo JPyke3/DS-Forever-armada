@@ -1,4 +1,4 @@
-//! Shared Iced styles for the DS Forever launcher and companion.
+//! Shared Iced styles for the Respec launcher and companion.
 
 mod button_art;
 pub(crate) mod icon;
@@ -18,6 +18,18 @@ use iced::theme::{
 };
 use iced::widget::{button, container, text};
 use iced::{Background, Border, Color, Font, Radians, Task, Theme, font};
+
+pub(crate) const APP_TITLE: &str = "Respec: Forever";
+pub(crate) const APP_ID: &str = "io.github.JPyke3.Respec";
+pub(crate) const LOGO: &[u8] = include_bytes!("../io.github.JPyke3.Respec.png");
+pub(crate) static WINDOW_ICON: LazyLock<iced::window::Icon> = LazyLock::new(|| {
+    let icon = image::load_from_memory(LOGO)
+        .expect("bundled Respec logo")
+        .thumbnail(96, 96)
+        .into_rgba8();
+    let (width, height) = icon.dimensions();
+    iced::window::icon::from_rgba(icon.into_raw(), width, height).expect("RGBA window icon")
+});
 
 pub const INK: Color = rgb(14, 11, 8);
 pub const PANEL: Color = rgb(23, 18, 12);
@@ -57,7 +69,7 @@ const CLASSIC: Palette = Palette {
 };
 
 static CLASSIC_THEME: LazyLock<Theme> =
-    LazyLock::new(|| Theme::custom("DS Forever".into(), CLASSIC));
+    LazyLock::new(|| Theme::custom("Respec".into(), CLASSIC));
 
 pub fn classic_theme() -> Theme {
     CLASSIC_THEME.clone()
@@ -93,7 +105,7 @@ impl Colors {
         };
         Theme::custom_with_fn(name.to_owned(), palette, |palette| {
             let mut extended = Extended::generate(palette);
-            // Keep the Armada colors in Iced's matching widget roles.
+            // Keep the Respec colors in Iced's matching widget roles.
             extended.background.base = Pair::new(self.ink, self.text);
             extended.background.weak = Pair::new(self.panel, self.text);
             extended.background.strong = Pair::new(self.raised, self.text);
