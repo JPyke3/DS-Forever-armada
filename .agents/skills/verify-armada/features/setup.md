@@ -13,8 +13,8 @@ Choose a region and use an existing Windows ARM64 client or let Respec download 
 ## How to get to it (user POV)
 
 - Open the AppImage with an empty profile. Choose **Install directly** or **Choose folder** on **Where is WoW Forever?**
-- With a configured client, select **Play** after the startup checks. Open **Menu** for folder, region, and login options. A managed client also has an **Update** action.
-- Open **Graphics** for **Install Forever Smart Graphics**, the frame limit, the video memory cap, and low-memory graphics. While the companion reports Smart mode on, **Frame limit** keeps the saved choice and shows **Frame limit: set aside while smart mode is on**.
+- With a configured client, select **Play** after the startup checks. Open **Menu** for folder, region, **Proton version**, and login options. A managed client also has an **Update** action. **Proton version** offers **Automatic (Armada default)** and the installed ARM64 builds.
+- Open **Graphics** for **Install Forever Smart Graphics**, the frame limit, the video memory cap, low-memory graphics, and **Vela**. While the companion reports Smart mode on, **Frame limit** keeps the saved choice and shows **Frame limit: set aside while smart mode is on**. **Vela** is a separate page reached from **Graphics**.
 - Use `--game-root` for a specific existing client, `--download` to install at the default path, or `--update` for a managed client. Each requests a game launch after preparation. Use `--choose` for interactive setup or `--region eu` to select EU.
 
 ## Verify setup

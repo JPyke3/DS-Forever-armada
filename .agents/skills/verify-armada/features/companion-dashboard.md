@@ -14,7 +14,7 @@ The companion shows a waiting screen before game data arrives. The dashboard and
 - Open the companion with the launcher during play or use the AppImage's `--companion-only GAME_FLAVOR` mode.
 - Select **Menu** before entering the world. In-world, choose **Game Menu** from the Start ring.
 - Open **Map** from the zone button. Open **Calendar** beside the zone button and **Chat** from the Start ring. Use `Alt+Right` for Map, `Alt+Left` for Chat, and `Alt+Down` for Home.
-- Use **Back to Home**, **Home**, or `Esc` to return. In a bag inspection or a Calendar event, the first `Esc` closes the detail view. On the dashboard, **Home** opens the pause wheel. Its pages and corner actions are covered in [input](input.md).
+- Use **Back to Home**, the room's **Home** prompt, or `Esc` to return. In a bag inspection or a Calendar event, the first `Esc` closes the detail view. On Home, the control labeled **HOME** is **Select · Browse** and returns to the last room. **Start** on the map opens the Start ring. Its pages and corner actions are covered in [input](input.md).
 
 ## Replay the game log
 
@@ -26,8 +26,8 @@ The companion shows a waiting screen before game data arrives. The dashboard and
    cp .agents/skills/verify-armada/fixtures/world.log "$log"
    ```
 
-3. Capture Home with Raven Hill and **Deliver the Letter**. The party and chat records should leave the map full width. The minimap shows **+** and **−** while the fixture has a position, and **Terrain unavailable** without client map tiles. Open **Map** and **Chat** and check Raven Hill and **Meet at the inn** in their respective rooms.
-4. Open **Character** and check for Proofrunner, level 22, Priest. **Capture preview** reports **Start WoW with Respec to capture a character preview.** when this session did not launch WoW. Open **Bags**, confirm **Inspect only. Start WoW with Respec to use bag controls.** appears in standalone mode, and inspect Linen Cloth; the detail shows **Stack of 7** (live bag actions appear when launched with Respec's game controls). Open **Quests** and check **Deliver the Letter**. Open **Calendar** using the button beside the zone and select **Patrol briefing**. Capture the room and detail states before returning home.
+3. Capture Home with Raven Hill and **Deliver the Letter**. The party and chat records should leave the map full width, and the spell wings stay on screen. The minimap shows **+** and **−** while the fixture has a position, and **Terrain unavailable** without client map tiles. Open **Map** and **Chat** and check Raven Hill and **Meet at the inn** in their respective rooms. The wings stay visible in those rooms.
+4. Open **Character** and check for Proofrunner, level 22, Priest. **Capture preview** reports **Start WoW with Respec to capture a character preview.** when this session did not launch WoW. Open **Bags**. The overview shows Linen Cloth and **Stack of 7**, with **B Inspect** and **A Home** on a Nintendo layout. Open that item. The inspection card shows **Inspect only. Start WoW with Respec to use bag controls.** and **Stack of 7** (live bag actions appear when launched with Respec's game controls). Open **Quests** and check **Deliver the Letter**. Open **Calendar** using the button beside the zone and select **Patrol briefing**. Capture the room and detail states before returning home.
 5. Check display scaling on the dashboard: run `armada-ui resize 1240 1080` (Thor lower `31:27`) and `armada-ui resize 1920 1080` (`16:9` upper/desktop), capturing each and confirming the map, Home header, objective and wings scale cleanly without clipping, then `armada-ui resize 760 662` to return to the windowed reference size.
 6. Append the logout record.
 
@@ -123,11 +123,11 @@ EOF
 
 After replaying the world fixture, append the first three lines of `fixtures/legacy.log` to the same log. Select **Talents → Legacy**. Check Spirit at rank 2 of 3, the next rank, and the combat notice. Press Escape and check that **Legacy** has focus in Talents.
 
-Return home, open the pause wheel and move one page left. Select **Legacy**. Append line 4 to see **Challenges** with Across Duskwood at 3 of 4. Append line 5 to see **Rewards** with Trailkeeper earned and Pathfinder locked. Return to the same wheel page and append line 6. The Legacy slice should dim and show the level requirement. Standalone mode can inspect the data. The game supplies each section and confirms changes in a launcher session.
+Return home, open the Start ring, and move one page left from **Essentials** to **World**. Select **Legacy**. Append line 4 to see **Challenges** with Across Duskwood at 3 of 4. Append line 5 to see **Rewards** with Trailkeeper earned and Pathfinder locked. Return to the same ring page and append line 6. The Legacy slice should dim and show the level requirement. Standalone mode can inspect the data. The game supplies each section and confirms changes in a launcher session.
 
 ## Collections
 
-Replay the world fixture, then append line 1 of `fixtures/collections.log`. Move one page left on the pause wheel and open **Collections**. Check that Chestnut Mare is active. Select Swift Gryphon and check that the detail explains why it cannot fly.
+Replay the world fixture, then append line 1 of `fixtures/collections.log`. Open the Start ring, move one page left from **Essentials** to **World**, and open **Collections**. Check that Chestnut Mare is active. Select Swift Gryphon and check that the detail explains why it cannot fly.
 
 Open **Pets** and search for `Dragon`. Pippin should match by species. Clear the search, select **Favorites only**, and try the on-screen keyboard. Escape closes the keyboard. Page Down steps through **Toys**, **Heirlooms**, and **Appearances**. Check the toy tooltip, the heirloom filter notice, and the worn look.
 
