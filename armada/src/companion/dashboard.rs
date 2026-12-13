@@ -11,13 +11,12 @@ use iced::{Alignment, Border, Color, Element, Fill, Length, Theme};
 use serde_json::Value;
 
 use super::bottom::{
-    self, Belt, CardLook, CardSize, Docks, Edge, Layout, Pane, Part, Preferences,
-    Quest as QuestPlacement, Rest, Scene, Widget,
+    self, Belt, CardLook, CardSize, Docks, Edge, Layout, Preferences, Rest, Scene,
 };
 use super::controller::{self, Face, Glyphs, skills};
 use super::icons::LiveIcons;
 use super::navigation::{art_handle, icon_art, kit_art, room_glyph, surface::surface};
-use super::{CALENDAR, CHAT, MAP, Message, Navigation, Page, focus};
+use super::{CALENDAR, MAP, Message, Navigation, Page, focus};
 use crate::input_controls::{TouchCast, context::Unit};
 use crate::localization::{tr, tr_format};
 use crate::platform::TriggerLayer;
@@ -29,7 +28,6 @@ use crate::world::{
     holds::{Charge, Cooldown},
 };
 
-pub(super) mod bags;
 pub(super) mod belt;
 mod clock;
 mod wings;
@@ -46,6 +44,7 @@ use belt::CastBelt;
 use hud::{ControllerBand, DockTrack, active_cast};
 use tracking::TrackingBars;
 
+const BELT_HEIGHT: f32 = 132.;
 const OVERVIEW_GOAL_HEIGHT: f32 = 112.;
 const FRAME_EDGE: Color = Color::from_rgb(0.46, 0.39, 0.29);
 const QUEST_BLUE: Color = Color::from_rgb(0.52, 0.81, 1.0);
@@ -193,14 +192,10 @@ pub(super) enum Mode {
         touch_cast: bool,
         height: f32,
     },
-    Preview {
-        scene: Scene,
-        lifted: Option<Widget>,
-    },
+    Preview(Scene),
 }
 
 pub(super) struct Dashboard {
-    pub(super) bags: bags::Cursor,
     pub live_hud: bool,
     pub top: wings::TopBar,
     grow: wings::Slide,
@@ -226,7 +221,6 @@ pub(super) struct Dashboard {
     tracking: TrackingBars,
     pub(super) zone: String,
     zone_color: Color,
-    location: String,
     party: Option<Vec<PartyMember>>,
     quest: Option<Quest>,
     polestar: Option<Quest>,
@@ -269,7 +263,7 @@ impl Dashboard {
                 }
             }
         }
-        for key in ["home", "chat", "map", "controller", "bags"] {
+        for key in ["home", "chat", "map", "controller"] {
             if let Some(image) = icon_art(assets, key) {
                 art.insert(key.to_owned(), image);
             }
@@ -283,7 +277,6 @@ impl Dashboard {
             art_handle(assets, &name)
         });
         Self {
-            bags: Default::default(),
             live_hud: false,
             top: Default::default(),
             grow: Default::default(),
@@ -309,7 +302,6 @@ impl Dashboard {
             tracking: TrackingBars::new(pack, ui_scale),
             zone: tr("Waiting for map data").into(),
             zone_color: GOLD,
-            location: String::new(),
             party: None,
             quest: None,
             polestar: None,
@@ -386,7 +378,6 @@ impl Dashboard {
     fn update_map(&mut self, place: &Value) {
         self.zone = tr("Waiting for map data").into();
         self.zone_color = GOLD;
-        self.location.clear();
         if place["ok"].as_bool() == Some(false) {
             return;
         }
@@ -402,15 +393,6 @@ impl Dashboard {
             Some("contested") => Color::from_rgb8(255, 205, 46),
             _ => GOLD,
         };
-        let coordinates = point(place)
-            .map(|(x, y)| format!("{:.1}%, {:.1}%", x * 100.0, y * 100.0))
-            .unwrap_or_default();
-        let subzone = if subzone == zone {
-            String::new()
-        } else {
-            subzone
-        };
-        self.location = joined([zone, subzone, coordinates]);
     }
 
     fn update_hud(&mut self, fields: &Value, docs: &Docs) {
@@ -671,74 +653,18 @@ impl Dashboard {
         }
     }
 
-    pub(super) fn has_party(&self) -> bool {
-        self.party.is_some()
-    }
-
     pub(super) fn scene(&self) -> Scene {
         if self.party_mode {
             Scene::Party
-        } else if self.fight {
+        } else if self.combat {
             Scene::Combat
         } else {
             Scene::Rest
         }
     }
 
-    pub(super) fn can_hold(&self, widget: Option<Widget>) -> bool {
-        !(self.combat || self.party_mode && widget == Some(Widget::Party))
-    }
-
-    fn widget<'a>(
-        &self,
-        content: impl Into<Element<'a, Message>>,
-        widget: Widget,
-        mode: Mode,
-        scale: f32,
-    ) -> Element<'a, Message> {
-        let content = content.into();
-        match mode {
-            Mode::Play { .. }
-                if !matches!(widget, Widget::Map | Widget::Belt) && self.can_hold(Some(widget)) =>
-            {
-                stack![content, hold::watch(Some(widget), scale)].into()
-            }
-            Mode::Play { .. } => content,
-            Mode::Preview { lifted, .. } => {
-                let selected = lifted == Some(widget);
-                let action: Message = if selected {
-                    bottom::Event::Drop
-                } else {
-                    bottom::Event::Lift(widget)
-                }
-                .into();
-                let layer = button(Space::new(Fill, Fill))
-                    .padding(0)
-                    .width(Fill)
-                    .height(Fill)
-                    .on_press(action.clone())
-                    .style(move |theme, status| {
-                        let colors = skin::colors(theme);
-                        let mut style = button::Style::default();
-                        if selected || status == button::Status::Hovered {
-                            style.border = Border {
-                                color: colors.accent,
-                                width: if selected { 4.0 } else { 1.0 },
-                                radius: 8.0.into(),
-                            };
-                            style.background = Some(
-                                Color {
-                                    a: 0.12,
-                                    ..colors.accent
-                                }
-                                .into(),
-                            );
-                        }
-                        style
-                    });
-                focus::control(stack![content, opaque(layer)], action, None)
-            }
-        }
+    pub(super) fn can_hold(&self) -> bool {
+        !self.combat
     }
 
     pub(super) fn sync_guide(&mut self, docs: &Docs, enabled: bool) {
@@ -763,23 +689,6 @@ impl Dashboard {
         } else {
             self.task.as_ref().or(self.quest.as_ref())
         }
-    }
-
-    fn quest_view(
-        &self,
-        docks: Docks,
-        scale: f32,
-        height: f32,
-        mode: Mode,
-    ) -> Option<Element<'_, Message>> {
-        if docks.quest == QuestPlacement::Off {
-            return None;
-        }
-        if self.card().is_none() && matches!(mode, Mode::Play { .. }) {
-            return None;
-        }
-        let frame = self.quest_card(docks, scale, height, 1.);
-        Some(self.widget(frame, Widget::Quest, mode, scale))
     }
 
     pub(super) fn quest_height(&self, docks: Docks, scale: f32) -> Option<f32> {
@@ -984,21 +893,19 @@ impl Dashboard {
     pub fn view<'a>(
         &'a self,
         map: &'a TerrainView,
-        chat: &'a chat::State,
         scale: f32,
         controller: controller::Display,
         layout: Layout,
         prefs: Preferences,
-        fields: &'a Value,
         buffs: Option<Element<'a, Message>>,
-        start: Option<Element<'a, Message>>,
+        start: Element<'a, Message>,
         mode: Mode,
     ) -> Element<'a, Message> {
         let (preview, touch_cast, height) = match mode {
             Mode::Play {
                 touch_cast, height, ..
             } => (None, touch_cast && self.controller_live, height),
-            Mode::Preview { scene, .. } => (
+            Mode::Preview(scene) => (
                 Some(scene),
                 false,
                 1080.0 - Navigation::height(layout.xp_bar),
@@ -1008,11 +915,8 @@ impl Dashboard {
             .map_or((self.combat, self.fight, self.party_mode), |scene| {
                 (scene != Scene::Rest, scene != Scene::Rest, scene.party())
             });
-        let mut docks = layout.docks(preview.unwrap_or_else(|| self.scene()));
-        let overview = preview.is_none()
-            && !self.has_party()
-            && matches!(layout.belt, Belt::Off | Belt::Across | Belt::Map)
-            && docks == Docks::default();
+        let scene = preview.unwrap_or_else(|| self.scene());
+        let goal = self.card().filter(|_| layout.docks(scene).shows_quest());
         let slide = if preview.is_some() {
             0.
         } else {
@@ -1034,7 +938,7 @@ impl Dashboard {
             Mode::Play {
                 compact, reveal, ..
             } => (compact, reveal),
-            Mode::Preview { .. } => (0., 1.),
+            Mode::Preview(_) => (0., 1.),
         };
         let rest_height = hud::band_height(thin, compact);
         let band_height = rest_height + grow * (hud::COMBAT_HEIGHT - rest_height);
@@ -1049,59 +953,7 @@ impl Dashboard {
         } else {
             None
         };
-        let available = |pane| {
-            let has_belt = match layout.belt {
-                Belt::Chat => pane == Pane::Chat,
-                Belt::Map => pane == Pane::Map,
-                _ => true,
-            };
-            height
-                - controller_height
-                - 24.0
-                - if docks.bag_dock == Some(pane) {
-                    bags::HEIGHT + 8.
-                } else {
-                    0.
-                }
-                - if has_belt && belt.is_some() {
-                    140.0
-                } else {
-                    0.0
-                }
-        };
-        let minimum = |pane| if pane == Pane::Map { 240.0 } else { 100.0 };
-        let party_pane = docks.party_dock.pane();
-        let row_height = layout.party_height(fight, party_mode);
-        let party_height = self.party.as_ref().map_or(0.0, |members| {
-            let wanted = 14.0 + (row_height + 3.0) * members.len().max(1) as f32;
-            wanted
-                .min(280.0)
-                .min((available(party_pane) - minimum(party_pane) - 8.0).max(48.0))
-        });
-        let remaining = |pane| {
-            available(pane)
-                - if pane == party_pane && self.has_party() {
-                    party_height + 8.0
-                } else {
-                    0.0
-                }
-        };
-        let mut card_height = docks
-            .quest_pane()
-            .map_or(0.0, |pane| remaining(pane) - minimum(pane) - 8.0);
-        if docks.quest != QuestPlacement::Off && card_height < 80.0 {
-            docks.quest = QuestPlacement::Map;
-        }
-        if docks.quest == QuestPlacement::Map {
-            card_height = (remaining(Pane::Map) - 172.0).max(56.0);
-        }
-        let mut quest = if overview {
-            None
-        } else {
-            self.quest_view(docks, scale, card_height * scale, mode)
-        };
-        let map_hold =
-            || (preview.is_none() && !combat).then(|| hold::watch(Some(Widget::Map), scale));
+        let map_hold = || (preview.is_none() && !combat).then(|| hold::watch(scale));
         let calendar: Element<'_, Message> = match &self.calendar {
             Some(art) => image(art.clone())
                 .width(30.0 * scale)
@@ -1109,15 +961,8 @@ impl Dashboard {
                 .into(),
             None => room_glyph("calendar", 22.0 * scale, true).into(),
         };
-        let zone_action = if preview.is_some() {
-            bottom::Event::Lift(Widget::Map).into()
-        } else {
-            Message::Show(Page::Room(MAP))
-        };
         let menus = !combat && matches!(mode, Mode::Play { menus: true, .. });
-        let map_header = row![]
-            .push_maybe(start)
-            .push_maybe(overview.then(|| Space::with_width(Fill)))
+        let map_header = row![start, Space::with_width(Fill)]
             .push(
                 stack![focus::button_with_id(
                     map_button(
@@ -1135,13 +980,9 @@ impl Dashboard {
                             .center()
                             .width(Fill)
                     )
-                    .width(if overview {
-                        Length::Fixed(256. * scale)
-                    } else {
-                        Fill
-                    })
+                    .width(256. * scale)
                     .height(53.0 * scale),
-                    zone_action,
+                    Message::Show(Page::Room(MAP)),
                     Some("dashboard-zone"),
                 )]
                 .push_maybe(map_hold()),
@@ -1175,8 +1016,7 @@ impl Dashboard {
             ))
             .spacing(8.0 * scale);
 
-        let goal = overview.then(|| self.card()).flatten();
-        let overlay = overview.then(|| {
+        let overlay = {
             let shade = iced::gradient::Linear::new(iced::Degrees(180.))
                 .add_stop(0., Color::BLACK.scale_alpha(0.38))
                 .add_stop(0.34, Color::TRANSPARENT);
@@ -1199,145 +1039,81 @@ impl Dashboard {
                 shade: shade.into(),
                 bottom,
             }
-        });
-        let mut map = stack![Space::new(Fill, Fill)]
+        };
+        let map = stack![Space::new(Fill, Fill)]
             .push_maybe(map_hold())
-            .push(map.view(scale, overlay).map(Message::DashboardMap));
-        if matches!(mode, Mode::Preview { .. }) {
-            map = stack![self.widget(map, Widget::Map, mode, scale)];
-        }
-        let mut map_quest = if docks.quest == QuestPlacement::Map {
-            quest.take()
-        } else {
-            None
-        };
-        let guide_card = if self.guide_card() {
-            map_quest.take()
-        } else {
-            None
-        };
-        let map_contents: Element<'_, Message> = if overview {
-            let actions = container(map_header)
-                .padding([6. * scale, 25. * scale])
-                .width(Fill);
-            let header = surface(
-                actions.into(),
-                iced::Vector::new(0., -74. * scale * (1. - reveal)),
+            .push(map.view(scale, Some(overlay)).map(Message::DashboardMap));
+        let actions = container(map_header)
+            .padding([6. * scale, 25. * scale])
+            .width(Fill);
+        let header = surface(
+            actions.into(),
+            iced::Vector::new(0., -74. * scale * (1. - reveal)),
+            false,
+        );
+        let party = self
+            .party
+            .as_deref()
+            .filter(|members| !members.is_empty())
+            .or_else(|| (preview == Some(Scene::Party)).then_some(&[]))
+            .map(|members| {
+                let available = height
+                    - controller_height
+                    - 122.
+                    - if belt.is_some() { BELT_HEIGHT } else { 0. }
+                    - if goal.is_some() {
+                        OVERVIEW_GOAL_HEIGHT
+                    } else {
+                        0.
+                    };
+                self.party_view(
+                    members,
+                    scale,
+                    layout.party_height(fight, party_mode),
+                    available,
+                    menus,
+                )
+            });
+        let tools = row![]
+            .push_maybe(party.map(opaque))
+            .push_maybe(buffs.map(opaque))
+            .spacing(12. * scale)
+            .padding([0., 25. * scale]);
+        let region = map.push(column![header, tools].width(Fill));
+        let width = ((1. - reveal) * 500.).round() as u16;
+        let region = row![]
+            .push_maybe((width > 0).then(|| Space::with_width(Length::FillPortion(width))))
+            .push(
+                container(region)
+                    .width(Length::FillPortion(1000 - width))
+                    .height(Fill),
+            )
+            .height(Fill);
+        let region = stack![Space::new(Fill, Fill)]
+            .push_maybe((width > 0).then(|| {
+                image(super::navigation::SKY.clone())
+                    .width(Fill)
+                    .height(Fill)
+                    .content_fit(iced::ContentFit::Cover)
+                    .opacity(0.72_f32)
+            }))
+            .push(region);
+        let goal = goal.map(|q| {
+            let goal = surface(
+                self.overview_goal(q, scale),
+                iced::Vector::new(0., OVERVIEW_GOAL_HEIGHT * scale * (1. - reveal)),
                 false,
             );
-            let region = map.push(column![header].push_maybe(buffs.map(opaque)).width(Fill));
-            let width = ((1. - reveal) * 500.).round() as u16;
-            let region = row![]
-                .push_maybe((width > 0).then(|| Space::with_width(Length::FillPortion(width))))
-                .push(
-                    container(region)
-                        .width(Length::FillPortion(1000 - width))
-                        .height(Fill),
-                )
-                .height(Fill);
-            let region = stack![Space::new(Fill, Fill)]
-                .push_maybe((width > 0).then(|| {
-                    image(super::navigation::SKY.clone())
-                        .width(Fill)
-                        .height(Fill)
-                        .content_fit(iced::ContentFit::Cover)
-                        .opacity(0.72_f32)
-                }))
-                .push(region);
-            let goal = goal.map(|q| {
-                let card = self.widget(self.overview_goal(q, scale), Widget::Quest, mode, scale);
-                let goal = surface(
-                    card,
-                    iced::Vector::new(0., OVERVIEW_GOAL_HEIGHT * scale * (1. - reveal)),
-                    false,
-                );
-                container(goal).align_bottom(Fill)
-            });
-            region.push_maybe(goal).into()
-        } else {
-            if map_quest.is_some() || buffs.is_some() {
-                map = map.push(
-                    column![]
-                        .push_maybe(map_quest.map(opaque))
-                        .push_maybe(buffs.map(opaque))
-                        .spacing(4)
-                        .width(Fill),
-                );
-            }
-            column![map_header, map]
-                .push_maybe(guide_card)
-                .push(
-                    text(&self.location)
-                        .size(14.0 * scale)
-                        .color(Color::from_rgb8(183, 195, 232))
-                        .center()
-                        .width(Fill),
-                )
-                .spacing(8.0 * scale)
-                .into()
+            container(goal).align_bottom(Fill)
+        });
+        let map = container(region.push_maybe(goal))
+            .style(|theme| container::Style::default().background(skin::colors(theme).ink))
+            .width(Fill)
+            .height(Fill);
+        let belt_at = |edge| {
+            belt.filter(|_| layout.belt_edge == edge)
+                .map(|slots| self.belt_view(slots, scale, mode, controller.cooldown_numbers))
         };
-        let mut map_panel = Some(
-            container(map_contents)
-                .style(move |theme| {
-                    if overview {
-                        container::Style::default().background(skin::colors(theme).ink)
-                    } else {
-                        framed(theme, Color::from_rgb8(37, 59, 121))
-                    }
-                })
-                .padding(if overview { 0. } else { 9.0 * scale })
-                .width(Fill)
-                .height(Fill),
-        );
-        let draw_belt =
-            |slots, range| self.belt_view(slots, range, scale, mode, controller.cooldown_numbers);
-        let belt_at = |placement, edge| {
-            belt.filter(|_| layout.belt == placement && layout.belt_edge == edge)
-                .map(|slots| draw_belt(slots, 0..8))
-        };
-        let mut pane_view = |pane| {
-            let placement = if pane == Pane::Chat {
-                Belt::Chat
-            } else {
-                Belt::Map
-            };
-            let mut panel = Column::new().push_maybe(belt_at(placement, Edge::Above));
-            for part in docks.column(pane, self.has_party()) {
-                panel = match part {
-                    Part::Body(Pane::Map) => panel.push_maybe(map_panel.take()),
-                    Part::Body(Pane::Chat) => panel.push(self.widget(
-                        self.chat_view(chat, scale),
-                        Widget::Chat,
-                        mode,
-                        scale,
-                    )),
-                    Part::Party => panel.push_maybe(self.party.as_ref().map(|members| {
-                        self.widget(
-                            self.party_view(members, scale, row_height, party_height, menus),
-                            Widget::Party,
-                            mode,
-                            scale,
-                        )
-                    })),
-                    Part::Quest => panel.push_maybe(quest.take()),
-                };
-            }
-            if docks.bag_dock == Some(pane) {
-                let strip = self.bag_strip(&fields["bags"], scale, controller, preview.is_some());
-                panel = panel.push(self.widget(strip, Widget::Bags, mode, scale));
-            }
-            panel
-                .push_maybe(belt_at(placement, Edge::Below))
-                .push_maybe(
-                    belt.filter(|_| layout.belt == Belt::Split).map(|slots| {
-                        draw_belt(slots, if pane == Pane::Chat { 0..4 } else { 4..8 })
-                    }),
-                )
-                .spacing(8.0 * scale)
-                .width(Fill)
-                .height(Fill)
-        };
-        let [left, right] = docks.panes();
         let band = ControllerBand {
             dashboard: self,
             scale,
@@ -1351,57 +1127,21 @@ impl Dashboard {
             compact,
             overlay: None,
         };
-        let wings = stack![band.view(controller_height * scale)].push_maybe(
-            (preview.is_none() && !combat).then(|| {
-                hold::watch_if(None, scale, move |p, bounds| {
-                    band.slot_at(p, bounds).is_none()
-                })
-            }),
-        );
-        let mut panes = row![].spacing(8.0 * scale).height(Fill);
-        if overview {
-            panes = panes.push(pane_view(Pane::Map));
-        } else {
-            panes = panes.push(pane_view(left)).push(pane_view(right));
-        }
-        let mut home = column![]
-            .push_maybe(belt_at(Belt::Across, Edge::Above))
-            .push(panes)
-            .push_maybe(belt_at(Belt::Across, Edge::Below));
-        // An explicitly configured upper combat HUD slides out at the top edge.
-        let home = if layout.combat == bottom::Combat::Top || preview.is_some() {
+        let wings = stack![band.view(controller_height * scale)]
+            .push_maybe((preview.is_none() && !combat).then(|| {
+                hold::watch_if(scale, move |p, bounds| band.slot_at(p, bounds).is_none())
+            }));
+        let home = column![]
+            .push_maybe(belt_at(Edge::Above))
+            .push(map)
+            .push_maybe(belt_at(Edge::Below));
+        if layout.combat == bottom::Combat::Top {
             column![wings, home]
         } else {
-            home = home.push(wings);
-            home
+            home.push(wings)
         }
-        .spacing(if overview { 0. } else { 8.0 * scale })
-        .padding(if overview { 0. } else { 8.0 * scale })
-        .height(Fill);
-        let mut layers = stack![home];
-        if preview.is_none()
-            && let Some(pane) = docks.bag_dock
-            && let Some(item) = self.bags.tooltip()
-        {
-            let belt_below = belt.is_some()
-                && (layout.belt == Belt::Split
-                    || layout.belt_edge == Edge::Below
-                        && (layout.belt == Belt::Across
-                            || matches!(
-                                (pane, layout.belt),
-                                (Pane::Chat, Belt::Chat) | (Pane::Map, Belt::Map)
-                            )));
-            let bottom = bags::HEIGHT
-                + 16.
-                + if belt_below { 140. } else { 0. }
-                + if layout.combat == bottom::Combat::Top {
-                    0.
-                } else {
-                    controller_height + 8.
-                };
-            layers = layers.push(bags::tooltip(fields, item, scale, height, bottom));
-        }
-        layers.into()
+        .height(Fill)
+        .into()
     }
 
     pub(super) fn room_wings(
@@ -1459,7 +1199,6 @@ impl Dashboard {
     fn belt_view<'a>(
         &'a self,
         slots: [Option<&'a Slot>; 8],
-        range: std::ops::Range<usize>,
         scale: f32,
         mode: Mode,
         numbers: bool,
@@ -1468,18 +1207,11 @@ impl Dashboard {
             numbers,
             dashboard: self,
             slots,
-            range,
             interactive: matches!(mode, Mode::Play { .. }),
         };
-        let strip = canvas(belt.clone()).width(Fill).height(132.0 * scale);
-        if matches!(mode, Mode::Preview { .. }) {
-            return self.widget(strip, Widget::Belt, mode, scale);
-        }
-        let hold = (!self.combat).then(|| {
-            hold::watch_if(Some(Widget::Belt), scale, move |p, bounds| {
-                belt.slot_at(p, bounds).is_none()
-            })
-        });
+        let hold = (belt.interactive && !self.combat)
+            .then(|| hold::watch_if(scale, |p, bounds| belt::slot_at(bounds, p).is_none()));
+        let strip = canvas(belt).width(Fill).height(BELT_HEIGHT * scale);
         stack![strip].push_maybe(hold).into()
     }
 
@@ -1535,7 +1267,12 @@ impl Dashboard {
     ) -> Element<'a, Message> {
         let mut contents: Column<'a, Message> = Column::new().spacing(3.0 * scale).width(Fill);
         if members.is_empty() {
-            contents = contents.push(text(tr("No party members")).size(14));
+            contents = contents.push(
+                container(text(tr("No party members")).size(22. * scale))
+                    .center_y(row_height * scale)
+                    .center_x(Fill)
+                    .style(skin::panel),
+            );
         }
         for member in members {
             let size = 38.0 * scale;
@@ -1558,11 +1295,15 @@ impl Dashboard {
             let title = text(&member.name)
                 .font(SERIF)
                 .size(24.0 * scale)
-                .color(Color::from_rgb8(72, 197, 226));
+                .wrapping(text::Wrapping::None)
+                .width(Fill)
+                .color(Color::from_rgb8(122, 220, 238));
             let entry = column![title].push_maybe((!member.detail.is_empty()).then(|| {
                 text(&member.detail)
                     .size(16.0 * scale)
-                    .style(skin::muted_text)
+                    .wrapping(text::Wrapping::None)
+                    .width(Fill)
+                    .color(Color::from_rgb8(224, 217, 202))
             }));
             let selected = member.selected;
             let plate = container(stack![
@@ -1586,7 +1327,9 @@ impl Dashboard {
                     (true, false) => colors.selected,
                     (false, _) => colors.ink,
                 };
-                container::Style::default().background(color)
+                container::Style::default()
+                    .background(color.scale_alpha(0.86))
+                    .border(iced::border::rounded(8. * scale))
             });
             contents = if menus && let Some(unit) = member.unit {
                 contents.push(focus::button(
@@ -1598,10 +1341,8 @@ impl Dashboard {
             };
         }
         container(scrollable(contents).height(Length::Shrink))
-            .style(|theme| framed(theme, skin::PANEL))
-            .padding(7.0 * scale)
             .max_height(max_height * scale)
-            .width(Fill)
+            .width(348. * scale)
             .into()
     }
 
@@ -1670,30 +1411,6 @@ impl Dashboard {
             .height(Length::Shrink)
             .anchor_bottom();
         container(scroll).align_bottom(Fill).width(Fill).into()
-    }
-
-    fn chat_view<'a>(&self, chat: &'a chat::State, scale: f32) -> Element<'a, Message> {
-        container(column![
-            container(Self::chat_band(chat, scale, 1.))
-                .padding([6.0 * scale, 9.0 * scale])
-                .width(Fill),
-            Self::chat_lines(chat, scale, 1.),
-            focus::button(
-                flat_button(
-                    text(tr("Chat"))
-                        .style(skin::muted_text)
-                        .size(18.0 * scale)
-                        .center()
-                        .width(Fill)
-                )
-                .width(Fill),
-                Message::Show(Page::Room(CHAT)),
-            )
-        ])
-        .height(Fill)
-        .width(Fill)
-        .style(|theme| framed(theme, skin::PANEL))
-        .into()
     }
 }
 
@@ -1798,6 +1515,7 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
             .unwrap_or_default();
         let role = clean_text(&member["role"]);
         let detail = joined([
+            status.into(),
             kind.into(),
             level,
             title_case(&clean_text(&member["c"])),
@@ -1806,7 +1524,6 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
             } else {
                 title_case(&role)
             },
-            status.into(),
         ]);
         let name = clean_text(&member["n"]);
         members.push(PartyMember {
@@ -2004,12 +1721,6 @@ fn file_id(value: &Value) -> Option<u32> {
         .filter(|id| *id != 0)
 }
 
-fn point(value: &Value) -> Option<(f64, f64)> {
-    let x = value["x"].as_f64()?;
-    let y = value["y"].as_f64()?;
-    ((0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then_some((x, y))
-}
-
 fn action_name(entry: &Value) -> String {
     ["n", "nm", "name", "fx", "k"]
         .into_iter()
@@ -2108,6 +1819,25 @@ mod tests {
         assert!(home.polestar.is_none());
         home.set_task(None);
         assert_eq!(home.card().unwrap().title, "Delivery");
+    }
+
+    #[test]
+    fn home_objective_visibility_follows_combat_even_without_auto_attack_and_then_party_mode() {
+        let layout: Layout = serde_json::from_value(json!({
+            "bag_dock": "Map", "quest": "Above chat",
+            "combat_docks": {"quest": "Off"},
+            "party_docks": {"quest": "Over party"}
+        }))
+        .unwrap();
+        let mut home = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.);
+        let mut fields = json!({"actionbar": {"hudS": {"c": true}}});
+        let docs = Docs::default();
+        assert!(layout.docks(home.scene()).shows_quest());
+        home.update(&fields, &docs, Instant::now());
+        assert!(!layout.docks(home.scene()).shows_quest());
+        fields["party"] = json!({"on": true, "m": [{"u":"party1", "n":"Mira"}]});
+        home.update(&fields, &docs, Instant::now());
+        assert!(layout.docks(home.scene()).shows_quest());
     }
 
     #[test]

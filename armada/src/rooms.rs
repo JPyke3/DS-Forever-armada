@@ -42,9 +42,6 @@ mod search;
 pub(crate) mod social;
 pub(crate) mod typing;
 
-pub(crate) use inventory::inventory;
-pub(crate) use item_tip::tooltip_line;
-
 type Pane<'a> = Element<'a, Message>;
 
 #[derive(Clone, Debug)]

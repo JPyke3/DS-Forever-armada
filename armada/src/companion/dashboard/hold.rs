@@ -18,7 +18,6 @@ const HOLD: Duration = Duration::from_millis(450);
 
 struct Hold<'a> {
     allowed: Box<dyn Fn(Point, Rectangle) -> bool + 'a>,
-    target: Option<bottom::Widget>,
     scale: f32,
 }
 
@@ -28,17 +27,15 @@ struct Press {
     at: Instant,
 }
 
-pub(super) fn watch(target: Option<bottom::Widget>, scale: f32) -> Element<'static, Message> {
-    watch_if(target, scale, |_, _| true)
+pub(super) fn watch(scale: f32) -> Element<'static, Message> {
+    watch_if(scale, |_, _| true)
 }
 
 pub(super) fn watch_if<'a>(
-    target: Option<bottom::Widget>,
     scale: f32,
     allowed: impl Fn(Point, Rectangle) -> bool + 'a,
 ) -> Element<'a, Message> {
     Element::new(Hold {
-        target,
         scale,
         allowed: Box::new(allowed),
     })
@@ -112,7 +109,7 @@ impl Widget<Message, Theme, Renderer> for Hold<'_> {
                 Event::Window(window::Event::Unfocused) => true,
                 Event::Window(window::Event::RedrawRequested(now)) => {
                     if now >= press.at + HOLD && bounds.contains(press.start) {
-                        shell.publish(bottom::Event::Hold(self.target).into());
+                        shell.publish(bottom::Event::Hold.into());
                         true
                     } else {
                         shell.request_redraw(window::RedrawRequest::NextFrame);

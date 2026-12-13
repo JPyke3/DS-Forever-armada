@@ -239,7 +239,7 @@ impl Editor {
                     if wide.trash(width).contains(point) {
                         return Some(Action::Drop(p.target, None));
                     }
-                    let dest = slot_at(wide.bar(width, now), 0..8, point)?;
+                    let dest = slot_at(wide.bar(width, now), point)?;
                     if dest != p.target.slot
                         && shown_layer(bar, dest, combat, party) == BarLayer::Base
                         && !BarLayer::Base.entry(bar, dest).is_some_and(|e| e["q"] == 1)
@@ -279,11 +279,10 @@ fn shown_layer(bar: &Value, slot: BarSlot, combat: bool, party: bool) -> BarLaye
 
 impl Companion {
     pub(in crate::companion) fn sync_belt_edit(&mut self) {
-        if self.dashboard.editor.editing() {
-            self.leave_home_bags();
-            if let Some(controls) = &mut self.controls {
-                controls.clear_touch_placement();
-            }
+        if self.dashboard.editor.editing()
+            && let Some(controls) = &mut self.controls
+        {
+            controls.clear_touch_placement();
         }
     }
 
@@ -343,8 +342,8 @@ impl Companion {
     }
 }
 
-fn slot_bounds(bounds: Rectangle, count: usize, index: usize) -> Rectangle {
-    let pitch = ((bounds.width - 16.) / count as f32).max(1.);
+fn slot_bounds(bounds: Rectangle, index: usize) -> Rectangle {
+    let pitch = ((bounds.width - 16.) / BarSlot::ALL.len() as f32).max(1.);
     let side = (bounds.height * 0.85).min(pitch * 0.90);
     at(
         Point::new(
@@ -355,12 +354,10 @@ fn slot_bounds(bounds: Rectangle, count: usize, index: usize) -> Rectangle {
     )
 }
 
-fn slot_at(bounds: Rectangle, range: std::ops::Range<usize>, p: Point) -> Option<BarSlot> {
-    let count = range.len();
-    range
-        .enumerate()
-        .find(|(i, _)| slot_bounds(bounds, count, *i).contains(p))
-        .map(|(_, i)| BarSlot::ALL[i])
+pub(super) fn slot_at(bounds: Rectangle, p: Point) -> Option<BarSlot> {
+    BarSlot::ALL
+        .into_iter()
+        .find(|slot| slot_bounds(bounds, slot.index()).contains(p))
 }
 
 fn down(event: canvas::Event, cursor: mouse::Cursor) -> Option<(Contact, Point)> {
@@ -375,20 +372,14 @@ fn down(event: canvas::Event, cursor: mouse::Cursor) -> Option<(Contact, Point)>
     }
 }
 
-#[derive(Clone)]
 pub(super) struct CastBelt<'a> {
     pub(super) dashboard: &'a Dashboard,
     pub(super) numbers: bool,
     pub(super) slots: [Option<&'a Slot>; 8],
-    pub(super) range: std::ops::Range<usize>,
     pub(super) interactive: bool,
 }
 
 impl CastBelt<'_> {
-    pub(super) fn slot_at(&self, point: Point, bounds: Rectangle) -> Option<BarSlot> {
-        slot_at(bounds, self.range.clone(), point)
-    }
-
     fn paint(&self, frame: &mut canvas::Frame, theme: &Theme, bounds: Rectangle) {
         let colors = skin::colors(theme);
         let edge = if skin::is_classic(theme) {
@@ -406,8 +397,8 @@ impl CastBelt<'_> {
         );
         frame.fill(&rim, colors.panel);
         outline(frame, &rim, edge, 2.5);
-        for (index, slot) in self.slots[self.range.clone()].iter().enumerate() {
-            let cell = slot_bounds(bounds, self.range.len(), index);
+        for (index, slot) in self.slots.iter().enumerate() {
+            let cell = slot_bounds(bounds, index);
             let center = cell.center();
             let size = cell.width;
             let recess = bevel(cell, size * 0.1);
@@ -416,7 +407,7 @@ impl CastBelt<'_> {
             if let Some(ring) = self.dashboard.art.get("ring_square") {
                 frame.draw_image(at(center, size), ring);
             }
-            let place = BarSlot::ALL[self.range.start + index];
+            let place = BarSlot::ALL[index];
             if !self.interactive
                 && self.dashboard.editor.wide.is_some()
                 && self
@@ -486,9 +477,9 @@ impl canvas::Program<Message> for CastBelt<'_> {
     ) -> (Status, Option<Message>) {
         if self.interactive
             && let Some((contact, point)) = down(event, cursor)
-            && let Some(slot) = self.slot_at(point, bounds)
+            && let Some(slot) = slot_at(bounds, point)
         {
-            let cell = slot_bounds(bounds, self.range.len(), slot.index() - self.range.start);
+            let cell = slot_bounds(bounds, slot.index());
             return (
                 Status::Captured,
                 Some(Message::Belt(Event::Down(
@@ -543,8 +534,8 @@ impl canvas::Program<Message> for Overlay<'_> {
             }
             if let Some(wide) = editor.wide {
                 let bar = wide.bar(bounds.width, Instant::now());
-                let action = if let Some(slot) = slot_at(bar, 0..8, point) {
-                    Event::Down(contact, point, slot, bar, slot_bounds(bar, 8, slot.index()))
+                let action = if let Some(slot) = slot_at(bar, point) {
+                    Event::Down(contact, point, slot, bar, slot_bounds(bar, slot.index()))
                 } else if wide.trash(bounds.width).contains(point) || bar.contains(point) {
                     return (Status::Captured, None);
                 } else {
@@ -655,7 +646,6 @@ impl canvas::Program<Message> for Overlay<'_> {
                 dashboard,
                 numbers: self.numbers,
                 slots,
-                range: 0..8,
                 interactive: false,
             }
             .paint(&mut frame, theme, bar);
@@ -663,17 +653,17 @@ impl canvas::Program<Message> for Overlay<'_> {
                 && let Some(slot) = slots[p.target.slot.index()]
             {
                 if p.moved(p.point)
-                    && let Some(dest) = slot_at(bar, 0..8, p.point)
+                    && let Some(dest) = slot_at(bar, p.point)
                     && dest != p.target.slot
                 {
                     outline(
                         &mut frame,
-                        &bevel(slot_bounds(bar, 8, dest.index()), 6.),
+                        &bevel(slot_bounds(bar, dest.index()), 6.),
                         colors.accent,
                         4.,
                     );
                 }
-                let side = slot_bounds(bar, 8, 0).width * if removing { 0.34 } else { 1.12 };
+                let side = slot_bounds(bar, 0).width * if removing { 0.34 } else { 1.12 };
                 let c = if removing {
                     can.center()
                 } else {
@@ -741,7 +731,7 @@ mod tests {
     };
 
     fn press(slot: BarSlot) -> Event {
-        let cell = slot_bounds(STRIP, 8, slot.index());
+        let cell = slot_bounds(STRIP, slot.index());
         Event::Down(Contact::Mouse, cell.center(), slot, STRIP, cell)
     }
 
@@ -752,7 +742,6 @@ mod tests {
             dashboard: &dashboard,
             numbers: false,
             slots: [None; 8],
-            range: 0..8,
             interactive: true,
         };
         let point = Point::new(80., 528.);
@@ -865,7 +854,7 @@ mod tests {
             act(start, now);
             let up = Event::Up(
                 Contact::Mouse,
-                Some(slot_bounds(STRIP, 8, slot.index()).center()),
+                Some(slot_bounds(STRIP, slot.index()).center()),
             );
             let time = if combat { now + HOLD } else { now };
             assert_eq!(

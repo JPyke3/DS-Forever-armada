@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
-use super::{Defaults, DockEdit, Docks, Layout, LayoutChange, Preferences, Scene, Setting};
+use super::{Defaults, Docks, Layout, LayoutChange, Preferences, Scene, Setting};
 use crate::localization::tr_format;
 use crate::rooms::chat;
 
@@ -30,7 +30,7 @@ pub(super) enum Edit<'a> {
     Setting(Setting),
     Chat(&'a str, &'a chat::Preferences),
     Layout(Option<&'a str>, LayoutChange),
-    Dock(Option<&'a str>, Scene, DockEdit),
+    ShowQuest(Option<&'a str>, Scene, bool),
     Tap(Option<&'a str>, Scene),
     Draft(Option<&'a str>, Layout, Layout),
     Classic(&'a str),
@@ -122,9 +122,9 @@ impl Store {
                 change.apply(&mut current);
                 save_layout(&mut document, character, current);
             }
-            Edit::Dock(character, scene, change) => {
+            Edit::ShowQuest(character, scene, visible) => {
                 let mut current = layout(&document, character);
-                change.apply(&mut current, scene);
+                current.show_quest(scene, visible);
                 save_layout(&mut document, character, current);
             }
             Edit::Tap(character, scene) => {
@@ -274,31 +274,44 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn bags_are_opt_in_per_scene_and_character_independent_of_free_slots() {
-        use super::super::{Pane, Widget, docks::Direction};
+    fn saved_docks_survive_visibility_changes_without_moving_other_scenes() {
+        use super::super::{Pane, PartyDock, Side};
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("companion-settings.json");
+        let profile = json!({
+            "default_home": {
+                "bag_dock": "Map", "chat_side": "Left", "quest": "On map", "rest": "Thin row",
+                "belt": "Split", "xp_bar": false, "combat": "Same size",
+                "combat_docks": {"quest": "Off", "bag_dock": "Chat"},
+                "party_docks": {"quest": "Under party", "party_dock": "BelowMap", "chat_side": "Right"}
+            }
+        });
+        fs::write(
+            path.with_file_name("bottom-screen.json"),
+            profile.to_string(),
+        )
+        .unwrap();
         let (mut store, _) = Store::new(&path);
-        let character = Some("one");
-        let initial = store.layout(character);
-        let mut draft = initial;
-        assert!(store.preferences().bags);
-        for scene in [Scene::Rest, Scene::Combat, Scene::Party] {
-            assert_eq!(initial.docks(scene).bag_dock, None);
-        }
-        DockEdit::Bags(Some(Pane::Chat)).apply(&mut draft, Scene::Rest);
-        draft.move_widget(Scene::Rest, Widget::Bags, Direction::Right, false);
+        let original = store.layout(None);
+        assert_eq!(original.rest, Rest::Thin);
+        assert_eq!(original.belt, Belt::Split);
+        assert!(!original.xp_bar);
+        assert_eq!(original.combat, Combat::SameSize);
+        assert_eq!(original.docks(Scene::Rest).bag_dock, Some(Pane::Map));
+        assert_eq!(original.docks(Scene::Combat).quest, Quest::Off);
+        assert_eq!(original.docks(Scene::Combat).bag_dock, Some(Pane::Chat));
+        assert_eq!(original.docks(Scene::Party).party_dock, PartyDock::BelowMap);
+        assert_eq!(original.docks(Scene::Party).chat_side, Side::Right);
         store
-            .update(Edit::Draft(character, initial, draft))
+            .update(Edit::ShowQuest(Some("one"), Scene::Combat, true))
             .unwrap();
-        let (mut store, _) = Store::new(&path);
-        let saved = store.layout(character);
-        assert_eq!(saved.docks(Scene::Rest).bag_dock, Some(Pane::Map));
-        assert_eq!(saved.docks(Scene::Combat).bag_dock, None);
-        assert_eq!(saved.docks(Scene::Party).bag_dock, None);
-        assert_eq!(store.layout(Some("two")), initial);
-        store.update(Edit::Classic("one")).unwrap();
-        assert_eq!(store.layout(character), initial);
+        let (store, _) = Store::new(&path);
+        let saved = store.layout(Some("one"));
+        assert_eq!(saved.docks(Scene::Combat).quest, Quest::Map);
+        assert_eq!(saved.docks(Scene::Combat).bag_dock, Some(Pane::Chat));
+        assert_eq!(saved.docks(Scene::Party), original.docks(Scene::Party));
+        assert_eq!(saved.rest_docks, original.rest_docks);
+        assert_eq!(store.layout(Some("two")), original);
         assert!(store.preferences().bags);
     }
 
@@ -410,7 +423,7 @@ mod tests {
     }
 
     #[test]
-    fn draft_preserves_other_scene_edits_and_taps_in_the_moved_scene() {
+    fn visibility_draft_preserves_concurrent_single_screen_card_edits() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("companion-settings.json");
         let (mut store, _) = Store::new(&path);
@@ -418,8 +431,8 @@ mod tests {
         let character = Some("eira-realm");
         let initial = store.layout(character);
         let mut draft = initial;
-        DockEdit::Place(Quest::FootChat).apply(&mut draft, Scene::Rest);
-        DockEdit::Place(Quest::AboveMap).apply(&mut draft, Scene::Combat);
+        draft.show_quest(Scene::Rest, false);
+        draft.show_quest(Scene::Combat, false);
         for scene in [Scene::Combat, Scene::Party] {
             concurrent.update(Edit::Tap(character, scene)).unwrap();
         }
@@ -427,8 +440,8 @@ mod tests {
             .update(Edit::Draft(character, initial, draft))
             .unwrap();
         let saved = store.layout(character);
-        assert_eq!(saved.docks(Scene::Rest).quest, Quest::FootChat);
-        assert_eq!(saved.docks(Scene::Combat).quest, Quest::AboveMap);
+        assert_eq!(saved.docks(Scene::Rest).quest, Quest::Off);
+        assert_eq!(saved.docks(Scene::Combat).quest, Quest::Off);
         assert_eq!(saved.docks(Scene::Combat).look(), CardLook::Name);
         assert_eq!(saved.docks(Scene::Party).quest, Quest::Map);
         assert_eq!(saved.docks(Scene::Party).look(), CardLook::Name);
@@ -533,7 +546,7 @@ mod tests {
         assert!(!store.layout(character).xp_bar);
         assert!(store.layout(Some("other-realm")).xp_bar);
         store.update(Edit::Classic(character.unwrap())).unwrap();
-        assert_eq!(store.layout(character).belt, Belt::Chat);
+        assert_eq!(store.layout(character).belt, Belt::Split);
         assert!(store.layout(character).xp_bar);
         store.update(Edit::Share(character.unwrap())).unwrap();
         assert_eq!(store.layout(Some("other-realm")), store.layout(character));

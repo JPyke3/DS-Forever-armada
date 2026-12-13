@@ -1,10 +1,7 @@
 pub(super) mod browse;
 
 use crate::companion::controller::{self, Face};
-use crate::input_controls::{
-    InputControls,
-    bags::{Action, Item},
-};
+use crate::input_controls::{InputControls, bags::Action};
 use crate::localization::{tr, tr_format};
 
 use super::{
@@ -100,25 +97,14 @@ pub(super) fn quest_lines(item: &Value, doc: &Value) -> Vec<(String, Color)> {
 }
 
 #[derive(Default)]
-pub(crate) struct Bag<'a> {
+struct Bag<'a> {
     slots: usize,
-    pub(crate) info: Option<&'a Value>,
+    info: Option<&'a Value>,
     items: BTreeMap<usize, &'a Value>,
     duplicates: BTreeSet<usize>,
 }
 
-impl<'a> Bag<'a> {
-    pub(crate) fn contents(&self) -> impl Iterator<Item = (Item, &'a Value)> + '_ {
-        self.items.iter().filter_map(|(slot, &row)| {
-            if self.duplicates.contains(slot) {
-                return None;
-            }
-            Some((Item::parse(row)?, row))
-        })
-    }
-}
-
-pub(crate) fn inventory(doc: &Value) -> BTreeMap<u64, Bag<'_>> {
+fn inventory(doc: &Value) -> BTreeMap<u64, Bag<'_>> {
     let mut bags = BTreeMap::<u64, Bag<'_>>::new();
     for info in rows(&doc["bags"], MAX_SLOTS as usize) {
         if let (Some(id), Some(slots)) = (

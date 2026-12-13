@@ -396,7 +396,6 @@ impl Companion {
         if !can_open || self.wheel.is_some() {
             return Task::none();
         }
-        self.leave_home_bags();
         let focus = if kind == Kind::Pause {
             self.show(Page::HomeMenu)
         } else {
@@ -563,13 +562,8 @@ impl Companion {
         let buffs = self.page == Page::Room(crate::companion::BUFFS);
         let collections = self.page == Page::Room(crate::companion::COLLECTIONS);
         let social = self.page == Page::Room(crate::companion::SOCIAL);
-        let bags = self.dashboard.bags.active() || self.page == Page::Room(crate::companion::BAGS);
-        if key == Named::Tab
-            && modifiers.is_empty()
-            && self.can_browse()
-            && !buffs
-            && !self.dashboard.bags.active()
-        {
+        let bags = self.page == Page::Room(crate::companion::BAGS);
+        if key == Named::Tab && modifiers.is_empty() && self.can_browse() && !buffs {
             return self.navigate_pad(crate::input_controls::PadPress::Select);
         }
         if modifiers.is_empty()

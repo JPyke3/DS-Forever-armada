@@ -222,10 +222,10 @@ impl Companion {
         let full = self.log.world.in_world
             && (self.covered() || self.rooms.chat.menu_open() || !self.play_overlay());
         let docks = self.single_docks();
-        let height = if docks.quest == bottom::Quest::Off {
-            None
-        } else {
+        let height = if docks.shows_quest() {
             self.dashboard.quest_height(docks, CARD_SCALE)
+        } else {
+            None
         };
         let plan = Plan::new(
             &self.log.world,

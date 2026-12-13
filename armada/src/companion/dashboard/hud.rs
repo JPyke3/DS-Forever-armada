@@ -48,7 +48,6 @@ pub(in crate::companion) enum Contact {
     Finger(touch::Finger),
 }
 
-pub(super) const REST_FACE_SIZE: f32 = 89.;
 pub(super) const COMBAT_HEIGHT: f32 = 416.;
 
 pub(super) fn rest_height(thin: bool) -> f32 {

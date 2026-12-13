@@ -156,10 +156,15 @@ impl Navigation {
         ) {
             self.last = next;
         }
+        let preview = matches!(next, Page::EditHome(_));
         self.compact.travel(
-            if next == Page::Home { 0. } else { 1. },
+            if next == Page::Home || preview {
+                0.
+            } else {
+                1.
+            },
             Instant::now(),
-            motion,
+            motion && !preview,
         );
         self.panel.replay(false);
         self.reveal.replay(motion);
