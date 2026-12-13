@@ -758,7 +758,7 @@ impl canvas::Program<Message> for MinimapRaster<'_> {
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut layer = crate::companion::paint::frame(renderer, bounds);
-        let size = bounds.size() * (self.frame.projection.width() / self.range) as f32;
+        let (_, size) = self.frame.projection.fit_minimap(bounds.size(), self.range);
         let position = Point::new(
             (bounds.width - size.width) / 2.0,
             (bounds.height - size.height) / 2.0,
@@ -812,7 +812,7 @@ impl TerrainView {
             if room {
                 projection
             } else {
-                projection.with_width(range)
+                projection.fit_minimap(size, range).0
             }
         });
         let pixel = |(x, y): (f64, f64)| Point::new(size.width * x as f32, size.height * y as f32);

@@ -296,6 +296,22 @@ impl MapProjection {
         self.width
     }
 
+    pub(crate) fn fit_minimap(self, viewport: iced::Size, range: f64) -> (Self, iced::Size) {
+        let width = f64::from(viewport.width);
+        let height = f64::from(viewport.height);
+        let pixels_per_yard = (width / range.min(self.width)).max(height / self.height);
+        let visible = Self {
+            width: width / pixels_per_yard,
+            height: height / pixels_per_yard,
+            ..self
+        };
+        let raster = iced::Size::new(
+            (self.width * pixels_per_yard) as f32,
+            (self.height * pixels_per_yard) as f32,
+        );
+        (visible, raster)
+    }
+
     pub(crate) fn with_width(self, width: f64) -> Self {
         let scale = width / self.width;
         Self {
@@ -693,6 +709,28 @@ mod tests {
     use std::path::PathBuf;
 
     const ICON: u32 = 42;
+
+    #[test]
+    fn minimap_resize_keeps_markers_on_an_undistorted_raster() {
+        let place = serde_json::json!({
+            "mapID":27,"x":0.5,"y":0.5,
+            "rect":{"c":0,"t":1000,"b":-1000,"l":1000,"r":-1000}
+        });
+        let frame = MapRequest::minimap(&place, 360, 360, MinimapZoom::OVERVIEW)
+            .unwrap()
+            .projection()
+            .unwrap()
+            .unwrap();
+        for size in [iced::Size::new(712., 232.), iced::Size::new(360., 480.)] {
+            let (view, raster) = frame.fit_minimap(size, 600.);
+            assert_eq!(raster.width, raster.height);
+            assert!(raster.width >= size.width && raster.height >= size.height);
+            let (x, y) = view.marker(0.55, 0.55).unwrap();
+            let offset = f64::from(raster.width) / 6.;
+            assert!(((x - 0.5) * f64::from(size.width) - offset).abs() < 0.001);
+            assert!(((y - 0.5) * f64::from(size.height) - offset).abs() < 0.001);
+        }
+    }
 
     struct IconFixture {
         root: tempfile::TempDir,
