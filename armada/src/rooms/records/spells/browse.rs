@@ -71,6 +71,14 @@ pub(crate) struct Cursor {
 }
 
 impl State {
+    pub(crate) fn panel(&self) -> impl PartialEq + use<> {
+        (
+            std::mem::discriminant(&self.cursor.screen),
+            self.cursor.layout,
+            self.cursor.filter,
+        )
+    }
+
     pub(crate) fn commands(&self, fields: &Value) -> crate::companion::Commands {
         use crate::companion::Commands;
         let room = spellbook(&fields["spellbook"], self.cursor.rank);

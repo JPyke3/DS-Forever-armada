@@ -22,7 +22,8 @@ use iced::{Alignment, Task};
 use std::sync::LazyLock;
 use std::time::Instant;
 
-mod motion;
+mod grid;
+pub(super) mod motion;
 use motion::Motion;
 pub(super) mod surface;
 mod wheel;
@@ -31,7 +32,7 @@ pub(super) use wheel::{PauseWheel, Screens, WheelControl, context};
 
 /// Commands displayed between the wings. Each label is dispatched through the
 /// same PadPress handler as its corresponding physical button.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(crate) struct Commands {
     pub a: Option<&'static str>,
     pub b: &'static str,
@@ -59,6 +60,7 @@ pub(super) struct Navigation {
     pub(super) before_menu: Page,
     pub(super) compact: Motion,
     pub(super) reveal: Motion,
+    pub(super) panel: Motion,
     direction: f32,
 }
 
@@ -98,6 +100,7 @@ impl Navigation {
             before_menu: Page::Home,
             compact: Motion::new(410, 0.),
             reveal: Motion::new(265, 1.),
+            panel: Motion::new(215, 1.),
             direction: 1.,
         }
     }
@@ -156,6 +159,7 @@ impl Navigation {
             Instant::now(),
             motion,
         );
+        self.panel.replay(false);
         self.reveal.replay(motion);
     }
 
@@ -442,7 +446,26 @@ impl Companion {
         let t = self.reveal_progress();
         let offset = (1. - t) * self.navigation.direction * 124. * scale;
         let swipe = self.can_browse() && matches!(self.page, Page::Room(BAGS | SOCIAL | SPELLBOOK));
-        surface::reveal(main, Vector::new(offset, 0.), swipe, t)
+        let panel = if self.reduced_motion() {
+            1.
+        } else {
+            self.navigation.panel.eased()
+        };
+        surface::reveal(
+            main,
+            Vector::new(offset, (1. - panel) * 42. * scale),
+            swipe,
+            t.min(panel),
+        )
+    }
+
+    pub(super) fn panel(&self) -> impl PartialEq + use<> {
+        (
+            (self.page == Page::Room(QUESTS)).then(|| self.rooms.quests.panel()),
+            (self.page == Page::Room(SPELLBOOK)).then(|| (self.rooms.book.panel(), self.binding())),
+            (self.page == Page::Room(SOCIAL)).then(|| self.rooms.social.panel()),
+            (self.page == Page::Room(BAGS)).then(|| self.rooms.bag_panel()),
+        )
     }
 
     pub(super) fn reveal_progress(&self) -> f32 {
@@ -752,6 +775,11 @@ impl Companion {
                 .clamp(0., 1.)
                 .min(self.reveal_progress())
         };
+        let progress = if self.reduced_motion() {
+            1.
+        } else {
+            progress.min(self.navigation.panel.eased())
+        };
         let controls = surface::reveal(
             controls,
             Vector::new(0., (1. - progress) * 84. * scale),
@@ -759,15 +787,14 @@ impl Companion {
             progress,
         );
         // Full wings need their own row. Compact wings frame the commands in the middle.
-        let content = if self.full_wings() {
+        if self.full_wings() {
             Element::from(column![container(controls).center_x(Fill), band])
         } else {
             Element::from(stack![
                 band,
                 container(controls).center_x(Fill).center_y(Fill)
             ])
-        };
-        content
+        }
     }
 }
 

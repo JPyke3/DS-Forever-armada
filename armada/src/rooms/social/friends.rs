@@ -117,6 +117,16 @@ fn selection(r: &Member<'_>) -> Selection {
 }
 
 impl State {
+    pub(crate) fn panel(&self) -> impl PartialEq + use<> {
+        (
+            self.tab,
+            self.layout,
+            self.menu.as_ref().map(|(menu, _)| *menu),
+            self.selected.is_some(),
+            self.confirm.is_some(),
+        )
+    }
+
     pub(crate) fn commands(&self) -> crate::companion::Commands {
         use crate::companion::Commands;
         if self.tab != Tab::Friends || self.selected.is_some() || self.confirm.is_some() {
@@ -279,6 +289,7 @@ impl State {
         doc: &Value,
         art: &Art,
         controls: Option<&InputControls>,
+        animate: bool,
     ) -> Pane<'static> {
         if let Some((menu, active)) = &self.menu {
             return self.menu_view(*menu, active, doc);
@@ -347,6 +358,7 @@ impl State {
                 }
                 grid = grid.push(line);
             }
+            let grid = crate::companion::collection_grid(grid, index, base, cols, animate);
             page = page.push(style::sheet(grid));
         }
         let turn = |press| {

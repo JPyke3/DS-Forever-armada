@@ -472,6 +472,7 @@ impl Companion {
                     true,
                     self.controls.as_ref(),
                     self.settings.prefs.typing,
+                    !self.reduced_motion(),
                 )
                 .map(Message::Room);
                 (body, None)

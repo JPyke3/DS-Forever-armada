@@ -147,6 +147,7 @@ pub(in crate::companion) struct PauseWheel {
     pub(in crate::companion) questie: bool,
     pub(in crate::companion) legacy_lock: Option<String>,
     pub(in crate::companion) shop_lock: Option<String>,
+    pub(in crate::companion) lift: super::Motion,
     page: WheelPage,
     stick: StickAim,
     pub(in crate::companion) focus: WheelControl,
@@ -172,6 +173,7 @@ impl PauseWheel {
             stick: StickAim::Idle,
             focus: WheelControl::Resume,
             screens: Screens::Unavailable,
+            lift: super::Motion::new(155, 1.),
             art: WHEEL_PAGES
                 .iter()
                 .flatten()
@@ -698,7 +700,13 @@ impl PauseWheel {
                 chrome(Color::from_rgb8(255, 235, 169), colors.accent)
             };
             let (icon_center, side) = if selected && !compact {
-                (position - Vector::new(0., 4. * scale), icon * 1.13 * scale)
+                {
+                    let lift = self.lift.eased();
+                    (
+                        position - Vector::new(0., 4. * scale * lift),
+                        icon * (1. + 0.13 * lift) * scale,
+                    )
+                }
             } else {
                 (position, icon * scale)
             };

@@ -11,6 +11,7 @@ pub(in crate::rooms) fn page<'a>(
     state: &'a BagState,
     controls: Option<&'a InputControls>,
     glyphs: Glyphs,
+    animate: bool,
 ) -> Pane<'a> {
     let actions = BagActions::new(fields, controls);
     if game_owns_view(&actions) {
@@ -74,7 +75,7 @@ pub(in crate::rooms) fn page<'a>(
         !browser.details && spread.selected().is_some(),
     );
     let content: Pane<'_> = if let Some(entry) = spread.selected() {
-        let grid = spread.grid(art, browser.details);
+        let grid = spread.grid(art, browser.details, animate);
         if browser.details {
             column![grid, pager].height(Fill).into()
         } else {
@@ -159,7 +160,7 @@ impl Spread<'_> {
         .view(stacked)
     }
 
-    fn grid<'a>(&self, art: &Art, details: bool) -> Pane<'a> {
+    fn grid<'a>(&self, art: &Art, details: bool, animate: bool) -> Pane<'a> {
         let page = self.page();
         let gap = if details { 0. } else { 3.5 };
         let mut grid = column![].spacing(gap).height(Fill);
@@ -175,6 +176,8 @@ impl Spread<'_> {
             }
             grid = grid.push(line);
         }
+        let grid =
+            crate::companion::collection_grid(grid, self.index, page.start, self.cols, animate);
         if details {
             style::sheet(grid)
         } else {

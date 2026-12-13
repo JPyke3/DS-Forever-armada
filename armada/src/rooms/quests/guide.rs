@@ -247,6 +247,18 @@ impl Cursor {
         !matches!(self.mode, Mode::Current)
     }
 
+    pub(super) fn panel(&self) -> impl PartialEq + use<> {
+        (
+            std::mem::discriminant(&self.mode),
+            self.groups(),
+            self.shown,
+            matches!(
+                self.mode,
+                Mode::Steps { detail: true, .. } | Mode::Map { layers: true, .. }
+            ),
+        )
+    }
+
     pub(super) fn groups(&self) -> Option<[&'static str; 3]> {
         let Mode::Actions(group) = self.mode else {
             return None;

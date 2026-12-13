@@ -254,6 +254,14 @@ fn game_owns_view(actions: &BagActions<'_>) -> bool {
 }
 
 impl RoomState {
+    pub(crate) fn bag_panel(&self) -> impl PartialEq + use<> {
+        (
+            std::mem::discriminant(&self.bags.browse.sheet),
+            self.bags.browse.details,
+            self.bags.search.is_open(),
+        )
+    }
+
     pub(crate) fn bag_options_open(&self) -> bool {
         self.bags.browse.sheet == Sheet::Options
     }

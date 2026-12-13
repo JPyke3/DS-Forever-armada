@@ -9,7 +9,7 @@ pub(in crate::companion) struct Motion {
 }
 
 impl Motion {
-    pub(super) fn new(milliseconds: u64, value: f32) -> Self {
+    pub(in crate::companion) fn new(milliseconds: u64, value: f32) -> Self {
         Self {
             span: Duration::from_millis(milliseconds),
             started: None,
@@ -31,7 +31,7 @@ impl Motion {
         self.target = target;
     }
 
-    pub(super) fn replay(&mut self, animate: bool) {
+    pub(in crate::companion) fn replay(&mut self, animate: bool) {
         let now = Instant::now();
         self.travel(0., now, false);
         self.travel(1., now, animate);

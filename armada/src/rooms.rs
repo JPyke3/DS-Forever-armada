@@ -422,6 +422,7 @@ pub fn view<'a>(
     standalone: bool,
     controls: Option<&'a crate::input_controls::InputControls>,
     typing: typing::Options,
+    animate: bool,
 ) -> Pane<'a> {
     let art = state.art(assets);
     let fields = &world.fields;
@@ -451,6 +452,7 @@ pub fn view<'a>(
             &state.bags,
             controls.filter(|_| world.live_bags),
             controller.glyphs,
+            animate,
         ),
         "quests" => column![]
             .push_maybe(state.professions.tracker.list())
@@ -462,7 +464,9 @@ pub fn view<'a>(
             .spacing(5)
             .into(),
         "professions" => state.professions.view(world, &art, controls, typing),
-        "social" => state.social.view(&fields["social"], &art, controls),
+        "social" => state
+            .social
+            .view(&fields["social"], &art, controls, animate),
         "collections" => {
             collections::view(&world.docs.collections, &state.collections, &art, controls)
         }
@@ -482,9 +486,11 @@ pub fn view<'a>(
             typing,
             chat::Layout::Room,
         ),
-        "spellbook" | "spells" => state
-            .book
-            .view(fields, &art, controller, &state.spell_status),
+        "spellbook" | "spells" => {
+            state
+                .book
+                .view(fields, &art, controller, &state.spell_status, animate)
+        }
         "controller" => records::controller(world, &art, state, controller, controls),
         name => records::view(name, fields, &art, &state.records, controls),
     };

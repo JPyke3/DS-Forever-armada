@@ -198,6 +198,7 @@ impl State {
         art: &Art,
         display: Display,
         status: &str,
+        animate: bool,
     ) -> Pane<'a> {
         if let Some(binding) = target(fields) {
             return self.dialog(binding, fields, art, display, status);
@@ -218,7 +219,7 @@ impl State {
                 .center_y(Fill)
                 .into();
         };
-        browser.view(art, display, status)
+        browser.view(art, display, status, animate)
     }
 }
 

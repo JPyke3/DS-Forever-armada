@@ -7,7 +7,13 @@ const GOLDEN: Color = color!(0xffd58a);
 const CREAM: Color = color!(0xffedc5);
 
 impl Browser<'_> {
-    pub(in super::super) fn view<'a>(&self, art: &Art, display: Display, status: &str) -> Pane<'a> {
+    pub(in super::super) fn view<'a>(
+        &self,
+        art: &Art,
+        display: Display,
+        status: &str,
+        animate: bool,
+    ) -> Pane<'a> {
         let c = self.cursor;
         let mut page = column![].height(Fill);
         if matches!(c.screen, Screen::Inspect) {
@@ -57,6 +63,8 @@ impl Browser<'_> {
                 }
                 grid = grid.push(band);
             }
+            let grid =
+                crate::companion::collection_grid(grid, index, base, layout.columns(), animate);
             page = page
                 .push(style::sheet(grid))
                 .push(self.pages(display, base, end, len));

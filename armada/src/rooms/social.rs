@@ -766,9 +766,10 @@ impl State {
         doc: &Value,
         art: &Art,
         controls: Option<&InputControls>,
+        animate: bool,
     ) -> Pane<'static> {
         if self.tab == Tab::Friends {
-            return self.friends_view(doc, art, controls);
+            return self.friends_view(doc, art, controls, animate);
         }
         let part = &doc[self.tab.part()];
         let mut top = row![heading(tr("Social"))]

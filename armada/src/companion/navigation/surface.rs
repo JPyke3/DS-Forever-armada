@@ -1,5 +1,8 @@
 //! A translated page keeps its normal layout and hit boxes throughout a slide.
-use super::{Message, PadPress};
+use super::{
+    Message, PadPress,
+    grid::{Cell, Flight},
+};
 use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget, layout, overlay, renderer,
     widget::{Operation, Tree, tree},
@@ -27,15 +30,46 @@ pub(in crate::companion) fn reveal(
         visibility,
         content,
         offset,
-        swipe,
+        swipe: swipe.then_some(Message::Command),
+        cell: None,
     })
 }
 
-struct Surface<'a> {
+pub(crate) fn collection_grid<'a, M: 'a>(
+    grid: impl Into<Element<'a, M>>,
+    index: usize,
+    first: usize,
+    columns: usize,
+    animate: bool,
+) -> Element<'a, M> {
+    let content = grid.into();
+    if !animate {
+        return content;
+    }
+    Element::new(Surface {
+        content,
+        visibility: 1.,
+        offset: Vector::ZERO,
+        swipe: None,
+        cell: Some(Cell {
+            index,
+            first,
+            columns,
+        }),
+    })
+}
+
+struct Surface<'a, M> {
     visibility: f32,
-    content: Element<'a, Message>,
+    content: Element<'a, M>,
     offset: Vector,
-    swipe: bool,
+    swipe: Option<fn(PadPress) -> M>,
+    cell: Option<Cell>,
+}
+
+struct State {
+    swipe: Swipe,
+    flight: Option<Flight>,
 }
 
 #[derive(Default)]
@@ -78,19 +112,27 @@ impl Swipe {
     }
 }
 
-impl Widget<Message, Theme, Renderer> for Surface<'_> {
+impl<M> Widget<M, Theme, Renderer> for Surface<'_, M> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Swipe>()
+        tree::Tag::of::<State>()
     }
     fn state(&self) -> tree::State {
-        tree::State::new(Swipe::default())
+        tree::State::new(State {
+            swipe: Swipe::default(),
+            flight: self.cell.map(Flight::new),
+        })
     }
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
     }
     fn diff(&self, tree: &mut Tree) {
-        if !self.swipe {
-            tree.state.downcast_mut::<Swipe>().0 = None;
+        let state = tree.state.downcast_mut::<State>();
+        if self.swipe.is_none() {
+            state.swipe.0 = None;
+        }
+        match (&mut state.flight, self.cell) {
+            (Some(flight), Some(cell)) => flight.select(cell),
+            _ => state.flight = self.cell.map(Flight::new),
         }
         tree.children[0].diff(&self.content);
     }
@@ -107,7 +149,13 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
             .content
             .as_widget()
             .layout(&mut tree.children[0], renderer, limits);
-        layout::Node::with_children(child.size(), vec![child.translate(self.offset)])
+        let offset = tree
+            .state
+            .downcast_ref::<State>()
+            .flight
+            .as_ref()
+            .map_or(self.offset, |f| f.offset(child.size().width));
+        layout::Node::with_children(child.size(), vec![child.translate(offset)])
     }
     fn operate(
         &self,
@@ -131,17 +179,20 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
         cursor: mouse::Cursor,
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
+        shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) -> event::Status {
         let child = self.content.as_widget_mut();
         let state = &mut tree.children[0];
         let body = layout.children().next().unwrap();
-        if self.swipe
-            && let Some(press) = tree
-                .state
-                .downcast_mut::<Swipe>()
-                .page(&event, layout.bounds())
+        let motion = tree.state.downcast_mut::<State>();
+        if let Event::Window(window::Event::RedrawRequested(now)) = event
+            && let Some(flight) = &mut motion.flight
+        {
+            flight.tick(now, shell);
+        }
+        if let Some(command) = self.swipe
+            && let Some(press) = motion.swipe.page(&event, layout.bounds())
             && let Event::Touch(touch::Event::FingerLifted { id, position }) = event
         {
             // Clear any pending button press without allowing a release on the new page.
@@ -155,7 +206,7 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
                 shell,
                 viewport,
             );
-            shell.publish(Message::Command(press));
+            shell.publish(command(press));
             return event::Status::Captured;
         }
         child.on_event(
@@ -186,6 +237,9 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
                 cursor,
                 &clip,
             );
+            if let Some(flight) = &tree.state.downcast_ref::<State>().flight {
+                flight.draw(body, renderer);
+            }
             if self.visibility < 1. {
                 renderer.fill_quad(
                     renderer::Quad {
@@ -196,7 +250,7 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
                 );
             }
         };
-        if self.offset == Vector::ZERO {
+        if body.position() == layout.position() {
             draw(renderer);
         } else {
             renderer.with_layer(clip, draw);
@@ -224,7 +278,7 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
         layout: Layout<'_>,
         renderer: &Renderer,
         translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+    ) -> Option<overlay::Element<'b, M, Theme, Renderer>> {
         self.content.as_widget_mut().overlay(
             &mut tree.children[0],
             layout.children().next().unwrap(),

@@ -48,7 +48,7 @@ mod wings;
 use combat_overlay::CombatOverlay;
 use controller::{Kind as WheelKind, wheel};
 use dashboard::{Dashboard, Mode as DashboardMode};
-pub(crate) use navigation::Commands;
+pub(crate) use navigation::{Commands, surface::collection_grid};
 use navigation::{Navigation, PauseWheel, Screens, WheelControl, context};
 use power::{Power, PowerAction};
 
@@ -731,6 +731,9 @@ impl Companion {
         ) || self.combat_overlay.moving()
             || self.navigation.compact.moving()
             || self.navigation.reveal.moving()
+            || self.navigation.panel.moving()
+            || self.pause.lift.moving()
+            || self.dashboard.flash.moving()
             || (visible && (home || !separate) && self.dashboard_map.minimap_animating())
             || self.interact.charging()
             || self.single.animating()
@@ -746,6 +749,9 @@ impl Companion {
         self.dashboard.frame(now);
         self.navigation.compact.tick(now);
         self.navigation.reveal.tick(now);
+        self.navigation.panel.tick(now);
+        self.dashboard.flash.tick(now);
+        self.pause.lift.tick(now);
         self.rooms.book.frame(now);
         let paused = self.combat_overlay.blocks_page();
         self.combat_overlay.tick(now);
@@ -816,7 +822,21 @@ impl Companion {
         let opened = matches!(message, Message::Opened(id) if self.window == id);
         let presentation = matches!(message, Message::Frame | Message::TriggerLayer(_));
         let covered = self.covered();
+        let layer = self.dashboard.active_layer;
+        let focus = self.pause.focus;
+        let page = self.page;
+        let panel = (!presentation && !self.reduced_motion() && self.display != Display::Single)
+            .then(|| self.panel());
         let mut task = self.handle(message);
+        if layer != self.dashboard.active_layer {
+            self.dashboard.flash.replay(!self.reduced_motion());
+        }
+        if focus != self.pause.focus {
+            self.pause.lift.replay(!self.reduced_motion());
+        }
+        if self.page == page && panel.is_some_and(|old| old != self.panel()) {
+            self.navigation.panel.replay(!self.reduced_motion());
+        }
         if presentation {
             return task;
         }
@@ -3427,6 +3447,7 @@ impl Companion {
                     self.display == Display::Single,
                     self.controls.as_ref(),
                     self.settings.prefs.typing,
+                    !self.reduced_motion(),
                 )
                 .map(Message::Room),
             )

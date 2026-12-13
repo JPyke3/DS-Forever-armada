@@ -229,6 +229,10 @@ fn moved(index: usize, delta: isize, len: usize) -> usize {
 }
 
 impl State {
+    pub(crate) fn panel(&self) -> impl PartialEq + use<> {
+        (self.tab, self.log_detail, self.guide.panel())
+    }
+
     pub(crate) fn active_tab(&self) -> Tab {
         self.tab
     }

@@ -435,6 +435,8 @@ impl Companion {
         match press {
             PadPress::TriggerLeft | PadPress::TriggerRight => {
                 let next = tab.step(press == PadPress::TriggerRight);
+                self.navigation
+                    .turn(press == PadPress::TriggerRight, !self.reduced_motion());
                 Some(self.settings.select(next, &self.log_path))
             }
             PadPress::Navigate(PadButton::Back) => self.settings.cancel_prompt(),
@@ -448,7 +450,15 @@ impl Companion {
             Event::Theme(choice) => self.settings.theme.choose(choice),
             Event::Controller(change) => return self.update_controller(change),
             Event::Cast(edit) => self.edit_cast(edit),
-            Event::Tab(tab) => return self.settings.select(tab, &self.log_path),
+            Event::Tab(tab) => {
+                if tab != self.settings.tab {
+                    self.navigation.turn(
+                        tab as usize > self.settings.tab as usize,
+                        !self.reduced_motion(),
+                    );
+                }
+                return self.settings.select(tab, &self.log_path);
+            }
             Event::ToggleCard(picture) => {
                 self.settings.bottom.dismiss_confirmation();
                 self.settings.open_card =

@@ -485,6 +485,17 @@ impl canvas::Program<Message> for Identifiers<'_> {
         for i in 0..band.dashboard.actions.len() {
             let slot = band.slot_bounds(i, bounds.width / band.scale);
             let size = slot.width;
+            let intensity = 1. - band.dashboard.flash.eased();
+            if intensity > 0. {
+                let frame_path = canvas::Path::rounded_rectangle(
+                    slot.position(),
+                    slot.size(),
+                    (size * 0.15).into(),
+                );
+                let glow = Color::from_rgba8(255, 223, 142, intensity);
+                frame.fill(&frame_path, glow.scale_alpha(0.33));
+                outline(&mut frame, &frame_path, glow, 4.);
+            }
             let center = slot.center() - Vector::new(size * 0.36, size * 0.36);
             let radius = size * (0.174 + 0.034 * band.compact);
             let rim = canvas::Path::circle(center, radius);
