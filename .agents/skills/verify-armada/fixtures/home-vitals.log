@@ -1,0 +1,3 @@
+[N][Lua] WCB1|7|1/1|{"type":"full","actionbar":{"hudS":{"player":{"hp":150,"hpMax":200,"hpSrc":"unit","mp":60,"mpMax":120,"mpSrc":"unit","powerType":0},"target":{"name":"Forest Spider","level":20,"hp":25,"hpMax":100,"hpSrc":"pct"}}}}
+[N][Lua] WCB1|8|1/1|{"type":"full","actionbar":{"hudS":{"player":{"hp":142,"hpMax":200,"hpSrc":"model","mp":0,"mpMax":120,"mpSrc":"unit","powerType":0},"target":{"name":"Forest Spider","level":20}}}}
+[N][Lua] WCB1|9|1/1|{"type":"full","actionbar":{"hudS":{"player":false}}}

@@ -5,16 +5,16 @@ The companion shows a waiting screen before game data arrives. The dashboard and
 ## Sub-features
 
 - `dashboard-wait` opens **Menu** and returns to the waiting screen.
-- `dashboard-world` shows location, party, chat, and the focused quest after receiving game data.
-- `dashboard-rooms` opens rooms from the bottom strip and Calendar from the map header.
+- `dashboard-world` keeps a full-width map when party, chat and quest records arrive.
+- `dashboard-rooms` opens rooms from the Start ring and Calendar from the map header.
 - `dashboard-logout` clears the world view when the log reports logout.
 
 ## How to get to it (user POV)
 
 - Open the companion with the launcher during play or use the AppImage's `--companion-only GAME_FLAVOR` mode.
-- Select **Menu** before entering the world. In-world, use **Settings** in the bottom strip.
-- Open **Map** from its strip icon or the zone button. Open **Calendar** beside the zone button and **Chat** from its dashboard button. Use `Alt+Right` for Map, `Alt+Left` for Chat, and `Alt+Down` for Home.
-- Use **Back to Home**, **Home**, or `Esc` to return. Selecting the active room icon also returns home. In a bag inspection or a Calendar event, the first `Esc` closes the detail view. On the dashboard, **Home** opens the pause wheel. Its pages and corner actions are covered in [input](input.md).
+- Select **Menu** before entering the world. In-world, choose **Game Menu** from the Start ring.
+- Open **Map** from the zone button. Open **Calendar** beside the zone button and **Chat** from the Start ring. Use `Alt+Right` for Map, `Alt+Left` for Chat, and `Alt+Down` for Home.
+- Use **Back to Home**, **Home**, or `Esc` to return. In a bag inspection or a Calendar event, the first `Esc` closes the detail view. On the dashboard, **Home** opens the pause wheel. Its pages and corner actions are covered in [input](input.md).
 
 ## Replay the game log
 
@@ -26,9 +26,9 @@ The companion shows a waiting screen before game data arrives. The dashboard and
    cp .agents/skills/verify-armada/fixtures/world.log "$log"
    ```
 
-3. Capture the dashboard with Raven Hill, Trailkeeper, **Meet at the inn**, and **! Deliver the Letter**. The minimap shows **+** and **−** while the fixture has a position, and **Terrain unavailable** without client map tiles. Open **Map** and **Chat** and check the fixture location and chat message in their rooms.
+3. Capture Home with Raven Hill and **Deliver the Letter**. The party and chat records should leave the map full width. The minimap shows **+** and **−** while the fixture has a position, and **Terrain unavailable** without client map tiles. Open **Map** and **Chat** and check Raven Hill and **Meet at the inn** in their respective rooms.
 4. Open **Character** and check for Proofrunner, level 22, Priest. **Capture preview** reports **Start WoW with Armada to capture a character preview.** when this session did not launch WoW. Open **Bags**, confirm **Inspect only. Start WoW with Armada to use bag controls.** appears in standalone mode, and inspect Linen Cloth; the detail shows **Stack of 7** (live bag actions appear when launched with Armada's game controls). Open **Quests** and check **Deliver the Letter**. Open **Calendar** using the button beside the zone and select **Patrol briefing**. Capture the room and detail states before returning home.
-5. Check display scaling on the dashboard: run `armada-ui resize 1240 1080` (Thor lower `31:27`) and `armada-ui resize 1920 1080` (`16:9` upper/desktop), capturing each and confirming the HUD, party/chat/map panels, and bottom strip scale cleanly without clipping, then `armada-ui resize 760 662` to return to the windowed reference size.
+5. Check display scaling on the dashboard: run `armada-ui resize 1240 1080` (Thor lower `31:27`) and `armada-ui resize 1920 1080` (`16:9` upper/desktop), capturing each and confirming the map, Home header, objective and wings scale cleanly without clipping, then `armada-ui resize 760 662` to return to the windowed reference size.
 6. Append the logout record.
 
    ```bash
@@ -39,6 +39,48 @@ The companion shows a waiting screen before game data arrives. The dashboard and
 7. Capture **Waiting for the world.** Open **Menu**, check **Game connection** for **Logged out. Waiting for a character.**, then select **Close companion** and check that the process exits.
 
 To check other rooms, replay records for the room and capture the populated rows. Use **Back to Home** after each room.
+
+## Check a saved Thor layout and live vitals
+
+Start a fresh companion session with the saved layout below. Use a temporary launcher so the settings exist before Armada reads them.
+
+```bash
+(
+    set -eu
+    wrapper=$(mktemp)
+    trap 'rm -f "$wrapper"' EXIT
+    cat > "$wrapper" <<'EOF'
+#!/bin/bash
+set -eu
+cfg="$XDG_CONFIG_HOME/ds-forever-armada"
+mkdir -p "$cfg"
+echo '{"default_home":{"bag_dock":"Map","chat_side":"Left","rest":"Thin row"},"iced_home_layout":true}' > "$cfg/bottom-screen.json"
+echo '{"location":"nintendo","glyphs":"nintendo"}' > "$cfg/controller.json"
+exec "$PWD/armada/target/release/ds-forever-armada" "$@"
+EOF
+    chmod 700 "$wrapper"
+    ARMADA_BINARY="$wrapper" ARMADA_SCREEN_SIZE=1240x1080 .agents/skills/verify-armada/scripts/session companion
+)
+```
+
+Run these commands inside the session. Compare the three snapshots after the loop finishes.
+
+```bash
+armada-ui doctor
+armada-ui resize 1240 1080
+fixtures=.agents/skills/verify-armada/fixtures
+log="$ARMADA_GAME_FLAVOR/Logs/General.log"
+cp "$fixtures/world.log" "$log"
+for row in 1 2 3; do
+    sed -n "${row}p" "$fixtures/home-vitals.log" >> "$log"
+    sleep 1
+    armada-ui snapshot "home-$row"
+done
+```
+
+1. Home keeps the row wings and the full map. The player has 150 HP and 60 MP. Forest Spider has 25% HP.
+2. The player shows ~71% HP and 0 MP. The target bar is striped and marked **? HP**.
+3. The player bar is striped. The target disappears. Open Bags with three left bumper presses (`[`), then verify **B Inspect** and **A Home** against the right wing. Use **Start** to check the ring's Back button.
 
 ## Replay a dungeon
 
@@ -109,7 +151,7 @@ Standalone mode cannot send game actions. The simulated transport tests cover th
 
 ## Social
 
-Replay the world fixture and append the first seven lines of `fixtures/social.log`. Open **Social** from the bottom strip.
+Replay the world fixture and append the first seven lines of `fixtures/social.log`. Open **Friends** from the room header.
 
 1. Check the two online and two offline friends. Select **Ash** and check the fishing note. Select **Sort** to put Ash first, then **All** to hide the offline group.
 2. Open **Requests (2)**. Press Down twice and Enter. The second request shows **Today** and the Deadmines note. Append line 8. Both the selection and the requests should disappear.
