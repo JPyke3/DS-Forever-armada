@@ -1275,8 +1275,7 @@ fn guarded_request(fixture: &mut Fixture, action: spellbook::SpellAction, ctl: V
     fixture.controls.tick_at(true, fixture.now);
 }
 
-#[test]
-fn spellbook_save_sends_one_sequence_and_accepts_only_the_matching_receipt() {
+fn spell_save_fixture() -> (Fixture, spellbook::SpellAction) {
     use spellbook::{SaveTarget, Side, SpellAction};
     let (mut fixture, spell) = spell_fixture();
     let mut report = hub();
@@ -1307,6 +1306,32 @@ fn spellbook_save_sends_one_sequence_and_accepts_only_the_matching_receipt() {
             side: Side::Press,
         },
     };
+    (fixture, action)
+}
+
+#[test]
+fn spellbook_save_surfaces_log_interruption_once_even_across_loading() {
+    let (mut fixture, action) = spell_save_fixture();
+    fixture
+        .controls
+        .spell_action_at(action, fixture.now)
+        .unwrap();
+    assert!(matches!(fixture.receive_request(), Request::TapSequence(_)));
+    fixture.controls.invalidate_log();
+    fixture.observe(json!({"type":"load", "on":true}));
+    assert!(!fixture.controls.spell_request_pending());
+    let Some(Err(message)) = fixture.controls.take_spell_save_result() else {
+        panic!("A lost log left the Spellbook saving forever");
+    };
+    assert!(message.contains("confirm"));
+    assert!(fixture.controls.take_spell_save_result().is_none());
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn spellbook_save_sends_one_sequence_and_accepts_only_the_matching_receipt() {
+    use spellbook::SpellAction;
+    let (mut fixture, action) = spell_save_fixture();
     let background_tap = {
         let hub = fixture.controls.state.fresh_hub(fixture.now).unwrap();
         let row = TapRow::parse(&hub.data["pad"], "uisw").unwrap();
