@@ -2118,6 +2118,7 @@ impl Companion {
                     self.page == Page::Room(QUESTS) && self.rooms.quest_room("quests");
                 self.rooms.quests.advance_guide(
                     guide_visible,
+                    self.dashboard.guide_card(),
                     self.page == Page::Home
                         || (self.page == Page::Room(MAP) && self.rooms.quest_room("map")),
                     &self.log.world.docs.polestar,

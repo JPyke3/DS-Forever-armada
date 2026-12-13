@@ -3,7 +3,7 @@ use super::*;
 #[derive(Default)]
 pub(in crate::rooms::quests) struct Session {
     renew: Option<Instant>,
-    pub(in crate::rooms::quests) heartbeat: Option<Instant>,
+    pub(in crate::rooms::quests) heartbeat: Option<(Instant, bool)>,
     request: Option<(Command, Instant)>,
     pending: Option<(Command, u64, Instant)>,
     retry: Option<Instant>,
@@ -80,13 +80,21 @@ impl Session {
     pub(in crate::rooms::quests) fn companion(
         &self,
         enabled: bool,
+        guide_focus: bool,
         ps: &Polestar,
         now: Instant,
     ) -> Option<Command> {
         let guide = ps.guide.as_ref()?;
-        let refresh =
-            enabled && guide.have && (!guide.attached || self.heartbeat.is_none_or(|at| at <= now));
-        (guide.companion? != enabled || refresh).then_some(Command::Companion(enabled))
+        let connected = guide.companion?;
+        if !enabled {
+            return connected.then_some(Command::Detach);
+        }
+        let refresh = guide.have
+            && (!guide.attached
+                || self
+                    .heartbeat
+                    .is_none_or(|(at, focus)| at <= now || focus != guide_focus));
+        (!connected || refresh).then_some(Command::Attach { guide_focus })
     }
 
     fn due(
@@ -134,6 +142,7 @@ impl State {
     pub(crate) fn advance_guide(
         &mut self,
         visible: bool,
+        guide_card: bool,
         map_visible: bool,
         ps: &Polestar,
         input: &mut InputControls,
@@ -153,13 +162,10 @@ impl State {
                 self.nearby.complete(Err(error.clone()));
             }
             match reply {
-                Ok(Command::Companion(enabled)) => {
-                    session.heartbeat = enabled.then_some(now + Duration::from_secs(20));
-                    if !enabled {
-                        session.renew = None;
-                        session.request = None;
-                    }
+                Ok(Command::Attach { guide_focus }) => {
+                    session.heartbeat = Some((now + Duration::from_secs(20), guide_focus));
                 }
+                Ok(Command::Detach) => *session = Session::default(),
                 Ok(Command::Open | Command::Renew) => {
                     session.renew = Some(now + Duration::from_secs(20))
                 }
@@ -190,16 +196,19 @@ impl State {
             return;
         }
         let enabled = self.options.enabled;
-        let command = session.companion(enabled, ps, now).or_else(|| {
-            if ps.guide.as_ref().is_none_or(|g| !g.have) {
-                *session = Session::default();
-                None
-            } else if enabled {
-                session.due(visible || nearby, visible.then_some(&self.guide), ps, now)
-            } else {
-                None
-            }
-        });
+        let guide_focus = guide_card && ps.active_route().is_some_and(|route| !route.trip());
+        let command = session
+            .companion(enabled, guide_focus, ps, now)
+            .or_else(|| {
+                if ps.guide.as_ref().is_none_or(|g| !g.have) {
+                    *session = Session::default();
+                    None
+                } else if enabled {
+                    session.due(visible || nearby, visible.then_some(&self.guide), ps, now)
+                } else {
+                    None
+                }
+            });
         let Some(command) = command else { return };
         if let Err(error) = session.send(input, command, ps, now) {
             if nearby && self.nearby.open() {
@@ -209,7 +218,7 @@ impl State {
             return;
         }
         match command {
-            Command::Companion(_) => {}
+            Command::Attach { .. } | Command::Detach => {}
             Command::Open | Command::Renew => session.renew = Some(now + Duration::from_secs(5)),
             Command::Close => session.renew = None,
             _ => session.request = Some((command, now + Duration::from_secs(5))),

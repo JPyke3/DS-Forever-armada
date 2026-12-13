@@ -1064,7 +1064,14 @@ impl Docs {
             "pglist" => keep(&mut self.polestar.list, GuideList::parse(&doc)),
             "pgstep" => self.polestar.detail(&doc),
             "pgroute" => self.polestar.route(&doc),
-            "pgactive" => keep(&mut self.polestar.active, Some(ActiveRoute::parse(&doc))),
+            "pgactive" => {
+                let next = ActiveRoute::parse(&doc).map_or(RouteFeed::Cleared, RouteFeed::Active);
+                if self.polestar.active == next {
+                    return false;
+                }
+                self.polestar.active = next;
+                true
+            }
             "pgop" => {
                 let Some(answer) = PolestarAnswer::parse(&doc) else {
                     return false;
@@ -1729,10 +1736,17 @@ impl Interact {
 // ------------------------------------------------------------------ Polestar
 
 #[derive(Debug, Default, PartialEq)]
+enum RouteFeed {
+    #[default]
+    LegacyPins,
+    Cleared,
+    Active(Arc<ActiveRoute>),
+}
+
+#[derive(Debug, Default, PartialEq)]
 pub struct Polestar {
     pub pins: Option<Arc<GuidePins>>,
-    // A clear from the game also supersedes legacy targets embedded in guide pins.
-    active: Option<Option<Arc<ActiveRoute>>>,
+    active: RouteFeed,
     pub guide: Option<Guide>,
     pub list: Option<GuideList>,
     pub route: Option<Route>,
@@ -1752,15 +1766,14 @@ pub struct Polestar {
 
 impl Polestar {
     pub(crate) fn active_route(&self) -> Option<&Arc<ActiveRoute>> {
-        let guide = self.guide.as_ref()?;
-        self.active
-            .as_ref()?
-            .as_ref()
-            .filter(|route| route.matches(guide))
+        match &self.active {
+            RouteFeed::Active(route) if route.matches(self.guide.as_ref()?) => Some(route),
+            _ => None,
+        }
     }
 
     pub(crate) fn has_active_route_feed(&self) -> bool {
-        self.active.is_some()
+        !matches!(self.active, RouteFeed::LegacyPins)
     }
 
     fn guide(&mut self, doc: &Map<String, Value>) -> bool {
@@ -1774,7 +1787,7 @@ impl Polestar {
             .active_route()
             .is_some_and(|route| !route.matches(&next))
         {
-            self.active = Some(None);
+            self.active = RouteFeed::Cleared;
         }
         if !next.have
             || next.none
@@ -1797,7 +1810,9 @@ impl Polestar {
             }
         }
         if !next.have || next.companion == Some(false) {
-            self.active = self.active.take().map(|_| None);
+            if self.has_active_route_feed() {
+                self.active = RouteFeed::Cleared;
+            }
             if next.companion == Some(false) {
                 self.path = None;
             }

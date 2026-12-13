@@ -90,7 +90,7 @@ impl<'a> Choices<'a> {
     fn from(ps: &'a Polestar, page: MenuPage) -> Self {
         let mut all = tools(ps)
             .iter()
-            .filter(|tool| tool.kind == ToolKind::Service)
+            .filter(|tool| tool.kind == ToolKind::Service && tool.title.is_some())
             .collect::<Vec<_>>();
         let quick_count = all.iter().filter(|tool| quick(tool).is_some()).count();
         if matches!(page, MenuPage::More(_)) || quick_count == 0 {
@@ -145,7 +145,10 @@ impl State {
             && docs.polestar.guide.as_ref().is_some_and(|g| {
                 g.have
                     && g.companion != Some(false)
-                    && (g.nearby || g.tools.iter().any(|tool| tool.kind == ToolKind::Service))
+                    && (g.nearby
+                        || g.tools
+                            .iter()
+                            .any(|tool| tool.kind == ToolKind::Service && tool.title.is_some()))
             })
     }
 

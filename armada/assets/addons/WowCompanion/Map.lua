@@ -3099,7 +3099,7 @@ do
         local okF, full, fsig = false, nil, nil
         if okR and legs then okF, full, fsig = pcall(P.route, true, raw) end
         if okF and full then P.legs, P.legSig, P.legsAt = full, fsig, GetTime() else P.legs, P.legSig, P.legsAt = nil, nil, nil end
-        if not okR or not legs or #legs == 0 or not (manual or P.psOn() or gh) then
+        if not okR or not legs or #legs == 0 or not (manual or gh or (P.psOn() and not WC.pg.attached())) then
             if P.published then
                 P.published, P.sig = nil, nil
                 pcall(function() WC.send(WC.encode({ type = "pnavroute", v = "pn9", none = true })); WC.push() end)
@@ -4303,6 +4303,14 @@ function WC.pg.tripId(trip)
     end
     return pg.tripSerial
 end
+function WC.pg.recoverTrip(nav)
+    local saved = WC.pg.trip
+    if saved and saved.target and nav.GetTarget and nav.StartTrip and nav.GetTarget() == saved.target then
+        local trip = nav.StartTrip(saved.target, saved.name, saved.label, saved.ends)
+        WC.pg.trip = trip or saved
+        return trip
+    end
+end
 function WC.pg.activeDoc()
     local pg, pn = WC.pg, WC.pnav
     if pg.disabled() or UnitIsGhost("player") then return end
@@ -4315,14 +4323,7 @@ function WC.pg.activeDoc()
     if not (pg.attached() or pg.isOpen()) then return end
     local trip = nav.Trip and nav.Trip()
     local override = nav.IsOverride and nav.IsOverride()
-    if pg.trip and not trip and override and nav.GetTarget and nav.StartTrip then
-        -- A corpse hold can invalidate Polestar's trip while retaining its override.
-        local saved = pg.trip
-        if saved.target and nav.GetTarget() == saved.target then
-            trip = nav.StartTrip(saved.target, saved.name, saved.label, saved.ends)
-            pg.trip = trip or saved
-        end
-    end
+    if not trip and override then trip = pg.recoverTrip(nav) end
     if pg.trip and trip ~= pg.trip then
         pg.resumeRoute = not trip and not override and pg.previousRoute or nil
         pg.trip, pg.previousRoute = nil, nil

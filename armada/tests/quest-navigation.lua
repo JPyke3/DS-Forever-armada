@@ -321,6 +321,28 @@ assert(last.pgpins.pins[1].x==470 and last.pgpins.pins[1].y==590 and #last.pgpin
 assert(last.pgactive.legs[1].p[5]==415 and #last.pgpins.pins==10)
 assert(last.pgactive.dest.m==47 and last.pgactive.dest.x==0.41 and last.pgactive.dest.t=="Keeper Dawn")
 
+local function checkManualRoute(vendorTool)
+    local api, oldNavigate, oldActive = P.Nav.API, P.Nav.API.Navigate, P.Nav.API.Active
+    api.Navigate = function(_, map, x, y)
+        manual = {map=map,x=x,y=y,title="Manual quest"}
+        trip = nil
+        return true
+    end
+    api.Active = function() return true, manual and "DSForever" end
+    tap({36,0,1,11,14,27,19,2})
+    local previous = manual
+    assert(vendorTool() and last.pgactive.back and not manual)
+    assert(tool("endTrip")() and manual and manual.x == previous.x and last.pgactive.none)
+    assert(vendorTool() and last.pgactive.back)
+    tap({36,0,1,11,11,27,19,2})
+    previous = manual
+    tick()
+    assert(last.pgactive.none and manual == previous)
+    tap({39})
+    manual = nil
+    api.Navigate, api.Active = oldNavigate, oldActive
+end
+
 local function checkNearby()
     assert(frame(13, 468))
     local vendorTool = tool("service", "vendor")
@@ -329,11 +351,20 @@ local function checkNearby()
     end
     if fixture and stage == "nearby" then return end
     if not fixture then
+        tap({38,8})
+        tick()
+        assert(WC.pg.displayTarget.t == "Keeper Dawn")
+        nextStop = {map=47,x=0.30,y=0.57,title="Guide transfer"}
+        tick()
+        assert(WC.pg.displayTarget.t == nextStop.title)
+        tap({38,9})
+        nextStop = nil
+        tick()
+        assert(not WC.pg.displayTarget)
         failure = "missing"
         local ok, why = vendorTool()
         assert(not ok and why == "nearby missing" and not trip and last.pgactive.dest.t == "Keeper Dawn")
         failure = nil
-        -- An installed service key can move to another stamped slot.
         services[1], services[2] = services[2], services[1]
         assert(not vendorTool() and last.pgop.why == "changed" and not trip)
         vendorTool = tool("service", "vendor")
@@ -354,16 +385,28 @@ local function checkNearby()
     assert(vendorTool() and shown == shownBefore and service == "vendor")
     assert(last.pgactive.trip and last.pgactive.dest.t == "Vendor Rissa" and not last.pgactive.next)
     if not fixture then
+        local saved = trip
+        P.Nav.GetTarget = value(saved.target)
+        P.Nav.IsOverride = value(true)
+        P.Nav.StartTrip = function(target, name, label, ends)
+            trip = {target=target,name=name,label=label,ends=ends}
+            return trip
+        end
         UnitIsGhost = value(true)
+        trip = nil
         tick()
-        assert(last.pgactive.none and trip)
+        assert(last.pgactive.none and not WC.pg.displayTarget and not trip)
         UnitIsGhost = value(false)
         tick()
-        assert(last.pgactive.dest.t == "Vendor Rissa" and trip)
+        assert(last.pgactive.dest.t == "Vendor Rissa" and trip ~= saved and trip.target == saved.target)
+        assert(WC.pg.displayTarget.t == "Vendor Rissa")
+        P.Nav.GetTarget, P.Nav.StartTrip = nil, nil
+        P.Nav.IsOverride = function() return trip ~= nil or manual ~= nil end
     end
     if fixture and (stage == "vendor" or stage == "guide-free") then return end
     nextStop = {map=47,x=0.30,y=0.57,title="Raven Hill flight master",kind="walk"}
     tick()
+    assert(WC.pg.displayTarget.t == nextStop.title)
     assert(last.pgactive.next.t == nextStop.title and last.pgactive.dest.t == "Vendor Rissa")
     if fixture and stage == "transfer" then return end
     nextStop = nil
@@ -372,7 +415,7 @@ local function checkNearby()
         return
     end
     local oldEnd = tool("endTrip")
-    P.Nav.EndTrip() -- Polestar completed the trip.
+    P.Nav.EndTrip(true)
     tick()
     assert(last.pgactive.dest.t == "Keeper Dawn")
     if fixture then return end
@@ -380,26 +423,7 @@ local function checkNearby()
     assert(not oldEnd() and last.pgop.why == "changed" and trip)
     assert(tool("endTrip")() and not trip and last.pgactive.dest.t == "Keeper Dawn")
 
-    -- Preserve the confirmed manual route through a service detour.
-    local api, oldNavigate, oldActive = P.Nav.API, P.Nav.API.Navigate, P.Nav.API.Active
-    api.Navigate = function(_, map, x, y)
-        manual = {map=map,x=x,y=y,title="Manual quest"}
-        trip = nil
-        return true
-    end
-    api.Active = function() return true, manual and "DSForever" end
-    tap({36,0,1,11,14,27,19,2})
-    local previous = manual
-    assert(vendorTool() and last.pgactive.back and not manual)
-    assert(tool("endTrip")() and manual and manual.x == previous.x and last.pgactive.none)
-    assert(vendorTool() and last.pgactive.back)
-    tap({36,0,1,11,11,27,19,2})
-    previous = manual
-    tick()
-    assert(last.pgactive.none and manual == previous)
-    tap({39})
-    manual = nil
-    api.Navigate, api.Active = oldNavigate, oldActive
+    checkManualRoute(vendorTool)
 
     E.GetWaypoint = value(nil)
     tick()

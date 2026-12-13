@@ -1106,23 +1106,33 @@ mod tests {
         let now = Instant::now();
         let mut session = guide::Session::default();
         assert_eq!(
-            session.companion(true, ps, now),
-            Some(Command::Companion(true))
+            session.companion(true, false, ps, now),
+            Some(Command::Attach { guide_focus: false })
         );
-        session.heartbeat = Some(now + Duration::from_secs(20));
-        assert_eq!(session.companion(true, ps, now), None);
+        session.heartbeat = Some((now + Duration::from_secs(20), false));
         assert_eq!(
-            session.companion(false, ps, now),
-            Some(Command::Companion(false))
+            session.companion(true, true, ps, now),
+            Some(Command::Attach { guide_focus: true })
+        );
+        assert_eq!(session.companion(true, false, ps, now), None);
+        assert_eq!(
+            session.companion(false, false, ps, now),
+            Some(Command::Detach)
         );
         let off = replay(&[json!({"type":"pguide","have":true,"comp":false})]);
-        assert_eq!(session.companion(false, &off.docs.polestar, now), None);
         assert_eq!(
-            session.companion(true, &off.docs.polestar, now),
-            Some(Command::Companion(true))
+            session.companion(false, false, &off.docs.polestar, now),
+            None
+        );
+        assert_eq!(
+            session.companion(true, false, &off.docs.polestar, now),
+            Some(Command::Attach { guide_focus: false })
         );
         let old = replay(&[json!({"type":"pguide","have":true})]);
-        assert_eq!(session.companion(true, &old.docs.polestar, now), None);
+        assert_eq!(
+            session.companion(true, false, &old.docs.polestar, now),
+            None
+        );
     }
 
     #[test]

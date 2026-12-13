@@ -416,10 +416,8 @@ do
         end
         C.psHold = psHold and true or false
         local point = WC.pg and WC.pg.displayTarget
-        if point then
-            local psW = C.world(point.m, point.x, point.y)
-            if psW then t.quest, C.qsrc, C.qid = psW, "polestar", psHold and PS and num(PS.q) or nil end
-        end
+        local psW = point and C.world(point.m, point.x, point.y)
+        if psW then t.quest, C.qsrc, C.qid = psW, "polestar", psHold and PS and num(PS.q) or nil end
         -- cp45 / cpin1 (Map.lua WC.cpin; the user, 2026-11-30: "Yes, add it"): DS Forever's custom pin, while the app says it is the
         -- focus, is the compass's objective - its arrow and distance - over Polestar's goal and the focused quest (the player's own pick
         -- of the moment; t.stq keeps the game's super-tracked spot for the engine reads). No quest: C.qid nil, as a Polestar go-to step

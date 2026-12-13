@@ -693,7 +693,7 @@ impl Dashboard {
             .and_then(|g| Some((g.shown.or(g.live)?, g.steps)));
     }
 
-    fn guide_card(&self) -> bool {
+    pub(super) fn guide_card(&self) -> bool {
         self.polestar.is_some()
             && self.task.is_none()
             && (self.quest.is_none() || self.automatic_focus)
