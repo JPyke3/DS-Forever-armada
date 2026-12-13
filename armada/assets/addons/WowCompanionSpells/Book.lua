@@ -2097,10 +2097,9 @@ function VIDX.ready(g)
             or (g.room and ctl.croom and ctl.on and ctl.via == "touch" and ctl.armadaCapture == g.room))
         and ctl.pg == "book" and (not holder or holder == GUEST) and (not ctl.on or holder == GUEST)
 end
--- Columns 40-56 carry 22 hex digits, with each column relative to the previous one.
--- Column 57 starts a frame, 58 commits it, and 59 abandons it. Only a whole frame can write.
 do
-    local START, FINISH, DIGITS, TTL = 57, 58, 22, 6
+    local FIRST_DIGIT, START_FRAME, COMMIT_FRAME = 40, 57, 58
+    local DIGIT_COLUMNS, DIGITS, TTL = START_FRAME - FIRST_DIGIT, 22, 6
     local LIMIT = 0x10000000
     local revision = (math.floor(GetTime() * 1000) + math.random(0, LIMIT - 1)) % LIMIT
     local snapshot, frame, loaded = nil, nil, false
@@ -2252,22 +2251,22 @@ do
     end
 
     function Wings.saveCell(col)
-        if col == START then
+        if col == START_FRAME then
             frame = { at = GetTime(), digits = {}, previous = 0, holder = owner(), ctl = ctl.revision }
             return
         end
         local start = frame
         if not start or GetTime() - start.at >= TTL then frame = nil; return end
         local digits = start.digits
-        if col >= 40 and col <= 56 then
-            local current = col - 40
-            local digit = (current - start.previous - 1) % 17
-            if #digits == DIGITS or digit == 16 then frame = nil; return end
-            digits[#digits + 1], start.previous = string.format("%x", digit), current
+        if col >= FIRST_DIGIT and col < START_FRAME then
+            local current = col - FIRST_DIGIT
+            local relativeDigit = (current - start.previous - 1) % DIGIT_COLUMNS
+            if #digits == DIGITS or relativeDigit == 16 then frame = nil; return end
+            digits[#digits + 1], start.previous = string.format("%x", relativeDigit), current
             return
         end
         frame = nil
-        if col ~= FINISH or #digits ~= DIGITS then return end
+        if col ~= COMMIT_FRAME or #digits ~= DIGITS then return end
 
         local payload = table.concat(digits)
         local checksum = 0

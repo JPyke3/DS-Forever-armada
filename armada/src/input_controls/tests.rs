@@ -1535,7 +1535,7 @@ fn spellbook_clears_the_request_only_after_its_acknowledgement() {
     guarded_request(
         &mut f,
         spellbook::SpellAction::Tab(spell, spellbook::Destination::Controller { combat: true }),
-        json!({"pg":"book","on":true,"sel":331,"bind":331,"mode":"bind","note":"armada-ready","guard":5,"mapRev":6}),
+        json!({"pg":"book","on":true,"via":"touch","sel":331,"bind":331,"mode":"bind","note":"armada-ready","guard":5,"mapRev":6}),
     );
     f.receive();
     f.observe_at(

@@ -2184,6 +2184,14 @@ impl Companion {
         {
             if !self.pad_focus.direct() {
                 relayed = true;
+                let release_only_accept =
+                    event == PadEvent::Press(PadPress::Navigate(PadButton::Accept));
+                if release_only_accept
+                    && self.page == Page::Room(SPELLBOOK)
+                    && self.rooms.book.local_reviewing()
+                {
+                    continue;
+                }
                 navigation = navigation.chain(self.handle_pad(event));
             }
         }
@@ -2454,15 +2462,6 @@ impl Companion {
                     return self.focus_page();
                 }
                 self.return_from_relayed_pad()
-            }
-            PadEvent::Press(PadPress::Navigate(PadButton::Accept))
-                if !self.pad_focus.direct()
-                    && self.page == Page::Room(SPELLBOOK)
-                    && self.rooms.book.local_reviewing() =>
-            {
-                // The add-on relay reports only the release. It cannot identify
-                // which local review was visible when the player pressed A.
-                Task::none()
             }
             PadEvent::Press(press) if self.pad_focus.active() => self.navigate_pad(press),
             PadEvent::Repeat(button) if self.pad_focus.active() && self.quest_repeat() => {

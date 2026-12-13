@@ -49,6 +49,8 @@ IMPORT int PostMessageW(Handle, Dword, uintptr_t, intptr_t);
 #define HOLD_MS 16
 #define ROW_TAG 0x52465344u
 #define ROW_LIMIT 24
+#define TAPPAD_DEBOUNCE_MS 300
+#define ROW_STEP_MS 48
 #define FRESH_TICKS 200000000ULL
 #define KEYBOARD_TAG 0x44534b42u
 #define POINTER_TAG 0x44535054u
@@ -214,13 +216,13 @@ static int post_cells(const Wide *path, uint64_t published, uint64_t deadline, D
         x[i] = client_pixel(left, right, width, w);
         if (x[i] < 0) return 4;
     }
-    // TapPad ignores presses of the same cell within 250 ms.
     unsigned at[ROW_LIMIT], elapsed = 0;
     for (unsigned i = 0; i < count; ++i) {
         if (i) {
-            unsigned next = elapsed + 48;
+            unsigned next = elapsed + ROW_STEP_MS;
             for (unsigned j = 0; j < i; ++j)
-                if (x[i] == x[j] && next < at[j] + 300) next = at[j] + 300;
+                if (x[i] == x[j] && next < at[j] + TAPPAD_DEBOUNCE_MS)
+                    next = at[j] + TAPPAD_DEBOUNCE_MS;
             Sleep(next - elapsed - HOLD_MS);
             elapsed = next;
         }

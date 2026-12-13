@@ -776,6 +776,11 @@ fn spell_tap(
 }
 
 fn save_frame(revision: u64, nonce: u32, number: u32, target: u32) -> impl Iterator<Item = u32> {
+    const FIRST_DIGIT: u32 = 40;
+    const START_FRAME: u32 = 57;
+    const COMMIT_FRAME: u32 = 58;
+    const DIGIT_COLUMNS: u32 = START_FRAME - FIRST_DIGIT;
+
     let mut payload = format!("{revision:07x}{nonce:06x}{number:02x}{target:03x}");
     let checksum = payload
         .bytes()
@@ -784,11 +789,13 @@ fn save_frame(revision: u64, nonce: u32, number: u32, target: u32) -> impl Itera
     write!(payload, "{checksum:04x}").expect("writing to String");
 
     let data = payload.into_bytes().into_iter().scan(0, |previous, byte| {
-        let digit = (byte as char).to_digit(16).expect("hex digit");
-        *previous = (*previous + digit + 1) % 17;
-        Some(40 + *previous)
+        let relative_digit = (byte as char).to_digit(16).expect("hex digit");
+        *previous = (*previous + relative_digit + 1) % DIGIT_COLUMNS;
+        Some(FIRST_DIGIT + *previous)
     });
-    std::iter::once(57).chain(data).chain(std::iter::once(58))
+    std::iter::once(START_FRAME)
+        .chain(data)
+        .chain(std::iter::once(COMMIT_FRAME))
 }
 
 impl InputControls {
