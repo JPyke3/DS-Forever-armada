@@ -168,6 +168,7 @@ mod tests {
     use super::*;
     use crate::{
         companion::{BAGS, Display, REFERENCE_LAYOUT_SIZE, SOCIAL, settings},
+        input_controls::InputControls,
         platform::pad_link::Link,
     };
     use evdev::{InputEvent, KeyCode as Key, KeyEvent};
@@ -208,6 +209,30 @@ mod tests {
             socket.recv(&mut bytes).unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+
+    #[test]
+    fn idle_controller_tick_checks_the_gaming_mode_hud_window() {
+        use iced::futures::{StreamExt, executor::block_on};
+        use iced_runtime::{Action, task::into_stream, window::Action::RunWithHandle};
+
+        let (mut app, _host, dir) = app();
+        app.display = Display::GamingMode;
+        let helper = dir.path().join("post.exe");
+        std::fs::File::create(&helper).unwrap();
+        app.controls = Some(InputControls::open(dir.path(), dir.path(), &helper).unwrap());
+
+        let Some(mut actions) = into_stream(app.update(Message::Tick)) else {
+            panic!("The idle controller tick dropped the HUD window check.");
+        };
+        block_on(async {
+            while let Some(action) = actions.next().await {
+                if matches!(action, Action::Window(RunWithHandle(id, _)) if id == app.window) {
+                    return;
+                }
+            }
+            panic!("The idle controller tick did not check the HUD window.");
+        });
     }
 
     #[test]
