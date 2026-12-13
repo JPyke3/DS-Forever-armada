@@ -6,6 +6,7 @@ use regex::Regex;
 use std::{
     collections::{HashMap, VecDeque},
     env, fs, io,
+    os::unix::fs::{FileTypeExt, MetadataExt},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
     thread,
@@ -332,11 +333,53 @@ struct EvdevPad {
     triggers: Option<PadTriggers>,
 }
 
+const GAMEPAD_KEYS: [KeyCode; 2] = [KeyCode::BTN_SOUTH, KeyCode::BTN_EAST];
+
+fn sysfs_has_gamepad_keys(path: &Path, sysfs_devices: &Path) -> Option<bool> {
+    if !cfg!(target_pointer_width = "64") {
+        return None;
+    }
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.file_type().is_char_device() {
+        return None;
+    }
+    let device = metadata.rdev();
+    let entry = format!("{}:{}", libc::major(device), libc::minor(device));
+    let capabilities =
+        fs::read_to_string(sysfs_devices.join(entry).join("device/capabilities/key")).ok()?;
+    bitmap_has_gamepad_keys(&capabilities)
+}
+
+fn bitmap_has_gamepad_keys(capabilities: &str) -> Option<bool> {
+    const WORD_BITS: usize = u64::BITS as usize;
+    let mut words = capabilities.split_ascii_whitespace().rev().peekable();
+    words.peek()?;
+
+    // Linux sysfs prints kernel unsigned longs from most to least significant.
+    let mut supported = 0;
+    for (index, word) in words.enumerate() {
+        if word.len() > 16 || !word.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        let bits = u64::from_str_radix(word, 16).ok()?;
+        for key in GAMEPAD_KEYS {
+            let code = usize::from(key.0);
+            if index == code / WORD_BITS && bits & (1 << (code % WORD_BITS)) != 0 {
+                supported += 1;
+            }
+        }
+    }
+    Some(supported == GAMEPAD_KEYS.len())
+}
+
 impl EvdevPad {
     fn open(path: &Path) -> Option<Self> {
+        if sysfs_has_gamepad_keys(path, Path::new("/sys/dev/char")) == Some(false) {
+            return None;
+        }
         let device = Device::open(path).ok()?;
         let keys = device.supported_keys()?;
-        if !keys.contains(KeyCode::BTN_SOUTH) || !keys.contains(KeyCode::BTN_EAST) {
+        if !GAMEPAD_KEYS.into_iter().all(|key| keys.contains(key)) {
             return None;
         }
         device.set_nonblocking(true).ok()?;
@@ -766,6 +809,45 @@ fn load_steam_face_swap(gamepad_info: &Path, user: &str) -> Option<bool> {
 mod tests {
     use super::*;
     use glib::variant::ObjectPath;
+
+    #[test]
+    fn sysfs_key_bitmap_requires_both_face_buttons() {
+        for (bitmap, expected) in [
+            ("3000000000000 0 0 0 0\n", Some(true)),
+            ("1 3000000000000 f 00 aBc ffffffffffffffff\n", Some(true)),
+            ("1000000000000 0 0 0 0\n", Some(false)),
+            ("2000000000000 0 0 0 0\n", Some(false)),
+            ("3000000000000 0 0 0 0 0\n", Some(false)),
+            ("3000000000000 0 0 0\n", Some(false)),
+            ("0\n", Some(false)),
+            ("\n", None),
+            ("invalid 0 0 0 0 0\n", None),
+            ("3000000000000 0 0 0 +0\n", None),
+            ("3000000000000 0 0 0 10000000000000000\n", None),
+        ] {
+            assert_eq!(bitmap_has_gamepad_keys(bitmap), expected, "{bitmap:?}");
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn sysfs_prefilter_reads_current_metadata_for_the_device_number() {
+        let sysfs = tempfile::tempdir().unwrap();
+        let node = sysfs.path().join("event7");
+        std::os::unix::fs::symlink("/dev/null", &node).unwrap();
+        let capabilities = sysfs.path().join("1:3/device/capabilities");
+        let check = || sysfs_has_gamepad_keys(&node, sysfs.path());
+        assert_eq!(check(), None);
+
+        fs::create_dir_all(&capabilities).unwrap();
+        let keys = capabilities.join("key");
+        fs::write(&keys, "0\n").unwrap();
+        assert_eq!(check(), Some(false));
+        fs::write(&keys, "3000000000000 0 0 0 0\n").unwrap();
+        assert_eq!(check(), Some(true));
+        fs::remove_file(keys).unwrap();
+        assert_eq!(check(), None);
+    }
 
     #[test]
     fn input_plumber_dispatches_only_navigation_button_edges() {
