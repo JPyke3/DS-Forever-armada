@@ -703,22 +703,7 @@ impl Companion {
                 X => Color::from_rgb8(134, 199, 255),
                 Y => Color::from_rgb8(255, 210, 85),
             };
-            let mark = container(
-                text(badge.symbol)
-                    .size(25. * scale)
-                    .font(BOLD)
-                    .color(ink)
-                    .shaping(text::Shaping::Advanced),
-            )
-            .center_x(45. * scale)
-            .center_y(45. * scale)
-            .style(move |_| {
-                container::Style::default().border(Border {
-                    radius: 34.0.into(),
-                    color: ink.scale_alpha(0.83),
-                    width: 1.,
-                })
-            });
+            let mark = super::controller::button_glyph(badge.symbol, ink, 45. * scale, 25. * scale);
             button(
                 row![
                     mark,

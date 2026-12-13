@@ -97,33 +97,24 @@ impl Browser<'_> {
         } else {
             entry.subtitle.clone()
         };
-        let mut metadata = row![].align_y(Center).spacing(10);
         let tint = match school.as_str() {
             "Frost" => color("#96dcff"),
             "Fire" => color("#ffab69"),
             "Arcane" => color("#d6adff"),
             _ => color("#e3c79e"),
         };
-        metadata = metadata.push(shadowed(|| label(&sub, 13.4), tint));
-        if let Some(binding) = card.bindings.first() {
-            metadata = metadata.push(
-                container(
-                    label(binding.badge(display), 11.5)
-                        .font(style::BOLD)
-                        .color(color!(0xffde8d)),
-                )
-                .padding([1, 5])
-                .style(|_| {
-                    container::Style::default()
-                        .background(color!(0x111012))
-                        .border(Border {
-                            color: color!(0xc6a456, 0.53),
-                            width: 1.,
-                            radius: 4.into(),
-                        })
-                }),
-            );
-        }
+        let subtitle = shadowed(
+            || {
+                label(&sub, 13.4)
+                    .line_height(1.12)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+            },
+            tint,
+        );
+        let metadata = row![container(subtitle).width(Fill).max_height(32).clip(true)]
+            .push_maybe(card.bindings.first().map(|b| b.chord(display, 21.)))
+            .align_y(Center)
+            .spacing(6);
         let heading = shadowed(
             || {
                 let title = label(&entry.title, if details { 19.2 } else { 18.3 })
@@ -226,17 +217,24 @@ impl Browser<'_> {
             body = body.push(text(detail.clone()).size(17));
         }
         if !card.bindings.is_empty() {
-            let bindings = card
-                .bindings
-                .iter()
-                .map(|b| b.name(display))
-                .collect::<Vec<_>>()
-                .join(", ");
-            body = body.push(
-                text(format!("{}   {bindings}", tr("Bound")))
-                    .color(GOLDEN)
-                    .size(16),
-            );
+            let mut bindings = row![text(tr("Bound")).color(GOLDEN).size(16)]
+                .align_y(Center)
+                .spacing(12);
+            for binding in &card.bindings {
+                let context = binding.context();
+                bindings = bindings.push(
+                    row![binding.chord(display, 26.)]
+                        .push_maybe((!context.is_empty()).then(|| {
+                            text(context)
+                                .size(16)
+                                .color(GOLDEN)
+                                .wrapping(text::Wrapping::WordOrGlyph)
+                        }))
+                        .align_y(Center)
+                        .spacing(6),
+                );
+            }
+            body = body.push(bindings.wrap());
         }
         let mut page = column![pane_scroll(body)].height(Fill).spacing(10);
         let lower = self.press(Navigate(Left));

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use iced::keyboard::key::Named;
-use iced::widget::{Column, column, text};
-use iced::{Color, Task};
+use iced::widget::{Column, column, container, text};
+use iced::{Color, Font, Task};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -310,6 +310,33 @@ pub(crate) struct Badge {
     pub(crate) name: &'static str,
     pub(crate) art: &'static str,
     pub(crate) ink: Color,
+}
+
+pub(crate) fn button_glyph<'a, M: 'a>(
+    symbol: &'static str,
+    ink: Color,
+    diameter: f32,
+    font_size: f32,
+) -> iced::widget::Container<'a, M> {
+    container(
+        text(symbol)
+            .font(Font {
+                weight: iced::font::Weight::Bold,
+                ..Font::DEFAULT
+            })
+            .size(font_size)
+            .color(ink)
+            .shaping(text::Shaping::Advanced)
+            .wrapping(text::Wrapping::None),
+    )
+    .center(diameter)
+    .style(move |_| {
+        container::Style::default().border(
+            iced::border::rounded(diameter / 2.)
+                .width(1)
+                .color(ink.scale_alpha(0.83)),
+        )
+    })
 }
 
 impl Glyphs {
