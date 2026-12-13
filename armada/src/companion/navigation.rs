@@ -1208,7 +1208,7 @@ mod tests {
             false,
             None,
             super::super::REFERENCE_LAYOUT_SIZE,
-            settings::State::new(),
+            settings::State::new(None),
         );
         app.log.world.in_world = true;
         let _ = app.show(Page::Room(SOCIAL));
@@ -1239,7 +1239,7 @@ mod tests {
             false,
             None,
             super::super::REFERENCE_LAYOUT_SIZE,
-            settings::State::new(),
+            settings::State::new(None),
         );
         app.log.world.in_world = true;
         let _ = app.show(Page::Room(SOCIAL));

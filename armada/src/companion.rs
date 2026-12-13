@@ -20,6 +20,7 @@ use crate::input_controls::{
     TouchCast, WheelShortcut,
 };
 use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
+use crate::launch::vela;
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
 use crate::platform::{self, PadButton, PadInput, TriggerLayer, pad_link};
@@ -262,6 +263,7 @@ enum Message {
     Tick,
     TriggerLayer(Option<TriggerLayer>),
     CheckNavigationArt,
+    VelaStatusTick,
     Pick(Page),
     Show(Page),
     Back,
@@ -317,8 +319,9 @@ pub fn run(
     assets: PathBuf,
     game_controls: bool,
     padding_log: Option<File>,
+    vela_status: Option<vela::StatusFile>,
 ) -> Result<bool, String> {
-    let settings = settings::State::new();
+    let settings = settings::State::new(vela_status);
     let initial_display = match display.as_deref() {
         Some("upper") => Display::Upper,
         Some("single") => Display::Single,
@@ -694,6 +697,10 @@ impl Companion {
                 subscriptions.push(platform::log_changes(&self.log_path).map(|()| Message::Tick));
             }
         }
+        if self.vela_status_visible() {
+            subscriptions
+                .push(iced::time::every(Duration::from_secs(1)).map(|_| Message::VelaStatusTick));
+        }
         if self.closing_at.is_none() {
             if let Some(link) = &self.pad_link {
                 subscriptions.push(link.events().map(Message::Routed));
@@ -851,7 +858,10 @@ impl Companion {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let opened = matches!(message, Message::Opened(id) if self.window == id);
-        let presentation = matches!(message, Message::Frame | Message::TriggerLayer(_));
+        let vela_tick = matches!(message, Message::VelaStatusTick);
+        let presentation =
+            vela_tick || matches!(message, Message::Frame | Message::TriggerLayer(_));
+        let vela_visible = self.vela_status_visible();
         let covered = self.covered();
         let layer = self.dashboard.active_layer;
         let focus = self.pause.focus;
@@ -879,6 +889,9 @@ impl Companion {
         }
         if self.page == page && panel.is_some_and(|old| old != self.panel()) {
             self.navigation.panel.replay(!self.reduced_motion());
+        }
+        if (!vela_visible || vela_tick) && self.vela_status_visible() {
+            self.settings.refresh_vela_status();
         }
         if presentation {
             return task;
@@ -1164,6 +1177,7 @@ impl Companion {
                 Task::none()
             }
             Message::Frame => self.animate_frame(),
+            Message::VelaStatusTick => Task::none(),
             Message::Pick(Page::Room(_)) if matches!(self.page, Page::EditHome(_)) => Task::none(),
             Message::Pick(requested) => {
                 let page = match (self.page, requested) {
@@ -3777,7 +3791,7 @@ mod combat_tests {
             false,
             None,
             REFERENCE_LAYOUT_SIZE,
-            settings::State::new(),
+            settings::State::new(None),
         );
         companion.log.world.in_world = true;
         companion.log.world.fields = json!({

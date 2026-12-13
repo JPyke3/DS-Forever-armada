@@ -253,7 +253,7 @@ mod tests {
             false,
             None,
             REFERENCE_LAYOUT_SIZE,
-            settings::State::new(),
+            settings::State::new(None),
         );
         let (link, host) = Link::pair();
         app.pad_link = Some(link);

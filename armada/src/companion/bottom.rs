@@ -909,7 +909,7 @@ mod tests {
             "combat_docks":{"quest":"Above chat"}, "party_docks":{"quest":"Under party"}
         }}"#;
         std::fs::write(&file, profile).unwrap();
-        let mut settings = settings::State::new();
+        let mut settings = settings::State::new(None);
         settings.bottom = State::new(&dir.path().join("companion-settings.json"));
         let (mut app, _) = Companion::new(
             dir.path().into(),

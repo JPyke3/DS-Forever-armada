@@ -4,8 +4,8 @@ use std::sync::LazyLock;
 
 use iced::advanced::widget::{Id, Operation, operate, operation};
 use iced::widget::{
-    Column, button, checkbox, column, container, image, progress_bar, row, scrollable,
-    stack, text, text_input,
+    Column, Space, button, checkbox, column, container, horizontal_rule, image, progress_bar, row,
+    rule, scrollable, stack, text, text_input,
 };
 use iced::{
     Alignment, Border, Color, Element, Fill, Font, Length, Rectangle, Shadow, Shrink, Size, Task,
@@ -14,6 +14,7 @@ use iced::{
 
 use crate::appearance::Presentation;
 use crate::companion::controller::Face;
+use crate::launch::vela::{Blocker, Launch, Mode, Npu};
 use crate::launch::{LaunchChoice, LaunchPreferences};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::{tr, tr_format};
@@ -76,7 +77,7 @@ pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message
     let width = match (&launcher.overlay, &launcher.page) {
         (None, Page::Ready) => 392,
         (None, Page::Working | Page::Opening { .. }) => 480,
-        (None, Page::Graphics) => 620,
+        (None, Page::Graphics | Page::Vela) => 500,
         (Some(Overlay::Login(_)), _) => 640,
         _ => 560,
     };
@@ -265,11 +266,24 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
                         .map(|(_, choice)| Action::LaunchChoice(choice)),
                 );
             }
-            actions.push(Action::Back);
+            actions.extend([Action::Vela, Action::Back]);
             actions
         }
         Page::ProtonVersion(ref picker) => std::iter::once(Action::ProtonChoice(None))
             .chain((0..picker.directories().len()).map(|index| Action::ProtonChoice(Some(index))))
+            .chain([Action::Back])
+            .collect(),
+        Page::Vela => Mode::ALL
+            .into_iter()
+            .filter(|&mode| vela_mode_enabled(launcher, mode))
+            .map(LaunchChoice::Vela)
+            .chain(
+                LaunchChoice::GAME_RESOLUTION
+                    .into_iter()
+                    .filter(|_| launcher.launch_preferences.is_some())
+                    .map(|(_, choice)| choice),
+            )
+            .map(Action::LaunchChoice)
             .chain([Action::Back])
             .collect(),
         Page::Ready => vec![Action::Play, Action::ConfigureLogin, Action::Menu],
@@ -324,6 +338,15 @@ fn menu_actions(launcher: &Launcher) -> Vec<Action> {
 
 fn can_forget_login(launcher: &Launcher) -> bool {
     launcher.saved_for.is_some() || launcher.paths.config.join("use-saved-login").is_file()
+}
+
+pub(super) fn vela_mode_enabled(launcher: &Launcher, mode: Mode) -> bool {
+    launcher.launch_preferences.is_some()
+        && (mode == Mode::Off
+            || launcher
+                .vela
+                .as_ref()
+                .is_some_and(|vela| matches!(vela.next_launch(mode), Launch::Request(..))))
 }
 
 fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
@@ -481,10 +504,14 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             }
             (
                 "Graphics",
-                content.push(control(launcher, Action::Back, Shrink, true, layout)),
+                content
+                    .push(graphics_divider())
+                    .push(control(launcher, Action::Vela, Fill, true, layout))
+                    .push(control(launcher, Action::Back, Shrink, true, layout)),
             )
         }
         Page::ProtonVersion(picker) => (PROTON_VERSION, proton_options(launcher, picker, layout)),
+        Page::Vela => ("Vela", vela_detail(launcher, layout)),
         Page::Failed(error) => (
             "WoW Forever couldn’t start",
             column![
@@ -518,7 +545,14 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             ],
         ),
     };
-    panel(launcher, title, content, layout)
+    let device = match launcher.page {
+        Page::Graphics | Page::Vela => launcher
+            .vela
+            .as_ref()
+            .and_then(|vela| vela.device.as_deref()),
+        _ => None,
+    };
+    panel(launcher, title, device, content, layout)
 }
 
 fn proton_options<'a>(
@@ -636,24 +670,12 @@ fn smart_graphics_option(launcher: &Launcher, layout: Layout) -> Element<'static
 
 fn graphics_options(launcher: &Launcher, layout: Layout) -> Element<'static, Message> {
     let group = |title, choices: &[(&'static str, LaunchChoice)]| {
-        row![
-            body_text(title, layout).width(layout.px(162)),
-            row(choices.iter().map(|&(label, choice)| {
-                control_with_label(
-                    launcher,
-                    Action::LaunchChoice(choice),
-                    tr(label),
-                    Shrink,
-                    true,
-                    layout,
-                )
-            }))
-            .spacing(layout.px(5))
-            .wrap(),
-        ]
-        .align_y(Alignment::Center)
-        .spacing(layout.px(6))
-        .wrap()
+        graphics_choices(
+            launcher,
+            title,
+            choices.iter().map(|&(label, choice)| (label, choice, true)),
+            layout,
+        )
     };
     column![
         row![
@@ -664,7 +686,7 @@ fn graphics_options(launcher: &Launcher, layout: Layout) -> Element<'static, Mes
                 true,
                 layout,
             ),
-            body_text(LaunchChoice::RECOMMENDED_SUMMARY, layout).style(skin::muted_text),
+            body_text("30 FPS, low-memory graphics and FidelityFX", layout).style(skin::muted_text),
         ]
         .align_y(Alignment::Center)
         .spacing(layout.px(6))
@@ -675,6 +697,163 @@ fn graphics_options(launcher: &Launcher, layout: Layout) -> Element<'static, Mes
     ]
     .spacing(layout.px(4))
     .into()
+}
+
+fn graphics_choices(
+    launcher: &Launcher,
+    title: &'static str,
+    choices: impl IntoIterator<Item = (&'static str, LaunchChoice, bool)>,
+    layout: Layout,
+) -> Element<'static, Message> {
+    row![
+        body_text(title, layout)
+            .size(layout.px(14))
+            .width(layout.px(150)),
+        row(choices.into_iter().map(|(label, choice, enabled)| {
+            control_with_label(
+                launcher,
+                Action::LaunchChoice(choice),
+                tr(label),
+                Shrink,
+                enabled,
+                layout,
+            )
+            .into()
+        }))
+        .spacing(layout.px(5))
+        .wrap(),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(layout.px(6))
+    .wrap()
+    .into()
+}
+
+fn graphics_divider<'a>() -> rule::Rule<'a, iced::Theme> {
+    horizontal_rule(1).style(|theme| rule::Style {
+        color: skin::colors(theme).edge_dim,
+        ..rule::default(theme)
+    })
+}
+
+fn vela_detail(launcher: &Launcher, layout: Layout) -> Column<'_, Message> {
+    let mode = launcher.launch_preferences.unwrap_or_default().vela;
+    let mut content = Column::new();
+    if let Some(vela) = &launcher.vela {
+        let installed = match (vela.version.as_deref(), vela.npu) {
+            (_, Npu::LayerMissing) => tr("Vela Vulkan layer unavailable").to_owned(),
+            (Some(version), _) => tr_format(
+                "Vela {version} installed · Top screen only",
+                &[("version", &version)],
+            ),
+            (None, _) => tr("Vela installed · Top screen only").to_owned(),
+        };
+        content = content.push(
+            text(installed)
+                .font(skin::body_font())
+                .size(layout.px(16))
+                .style(skin::muted_text),
+        );
+    } else {
+        content =
+            content.push(body_text("Checking Vela availability…", layout).style(skin::muted_text));
+    }
+    let choices = Mode::ALL.into_iter().filter_map(|mode| {
+        let enabled = vela_mode_enabled(launcher, mode);
+        (mode != Mode::Cunny || enabled).then_some((
+            mode.label(),
+            LaunchChoice::Vela(mode),
+            enabled,
+        ))
+    });
+    content = content
+        .push(graphics_divider())
+        .push(graphics_choices(launcher, "Vela", choices, layout))
+        .push(graphics_choices(
+            launcher,
+            "3D render scale",
+            LaunchChoice::GAME_RESOLUTION
+                .map(|(label, choice)| (label, choice, launcher.launch_preferences.is_some())),
+            layout,
+        ))
+        .push(body_text(
+            "At 1080p, 67% renders the world at 720p and 50% at 540p. The UI stays at full resolution. Applies at launch. Smart Graphics may adjust the scale in-game.",
+            layout,
+        ).style(skin::muted_text))
+        .push(body_text(
+            "Experimental. Enhance smooths edges without the NPU. It can reduce FPS.",
+            layout,
+        ).style(skin::muted_text))
+        .push(graphics_divider());
+    if let Some(vela) = &launcher.vela {
+        let reason = match vela.npu {
+            Npu::LayerMissing => "Install the Vela plugin to use Enhance or CuNNy.",
+            Npu::UnsupportedChip => {
+                "Vela does not support this chip for NPU processing. CuNNy and frame generation are unavailable."
+            }
+            Npu::ServiceFailed => {
+                "The NPU service failed to start. Check the service in Vela. CuNNy and frame generation are unavailable."
+            }
+            Npu::CuNNyUnavailable => {
+                "The CuNNy model is unavailable. Check the NPU service in Vela."
+            }
+            Npu::Ready => {
+                "CuNNy uses the NPU. It can change how WoW renders. Frame generation is controlled in Vela."
+            }
+        };
+        let heading = if vela.npu == Npu::Ready {
+            "NPU ready"
+        } else {
+            "NPU unavailable"
+        };
+        content = content
+            .push(skin::heading(tr(heading), layout.px(21)))
+            .push(body_text(reason, layout).style(skin::muted_text))
+            .push(graphics_divider());
+        if matches!(
+            vela.next_launch(Mode::Enhance),
+            Launch::Unavailable(Blocker::LoaderOverride)
+        ) {
+            content = content.push(
+                body_text(
+                    "Custom Vulkan paths prevent Respec from adding the Vela layer.",
+                    layout,
+                )
+                .style(skin::muted_text),
+            );
+        }
+    }
+    let next = match launcher.vela.as_ref().map(|vela| vela.next_launch(mode)) {
+        Some(Launch::Off) => "Vela off",
+        Some(Launch::Request(Mode::Enhance, _)) => "Try Enhance · Experimental",
+        Some(Launch::Request(Mode::Cunny, _)) => "Try CuNNy · Experimental",
+        Some(Launch::Request(Mode::Off, _)) => unreachable!(),
+        Some(Launch::Unavailable(Blocker::External)) => "Use external Vela settings",
+        Some(Launch::Unavailable(Blocker::LoaderOverride)) => "Keep custom Vulkan layer paths",
+        Some(Launch::Unavailable(Blocker::LayerMissing | Blocker::NpuUnavailable)) => {
+            "Vela off · Saved mode unavailable"
+        }
+        None => "Checking availability…",
+    };
+    content = content.push(
+        row![
+            body_text("Next launch", layout).width(layout.px(150)),
+            body_text(next, layout).style(skin::accent_text),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(layout.px(6)),
+    );
+    if let Some(error) = &launcher.graphics_error {
+        content = content.push(body_text(error, layout).style(skin::accent_text));
+    }
+    content.push(
+        row![
+            control(launcher, Action::Back, Shrink, true, layout),
+            body_text("Return to Graphics", layout).style(skin::muted_text),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(layout.px(14)),
+    )
 }
 
 fn buttons(launcher: &Launcher, actions: &[Action], layout: Layout) -> Element<'static, Message> {
@@ -721,7 +900,7 @@ fn folder_picker<'a>(
         .spacing(layout.px(7))
         .wrap(),
     );
-    panel(launcher, "Select WoW Forever folder", content, layout)
+    panel(launcher, "Select WoW Forever folder", None, content, layout)
 }
 
 fn login_form<'a>(
@@ -776,7 +955,7 @@ fn login_form<'a>(
         ),
         buttons.spacing(layout.px(7)).wrap(),
     ];
-    panel(launcher, "Configure Login", content, layout)
+    panel(launcher, "Configure Login", None, content, layout)
 }
 
 fn field<'a>(
@@ -904,6 +1083,7 @@ fn control<'a>(
         Action::Graphics => "Graphics",
         Action::ProtonVersion => PROTON_VERSION,
         Action::ProtonChoice(None) => "Automatic (Armada default)",
+        Action::Vela => "Vela",
         Action::LaunchChoice(LaunchChoice::RecommendedGraphics) => LaunchChoice::RECOMMENDED_LABEL,
         Action::Region(region) => region.label(),
         Action::Browse if !enabled => "Waiting for picker…",
@@ -947,6 +1127,7 @@ fn control_with_label<'a>(
         {
             skin::Button::Selected
         }
+        Action::Back if matches!(launcher.page, Page::Graphics | Page::Vela) => skin::Button::Red,
         Action::Play
         | Action::Install
         | Action::Update
@@ -958,7 +1139,11 @@ fn control_with_label<'a>(
     };
     let (size, height, horizontal_padding) = match action {
         Action::Play => (25, 56, 15),
-        Action::Region(_) | Action::LaunchChoice(_) | Action::ProtonChoice(_) => (15, 33, 8),
+        Action::LaunchChoice(LaunchChoice::Vela(_) | LaunchChoice::GameResolution(_))
+        | Action::Region(_)
+        | Action::ProtonChoice(_) => (15, 33, 8),
+        Action::LaunchChoice(_) => (14, 33, 8),
+        Action::Back if matches!(launcher.page, Page::Graphics | Page::Vela) => (16, 36, 20),
         Action::SaveLogin
         | Action::UseOnce
         | Action::ManualLogin
@@ -983,18 +1168,55 @@ fn control_with_label<'a>(
         style
     };
 
-    let content = text(label)
-        .font(SERIF)
-        .shaping(text::Shaping::Advanced)
-        .size(layout.px(size))
-        .width(if width == Shrink { Shrink } else { Fill })
-        .height(Fill)
-        .center();
     let padding = [layout.px(4), layout.px(horizontal_padding)];
-    let button = if kind == skin::Button::Red {
-        launcher.button_art.button(content, padding, style)
+    let button = if action == Action::Vela {
+        let mode = launcher.launch_preferences.unwrap_or_default().vela;
+        let status = launcher
+            .vela
+            .as_ref()
+            .map_or("Checking availability…", |vela| {
+                match vela.next_launch(Mode::Enhance) {
+                    Launch::Request(..) if vela.npu == Npu::Ready => "NPU ready",
+                    Launch::Request(..) => "NPU unavailable",
+                    Launch::Unavailable(Blocker::External) => "Managed externally",
+                    Launch::Unavailable(Blocker::LoaderOverride) => "Custom Vulkan paths",
+                    _ => "Vela unavailable",
+                }
+            });
+        button(
+            row![
+                text(label)
+                    .font(SERIF)
+                    .size(layout.px(size))
+                    .style(skin::accent_text),
+                Space::with_width(Fill),
+                text(tr_format(
+                    "{mode} · {status}",
+                    &[("mode", &tr(mode.label())), ("status", &tr(status))],
+                ))
+                .font(skin::body_font())
+                .shaping(text::Shaping::Advanced)
+                .size(layout.px(15)),
+                text("›").size(layout.px(size)).style(skin::accent_text),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(layout.px(8)),
+        )
+        .padding(padding)
+        .style(style)
     } else {
-        button(content).padding(padding).style(style)
+        let caption = text(label)
+            .font(SERIF)
+            .shaping(text::Shaping::Advanced)
+            .size(layout.px(size))
+            .width(if width == Shrink { Shrink } else { Fill })
+            .height(Fill)
+            .center();
+        if kind == skin::Button::Red {
+            launcher.button_art.button(caption, padding, style)
+        } else {
+            button(caption).padding(padding).style(style)
+        }
     };
     let button = button
         .width(width)
@@ -1019,14 +1241,20 @@ fn focus_bounds<'a>(
 fn panel<'a>(
     launcher: &Launcher,
     title: &'a str,
+    device: Option<&'a str>,
     content: Column<'a, Message>,
     layout: Layout,
 ) -> Element<'a, Message> {
-    let mut body = column![
-        title_text(title, layout.px(31)),
-        content.width(Fill).spacing(layout.px(10)),
-    ]
-    .spacing(layout.px(9));
+    let heading = row![title_text(title, layout.px(31))]
+        .push_maybe(device.map(|name| {
+            body_text(name, layout)
+                .width(Shrink)
+                .style(skin::muted_text)
+        }))
+        .align_y(Alignment::Center)
+        .spacing(layout.px(8));
+    let mut body =
+        column![heading, content.width(Fill).spacing(layout.px(10)),].spacing(layout.px(9));
     let actions = actions(launcher);
     if !actions.is_empty() {
         body = body.push(controller_legend(launcher, &actions, layout));

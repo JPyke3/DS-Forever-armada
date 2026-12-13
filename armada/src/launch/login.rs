@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Game, LaunchPreferences, Runtime, spawn_proton};
+use super::{Game, GameProcess, LaunchPreferences, Runtime, spawn_proton};
 
 const FILE_NAME: &str = "login.txt";
 const LIFETIME: Duration = Duration::from_secs(300);
@@ -223,7 +223,7 @@ impl LoginFile {
         log: &Path,
         preferences: LaunchPreferences,
         pad: Option<&crate::platform::pad_link::Session>,
-    ) -> Result<Child, String> {
+    ) -> Result<GameProcess, String> {
         if self.used {
             return Err("This temporary login has already been used.".into());
         }

@@ -11,12 +11,14 @@ use glib::{ChecksumType, compute_checksum_for_data};
 use regex::bytes::{Captures, Regex};
 
 use super::{
-    CHINA_SIGN_IN, Game, LaunchPreferences, Region, atomic_write, edit_profile, game_config,
+    CHINA_SIGN_IN, Game, GameResolution, LaunchPreferences, Region, atomic_write, edit_profile,
+    game_config,
 };
-use game_config::append;
+use game_config::{ResolutionJournal, append};
 
 const CONFIG: &str = "WTF/Config.wtf";
 const TEXTURE_JOURNAL: &str = "WTF/.armada-low-memory-graphics.json";
+const RESOLUTION_JOURNAL: &str = "WTF/.armada-game-resolution.json";
 const ADDONS: &str = "Interface/AddOns";
 
 static PORTAL: LazyLock<Regex> = LazyLock::new(|| {
@@ -100,12 +102,16 @@ pub(super) fn prepare(
     let mut changes = Vec::new();
     let config_path = PathBuf::from(CONFIG);
     let current = read_existing(game.flavor(), &config_path)?;
+    let saved_resolution = read_existing(game.flavor(), Path::new(RESOLUTION_JOURNAL))?
+        .map(|(data, mode)| ResolutionJournal::read(&data).map(|journal| (journal, mode)))
+        .transpose()?;
     let updated = configure(
         current.as_ref().map_or(&[], |(data, _)| data),
         game,
         region,
         region_selected,
         enhancements,
+        preferences.game_resolution.is_none() && saved_resolution.is_none(),
     );
     if game.product == "wowf" && china_portal(&updated) {
         return Err(invalid(CHINA_SIGN_IN));
@@ -170,6 +176,52 @@ pub(super) fn prepare(
     }
     if saved.is_some() && !preferences.low_memory_graphics {
         fs::remove_file(game.flavor().join(recovery))?;
+    }
+    prepare_resolution(
+        game.flavor(),
+        preferences.game_resolution.unwrap_or_default(),
+        saved_resolution,
+    )?;
+    Ok(())
+}
+
+fn prepare_resolution(
+    flavor: &Path,
+    resolution: GameResolution,
+    saved: Option<(ResolutionJournal, u32)>,
+) -> io::Result<()> {
+    if saved.is_none() && resolution == GameResolution::Default {
+        return Ok(());
+    }
+    let (mut config, mode) = read_existing(flavor, Path::new(CONFIG))?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Config.wtf disappeared."))?;
+    if saved
+        .as_ref()
+        .is_some_and(|(journal, _)| journal.is_current(&config, resolution))
+    {
+        return Ok(());
+    }
+    let config_path = flavor.join(CONFIG);
+    let journal_path = flavor.join(RESOLUTION_JOURNAL);
+    let directory = fs::File::open(config_path.parent().unwrap())?;
+    let write = |path: &Path, bytes: &[u8], mode| {
+        atomic_write(path, bytes, mode)?;
+        directory.sync_all()
+    };
+    if let Some((mut journal, journal_mode)) = saved {
+        let restored = journal.restore(&config)?;
+        if restored != config {
+            write(&journal_path, &journal.mark_pending()?, Some(journal_mode))?;
+            write(&config_path, &restored, Some(mode))?;
+            config = restored;
+        }
+        fs::remove_file(&journal_path)?;
+        directory.sync_all()?;
+    }
+    if let Some((mut journal, wanted)) = ResolutionJournal::apply(&config, resolution) {
+        write(&journal_path, &journal.mark_pending()?, None)?;
+        write(&config_path, &wanted, Some(mode))?;
+        write(&journal_path, &journal.mark_applied()?, None)?;
     }
     Ok(())
 }
@@ -355,6 +407,7 @@ fn configure(
     region: Region,
     region_selected: bool,
     enhancements: bool,
+    legacy_window_defaults: bool,
 ) -> Vec<u8> {
     static CVAR: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
@@ -421,6 +474,9 @@ fn configure(
         ("GamepadDisableTooltips", "1"),
         ("GamePadTurnWithCamera", "1"),
     ] {
+        if !legacy_window_defaults && matches!(key, "gxMaximize" | "gxWindowedResolution") {
+            continue;
+        }
         if !keys.contains(&key.as_bytes().to_ascii_lowercase()) {
             append(&mut config, key, value);
         }

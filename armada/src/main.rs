@@ -93,6 +93,12 @@ struct Options {
 
     #[arg(long, hide = true, requires_all = ["game_controls", "game_root"])]
     session_padding_fd: Option<std::os::fd::RawFd>,
+
+    #[arg(long, hide = true, requires_all = ["game_controls", "game_root", "session_vela_mode"])]
+    session_vela_status: Option<PathBuf>,
+
+    #[arg(long, hide = true, value_enum, requires = "session_vela_status")]
+    session_vela_mode: Option<launch::vela::Mode>,
 }
 
 fn main() {
@@ -146,7 +152,19 @@ fn run(options: Options, assets: PathBuf) -> Result<(), String> {
         let padding_log = options
             .session_padding_fd
             .and_then(launch::take_session_padding_log);
-        if companion::run(flavor, display, assets, options.game_controls, padding_log)? {
+        let vela_status = options
+            .session_vela_status
+            .zip(options.session_vela_mode)
+            .filter(|(_, mode)| *mode != launch::vela::Mode::Off)
+            .map(|(path, mode)| launch::vela::StatusFile { path, mode });
+        if companion::run(
+            flavor,
+            display,
+            assets,
+            options.game_controls,
+            padding_log,
+            vela_status,
+        )? {
             std::process::exit(launch::COMPANION_POWER_EXIT);
         }
         return Ok(());

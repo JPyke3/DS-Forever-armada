@@ -660,7 +660,7 @@ mod tests {
             false,
             None,
             REFERENCE_LAYOUT_SIZE,
-            settings::State::new(),
+            settings::State::new(None),
         );
         let path = profile.join("controller.json");
         app.controller.prefs = Preferences::read(&path).unwrap();
