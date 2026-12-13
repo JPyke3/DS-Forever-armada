@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::appearance::{Appearance, Presentation};
 use crate::appimage::{self, AppImage, RestartNotice};
-use crate::companion::controller::Glyphs;
+use crate::companion::controller::Display as ControllerDisplay;
 use crate::launch::{
     self, Game, LaunchChoice, LaunchPreferences, LoginCredentials, Region, Settings,
 };
@@ -246,7 +246,7 @@ struct Launcher {
     monitor_count: u32,
     quit_after_play: bool,
     input: Option<PadInput>,
-    pad_glyphs: Glyphs,
+    pad_display: ControllerDisplay,
     focus: Option<Action>,
     page: Page,
     overlay: Option<Overlay>,
@@ -312,7 +312,7 @@ impl Launcher {
                 || options.download
                 || options.update,
             input: None,
-            pad_glyphs: Glyphs::saved(),
+            pad_display: ControllerDisplay::for_launcher(),
             focus: None,
             page: Page::Working,
             overlay: None,

@@ -7,17 +7,14 @@ use serde_json::Value;
 use unicode_casefold::UnicodeCaseFold;
 
 use super::dashboard::Mode as DashboardMode;
-use super::{Companion, Message, Navigation, Page, focus, settings};
-use crate::input_controls::PadPress;
+use super::{Companion, Message, Page, focus, settings};
 use crate::localization::tr;
-use crate::platform::PadButton;
 use crate::rooms::chat;
 use crate::skin;
 use crate::terrain::MinimapZoom;
 
 mod docks;
-use docks::Direction;
-pub(super) use docks::{Part, Widget};
+mod preview;
 
 mod store;
 use store::{Edit, Store, decode_field};
@@ -40,13 +37,18 @@ impl Defaults {
     }
 }
 
-macro_rules! choices {
+macro_rules! saved_choices {
     ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
         pub(super) enum $name {
             $(#[serde(rename = $label)] $variant),+
         }
+    };
+}
 
+macro_rules! choices {
+    ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
+        saved_choices!($name { $($variant => $label),+ });
         impl $name {
             const OPTIONS: [(&str, Self); [$(Self::$variant),+].len()] = [$(
                 ($label, Self::$variant)
@@ -68,12 +70,12 @@ impl Rest {
 }
 
 choices!(Combat { Grow => "Grow", SameSize => "Same size", Top => "Top screen" });
-choices!(Quest {
+saved_choices!(Quest {
     AboveMap => "Above map", Map => "On map", FootMap => "Map foot",
     Chat => "Above chat", FootChat => "Chat foot",
     OverParty => "Over party", UnderParty => "Under party", Off => "Off",
 });
-choices!(CardSize { Small => "S", Medium => "M", Large => "L" });
+saved_choices!(CardSize { Small => "S", Medium => "M", Large => "L" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) enum CardLook {
@@ -104,7 +106,7 @@ pub(super) enum Pane {
 
 choices!(PartyGrow { Off => "Off", Fights => "In fights", Party => "Party mode on" });
 choices!(PartySize { Grow => "Grow", SameSize => "Same size" });
-choices!(Belt { Off => "Off", Chat => "Chat", Map => "Map", Across => "Across", Split => "Split" });
+saved_choices!(Belt { Off => "Off", Chat => "Chat", Map => "Map", Across => "Across", Split => "Split" });
 choices!(Edge { Above => "Above", Below => "Below" });
 
 macro_rules! record {
@@ -193,11 +195,8 @@ impl Layout {
         Self {
             combat: self.combat,
             cast_top: self.cast_top,
-            belt: if self.belt == Belt::Split {
-                Belt::Chat
-            } else {
-                self.belt
-            },
+            belt: self.belt,
+            belt_edge: self.belt_edge,
             belt_combat: self.belt_combat,
             ..Self::default()
         }
@@ -289,28 +288,9 @@ pub(super) enum HomeAction {
 impl HomeAction {
     fn prompt(self) -> &'static str {
         match self {
-            Self::Classic => "Reset this character’s Home to Classic?",
+            Self::Classic => "Reset this character’s Home layout?",
             Self::Share => "Replace every character’s Home layout with this one?",
         }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) enum DockEdit {
-    Bags(Option<Pane>),
-    Place(Quest),
-    Size(CardSize),
-}
-
-impl DockEdit {
-    fn apply(self, layout: &mut Layout, scene: Scene) {
-        let mut docks = layout.docks(scene);
-        match self {
-            Self::Bags(pane) => docks.bag_dock = pane,
-            Self::Place(dock) => docks.quest = dock,
-            Self::Size(size) => docks.card_size = size,
-        }
-        layout.set_docks(scene, docks);
     }
 }
 
@@ -319,13 +299,9 @@ pub(super) enum Event {
     Setting(Setting),
     Layout(LayoutChange),
     EditHome,
-    Hold(Option<Widget>),
-    Lift(Widget),
-    Drop,
-    Move(Direction),
+    Hold,
     TapQuest,
-    CycleSize,
-    Dock(Scene, DockEdit),
+    ShowQuest(Scene, bool),
     Preview(Scene),
     Save,
     Cancel,
@@ -344,17 +320,6 @@ struct Editor {
     initial: Layout,
     draft: Layout,
     scene: Scene,
-    lifted: Option<(Widget, Layout)>,
-}
-
-impl Editor {
-    fn lift(&mut self, widget: Widget) {
-        self.lifted = Some((widget, self.draft));
-    }
-
-    fn widget(&self) -> Option<Widget> {
-        self.lifted.map(|(widget, _)| widget)
-    }
 }
 
 pub(super) struct State {
@@ -479,57 +444,39 @@ impl Companion {
             }
             Event::Layout(change) if let Some(editor) = &mut bottom.editor => {
                 change.apply(&mut editor.draft);
-                editor.lifted = None;
-            }
-            Event::CycleSize
-                if let Some(editor) = &mut bottom.editor
-                    && editor.widget() == Some(Widget::Quest) =>
-            {
-                let size = match editor.draft.docks(editor.scene).card_size {
-                    CardSize::Small => CardSize::Medium,
-                    CardSize::Medium => CardSize::Large,
-                    CardSize::Large => CardSize::Small,
-                };
-                DockEdit::Size(size).apply(&mut editor.draft, editor.scene);
             }
             Event::TapQuest
                 if (self.page == Page::Home || self.display == super::Display::Single)
                     && self.log.world.in_world =>
             {
+                if self.display != super::Display::Single {
+                    return self.visit(super::navigation::Destination::Quests(
+                        crate::rooms::quests::Tab::Log,
+                    ));
+                }
                 let scene = self.dashboard.scene();
                 let character = bottom.character.clone();
                 if bottom.layout().docks(scene).card_size != CardSize::Large {
                     bottom.apply(Edit::Tap(character.as_deref(), scene));
                 }
             }
-            Event::Dock(_, DockEdit::Place(dock))
-                if dock.needs_party() && !self.dashboard.has_party() => {}
-            Event::Dock(scene, change) if let Some(editor) = &mut bottom.editor => {
-                change.apply(&mut editor.draft, scene);
-                if matches!(
-                    (change, editor.widget()),
-                    (DockEdit::Place(Quest::Off), Some(Widget::Quest))
-                        | (DockEdit::Bags(None), Some(Widget::Bags))
-                ) {
-                    editor.lifted = None;
-                }
+            Event::ShowQuest(scene, visible) if let Some(editor) = &mut bottom.editor => {
+                editor.draft.show_quest(scene, visible);
             }
-            Event::Dock(scene, change) if self.page == Page::Settings => {
+            Event::ShowQuest(scene, visible) if self.page == Page::Settings => {
                 let character = bottom.character.clone();
-                bottom.apply(Edit::Dock(character.as_deref(), scene, change));
+                bottom.apply(Edit::ShowQuest(character.as_deref(), scene, visible));
             }
-            Event::EditHome | Event::Hold(_) if self.log.world.in_world => {
-                let (origin, scene, lifted) = match (self.page, event) {
-                    (Page::Home, Event::Hold(widget)) if self.dashboard.can_hold(widget) => (
-                        super::EditorOrigin::Dashboard,
-                        self.dashboard.scene(),
-                        widget,
-                    ),
+            Event::EditHome | Event::Hold if self.log.world.in_world => {
+                let (origin, scene) = match (self.page, event) {
+                    (Page::Home, Event::Hold) if self.dashboard.can_hold() => {
+                        (super::EditorOrigin::Dashboard, self.dashboard.scene())
+                    }
                     (Page::HomeMenu, Event::EditHome) => {
-                        (super::EditorOrigin::Dashboard, Scene::Rest, None)
+                        (super::EditorOrigin::Dashboard, Scene::Rest)
                     }
                     (Page::Settings, Event::EditHome) => {
-                        (super::EditorOrigin::Settings, Scene::Rest, None)
+                        (super::EditorOrigin::Settings, Scene::Rest)
                     }
                     _ => return Task::none(),
                 };
@@ -538,31 +485,11 @@ impl Companion {
                     initial,
                     draft: initial,
                     scene,
-                    lifted: lifted.map(|widget| (widget, initial)),
                 });
                 return self.show(Page::EditHome(origin));
             }
-            Event::Lift(widget) if let Some(editor) = &mut bottom.editor => {
-                editor.lift(widget);
-            }
-            Event::Drop if let Some(editor) = &mut bottom.editor => {
-                editor.lifted = None;
-                return focus::set("edit-home-save");
-            }
-            Event::Move(direction)
-                if let Some(editor) = &mut bottom.editor
-                    && let Some(widget) = editor.widget() =>
-            {
-                editor.draft.move_widget(
-                    editor.scene,
-                    widget,
-                    direction,
-                    self.dashboard.has_party(),
-                );
-            }
             Event::Preview(scene) if let Some(editor) = &mut bottom.editor => {
                 editor.scene = scene;
-                editor.lifted = None;
             }
             Event::Save
                 if let Page::EditHome(origin) = self.page
@@ -605,22 +532,6 @@ impl Companion {
         Task::none()
     }
 
-    pub(super) fn edit_pad(&mut self, press: PadPress) -> Option<Task<Message>> {
-        let editor = self.settings.bottom.editor.as_mut()?;
-        let (_, before) = editor.lifted?;
-        let event = match press {
-            PadPress::Navigate(PadButton::Back) => {
-                editor.draft = before;
-                Event::Drop
-            }
-            PadPress::Navigate(PadButton::Accept) => Event::Drop,
-            PadPress::Navigate(button) => Event::Move(Direction::try_from(button).ok()?),
-            PadPress::FaceTop => Event::CycleSize,
-            _ => return None,
-        };
-        Some(self.update_bottom(event))
-    }
-
     pub(super) fn bottom_settings(&self) -> Column<'_, Message> {
         let bottom = &self.settings.bottom;
         let art = &self.button_art;
@@ -646,7 +557,7 @@ impl Companion {
             column![
                 action_button(
                     art,
-                    "Reset Home to Classic",
+                    "Reset Home layout",
                     bottom
                         .character
                         .as_ref()
@@ -737,21 +648,10 @@ impl Companion {
                 5,
                 [
                     Card::new(
-                        Picture::Quest(docks),
-                        "Focused quest",
-                        docks.quest.label(),
-                        quest_controls(docks, Scene::Rest, self.dashboard.has_party(), art),
-                    )
-                    .wide(),
-                    Card::new(
-                        Picture::Bags,
-                        "Bags widget",
-                        match docks.bag_dock {
-                            None => "Off",
-                            Some(Pane::Chat) => "Chat foot",
-                            Some(Pane::Map) => "Map foot",
-                        },
-                        bag_controls(docks, Scene::Rest),
+                        Picture::Quest,
+                        "Home objective at rest",
+                        enabled(docks.shows_quest()),
+                        quest_controls(docks, Scene::Rest),
                     ),
                     Card::new(
                         Picture::ResetHome,
@@ -786,37 +686,6 @@ impl Companion {
         .push_maybe((!bottom.feedback.is_empty()).then(|| settings::note(&bottom.feedback)))
     }
 
-    fn move_controls(&self, editor: &Editor) -> Element<'static, Message> {
-        let Some(widget) = editor.widget() else {
-            return settings::note(tr("Select a widget in the preview to move it.")).into();
-        };
-        let action = |label, direction| {
-            settings::control(&self.button_art, label, Event::Move(direction).into())
-        };
-        let arrows = row![
-            action("Left", Direction::Left),
-            action("Right", Direction::Right)
-        ]
-        .spacing(6);
-        let arrows = if matches!(widget, Widget::Chat | Widget::Map | Widget::Bags) {
-            arrows
-        } else {
-            arrows
-                .push(action("Up", Direction::Up))
-                .push(action("Down", Direction::Down))
-        };
-        column![
-            row![
-                skin::heading(tr(widget.label()), 21).width(Fill),
-                settings::control(&self.button_art, "Drop", Event::Drop.into()),
-            ]
-            .align_y(iced::Alignment::Center),
-            arrows,
-        ]
-        .spacing(4)
-        .into()
-    }
-
     pub(super) fn edit_home_view(&self, scale: f32) -> Element<'_, Message> {
         let Some(editor) = &self.settings.bottom.editor else {
             return self.settings_view();
@@ -825,13 +694,7 @@ impl Companion {
         let local = |value| Event::Layout(value).into();
         let docks = draft.docks(editor.scene);
         let mut layouts = column![
-            bag_controls(docks, editor.scene),
-            quest_controls(
-                docks,
-                editor.scene,
-                self.dashboard.has_party(),
-                &self.button_art
-            ),
+            quest_controls(docks, editor.scene),
             choice("Idle wings", draft.rest, Rest::OPTIONS, |value| local(
                 LayoutChange::Rest(value)
             )),
@@ -854,30 +717,27 @@ impl Companion {
                 |value| local(LayoutChange::CastTop(value)),
             ));
         }
-        layouts = layouts.push(if draft.party_grow == PartyGrow::Off {
-            column![settings::note("Party size in fights · Same size")]
-        } else {
-            choice(
+        if draft.party_grow == PartyGrow::Fights {
+            layouts = layouts.push(choice(
                 "Party size in fights",
                 draft.party_size,
                 PartySize::OPTIONS,
                 |value| local(LayoutChange::PartySize(value)),
-            )
-        });
+            ));
+        }
         layouts = layouts
-            .push(choice(
-                "Cast belt placement",
-                draft.belt,
-                Belt::OPTIONS,
-                |value| local(LayoutChange::Belt(value)),
-            ))
-            .push_maybe(
-                matches!(draft.belt, Belt::Chat | Belt::Map | Belt::Across).then(|| {
-                    choice("Cast belt edge", draft.belt_edge, Edge::OPTIONS, |value| {
-                        local(LayoutChange::Edge(value))
-                    })
-                }),
-            )
+            .push(toggle("Cast belt", draft.belt != Belt::Off, |enabled| {
+                local(LayoutChange::Belt(match (enabled, draft.belt) {
+                    (false, _) => Belt::Off,
+                    (true, Belt::Off) => Belt::Across,
+                    (true, current) => current,
+                }))
+            }))
+            .push_maybe((draft.belt != Belt::Off).then(|| {
+                choice("Cast belt edge", draft.belt_edge, Edge::OPTIONS, |value| {
+                    local(LayoutChange::Edge(value))
+                })
+            }))
             .push_maybe((draft.belt != Belt::Off).then(|| {
                 toggle("Show cast belt in combat", draft.belt_combat, |value| {
                     local(LayoutChange::BeltCombat(value))
@@ -889,37 +749,30 @@ impl Companion {
                 [("Show", true), ("Hide", false)],
                 |value| local(LayoutChange::Xp(value)),
             ));
-        let preview_height = 1080.0 - Navigation::BAR;
         let preview_scale = scale
             .min((self.viewport.width - 320.0) / 1240.0)
-            .min((self.viewport.height - 166.0) / preview_height)
+            .min((self.viewport.height - 90.0) / 1080.0)
             .max(0.01);
-        let prefs = self.settings.bottom.preferences();
-        let preview = column![self.dashboard.view(
-            &self.dashboard_map,
-            &self.rooms.chat,
-            preview_scale,
-            self.controller.display(),
-            draft,
-            prefs,
-            &self.log.world.fields,
-            None,
-            None,
-            DashboardMode::Preview {
-                scene: editor.scene,
-                lifted: editor.widget()
-            }
-        ),]
+        let preview = column![
+            self.home_strip(preview_scale),
+            self.dashboard.view(
+                &self.dashboard_map,
+                preview_scale,
+                self.controller.display(),
+                draft,
+                self.settings.bottom.preferences(),
+                None,
+                self.start(preview_scale),
+                DashboardMode::Preview(editor.scene),
+            ),
+        ]
         .push_maybe(draft.xp_bar.then(|| {
             self.dashboard
-                .dock_track(Navigation::TRACK * preview_scale, false)
+                .dock_track(super::Navigation::TRACK * preview_scale, false)
         }))
-        .width(Fill)
-        .height(preview_height * preview_scale);
-        let controls = container(self.move_controls(editor))
-            .width(Fill)
-            .padding(12)
-            .style(skin::panel);
+        .width(1240. * preview_scale)
+        .height(1080. * preview_scale);
+        let preview = Element::new(preview::ReadOnlyPreview(preview.into()));
         let context = if self.settings.bottom.character.is_some() {
             "Current character’s layout"
         } else {
@@ -965,7 +818,7 @@ impl Companion {
                     .width(296)
                     .padding(8)
                     .style(skin::panel),
-                    column![preview, controls].spacing(12).width(Fill),
+                    container(preview).center(Fill),
                 ]
                 .spacing(8)
                 .height(Fill),
@@ -983,52 +836,10 @@ impl Companion {
     }
 }
 
-fn bag_controls(docks: Docks, scene: Scene) -> Column<'static, Message> {
-    choice(
-        "Bags widget",
-        docks.bag_dock,
-        [
-            ("Off", None),
-            ("Chat foot", Some(Pane::Chat)),
-            ("Map foot", Some(Pane::Map)),
-        ],
-        |pane| Event::Dock(scene, DockEdit::Bags(pane)).into(),
-    )
-}
-
-fn quest_controls(
-    docks: Docks,
-    scene: Scene,
-    party: bool,
-    art: &skin::ButtonArt,
-) -> Column<'static, Message> {
-    let choices: Vec<_> = Quest::OPTIONS
-        .into_iter()
-        .map(|(_, q)| q)
-        .filter(|q| party || !q.needs_party() || *q == docks.quest)
-        .collect();
-    let index = choices.iter().position(|&q| q == docks.quest).unwrap();
-    let step = |label, index: usize| {
-        settings::control(
-            art,
-            label,
-            Event::Dock(scene, DockEdit::Place(choices[index % choices.len()])).into(),
-        )
-    };
-    column![
-        text(tr("Focused quest")).size(15),
-        row![
-            step("−", index + choices.len() - 1),
-            text(tr(docks.quest.label())).width(Fill).center(),
-            step("+", index + 1),
-        ]
-        .align_y(iced::Alignment::Center)
-        .spacing(6),
-        choice("Card size", docks.card_size, CardSize::OPTIONS, |size| {
-            Event::Dock(scene, DockEdit::Size(size)).into()
-        }),
-    ]
-    .spacing(4)
+fn quest_controls(docks: Docks, scene: Scene) -> Column<'static, Message> {
+    toggle("Home objective", docks.shows_quest(), |show| {
+        Event::ShowQuest(scene, show).into()
+    })
 }
 
 fn action_button(
@@ -1087,6 +898,45 @@ fn stepper(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tapping_the_home_objective_opens_quests_without_changing_legacy_layouts() {
+        use crate::companion::{Display, REFERENCE_LAYOUT_SIZE, navigation::Destination};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bottom-screen.json");
+        let profile = r#"{"default_home":{
+            "bag_dock":"Map", "chat_side":"Left", "quest":"On map", "rest":"Thin row",
+            "combat_docks":{"quest":"Above chat"}, "party_docks":{"quest":"Under party"}
+        }}"#;
+        std::fs::write(&file, profile).unwrap();
+        let mut settings = settings::State::new();
+        settings.bottom = State::new(&dir.path().join("companion-settings.json"));
+        let (mut app, _) = Companion::new(
+            dir.path().into(),
+            Display::Windowed,
+            Display::Windowed,
+            dir.path().into(),
+            false,
+            None,
+            REFERENCE_LAYOUT_SIZE,
+            settings,
+        );
+        app.log.world.in_world = true;
+        app.log.world.fields = serde_json::json!({
+            "quests": {"focus":23,"list":[{"id":23,"title":"Delivery","watch":1}]}
+        });
+        app.dashboard.update(
+            &app.log.world.fields,
+            &app.log.world.docs,
+            std::time::Instant::now(),
+        );
+        let _ = app.update(Event::TapQuest.into());
+        assert_eq!(
+            app.destination(),
+            Destination::Quests(crate::rooms::quests::Tab::Log)
+        );
+        assert_eq!(std::fs::read_to_string(file).unwrap(), profile);
+    }
 
     #[test]
     fn idle_wing_choices_keep_the_saved_layout_names() {

@@ -218,7 +218,7 @@ impl State {
             Layout::Overview => tr("Overview"),
             Layout::Details => tr("Details"),
         };
-        options.push((Event::Layout, layout.into(), "Y".into()));
+        options.push((Event::Layout, layout.into(), String::new()));
         options
     }
 
@@ -290,9 +290,10 @@ impl State {
         art: &Art,
         controls: Option<&InputControls>,
         animate: bool,
+        display: controller::Display,
     ) -> Pane<'static> {
         if let Some((menu, active)) = &self.menu {
-            return self.menu_view(*menu, active, doc);
+            return self.menu_view(*menu, active, doc, display);
         }
 
         let mut page = column![].height(Fill);
@@ -386,7 +387,13 @@ impl State {
         page.push(nav.view(false)).into()
     }
 
-    fn menu_view(&self, menu: Menu, active: &Event, doc: &Value) -> Pane<'static> {
+    fn menu_view(
+        &self,
+        menu: Menu,
+        active: &Event,
+        doc: &Value,
+        display: controller::Display,
+    ) -> Pane<'static> {
         let title = match menu {
             Menu::Social => tr("Social"),
             Menu::Filters => tr("Filter friends"),
@@ -401,6 +408,11 @@ impl State {
         for pair in options.chunks(2) {
             let mut line = row![].width(Fill).height(Fill);
             for (event, label, meta) in pair {
+                let meta = if *event == Event::Layout {
+                    display.command_badge(controller::Face::Y).symbol
+                } else {
+                    meta.as_str()
+                };
                 let content = row![
                     container(style::title(label, 22.5, color("#ffedc2"))).width(Fill),
                     style::label(meta, 16.).color(color("#d4c2a0")),

@@ -317,7 +317,7 @@ impl State {
             .align_y(Alignment::Center);
         let command = |face, caption| {
             row![
-                ButtonGlyph::Face(display.glyphs.badge(face)).view(23.),
+                ButtonGlyph::Face(display.command_badge(face)).view(23.),
                 text(tr(caption)).size(16),
             ]
             .align_y(Alignment::Center)

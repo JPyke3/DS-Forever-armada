@@ -516,7 +516,7 @@ impl State {
         &self,
         world: &World,
         art: &Art,
-        glyphs: controller::Glyphs,
+        display: controller::Display,
         map: &'a TerrainView,
         standalone: bool,
     ) -> Pane<'a> {
@@ -533,10 +533,13 @@ impl State {
                 if !standalone {
                     return bar;
                 }
-                bar =
-                    bar.push_maybe(inspect.map(|key| {
-                        shortcut(glyphs.badge(Face::A), "Details", Action::Inspect(key))
-                    }));
+                bar = bar.push_maybe(inspect.map(|key| {
+                    shortcut(
+                        display.command_badge(Face::A),
+                        "Details",
+                        Action::Inspect(key),
+                    )
+                }));
             }
             bar = bar.push(iced::widget::horizontal_space());
             let other = if self.tab == Tab::Log {
@@ -546,7 +549,7 @@ impl State {
             };
             if tabs.contains(&other) {
                 bar = bar.push(shortcut(
-                    glyphs.badge(Face::X),
+                    display.command_badge(Face::X),
                     if other == Tab::Log {
                         "Quests"
                     } else {
@@ -557,7 +560,7 @@ impl State {
             }
             if tabs.contains(&Tab::Polestar) {
                 bar = bar.push(shortcut(
-                    glyphs.badge(Face::Y),
+                    display.command_badge(Face::Y),
                     "Polestar",
                     Action::OpenTab(Tab::Polestar),
                 ));
@@ -579,7 +582,11 @@ impl State {
                 {
                     let detail = column![]
                         .push_maybe(standalone.then(|| {
-                            shortcut(glyphs.badge(Face::B), "Quests", Action::CloseDetail)
+                            shortcut(
+                                display.command_badge(Face::B),
+                                "Quests",
+                                Action::CloseDetail,
+                            )
                         }))
                         .push(details(quest_detail(quest, doc, art)))
                         .spacing(6);
@@ -595,14 +602,14 @@ impl State {
             Tab::Polestar => self.guide.view(
                 &world.docs.polestar,
                 art,
-                standalone.then_some(glyphs),
+                standalone.then_some(display),
                 map,
                 self.options.inline,
             ),
             Tab::Questie => column![self.book.view(
                 &world.docs.questie,
                 count(&world.fields["map"]["mapID"]),
-                glyphs.badge(Face::A),
+                display.command_badge(Face::A),
             )]
             .push_maybe(standalone.then(|| shortcuts(None)))
             .spacing(4)

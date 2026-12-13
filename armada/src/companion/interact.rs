@@ -1,4 +1,4 @@
-use super::*;
+use super::{controller::Face, *};
 use crate::input_controls::interact::Action;
 use crate::world::{
     Dialog,
@@ -475,7 +475,8 @@ impl Companion {
 
     fn space_card<'a>(&'a self, space: &'a SpaceWindow) -> Element<'a, Message> {
         let rev = self.interact.revision;
-        let command = |label: &'static str, action, available| -> Element<'a, Message> {
+        let display = self.controller.display();
+        let command = |label: String, action, available| -> Element<'a, Message> {
             let face = button(text(label)).padding([9, 16]);
             if available
                 && self.controls.as_ref().is_some_and(|controls| {
@@ -508,15 +509,15 @@ impl Companion {
         ]
         .spacing(10);
         if space.disenchant.is_some() {
-            head = head.push(command("Disenchant", Action::Disenchant, true));
+            head = head.push(command("Disenchant".into(), Action::Disenchant, true));
         }
         head = head.push(command(
             if space.rare {
-                "No"
+                "No".into()
             } else if self.profession_space_action(Action::Back).is_some() {
-                "Back to recipe"
+                "Back to recipe".into()
             } else {
-                "B   Back"
+                display.command_label(Face::B, "{button}   Back")
             },
             Action::Back,
             space.back.is_some(),
@@ -530,7 +531,7 @@ impl Companion {
                     .push(skin::heading(format!("Permanently delete {}?", e.name), 20))
                     .push(text(&e.detail))
                     .push(command(
-                        "A   Yes, delete",
+                        display.command_label(Face::A, "{button}   Yes, delete"),
                         Action::Finish(target),
                         e.cell.is_some() && !space.blocked,
                     ));
@@ -618,25 +619,26 @@ impl Companion {
                 && !self.interact.acknowledged
                 && self.controls.is_none()
             {
-                "Hold complete · Preview only"
+                "Hold complete · Preview only".into()
             } else if self.interact.sent.is_some() {
                 if space.quest_log {
-                    "Abandoning quest…"
+                    "Abandoning quest…".into()
                 } else {
-                    "Deleting item…"
+                    "Deleting item…".into()
                 }
             } else if space.quest_log {
-                "Hold A to abandon"
+                display.command_label(Face::A, "Hold {button} to abandon")
             } else if fraction >= 1. {
-                "Let go to delete"
+                "Let go to delete".into()
             } else {
-                "Hold A to delete"
+                display.command_label(Face::A, "Hold {button} to delete")
             };
             let status = self
                 .controls
                 .as_ref()
                 .and_then(InputControls::interact_error)
                 .or(space.status.as_deref())
+                .map(str::to_owned)
                 .unwrap_or(hint);
             content = content
                 .push(skin::heading(status, 19))
@@ -659,6 +661,7 @@ impl Companion {
     }
 
     fn dialog_card<'a>(&'a self, d: &'a Dialog) -> Element<'a, Message> {
+        let display = self.controller.display();
         let mut content = column![skin::heading(
             d.text.as_deref().unwrap_or("World of Warcraft"),
             23
@@ -674,6 +677,8 @@ impl Companion {
             && !d.pad_ab
             && let Some(key) = &d.focus_key
         {
+            let key =
+                Face::for_key(key).map_or(key.as_str(), |face| display.command_badge(face).symbol);
             content = content.push(text(format!("{key}  Focus dialog")));
         }
         let mut choices = row![].spacing(10);
@@ -681,25 +686,30 @@ impl Companion {
             let label = b.label.as_deref().unwrap_or("…");
             let primary = d.answer("PAD1") == Some(b.slot);
             let hint = if primary {
-                "A   "
+                Some(Face::A)
             } else if d.answer("PAD2") == Some(b.slot) {
-                "B   "
+                Some(Face::B)
             } else {
-                ""
+                None
             };
-            let face = button(text(format!("{hint}{label}")).size(17))
-                .padding([10, 18])
-                .style(move |theme, status| {
-                    skin::button_style(
-                        theme,
-                        if primary {
-                            skin::Button::Selected
-                        } else {
-                            skin::Button::Bronze
-                        },
-                        status,
-                    )
-                });
+            let label = hint.map_or_else(
+                || label.to_owned(),
+                |face| format!("{}   {label}", display.command_badge(face).symbol),
+            );
+            let face =
+                button(text(label).size(17))
+                    .padding([10, 18])
+                    .style(move |theme, status| {
+                        skin::button_style(
+                            theme,
+                            if primary {
+                                skin::Button::Selected
+                            } else {
+                                skin::Button::Bronze
+                            },
+                            status,
+                        )
+                    });
             let choice = if self.controls.is_some()
                 && self
                     .log

@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use super::{Companion, Message, settings};
 use crate::launch::Settings;
+use crate::localization::tr_format;
 use crate::skin::ButtonArt;
 
 mod glyph;
@@ -274,6 +275,10 @@ fn face_index(index: usize, swap: bool) -> usize {
 }
 
 impl Display {
+    pub(crate) fn for_launcher() -> Self {
+        State::new().launcher_display()
+    }
+
     pub(crate) fn at_position(self, index: usize) -> usize {
         face_index(index, self.steam_swapped)
     }
@@ -288,6 +293,15 @@ impl Display {
 
     pub(crate) fn position_of(self, slot: usize) -> usize {
         self.at_position(slot)
+    }
+
+    pub(crate) fn command_badge(self, face: Face) -> Badge {
+        let position = self.position_of(4 + face as usize);
+        self.badge_at(position).expect("face position has a badge")
+    }
+
+    pub(crate) fn command_label(self, face: Face, caption: &str) -> String {
+        tr_format(caption, &[("button", &self.command_badge(face).symbol)])
     }
 }
 
@@ -304,6 +318,16 @@ impl Face {
         slot.checked_sub(4)
             .and_then(|index| [Self::X, Self::Y, Self::B, Self::A].get(index).copied())
     }
+
+    pub(crate) fn for_key(key: &str) -> Option<Self> {
+        match key {
+            "PAD1" => Some(Self::A),
+            "PAD2" => Some(Self::B),
+            "PAD3" => Some(Self::X),
+            "PAD4" => Some(Self::Y),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -315,13 +339,6 @@ pub(crate) struct Badge {
 }
 
 impl Glyphs {
-    pub(crate) fn saved() -> Self {
-        Preferences::read(&Preferences::path())
-            .unwrap_or_default()
-            .glyphs
-            .unwrap_or_default()
-    }
-
     pub(crate) fn badge(self, face: Face) -> Badge {
         let (letter, shape, name) = match face {
             Face::X => ("X", "□", "Square"),
@@ -397,9 +414,21 @@ impl State {
     }
 
     pub(super) fn display(&self) -> Display {
+        self.display_with_default(true)
+    }
+
+    fn launcher_display(&self) -> Display {
+        // Launcher navigation already uses positional buttons from native input.
+        Display {
+            steam_swapped: false,
+            ..self.display_with_default(false)
+        }
+    }
+
+    fn display_with_default(&self, nintendo_default: bool) -> Display {
         Display {
             nintendo: match self.prefs.location.unwrap_or_default() {
-                Location::Auto => self.thor || self.steam_swap.unwrap_or(true),
+                Location::Auto => self.thor || self.steam_swap.unwrap_or(nintendo_default),
                 Location::Nintendo => true,
                 Location::Xbox => false,
             },
@@ -426,6 +455,7 @@ impl State {
         let glyphs = prefs.glyphs.unwrap_or_default();
         let hold = prefs.hold.unwrap_or_default();
         let numbers = prefs.cooldown_numbers.unwrap_or_default();
+        let accept = self.display().command_badge(Face::A).symbol;
         let locations = [
             ("Automatic", Location::Auto),
             ("Nintendo", Location::Nintendo),
@@ -504,11 +534,11 @@ impl State {
                 open,
                 5,
                 [
-                    wheel_card(Kind::Pause, "Pause menu · F6", prefs),
-                    wheel_card(Kind::Item, "Item wheel · F7", prefs),
-                    wheel_card(Kind::Spell, "Spell wheel · F8", prefs),
-                    wheel_card(Kind::Left, "Left class radial · F9", prefs),
-                    wheel_card(Kind::Right, "Right class radial · F10", prefs),
+                    wheel_card(Kind::Pause, "Pause menu · F6", prefs, accept),
+                    wheel_card(Kind::Item, "Item wheel · F7", prefs, accept),
+                    wheel_card(Kind::Spell, "Spell wheel · F8", prefs, accept),
+                    wheel_card(Kind::Left, "Left class radial · F9", prefs, accept),
+                    wheel_card(Kind::Right, "Right class radial · F10", prefs, accept),
                 ]
             ),
             note("Item, spell, and class radial picks show details from WoW."),
@@ -527,7 +557,7 @@ impl Companion {
             Ok(prefs) => {
                 self.controller.prefs = prefs;
                 self.pause
-                    .set_glyphs(&self.assets, self.controller.display().glyphs);
+                    .set_display(&self.assets, self.controller.display());
                 self.settings.feedback.clear();
             }
             Err(error) => {
@@ -562,10 +592,18 @@ fn selected<T: PartialEq, const N: usize>(
         .map_or("", |(label, _)| label)
 }
 
-fn wheel_card(kind: Kind, title: &'static str, prefs: &Preferences) -> settings::Card<'static> {
+fn wheel_card(
+    kind: Kind,
+    title: &'static str,
+    prefs: &Preferences,
+    accept: &'static str,
+) -> settings::Card<'static> {
     let rules = prefs.rules(kind);
     let open_options = [("Tap", Some(Open::Tap)), ("Hold", Some(Open::Hold))];
-    let pick_options = [("A", Some(Pick::Accept)), ("Release", Some(Pick::Release))];
+    let pick_options = [
+        (accept, Some(Pick::Accept)),
+        ("Release", Some(Pick::Release)),
+    ];
     let change_open = |choice| Change::Open(kind, choice);
     let change_pick = |choice| Change::Pick(kind, choice);
     let (open, pick) = if kind == Kind::Spell {
@@ -668,6 +706,61 @@ mod tests {
         state.steam_swap = Some(true);
         assert_eq!(state.display().at_position(7), 6);
         assert_eq!(letters(state.display()), ["Y", "X", "A", "B"]);
+    }
+
+    #[test]
+    fn start_ring_back_prompt_matches_the_physical_spell_wing() {
+        let profile = tempfile::tempdir().unwrap();
+        fs::write(
+            profile.path().join("controller.json"),
+            r#"{"glyphs":"nintendo"}"#,
+        )
+        .unwrap();
+        let mut app = in_world_companion(profile.path());
+        app.controller.thor = true;
+
+        for (steam_swap, position, glyphs, symbol) in [
+            (Some(false), 6, Glyphs::Nintendo, "A"),
+            (Some(true), 7, Glyphs::Nintendo, "B"),
+            (Some(false), 6, Glyphs::PlayStation, "×"),
+        ] {
+            app.controller.steam_swap = steam_swap;
+            let _ = app.update_controller(Change::Glyphs(glyphs));
+            let wing = app.controller.display().badge_at(position).unwrap();
+            assert_eq!(wing.symbol, symbol);
+            assert_eq!(app.pause.back_badge().0.symbol, wing.symbol);
+        }
+    }
+
+    #[test]
+    fn face_prompts_apply_steam_swap_only_to_game_commands() {
+        let mut state = State {
+            path: PathBuf::new(),
+            prefs: Preferences::default(),
+            steam_swap: None,
+            thor: false,
+        };
+        let symbols = |display: Display| {
+            [Face::A, Face::B, Face::X, Face::Y].map(|face| display.command_badge(face).symbol)
+        };
+        assert_eq!(symbols(state.launcher_display()), ["A", "B", "X", "Y"]);
+
+        state.thor = true;
+        state.prefs.glyphs = Some(Glyphs::Nintendo);
+        state.steam_swap = Some(false);
+        assert_eq!(symbols(state.display()), ["B", "A", "Y", "X"]);
+        state.steam_swap = Some(true);
+        assert_eq!(symbols(state.display()), ["A", "B", "X", "Y"]);
+        assert_eq!(symbols(state.launcher_display()), ["B", "A", "Y", "X"]);
+
+        state.prefs.location = Some(Location::Xbox);
+        state.steam_swap = Some(false);
+        state.prefs.glyphs = Some(Glyphs::Xbox);
+        assert_eq!(symbols(state.display()), ["A", "B", "X", "Y"]);
+        state.prefs.glyphs = Some(Glyphs::PlayStation);
+        assert_eq!(symbols(state.display()), ["×", "○", "□", "△"]);
+        state.steam_swap = Some(true);
+        assert_eq!(symbols(state.display()), ["○", "×", "△", "□"]);
     }
 
     #[test]

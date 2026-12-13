@@ -980,14 +980,14 @@ fn controller_legend(
     if actions.len() > 1 {
         legend = legend.push(hint(
             "✚",
-            launcher.pad_glyphs.badge(Face::A).ink,
+            launcher.pad_display.command_badge(Face::A).ink,
             "Navigate",
         ));
     }
-    let select = launcher.pad_glyphs.badge(Face::A);
+    let select = launcher.pad_display.command_badge(Face::A);
     legend = legend.push(hint(select.symbol, select.ink, "Select"));
     if let Some((_, label)) = back_shortcut(&launcher.page, launcher.overlay.is_some(), actions) {
-        let back = launcher.pad_glyphs.badge(Face::B);
+        let back = launcher.pad_display.command_badge(Face::B);
         legend = legend.push(hint(back.symbol, back.ink, label));
     }
     legend.wrap().into()

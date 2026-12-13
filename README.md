@@ -65,15 +65,26 @@ In Thor Gaming Mode, the upper display shows setup, Battle.net entry, and the la
 
 On a single Steam display with X11 or XWayland, the companion appears over the game when you enter the world. Tap **Chat**, **Quests**, the map or **Bags** to open a room. In Chat, **Type** opens the companion keyboard. On the map, **Y** switches between the compact view and the larger map with buffs, debuffs and mail. Press **B** to close a detail or return to the game. Hold a party row to set focus. Starting Armada outside Steam on one display keeps the companion windowed.
 
-In Desktop Mode or Gaming Mode, press **Start** while WoW has focus and you're out of combat to open the companion's ring. Aim at a room and let the stick return to center. Use the bumpers to change ring pages and the D-pad for the four shortcuts below the ring. To confirm with **A**, set **Settings → Controller → Pause menu → Pick** to **A**.
+In Desktop Mode or Gaming Mode, press **Start** while WoW has focus and you're out of combat to open the companion's ring. Aim at a room and let the stick return to center. Use the bumpers to change ring pages and the D-pad for the four shortcuts below the ring. To confirm with a button, choose the button under **Settings → Controller → Pause menu → Pick**.
 
-On two screens, tap **Browse** on Home or press **Select** to return to the last main room. The shortcut uses the default UI-focus key when it's available. Party mode and pending invitations keep priority. Tap the room title or press **Start** to reopen the ring. **B** closes a detail or returns Home. Combat returns the controller to WoW.
+On two screens, tap **Browse** on Home or press **Select** to return to the last main room. The shortcut uses the default UI-focus key when it's available. Party mode and pending invitations keep priority. Tap the room title or press **Start** to reopen the ring. Combat returns the controller to WoW.
 
-- **Bumpers** follow the room names in the header. In Polestar, **X** opens all steps and **Y** opens the actions. The header then shows the neighboring action groups.
-- **Triggers** or a horizontal swipe turn pages in Bags, Spellbook and Friends. Use the D-pad within the grid and **A** to inspect. Press **Y** for filters, then **Y** again to switch between Overview and Details. **X** opens item options, spell binding or social actions.
-- **Settings → Bottom screen** controls idle wing layout, wing size and the Home target. **Settings → General → Motion** reduces room transitions. Home displays health and power bars only when the game supplies current values.
+- **Bumpers** follow the room names in the header. In Polestar, the header also shows neighboring action groups.
+- **Triggers** or a horizontal swipe turn pages in Bags, Spellbook and Friends. Use the D-pad within the grid. Press the filter button twice to switch between Overview and Details.
+- **Settings → Bottom screen** controls idle wing layout, wing size and the Home target. **Settings → General → Motion** reduces room transitions.
 
-Home and **Chat** share the selected tab. Drafts stay with their destinations. On **All**, use **Send to** to choose a destination. Check the recipient before pressing **Send**. Standalone mode offers **Copy draft**. Whispers opened from a player menu stay copy-only until you explicitly choose a destination.
+The prompts between the spell wings follow the same physical button layout as the wings. With the standard Steam Input mapping, use these buttons.
+
+| Action | Nintendo | Xbox |
+| --- | --- | --- |
+| Inspect or select | B | A |
+| Back or Home | A | B |
+| Item options, Bind, social actions or Polestar steps | Y | X |
+| Filter or Polestar actions | X | Y |
+
+Home shows player health and power above the map. A selected target appears on the right. A tilde (`~`) marks a player estimate. A striped bar with `?` means WoW has withheld the current value.
+
+Open **Chat** or **Bags** from the Start ring. Home also offers a Chat shortcut when the target panel is empty. Drafts stay with their destinations. On **All**, use **Send to** to choose a destination. Check the recipient before pressing **Send**. Standalone mode offers **Copy draft**. Whispers opened from a player menu stay copy-only until you explicitly choose a destination.
 
 When you press **Send**, the add-on writes the message text and destination to the local game log (`Logs/General.log`) so Armada can check them before delivery. The record can remain even if sending fails. Review the log before sharing it.
 

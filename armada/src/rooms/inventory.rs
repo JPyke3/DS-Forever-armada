@@ -1,9 +1,7 @@
 pub(super) mod browse;
 
-use crate::input_controls::{
-    InputControls,
-    bags::{Action, Item},
-};
+use crate::companion::controller::{self, Face};
+use crate::input_controls::{InputControls, bags::Action};
 use crate::localization::{tr, tr_format};
 
 use super::{
@@ -99,25 +97,14 @@ pub(super) fn quest_lines(item: &Value, doc: &Value) -> Vec<(String, Color)> {
 }
 
 #[derive(Default)]
-pub(crate) struct Bag<'a> {
+struct Bag<'a> {
     slots: usize,
-    pub(crate) info: Option<&'a Value>,
+    info: Option<&'a Value>,
     items: BTreeMap<usize, &'a Value>,
     duplicates: BTreeSet<usize>,
 }
 
-impl<'a> Bag<'a> {
-    pub(crate) fn contents(&self) -> impl Iterator<Item = (Item, &'a Value)> + '_ {
-        self.items.iter().filter_map(|(slot, &row)| {
-            if self.duplicates.contains(slot) {
-                return None;
-            }
-            Some((Item::parse(row)?, row))
-        })
-    }
-}
-
-pub(crate) fn inventory(doc: &Value) -> BTreeMap<u64, Bag<'_>> {
+fn inventory(doc: &Value) -> BTreeMap<u64, Bag<'_>> {
     let mut bags = BTreeMap::<u64, Bag<'_>>::new();
     for info in rows(&doc["bags"], MAX_SLOTS as usize) {
         if let (Some(id), Some(slots)) = (
@@ -283,9 +270,10 @@ pub(super) fn bags<'a>(
     art: &Art,
     state: &'a BagState,
     controls: Option<&'a InputControls>,
+    display: controller::Display,
 ) -> Bags<'a> {
     let actions = BagActions::new(fields, controls);
-    if let Some(grid) = actions.disenchant(art) {
+    if let Some(grid) = actions.disenchant(art, display) {
         return Bags {
             header: column![],
             grid,
@@ -425,7 +413,8 @@ pub(super) fn bags<'a>(
                     }
                     let selected = selected == Some((id, slot));
                     if selected && !grouped_view && !actions.modal() {
-                        inspection = Some(item_card(&actions, item, Message::BagItem(None)));
+                        inspection =
+                            Some(item_card(&actions, item, Message::BagItem(None), display));
                     }
                     hint(
                         press(
@@ -526,11 +515,14 @@ pub(super) fn bags<'a>(
                     row(buttons).spacing(4).wrap(),
                     search,
                     if trash && !actions.modal() {
-                        actions.button("Y  Suggested", Action::Suggested)
+                        actions.button(
+                            display.command_label(Face::Y, "{button}  Suggested"),
+                            Action::Suggested,
+                        )
                     } else {
                         actions.button("Sort", Action::Sort)
                     },
-                    actions.trash_button(),
+                    actions.trash_button(display),
                 ]
                 .push_maybe(
                     (!trash && doc["de"].is_object())
@@ -595,7 +587,12 @@ fn stack_size(item: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn item_card<'a>(actions: &BagActions<'a>, item: &'a Value, close: Message) -> Column<'a, Message> {
+fn item_card<'a>(
+    actions: &BagActions<'a>,
+    item: &'a Value,
+    close: Message,
+    display: controller::Display,
+) -> Column<'a, Message> {
     let details = [
         if item["cls"] == 12 || item["itype"] == "Quest" {
             String::new()
@@ -619,7 +616,7 @@ fn item_card<'a>(actions: &BagActions<'a>, item: &'a Value, close: Message) -> C
     for (line, tint) in quest_lines(item, actions.doc) {
         add_text(&mut card, line, tint);
     }
-    actions.inspect(card, item)
+    actions.inspect(card, item, display)
 }
 
 fn inspect<'a>(

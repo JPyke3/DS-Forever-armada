@@ -70,7 +70,7 @@ pub(in crate::companion) fn card_row<'a>(
         let (action, id, detail) = match card.body {
             Body::Open(action, id) => (action, Some(id), None),
             Body::Expand(controls) => {
-                let key = card.picture.key();
+                let key = card.picture;
                 (
                     Message::Settings(Event::ToggleCard(key)),
                     None,

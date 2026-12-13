@@ -8,8 +8,8 @@ use std::path::Path;
 use iced::widget::{canvas, image};
 use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, font, mouse, touch};
 
-use super::{Destination, Tab, bundled_image, draw_glyph, icon_art, kit_art};
-use crate::companion::controller::{Badge, Face, Glyphs};
+use super::{Destination, SKY, Tab, bundled_image, draw_glyph, icon_art, kit_art};
+use crate::companion::controller::{Badge, Display, Face};
 use crate::companion::{
     BUFFS, CALENDAR, CHAT, COLLECTIONS, LEFT_ROOMS, LEGACY, Message, Page, RIGHT_ROOMS, paint,
 };
@@ -154,16 +154,16 @@ pub(in crate::companion) struct PauseWheel {
     screens: Screens,
     art: HashMap<&'static str, image::Handle>,
     stone: image::Handle,
-    sky: image::Handle,
     swirl: image::Handle,
-    glyphs: Glyphs,
+    display: Display,
     back: Option<image::Handle>,
     badge: Badge,
 }
 
 impl PauseWheel {
-    pub(in crate::companion) fn new(assets: &Path, glyphs: Glyphs) -> Self {
-        let badge = glyphs.badge(Face::B);
+    pub(in crate::companion) fn new(assets: &Path, display: Display) -> Self {
+        art::prepare();
+        let badge = display.command_badge(Face::B);
         Self {
             polestar: false,
             questie: false,
@@ -197,20 +197,19 @@ impl PauseWheel {
                 })
                 .collect(),
             stone: bundled_image(include_bytes!("../../../art/home_stone_rough_b.png")),
-            sky: bundled_image(include_bytes!("../../../art/polestar-sky.jpg")),
             swirl: super::lit_swirl(
                 include_bytes!("../../../art/home_live_base.png"),
                 include_bytes!("../../../art/home_live_flare.png"),
             ),
-            glyphs,
+            display,
             back: kit_art(assets, badge.art),
             badge,
         }
     }
 
-    pub(in crate::companion) fn set_glyphs(&mut self, assets: &Path, glyphs: Glyphs) {
-        self.glyphs = glyphs;
-        self.badge = glyphs.badge(Face::B);
+    pub(in crate::companion) fn set_display(&mut self, assets: &Path, display: Display) {
+        self.display = display;
+        self.badge = display.command_badge(Face::B);
         self.back = kit_art(assets, self.badge.art);
     }
 
@@ -818,7 +817,7 @@ impl PauseWheel {
         use iced::Fill;
         use iced::widget::{canvas, image, stack};
         stack![
-            image(self.sky.clone())
+            image(SKY.clone())
                 .width(Fill)
                 .height(Fill)
                 .content_fit(iced::ContentFit::Cover),
@@ -940,7 +939,7 @@ impl canvas::Program<Message> for PauseWheel {
         });
         let (mut frame, front) = self.draw_ring(renderer, theme, bounds, focused, slices, false);
 
-        let shoulders = self.glyphs.shoulders().0;
+        let shoulders = self.display.glyphs.shoulders().0;
         let mut key = |control, position: Point, glyph: &str, name: &str| {
             let turn = matches!(control, WheelControl::Previous | WheelControl::Next);
             let active = focused(control);
@@ -1013,8 +1012,8 @@ impl canvas::Program<Message> for PauseWheel {
         for control in CORNERS {
             let (glyph, name) = match control {
                 WheelControl::Power => (tr("Select"), "Power"),
-                WheelControl::EditHome => (self.glyphs.badge(Face::X).symbol, "Edit Home"),
-                WheelControl::Screens => (self.glyphs.badge(Face::Y).symbol, "Screen"),
+                WheelControl::EditHome => (self.display.command_badge(Face::X).symbol, "Edit Home"),
+                WheelControl::Screens => (self.display.command_badge(Face::Y).symbol, "Screen"),
                 _ => unreachable!(),
             };
             key(control, layout.corner(control).center(), glyph, tr(name));
@@ -1074,9 +1073,14 @@ impl canvas::Program<Message> for PauseWheel {
 mod tests {
     use super::*;
 
+    fn wheel() -> PauseWheel {
+        let controller = crate::companion::controller::State::new();
+        PauseWheel::new(Path::new(""), controller.display())
+    }
+
     #[test]
     fn tools_only_opens_guides_reported_by_the_client() {
-        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        let mut wheel = wheel();
         wheel.turn(1);
         assert_eq!(wheel.destination(0), Some(Destination::Quests(Tab::Log)));
         assert!(!wheel.selectable(5));
@@ -1096,7 +1100,7 @@ mod tests {
 
     #[test]
     fn shop_wheel_follows_the_game_lock() {
-        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        let mut wheel = wheel();
         wheel.turn(-1);
         assert!(!wheel.selectable(0));
         wheel.shop_lock = None;
@@ -1107,7 +1111,7 @@ mod tests {
 
     #[test]
     fn legacy_wheel_follows_the_game_lock() {
-        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        let mut wheel = wheel();
         wheel.turn(-1);
         assert_eq!(
             wheel.destination(1),
@@ -1123,7 +1127,7 @@ mod tests {
 
     #[test]
     fn view_buffs_opens_the_aura_sheet() {
-        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        let mut wheel = wheel();
         wheel.turn(-1);
         assert_eq!(
             wheel.destination(5),
@@ -1133,7 +1137,7 @@ mod tests {
 
     #[test]
     fn emotes_are_clockwise_from_up_and_back_restores_the_center_page() {
-        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        let mut wheel = wheel();
         wheel.turn(-1);
         wheel.emotes();
         wheel.turn(1);
@@ -1160,7 +1164,7 @@ mod tests {
 
     #[test]
     fn page_changes_discard_a_held_aim_and_accept_preserves_the_latched_highlight() {
-        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        let mut wheel = wheel();
         let up = Sector::from_index(0).unwrap();
         let east = Sector::from_index(2).unwrap();
         wheel.aim_stick(up);
@@ -1181,7 +1185,7 @@ mod tests {
 
     #[test]
     fn start_hit_targets_follow_the_ring_on_tall_and_wide_displays() {
-        let wheel = PauseWheel::new(Path::new(""), Glyphs::Xbox);
+        let wheel = wheel();
         for (size, radius) in [
             (Size::new(712., 443.), 150.),
             (Size::new(1920., 890.), 305.),
@@ -1206,7 +1210,7 @@ mod tests {
 
     #[test]
     fn pause_corners_dispatch_pointer_and_touch_only_on_matching_release() {
-        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::default());
+        let mut wheel = wheel();
         wheel.set_screens(Screens::ToUpper);
         let bounds = Rectangle::new(Point::new(10.0, 20.0), Size::new(640.0, 480.0));
         let power = Point::new(60.0, 70.0);

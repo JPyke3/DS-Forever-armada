@@ -100,7 +100,7 @@ fn reason(why: &str) -> &'static str {
     }
 }
 
-fn feedback(m: &Value, controls: Option<&InputControls>) -> String {
+fn feedback(m: &Value, controls: Option<&InputControls>, back: &str) -> String {
     let wait = &m["ws"];
     let pop = m["b"]["pop"].is_object() || m["pop"].is_object();
     if let Some(why) = m["note"].as_str().filter(|why| !why.is_empty()) {
@@ -112,7 +112,7 @@ fn feedback(m: &Value, controls: Option<&InputControls>) -> String {
             Some("window") => "Not saved · Game window open",
             Some(_) => "Not saved",
             None if m["b"]["h"].is_string() || pop || m["mode"] == "kbd" => "Not saved",
-            None if m["view"] == "build" => "Not saved · Press Done or B",
+            None if m["view"] == "build" => "Not saved · Press Done or {button}",
             None => "Not saved · Reopen the line and press Done",
         };
         let line = count(&wait["l"])
@@ -123,7 +123,7 @@ fn feedback(m: &Value, controls: Option<&InputControls>) -> String {
         } else {
             String::new()
         };
-        return joined([name, line, tr(message).into()]);
+        return joined([name, line, tr_format(message, &[("button", &back)])]);
     }
     if m["cb"] == true {
         return tr("In combat").into();
@@ -150,6 +150,7 @@ struct View<'a> {
     art: &'a Art,
     capture: Option<Capture>,
     writable: bool,
+    display: controller::Display,
 }
 
 fn command(key: &str) -> &str {
@@ -409,7 +410,10 @@ impl View<'_> {
                 lines = lines.push(self.tiles(true));
             }
         } else {
-            lines = lines.push(note("Select where to drop the line. B cancels."));
+            lines = lines.push(note(self.display.command_label(
+                controller::Face::B,
+                "Select where to drop the line. {button} cancels.",
+            )));
         }
         for (i, line) in list(&mac["lines"], 256).enumerate() {
             let slot = i as u32 + 2;
@@ -506,7 +510,10 @@ impl View<'_> {
                 pop["cur"] == "q",
             ));
             if pop["forc"] == "tip" && self.m["b"]["t"] == "#showtooltip" {
-                contents = contents.push(note("Press B to keep the automatic tooltip."));
+                contents = contents.push(note(self.display.command_label(
+                    controller::Face::B,
+                    "Press {button} to keep the automatic tooltip.",
+                )));
             }
         }
         let base = if kind == "arg" { 6 } else { 0 };
@@ -692,7 +699,11 @@ impl View<'_> {
                     ))
                     .into()
             }
-            Some("bind") => note("Choose a binding in WoW. Press B to go back.").into(),
+            Some("bind") => note(self.display.command_label(
+                controller::Face::B,
+                "Choose a binding in WoW. Press {button} to go back.",
+            ))
+            .into(),
             _ => self.slots(),
         }
     }
@@ -765,12 +776,14 @@ pub(super) fn view<'a>(
     state: &'a State,
     art: &Art,
     controls: Option<&InputControls>,
+    display: controller::Display,
 ) -> Pane<'a> {
     let capture = controls.and_then(|c| c.macro_capture(m));
     let v = View {
         m,
         art,
         capture,
+        display,
         writable: !flag(&m["cb"]) && !flag(&m["win"]) && !flag(&m["mac"]["lk"]),
     };
     let mut header = row![heading(tr("Macros")).size(24)]
@@ -785,7 +798,16 @@ pub(super) fn view<'a>(
             header = header.push(note(format!("{n}/255")));
         }
     }
-    header = header.push(text(feedback(m, controls)).size(15).width(Fill).color(GOLD));
+    header = header.push(
+        text(feedback(
+            m,
+            controls,
+            display.command_badge(controller::Face::B).symbol,
+        ))
+        .size(15)
+        .width(Fill)
+        .color(GOLD),
+    );
     let mut body = column![header].spacing(5);
     if flag(&m["win"]) && flag(&m["wxa"]) {
         body = body.push(v.button("Close WoW macro window", Action::CloseWindow, false));
@@ -821,14 +843,14 @@ mod tests {
     #[test]
     fn previous_save_does_not_mask_a_prompt_refusal_or_waiting_draft() {
         let mut m = json!({"sv":true,"mode":"edit","mac":{"n":"Bolt"}});
-        assert_eq!(feedback(&m, None), tr("Saved"));
+        assert_eq!(feedback(&m, None, "B"), tr("Saved"));
         m["rem"] = json!(2);
-        assert!(feedback(&m, None).is_empty());
+        assert!(feedback(&m, None, "B").is_empty());
         m["rem"] = Value::Null;
         m["ws"] = json!({"n":"Bolt","l":1,"why":"combat"});
-        let draft = feedback(&m, None);
+        let draft = feedback(&m, None, "B");
         assert!(draft.contains("Line 1") && draft.contains("Not saved") && !draft.contains("Bolt"));
         m["note"] = json!("changed");
-        assert!(feedback(&m, None).contains("changed"));
+        assert!(feedback(&m, None, "B").contains("changed"));
     }
 }

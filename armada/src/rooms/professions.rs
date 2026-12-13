@@ -283,6 +283,7 @@ impl State {
         art: &Art,
         controls: Option<&InputControls>,
         typing: typing::Options,
+        display: controller::Display,
     ) -> Pane<'_> {
         if let Some(dialog) = world
             .docs
@@ -290,7 +291,7 @@ impl State {
             .as_ref()
             .and_then(|value| value.craft.as_ref())
         {
-            return self.make_space(world, dialog, art, controls);
+            return self.make_space(world, dialog, art, controls, display);
         }
         let overview = &world.fields["professions"];
         if !overview["list"].is_array() {

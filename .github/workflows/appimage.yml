@@ -30,6 +30,7 @@ jobs:
           luajit armada/tests/bags-trash.lua
           luajit armada/tests/bags-disenchant.lua
           luajit armada/tests/home-bags.lua
+          luajit armada/tests/home-target.lua
           luajit armada/tests/top-cast.lua
           luajit armada/tests/quest-navigation.lua
           luajit armada/tests/auction.lua
@@ -40,6 +41,7 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup override set stable
           cargo test --locked --manifest-path armada/Cargo.toml
+          cargo test --locked --manifest-path armada/Cargo.toml -p iced_wgpu --lib image::raster
           cargo build --locked --release --manifest-path armada/Cargo.toml
       - name: Build
         run: |

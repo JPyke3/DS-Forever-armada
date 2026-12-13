@@ -293,6 +293,7 @@ pub(crate) struct MapProjection {
 
 #[derive(Clone, Copy)]
 pub(crate) struct MinimapLayout {
+    pub header: f32,
     pub range: f64,
     pub bottom: f32,
 }
@@ -749,6 +750,7 @@ mod tests {
             let (view, raster) = frame.fit_minimap(
                 size,
                 MinimapLayout {
+                    header: 0.,
                     range: 600.,
                     bottom,
                 },

@@ -139,7 +139,7 @@ impl Companion {
                     world,
                     &self.assets,
                     self.controls.as_ref(),
-                    self.controller.display().glyphs,
+                    self.controller.display(),
                     sheet == Auras,
                     sheet == AuraDetail,
                 )

@@ -2,7 +2,7 @@ use super::{
     Art, GOLD, INK, MUTED, Message, Pane, SERIF, World, action, heading, image_at, note,
     pane_scroll, panel, press, skin, tr,
 };
-use crate::companion::controller::{Face, Glyphs};
+use crate::companion::controller::{Display, Face};
 use crate::input_controls::InputControls;
 use crate::platform::PadButton;
 use crate::world::{Aura, Auras};
@@ -465,7 +465,7 @@ impl super::RoomState {
         world: &'a World,
         root: &std::path::Path,
         controls: Option<&InputControls>,
-        glyphs: Glyphs,
+        display: Display,
         focused: bool,
         open: bool,
     ) -> Pane<'a> {
@@ -482,7 +482,7 @@ impl super::RoomState {
         };
         let art = self.art(root);
         if open {
-            return details(selected, &art, auras, now, controls, true, glyphs);
+            return details(selected, &art, auras, now, controls, true, display);
         }
         grid_view(
             &all,
@@ -502,7 +502,7 @@ pub(super) fn view<'a>(
     state: &State,
     viewport: Size,
     controls: Option<&InputControls>,
-    glyphs: Glyphs,
+    display: Display,
 ) -> Pane<'a> {
     let live = world.visible_auras();
     let header = row![heading(tr("Buffs and debuffs")), horizontal_space()]
@@ -538,7 +538,7 @@ pub(super) fn view<'a>(
         selected.key,
         state.details,
     );
-    let details = details(selected, art, auras, now, controls, state.details, glyphs);
+    let details = details(selected, art, auras, now, controls, state.details, display);
     page.push(panel(icons).padding([6, 10]))
         .push(details)
         .into()
@@ -624,7 +624,7 @@ fn details<'a>(
     now: Option<f64>,
     controls: Option<&InputControls>,
     focused: bool,
-    glyphs: Glyphs,
+    display: Display,
 ) -> Pane<'a> {
     let tint = if auras.locked {
         MUTED
@@ -685,7 +685,7 @@ fn details<'a>(
     if let Key::Buff(id) = selected.key
         && controls.is_some_and(|c| c.can_remove_buff(auras, id))
     {
-        let badge = glyphs.badge(Face::A);
+        let badge = display.command_badge(Face::A);
         let remove = row![text(badge.symbol).color(badge.ink), text(tr("Remove"))].spacing(8);
         footer = footer
             .push(horizontal_space())

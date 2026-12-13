@@ -222,10 +222,10 @@ impl Companion {
         let full = self.log.world.in_world
             && (self.covered() || self.rooms.chat.menu_open() || !self.play_overlay());
         let docks = self.single_docks();
-        let height = if docks.quest == bottom::Quest::Off {
-            None
-        } else {
+        let height = if docks.shows_quest() {
             self.dashboard.quest_height(docks, CARD_SCALE)
+        } else {
+            None
         };
         let plan = Plan::new(
             &self.log.world,
@@ -234,6 +234,7 @@ impl Companion {
             self.single.sheet != Sheet::Closed,
             height,
             self.page == Page::Room(BAGS) && self.rooms.bag_detail(&self.log.world),
+            self.controller.display(),
         );
         self.single.change(plan);
         // Several input events can arrive before the window task runs. Its reply
@@ -453,6 +454,7 @@ impl Companion {
                     &self.assets,
                     self.controls.as_ref(),
                     self.settings.prefs.typing,
+                    self.controller.display(),
                 );
                 (grid.map(Message::Room), card.map(|c| c.map(Message::Room)))
             } else if room == MAP && self.single.sheet != Sheet::Closed {
@@ -557,7 +559,7 @@ impl Companion {
                 .push_maybe(chat.voice_controls().map(|voice| voice.map(Message::Room)));
         } else if room == MAP {
             let sheet = self.single.sheet != Sheet::Closed;
-            let y = self.controller.display().glyphs.badge(controller::Face::Y);
+            let y = self.controller.display().command_badge(controller::Face::Y);
             let label = if sheet { "Compact map" } else { "Map details" };
             if self.rooms.quest_room("map") {
                 header = header

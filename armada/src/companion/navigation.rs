@@ -27,6 +27,7 @@ mod grid;
 pub(super) mod motion;
 use motion::Motion;
 pub(super) mod surface;
+mod vitals;
 mod wheel;
 
 pub(super) use wheel::{PauseWheel, Screens, WheelControl, context};
@@ -155,10 +156,15 @@ impl Navigation {
         ) {
             self.last = next;
         }
+        let preview = matches!(next, Page::EditHome(_));
         self.compact.travel(
-            if next == Page::Home { 0. } else { 1. },
+            if next == Page::Home || preview {
+                0.
+            } else {
+                1.
+            },
             Instant::now(),
-            motion,
+            motion && !preview,
         );
         self.panel.replay(false);
         self.reveal.replay(motion);
@@ -316,73 +322,9 @@ impl Companion {
     pub(super) fn home_strip(&self, scale: f32) -> Element<'_, Message> {
         let fields = &self.log.world.fields;
         let player = &fields["player"];
-        let target = &fields["actionbar"]["hudS"]["target"];
-        let bar = |unit: &serde_json::Value, enemy: bool| {
-            let name = unit["name"].as_str().unwrap_or(tr("Character")).to_owned();
-            let level = unit["level"]
-                .as_u64()
-                .map(|n| format!("  ·  {n}"))
-                .unwrap_or_default();
-            let hp = unit["hp"].as_u64();
-            let max = unit["hpMax"].as_u64().filter(|n| *n > 0);
-            let power = unit["mpMax"]
-                .as_u64()
-                .or_else(|| unit["powerMax"].as_u64())
-                .filter(|n| *n > 0);
-            // Some game builds only disclose maxima. An unknown current value must
-            // never look like an empty or full bar.
-            let stats = match (hp, max) {
-                (Some(h), Some(m)) => format!("{h} / {m} HP"),
-                (_, Some(m)) => format!("{} {m} HP", tr("Max")),
-                _ => unit["class"].as_str().unwrap_or_default().to_owned(),
-            };
-            let gauge = |value: u64, max: u64, color: Color| {
-                let light = |v: f32| v + (1. - v) * 0.44;
-                let sheen = Color::from_rgb(light(color.r), light(color.g), light(color.b));
-                let fill = iced::gradient::Linear::new(iced::Degrees(180.))
-                    .add_stop(0., sheen)
-                    .add_stop(0.28, color)
-                    .add_stop(1., color.scale_alpha(0.67));
-                iced::widget::progress_bar(0.0..=1.0, (value.min(max) as f32) / (max as f32))
-                    .height(15. * scale)
-                    .style(move |theme| iced::widget::progress_bar::Style {
-                        background: skin::colors(theme).ink.into(),
-                        bar: fill.into(),
-                        border: Border {
-                            color: skin::colors(theme).edge,
-                            width: 0.7,
-                            radius: 2.0.into(),
-                        },
-                    })
-            };
-            let color = if enemy {
-                Color::from_rgb8(194, 76, 53)
-            } else {
-                Color::from_rgb8(78, 158, 83)
-            };
-            column![
-                row![
-                    text(format!("{name}{level}"))
-                        .font(BOOK)
-                        .style(book_title)
-                        .size(35. * scale)
-                        .width(Fill)
-                        .wrapping(text::Wrapping::None),
-                    text(stats).size(20. * scale).wrapping(text::Wrapping::None)
-                ]
-                .align_y(Alignment::Center)
-            ]
-            .push_maybe(hp.zip(max).map(|(h, m)| gauge(h, m, color)))
-            .push_maybe(
-                unit["mp"]
-                    .as_u64()
-                    .zip(power)
-                    .map(|(n, m)| gauge(n, m, Color::from_rgb8(59, 119, 210))),
-            )
-            .spacing(4. * scale)
-            .width(Fill)
-        };
-        let left = button(bar(player, false))
+        let hud = &fields["actionbar"]["hudS"];
+        let target = &hud["target"];
+        let left = button(vitals::player(player, hud, scale))
             .width(Fill)
             .padding(10. * scale)
             .style(button::text)
@@ -403,7 +345,7 @@ impl Companion {
         let right: Element<Message> = if !self.settings.prefs.hide_target
             && target["name"].as_str().is_some_and(|n| !n.is_empty())
         {
-            container(bar(target, true))
+            container(vitals::target(target, scale))
                 .padding(10. * scale)
                 .width(Fill)
                 .into()
@@ -697,7 +639,7 @@ impl Companion {
             _ => Commands::new("Select", if back { "Back" } else { "Home" }, "", ""),
         };
         let command = |face, label: &'static str, press| {
-            let badge = self.controller.display().glyphs.badge(face);
+            let badge = self.controller.display().command_badge(face);
             let mark = ButtonGlyph::Face(badge).view(45. * scale);
             let prompt = row![
                 mark,

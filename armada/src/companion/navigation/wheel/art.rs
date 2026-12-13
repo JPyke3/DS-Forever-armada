@@ -118,6 +118,13 @@ static VIGNETTE: LazyLock<Tile> = LazyLock::new(|| {
     )
 });
 
+pub(super) fn prepare() {
+    LazyLock::force(&SECTORS);
+    LazyLock::force(&HUB_ART);
+    LazyLock::force(&SHADOW);
+    LazyLock::force(&VIGNETTE);
+}
+
 impl canvas::Program<Message> for Backdrop<'_> {
     type State = ();
 
