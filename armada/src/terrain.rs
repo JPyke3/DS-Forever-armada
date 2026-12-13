@@ -291,15 +291,34 @@ pub(crate) struct MapProjection {
     height: f64,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct MinimapLayout {
+    pub range: f64,
+    pub bottom: f32,
+}
+
+impl MinimapLayout {
+    pub fn coverage(self, viewport: iced::Size) -> iced::Size {
+        // The raster is centered on the player, even when only the bottom extends under the UI.
+        iced::Size::new(viewport.width, viewport.height + 2. * self.bottom)
+    }
+}
+
 impl MapProjection {
     pub(crate) fn width(self) -> f64 {
         self.width
     }
 
-    pub(crate) fn fit_minimap(self, viewport: iced::Size, range: f64) -> (Self, iced::Size) {
+    pub(crate) fn fit_minimap(
+        self,
+        viewport: iced::Size,
+        layout: MinimapLayout,
+    ) -> (Self, iced::Size) {
         let width = f64::from(viewport.width);
         let height = f64::from(viewport.height);
-        let pixels_per_yard = (width / range.min(self.width)).max(height / self.height);
+        let coverage = layout.coverage(viewport);
+        let pixels_per_yard =
+            (width / layout.range.min(self.width)).max(f64::from(coverage.height) / self.height);
         let visible = Self {
             width: width / pixels_per_yard,
             height: height / pixels_per_yard,
@@ -721,10 +740,21 @@ mod tests {
             .projection()
             .unwrap()
             .unwrap();
-        for size in [iced::Size::new(712., 232.), iced::Size::new(360., 480.)] {
-            let (view, raster) = frame.fit_minimap(size, 600.);
+        for (size, bottom) in [
+            (iced::Size::new(712., 232.), 0.),
+            (iced::Size::new(360., 480.), 0.),
+            (iced::Size::new(712., 232.), 64.),
+            (iced::Size::new(360., 360.), 60.),
+        ] {
+            let (view, raster) = frame.fit_minimap(
+                size,
+                MinimapLayout {
+                    range: 600.,
+                    bottom,
+                },
+            );
             assert_eq!(raster.width, raster.height);
-            assert!(raster.width >= size.width && raster.height >= size.height);
+            assert!(raster.width >= size.width && raster.height >= size.height + 2. * bottom);
             let (x, y) = view.marker(0.55, 0.55).unwrap();
             let offset = f64::from(raster.width) / 6.;
             assert!(((x - 0.5) * f64::from(size.width) - offset).abs() < 0.001);

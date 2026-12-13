@@ -12,7 +12,7 @@ use iced::{
     window,
 };
 
-pub(super) fn surface(
+pub(in crate::companion) fn surface(
     content: Element<'_, Message>,
     offset: Vector,
     swipe: bool,
@@ -20,7 +20,7 @@ pub(super) fn surface(
     reveal(content, offset, swipe, 1.)
 }
 
-pub(in crate::companion) fn reveal(
+pub(super) fn reveal(
     content: Element<'_, Message>,
     offset: Vector,
     swipe: bool,

@@ -16,14 +16,14 @@ use super::bottom::{
 };
 use super::controller::{self, Face, Glyphs, skills};
 use super::icons::LiveIcons;
-use super::navigation::{art_handle, icon_art, kit_art, room_glyph};
+use super::navigation::{art_handle, icon_art, kit_art, room_glyph, surface::surface};
 use super::{CALENDAR, CHAT, MAP, Message, Navigation, Page, focus};
 use crate::input_controls::{TouchCast, context::Unit};
 use crate::localization::{tr, tr_format};
 use crate::platform::TriggerLayer;
 use crate::rooms::{self, chat};
 use crate::skin::{self, GOLD, SERIF};
-use crate::terrain_view::TerrainView;
+use crate::terrain_view::{MinimapOverlay, TerrainView};
 use crate::world::{
     Docs, SkillAlerts, SkillLook,
     holds::{Charge, Cooldown},
@@ -46,6 +46,7 @@ use belt::CastBelt;
 use hud::{ControllerBand, DockTrack, active_cast};
 use tracking::TrackingBars;
 
+const OVERVIEW_GOAL_HEIGHT: f32 = 112.;
 const FRAME_EDGE: Color = Color::from_rgb(0.46, 0.39, 0.29);
 const QUEST_BLUE: Color = Color::from_rgb(0.52, 0.81, 1.0);
 const DIRECTIONS: [&str; 4] = ["left", "up", "right", "down"];
@@ -889,7 +890,7 @@ impl Dashboard {
         .into()
     }
 
-    fn overview_goal(&self, quest: &Quest, scale: f32) -> Element<'_, Message> {
+    fn overview_goal<'a>(&self, quest: &'a Quest, scale: f32) -> Element<'a, Message> {
         let context = if self.guide_card() {
             self.guide_step
                 .map(|(step, total)| format!("Polestar  ·  {} {step}/{total}", tr("Step")))
@@ -902,26 +903,54 @@ impl Dashboard {
         } else {
             context
         };
+        let highlight = move |theme: &Theme, status| {
+            let colors = skin::colors(theme);
+            let glow = match status {
+                button::Status::Hovered => 0.22,
+                button::Status::Pressed => 0.42,
+                _ => 0.,
+            };
+            button::Style {
+                text_color: colors.text,
+                border: iced::border::rounded(24. * scale),
+                shadow: iced::Shadow {
+                    color: colors.accent.scale_alpha(glow),
+                    blur_radius: 32. * scale,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        };
         let emblem = self.polestar.as_ref().map(|_| {
             focus::button(
-                flat_button(super::navigation::guide_icon(86. * scale)).padding(8. * scale),
+                button(super::navigation::guide_icon(86. * scale))
+                    .style(highlight)
+                    .padding(8. * scale),
                 Message::OpenPolestar,
             )
         });
-        let contents = column![
-            text(caption)
-                .size(24. * scale)
-                .wrapping(text::Wrapping::None)
-                .width(Fill),
-            text(quest.title.clone())
-                .font(skin::BOOK)
-                .size(44. * scale)
-                .wrapping(text::Wrapping::None)
-                .width(Fill)
-                .color(Color::from_rgb8(255, 226, 164)),
+        let lines = |caption: String, shadow: Option<Color>| {
+            column![
+                text(caption)
+                    .size(24. * scale)
+                    .wrapping(text::Wrapping::None)
+                    .width(Fill)
+                    .color_maybe(shadow),
+                text(&quest.title)
+                    .font(skin::BOOK)
+                    .size(44. * scale)
+                    .wrapping(text::Wrapping::None)
+                    .width(Fill)
+                    .color(shadow.unwrap_or(Color::from_rgb8(255, 226, 164))),
+            ]
+        };
+        let contents = stack![
+            container(lines(caption.clone(), Some(Color::BLACK.scale_alpha(0.9))))
+                .padding(iced::padding::top(2. * scale)),
+            lines(caption, None),
         ];
         let body = focus::button(
-            flat_button(
+            button(
                 row![
                     contents,
                     text("›")
@@ -931,7 +960,8 @@ impl Dashboard {
                 ]
                 .align_y(Alignment::Center),
             )
-            .padding([10. * scale, 14. * scale])
+            .style(highlight)
+            .padding([9. * scale, 14. * scale])
             .width(Fill),
             bottom::Event::TapQuest.into(),
         );
@@ -943,16 +973,7 @@ impl Dashboard {
         )
         .padding([0., 22. * scale])
         .width(Fill)
-        .center_y(112. * scale)
-        .style(|theme| {
-            container::Style::default()
-                .background(skin::colors(theme).ink)
-                .shadow(iced::Shadow {
-                    color: Color::BLACK.scale_alpha(0.86),
-                    offset: iced::Vector::new(0., -6.),
-                    blur_radius: 22.,
-                })
-        })
+        .center_y(OVERVIEW_GOAL_HEIGHT * scale)
         .into()
     }
 
@@ -1070,10 +1091,11 @@ impl Dashboard {
         if docks.quest == QuestPlacement::Map {
             card_height = (remaining(Pane::Map) - 172.0).max(56.0);
         }
-        if overview {
-            card_height = card_height.min(116.);
-        }
-        let mut quest = self.quest_view(docks, scale, card_height * scale, mode);
+        let mut quest = if overview {
+            None
+        } else {
+            self.quest_view(docks, scale, card_height * scale, mode)
+        };
         let map_hold =
             || (preview.is_none() && !combat).then(|| hold::watch(Some(Widget::Map), scale));
         let calendar: Element<'_, Message> = match &self.calendar {
@@ -1149,17 +1171,34 @@ impl Dashboard {
             ))
             .spacing(8.0 * scale);
 
-        let shade = overview.then(|| {
-            iced::gradient::Linear::new(iced::Degrees(180.))
+        let goal = overview.then(|| self.card()).flatten();
+        let overlay = overview.then(|| {
+            let shade = iced::gradient::Linear::new(iced::Degrees(180.))
                 .add_stop(0., Color::BLACK.scale_alpha(0.38))
-                .add_stop(0.34, Color::TRANSPARENT)
-                .add_stop(0.75, Color::TRANSPARENT)
-                .add_stop(1., Color::from_rgba8(14, 10, 8, 0.84))
-                .into()
+                .add_stop(0.34, Color::TRANSPARENT);
+            let ink = Color::from_rgb8(14, 10, 8);
+            let (shade, bottom) = if goal.is_some() {
+                let shade = shade
+                    .add_stop(0.54, Color::TRANSPARENT)
+                    .add_stop(0.65, ink.scale_alpha(0.10))
+                    .add_stop(0.76, ink.scale_alpha(0.48))
+                    .add_stop(0.85, ink.scale_alpha(0.76))
+                    .add_stop(1., ink.scale_alpha(0.91));
+                (shade, OVERVIEW_GOAL_HEIGHT * scale)
+            } else {
+                let shade = shade
+                    .add_stop(0.75, Color::TRANSPARENT)
+                    .add_stop(1., ink.scale_alpha(0.84));
+                (shade, 0.)
+            };
+            MinimapOverlay {
+                shade: shade.into(),
+                bottom,
+            }
         });
         let mut map = stack![Space::new(Fill, Fill)]
             .push_maybe(map_hold())
-            .push(map.view(scale, shade).map(Message::DashboardMap));
+            .push(map.view(scale, overlay).map(Message::DashboardMap));
         if matches!(mode, Mode::Preview { .. }) {
             map = stack![self.widget(map, Widget::Map, mode, scale)];
         }
@@ -1177,11 +1216,10 @@ impl Dashboard {
             let actions = container(map_header)
                 .padding([6. * scale, 25. * scale])
                 .width(Fill);
-            let header = super::navigation::surface::reveal(
+            let header = surface(
                 actions.into(),
                 iced::Vector::new(0., -74. * scale * (1. - reveal)),
                 false,
-                reveal,
             );
             let region = map.push(column![header].push_maybe(buffs.map(opaque)).width(Fill));
             let width = ((1. - reveal) * 500.).round() as u16;
@@ -1202,16 +1240,16 @@ impl Dashboard {
                         .opacity(0.72_f32)
                 }))
                 .push(region);
-            let goal = self.card().map(|q| {
+            let goal = goal.map(|q| {
                 let card = self.widget(self.overview_goal(q, scale), Widget::Quest, mode, scale);
-                super::navigation::surface::reveal(
+                let goal = surface(
                     card,
-                    iced::Vector::new(0., 102. * scale * (1. - reveal)),
+                    iced::Vector::new(0., OVERVIEW_GOAL_HEIGHT * scale * (1. - reveal)),
                     false,
-                    reveal,
-                )
+                );
+                container(goal).align_bottom(Fill)
             });
-            column![region].push_maybe(goal).height(Fill).into()
+            region.push_maybe(goal).into()
         } else {
             if map_quest.is_some() || buffs.is_some() {
                 map = map.push(

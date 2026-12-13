@@ -277,28 +277,32 @@ impl Companion {
 
     pub(super) fn start(&self, scale: f32) -> Element<'_, Message> {
         let open = Message::Command(PadPress::Start);
-        let label = row![
-            self.navigation.home_art.swirl(false, 86. * scale),
-            text(tr("Start"))
-                .font(BOOK)
-                .size(36. * scale)
-                .color(Color::from_rgb8(255, 240, 203)),
+        let title = || text(tr("Start")).font(BOOK).size(36. * scale);
+        let caption = row![
+            stack![
+                container(title().color(Color::BLACK.scale_alpha(0.9)))
+                    .padding(iced::padding::top(2. * scale)),
+                title().color(Color::from_rgb8(255, 240, 203)),
+            ],
             room_glyph("down", 28. * scale, true)
         ]
         .align_y(Alignment::Center)
         .spacing(10. * scale);
-        let hit = container(label)
-            .padding([6. * scale, 9. * scale])
-            .style(|_| {
-                container::Style::default()
-                    .background(
-                        iced::gradient::Linear::new(iced::Degrees(90.))
-                            .add_stop(0., Color::BLACK.scale_alpha(0.25))
-                            .add_stop(0.64, Color::BLACK.scale_alpha(0.53))
-                            .add_stop(1., Color::TRANSPARENT),
-                    )
-                    .border(iced::border::rounded(48.))
-            });
+        let label = container(caption).style(move |_| {
+            container::Style::default()
+                .border(iced::border::rounded(20. * scale))
+                .shadow(iced::Shadow {
+                    color: Color::BLACK.scale_alpha(0.92),
+                    offset: Vector::new(0., 2. * scale),
+                    blur_radius: 34. * scale,
+                })
+        });
+        let hit = container(
+            row![self.navigation.home_art.swirl(false, 86. * scale), label]
+                .align_y(Alignment::Center)
+                .spacing(10. * scale),
+        )
+        .padding([6. * scale, 9. * scale]);
         focus::control(
             iced::widget::mouse_area(hit)
                 .on_press(open.clone())
