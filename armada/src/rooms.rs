@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-use crate::companion::{controller, focus::button as press, icons::LiveIcons};
+use crate::companion::{controller, focus, focus::button as press, icons::LiveIcons};
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, EDGE, GOLD, MUTED, SERIF, TEXT as INK};
 use crate::terrain_view::TerrainView;
@@ -792,6 +792,10 @@ fn action<'a>(content: impl Into<Pane<'a>>, selected: bool) -> Button<'a, Messag
     button(content)
         .padding([6, 10])
         .style(move |theme, status| skin::button_style(theme, kind, status))
+}
+
+fn cursor_action<'a>(content: impl Into<Pane<'a>>, focused: bool) -> Button<'a, Message> {
+    focus::highlight(action(content, false), focused)
 }
 
 fn hint<'a>(content: impl Into<Pane<'a>>, description: impl Into<String>) -> Pane<'a> {

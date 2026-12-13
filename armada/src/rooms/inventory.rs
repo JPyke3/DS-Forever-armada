@@ -1,14 +1,16 @@
 pub(super) mod browse;
 
 use crate::companion::controller::{self, Face};
+use crate::companion::focus;
 use crate::input_controls::{InputControls, bags::Action};
 use crate::localization::{tr, tr_format};
 
 use super::{
     Art, EDGE, Entry, GOLD, INK, ITEM_QUALITY, MUTED, Message, Pane, QUEST_GREY, RoomState, SERIF,
-    Surface, action, add_text, bag_actions::BagActions, clean, color, count, entry_detail, flag,
-    heading, hint, icon_id, image_at, joined, list, location, note, number, or, pane_scroll, panel,
-    portrait, press, quest_color, ratio, rows, skin, stat, surface, surface_art, tab, tabs, word,
+    Surface, action, add_text, bag_actions::BagActions, clean, color, count, cursor_action,
+    entry_detail, flag, heading, hint, icon_id, image_at, joined, list, location, note, number, or,
+    pane_scroll, panel, portrait, press, quest_color, ratio, rows, skin, stat, surface,
+    surface_art, tab, tabs, word,
 };
 use iced::widget::{Column, Space, column, container, image, progress_bar, row, stack, text};
 use iced::{Color, Fill, Length};
@@ -416,31 +418,28 @@ pub(super) fn bags<'a>(
                         inspection =
                             Some(item_card(&actions, item, Message::BagItem(None), display));
                     }
+                    let rim = quality_edge.unwrap_or(if is_quest { GOLD } else { EDGE });
+                    let tile = action(face, selected)
+                        .width(Fill)
+                        .height(88)
+                        .padding(3)
+                        .clip(true)
+                        .style(move |theme, status| {
+                            let kind = if selected {
+                                skin::Button::Selected
+                            } else {
+                                skin::Button::Bronze
+                            };
+                            let mut style = skin::button_style(theme, kind, status);
+                            if !selected && status == iced::widget::button::Status::Active {
+                                style.border.color = rim;
+                            }
+                            style
+                        });
+                    let focused = selected && live_cursor == Some((id, slot)) && !actions.modal();
                     hint(
                         press(
-                            action(face, selected)
-                                .width(Fill)
-                                .height(88)
-                                .padding(3)
-                                .clip(true)
-                                .style(move |theme, status| {
-                                    let kind = if selected {
-                                        skin::Button::Selected
-                                    } else {
-                                        skin::Button::Bronze
-                                    };
-                                    let mut style = skin::button_style(theme, kind, status);
-                                    if !selected
-                                        && matches!(status, iced::widget::button::Status::Active)
-                                    {
-                                        style.border.color = quality_edge.unwrap_or(if is_quest {
-                                            GOLD
-                                        } else {
-                                            EDGE
-                                        });
-                                    }
-                                    style
-                                }),
+                            focus::highlight(tile, focused),
                             actions
                                 .select_item(item, id, slot)
                                 .unwrap_or(Message::BagItem(Some((id, slot)))),
@@ -468,7 +467,7 @@ pub(super) fn bags<'a>(
                         && let Some(message) = actions.select(id, slot)
                     {
                         press(
-                            action(tile, selected == Some((id, slot)))
+                            cursor_action(tile, selected == Some((id, slot)))
                                 .width(Fill)
                                 .padding(0),
                             message,

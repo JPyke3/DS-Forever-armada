@@ -36,6 +36,18 @@ impl ButtonGlyph {
             .into()
     }
 
+    pub(in crate::companion) fn draw_badge(
+        self,
+        frame: &mut canvas::Frame,
+        center: Point,
+        radius: f32,
+    ) {
+        let rim = Path::circle(center, radius);
+        frame.fill(&rim, Color::from_rgba8(13, 11, 11, 0.68));
+        outline(frame, &rim, self.ink().scale_alpha(0.85), 1.);
+        self.draw_mark(frame, center, radius);
+    }
+
     pub(in crate::companion) fn draw_mark(
         self,
         frame: &mut canvas::Frame,
@@ -114,10 +126,7 @@ impl<M> canvas::Program<M> for ButtonGlyph {
         let mut frame = paint::frame(renderer, bounds);
         let center = Point::new(bounds.width / 2., bounds.height / 2.);
         let radius = (center.x.min(center.y) - 0.5).max(0.);
-        let rim = Path::circle(center, radius);
-        frame.fill(&rim, Color::from_rgba8(13, 11, 11, 0.68));
-        outline(&mut frame, &rim, self.ink().scale_alpha(0.85), 1.);
-        self.draw_mark(&mut frame, center, radius);
+        self.draw_badge(&mut frame, center, radius);
         vec![frame.into_geometry()]
     }
 }

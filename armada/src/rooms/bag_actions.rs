@@ -6,6 +6,7 @@ use iced::{Color, Fill};
 use serde_json::Value;
 
 use crate::companion::controller::{Display, Face};
+use crate::companion::focus;
 use crate::input_controls::{
     InputControls,
     bags::{
@@ -94,8 +95,7 @@ impl<'a> BagActions<'a> {
                     status,
                 );
                 if focused {
-                    style.border.color = GOLD;
-                    style.border.width = 2.0;
+                    style.border = focus::border();
                 }
                 style
             },
@@ -495,12 +495,16 @@ impl<'a> BagActions<'a> {
         for (i, value) in rows(&values["list"], 240).into_iter().enumerate() {
             let (name, slot) = entry(value);
             let selected = values[index] == (i + 1) as u64;
-            let face = text(name)
-                .size(15)
-                .width(Fill)
-                .color(if selected { GOLD } else { INK });
+            let face =
+                text(name)
+                    .size(15)
+                    .width(Fill)
+                    .color(if selected { focus::CYAN } else { INK });
             if let Some(message) = slot.and_then(|slot| self.command(Action::Select(slot))) {
-                card = card.push(press(action(face, selected).width(Fill), message));
+                card = card.push(press(
+                    super::cursor_action(face, selected).width(Fill),
+                    message,
+                ));
             } else {
                 card = card.push(face);
             }

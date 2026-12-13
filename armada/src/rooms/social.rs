@@ -710,13 +710,15 @@ impl State {
                     format!("{} · {}?", action_name(*act), title(&r.id))
                 };
                 let confirm = Event::Confirm(pick.clone(), *act);
-                let mut buttons = row![tab(
-                    tr("Cancel"),
-                    self.focus == Some(Event::Cancel),
+                let mut buttons = row![press(
+                    cursor_action(
+                        text(tr("Cancel")).font(SERIF).size(16),
+                        self.focus == Some(Event::Cancel)
+                    ),
                     Message::Social(Event::Cancel)
                 )]
                 .spacing(6);
-                let button = action(
+                let button = cursor_action(
                     text(action_name(*act)),
                     self.focus.as_ref() == Some(&confirm),
                 );
@@ -731,7 +733,7 @@ impl State {
                 let mut buttons = row![].spacing(6);
                 for (act, event) in self.buttons(doc, controls) {
                     let focused = event.is_some() && self.focus == event;
-                    let b = action(text(action_name(act)).size(16), focused);
+                    let b = cursor_action(text(action_name(act)).size(16), focused);
                     buttons = buttons.push(match event {
                         Some(e) => confirm_button(b, Message::Social(e)),
                         None => b.into(),
@@ -778,10 +780,17 @@ impl State {
             .spacing(7);
         let mut tools = row![].spacing(6).align_y(iced::Alignment::Center);
         let mut filters = row![].spacing(6);
+        let current = self.focus.clone().unwrap_or(Event::Tab(self.tab));
         for event in self.header(doc) {
-            let focused = self.focus.as_ref() == Some(&event);
+            let focused = current == event;
             let button = |caption: String, selected: bool| {
-                tab(caption, focused || selected, Message::Social(event.clone()))
+                press(
+                    focus::highlight(
+                        action(text(caption).font(SERIF).size(16), selected),
+                        focused,
+                    ),
+                    Message::Social(event.clone()),
+                )
             };
             match event {
                 Event::Tab(t) if Tab::MAIN.contains(&t) => {
@@ -796,7 +805,7 @@ impl State {
                         .spacing(5)
                         .align_y(iced::Alignment::Center);
                     top = top.push(press(
-                        action(face, focused || main_tab(self.tab) == t),
+                        focus::highlight(action(face, main_tab(self.tab) == t), focused),
                         Message::Social(event),
                     ));
                 }
@@ -859,8 +868,7 @@ impl State {
                 id: r.id.clone(),
             };
             let event = Event::Select(sel.clone());
-            let active =
-                self.focus.as_ref() == Some(&event) || self.selected.as_ref() == Some(&sel);
+            let selected = self.selected.as_ref() == Some(&sel);
             let mut face = row![].spacing(8).align_y(iced::Alignment::Center);
             if let Some(icon) = class_icon(art, r.data) {
                 face = face.push(image_at(icon, 28));
@@ -883,7 +891,7 @@ impl State {
             .clip(true);
             face = face.push(words.width(Fill));
             list = list.push(confirm_button(
-                action(face, active).width(Fill),
+                focus::highlight(action(face, selected), current == event).width(Fill),
                 Message::Social(event),
             ));
         }

@@ -9,9 +9,10 @@ use iced::widget::{canvas, image};
 use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, font, mouse, touch};
 
 use super::{Destination, SKY, Tab, bundled_image, draw_glyph, icon_art, kit_art};
-use crate::companion::controller::{Badge, Display, Face};
+use crate::companion::controller::{Badge, ButtonGlyph, Display, Face};
 use crate::companion::{
-    BUFFS, CALENDAR, CHAT, COLLECTIONS, LEFT_ROOMS, LEGACY, Message, Page, RIGHT_ROOMS, paint,
+    BUFFS, CALENDAR, CHAT, COLLECTIONS, LEFT_ROOMS, LEGACY, Message, Page, RIGHT_ROOMS, focus,
+    paint,
 };
 use crate::input_controls::{PauseAction, Sector};
 use crate::localization::tr;
@@ -118,11 +119,11 @@ const EMOTES: [Option<WheelEntry>; 8] = [
     WheelEntry::new("kneel", "Kneel"),
 ];
 
-const FOOTER: [(WheelControl, &str, &str); 4] = [
-    (WheelControl::Emotes, "↑", "Emotes"),
-    (WheelControl::SitStand, "↓", "Sit / Stand"),
-    (WheelControl::Trackpad, "←", "Trackpad"),
-    (WheelControl::Keyboard, "→", "Keyboard"),
+const FOOTER: [(WheelControl, usize, &str); 4] = [
+    (WheelControl::Emotes, 1, "Emotes"),
+    (WheelControl::SitStand, 3, "Sit / Stand"),
+    (WheelControl::Trackpad, 0, "Trackpad"),
+    (WheelControl::Keyboard, 2, "Keyboard"),
 ];
 const PAGE_NAMES: [&str; 3] = ["World", "Essentials", "Tools"];
 
@@ -547,6 +548,11 @@ fn contact<T: Copy + Eq>(
     (Ignored, None)
 }
 
+struct Highlight {
+    focus: Option<WheelControl>,
+    hover: Option<WheelControl>,
+}
+
 struct RingEntry {
     key: &'static str,
     title: std::borrow::Cow<'static, str>,
@@ -578,6 +584,35 @@ fn label(
     paint::label(frame, text, center, size, color, font);
 }
 
+fn prompt(
+    frame: &mut canvas::Frame,
+    badge: Badge,
+    caption: &str,
+    center: Point,
+    size: f32,
+    ink: Color,
+) {
+    use iced::advanced::text::{self, Paragraph};
+
+    let words = <Renderer as text::Renderer>::Paragraph::with_text(text::Text {
+        content: caption,
+        size: size.into(),
+        bounds: Size::INFINITY,
+        font: Font::DEFAULT,
+        line_height: Default::default(),
+        horizontal_alignment: iced::alignment::Horizontal::Center,
+        vertical_alignment: iced::alignment::Vertical::Center,
+        shaping: text::Shaping::Basic,
+        wrapping: text::Wrapping::None,
+    });
+    let radius = size * 0.67;
+    let gap = size * 0.36;
+    let icon = center - Vector::new((words.min_width() + gap) * 0.5, 0.);
+    ButtonGlyph::Face(badge).draw_badge(frame, icon, radius);
+    let position = center + Vector::new(radius + gap * 0.5, 0.);
+    label(frame, caption, position, size, ink, Font::DEFAULT);
+}
+
 fn icon_shadow(frame: &mut canvas::Frame, center: Point, size: f32, selected: bool) {
     let (color, offset, spread) = if selected {
         (Color::from_rgb8(255, 189, 57), 0., 0.28)
@@ -604,7 +639,7 @@ impl PauseWheel {
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
-        focused: impl Fn(WheelControl) -> bool,
+        highlight: Highlight,
         slices: [Option<RingEntry>; 8],
         compact: bool,
     ) -> (canvas::Frame, canvas::Frame) {
@@ -640,11 +675,15 @@ impl PauseWheel {
         for (index, entry) in slices.iter().enumerate() {
             let angle = index as f32 * FRAC_PI_4 - FRAC_PI_2;
             let direction = Vector::new(angle.cos(), angle.sin());
-            let selected = focused(WheelControl::Slice(index));
+            let slice = Some(WheelControl::Slice(index));
+            let selected = highlight.focus == slice;
+            let hovered = highlight.hover == slice;
             let enabled = entry.as_ref().is_some_and(|e| e.enabled);
             let wedge = paint::polygon(layout.wedge(angle, compact));
-            if compact || !skin::is_classic(theme) {
+            if selected || compact || !skin::is_classic(theme) {
                 let tint = if selected {
+                    focus::GROUND
+                } else if hovered {
                     chrome(Color::from_rgb8(151, 87, 32), colors.selected)
                 } else if enabled {
                     chrome(Color::from_rgb8(74, 51, 38), colors.field)
@@ -660,17 +699,20 @@ impl PauseWheel {
                             .add_stop(1., colors.ink),
                     ),
                 );
-            } else if selected {
+            } else if hovered {
                 frame.fill(&wedge, Color::from_rgb8(115, 53, 31));
             }
-            let (edge, width) = match (compact, selected) {
-                (true, true) => (colors.accent, 5.),
-                (true, false) => (chrome(Color::from_rgb8(153, 119, 74), colors.edge_dim), 2.),
-                (false, true) => (chrome(Color::from_rgb8(255, 223, 121), colors.accent), 4.2),
-                (false, false) => (
+            let (edge, width) = if selected {
+                (focus::CYAN, 6.)
+            } else if hovered {
+                (colors.accent, 2.5)
+            } else if compact {
+                (chrome(Color::from_rgb8(153, 119, 74), colors.edge_dim), 2.)
+            } else {
+                (
                     chrome(Color::from_rgb8(177, 138, 80), colors.edge_dim),
                     1.68,
-                ),
+                )
             };
             outline(
                 &mut frame,
@@ -683,7 +725,7 @@ impl PauseWheel {
                 width * scale,
             );
             let Some(entry) = entry else { continue };
-            if selected {
+            if selected || (hovered && !matches!(highlight.focus, Some(WheelControl::Slice(_)))) {
                 caption = Some(entry.title.as_ref());
             }
             let (radius, lift, icon, font, text_y) = if compact {
@@ -695,6 +737,8 @@ impl PauseWheel {
             let position = slot - Vector::new(0., lift * scale);
             let color = if !enabled {
                 colors.muted
+            } else if selected {
+                Color::WHITE
             } else if compact {
                 chrome(Color::from_rgb8(255, 226, 169), colors.accent)
             } else {
@@ -752,14 +796,21 @@ impl PauseWheel {
 
         if !compact {
             let circle = canvas::Path::circle(center, layout.hub);
-            if !skin::is_classic(theme) {
+            let resume = highlight.focus == Some(WheelControl::Resume);
+            if resume {
+                frame.fill(&circle, focus::GROUND.scale_alpha(0.65));
+            } else if !skin::is_classic(theme) {
                 frame.fill(&circle, colors.panel);
             }
             outline(
                 &mut frame,
                 &circle,
-                chrome(Color::from_rgb8(195, 153, 84), colors.edge),
-                1.4 * scale,
+                if resume {
+                    focus::CYAN
+                } else {
+                    chrome(Color::from_rgb8(195, 153, 84), colors.edge)
+                },
+                if resume { 5. * scale } else { 1.4 * scale },
             );
             let crest = center - Vector::new(0., 33. * scale);
             frame.fill(&canvas::Path::circle(crest, 48. * scale), Color::BLACK);
@@ -777,13 +828,13 @@ impl PauseWheel {
                 chrome(Color::from_rgb8(255, 218, 131), colors.accent),
                 skin::BOOK,
             );
-            label(
+            prompt(
                 &mut frame,
-                &format!("{} · {}", self.badge.symbol, tr("Back")),
+                self.badge,
+                tr("Back"),
                 center + Vector::new(0., 68. * scale),
                 18.2 * scale,
                 colors.text,
-                Font::DEFAULT,
             );
             return (frame, paint::frame(renderer, bounds));
         }
@@ -796,16 +847,9 @@ impl PauseWheel {
         if self.back.is_none() {
             front.fill(&ring, chrome(Color::from_rgb8(30, 28, 25), colors.raised));
             outline(&mut front, &ring, colors.text, 2.0 * scale);
-            paint::label(
-                &mut front,
-                self.badge.symbol,
-                center,
-                50.0 * scale,
-                self.badge.ink,
-                SERIF,
-            );
+            ButtonGlyph::Face(self.badge).draw_mark(&mut front, center, 35. * scale);
         }
-        if focused(WheelControl::Resume) {
+        if highlight.hover == Some(WheelControl::Resume) {
             let rim = canvas::Path::circle(center, 41.0 * scale);
             outline(&mut front, &rim, colors.accent, 2.0 * scale);
         }
@@ -832,34 +876,17 @@ impl PauseWheel {
     pub(in crate::companion) fn shortcuts(&self, scale: f32) -> iced::Element<'_, Message> {
         use iced::widget::{button, column, container, row, text};
         use iced::{Alignment, Fill};
-        let shortcut = |(control, arrow, name): (WheelControl, &'static str, &'static str)| {
-            let active = self.focus == control;
-            let mark = container(
-                text(arrow)
-                    .shaping(text::Shaping::Advanced)
-                    .size(22. * scale),
-            )
-            .center_x(45. * scale)
-            .center_y(45. * scale)
-            .style(move |theme| {
-                container::Style::default().border(iced::Border {
-                    radius: (23. * scale).into(),
-                    color: skin::colors(theme).text,
-                    width: 1.,
-                })
-            });
+        let shortcut = |(control, direction, name): (WheelControl, usize, &'static str)| {
+            let mark = ButtonGlyph::Direction(direction).view(45. * scale);
             let prompt = row![mark, text(tr(name)).size(25. * scale).font(SEMIBOLD)]
                 .spacing(10. * scale)
                 .align_y(Alignment::Center);
-            button(container(prompt).center_x(Fill))
+            let button = button(container(prompt).center_x(Fill))
                 .padding([15. * scale, 17. * scale])
                 .width(Fill)
-                .style(if active {
-                    button::primary
-                } else {
-                    button::text
-                })
-                .on_press(Message::Pause(control))
+                .style(button::text)
+                .on_press(Message::Pause(control));
+            focus::highlight(button, self.focus == control)
         };
         let [up, down, left, right] = FOOTER.map(shortcut);
         column![row![up, down], row![left, right]]
@@ -925,12 +952,11 @@ impl canvas::Program<Message> for PauseWheel {
         let hovered = cursor
             .position_in(bounds)
             .and_then(|point| self.at(bounds.size(), point));
-        let target = match (pressed, self.focus) {
-            (Some((_, control)), _) => *control,
-            (None, WheelControl::Resume) => hovered.unwrap_or(self.focus),
-            (None, control) => control,
+        let hover = pressed.map(|(_, control)| control).or(hovered);
+        let highlight = Highlight {
+            focus: Some(self.focus),
+            hover,
         };
-        let focused = |control| target == control;
         let slices = std::array::from_fn(|index| {
             self.entries()[index].map(|entry| RingEntry {
                 key: entry.key,
@@ -939,65 +965,67 @@ impl canvas::Program<Message> for PauseWheel {
                 enabled: self.selectable(index),
             })
         });
-        let (mut frame, front) = self.draw_ring(renderer, theme, bounds, focused, slices, false);
+        let (mut frame, front) = self.draw_ring(renderer, theme, bounds, highlight, slices, false);
+        let highlight_key = |frame: &mut canvas::Frame, control, center| {
+            if self.focus == control {
+                let plate = canvas::Path::rounded_rectangle(
+                    center - Vector::new(68., 49.) * scale,
+                    Size::new(136., 98.) * scale,
+                    (11. * scale).into(),
+                );
+                frame.fill(&plate, focus::GROUND);
+                outline(frame, &plate, focus::CYAN, 4. * scale);
+            }
+        };
 
         for control in CORNERS {
-            let (glyph, name) = match control {
-                WheelControl::Power if self.direct => ("L3", "Power"),
-                WheelControl::Power => (tr("Select"), "Power"),
-                WheelControl::EditHome => (self.display.command_badge(Face::X).symbol, "Edit Home"),
-                WheelControl::Screens => (self.display.command_badge(Face::Y).symbol, "Screen"),
+            let position = layout.corner(control).center();
+            highlight_key(&mut frame, control, position);
+            let cap = position - Vector::new(0., 15. * scale);
+            let ink = if !self.enabled(control) {
+                colors.muted
+            } else if self.focus == control {
+                Color::WHITE
+            } else if hover == Some(control) {
+                colors.accent
+            } else {
+                chrome(Color::from_rgb8(225, 212, 188), colors.text)
+            };
+            let name = match control {
+                WheelControl::Power => {
+                    let key = if self.direct { "L3" } else { tr("Select") };
+                    let width = (key.chars().count() as f32 * 10. + 15.).max(42.);
+                    let plate = canvas::Path::rounded_rectangle(
+                        cap - Vector::new(width * 0.5, 18.) * scale,
+                        Size::new(width, 36.) * scale,
+                        (8. * scale).into(),
+                    );
+                    frame.fill(&plate, colors.ink);
+                    outline(&mut frame, &plate, colors.edge, 1.4 * scale);
+                    label(&mut frame, key, cap, 18.3 * scale, ink, SEMIBOLD);
+                    "Power"
+                }
+                WheelControl::EditHome | WheelControl::Screens => {
+                    let (face, name) = if control == WheelControl::EditHome {
+                        (Face::X, "Edit Home")
+                    } else {
+                        (Face::Y, "Screen")
+                    };
+                    let mut badge = self.display.command_badge(face);
+                    if !self.enabled(control) {
+                        badge.ink = colors.muted;
+                    }
+                    ButtonGlyph::Face(badge).draw_badge(&mut frame, cap, 18. * scale);
+                    name
+                }
                 _ => unreachable!(),
             };
-            let position = layout.corner(control).center();
-            let active = focused(control);
-            let ink = |classic| {
-                if !self.enabled(control) {
-                    colors.muted
-                } else if active {
-                    colors.accent
-                } else {
-                    chrome(classic, colors.text)
-                }
-            };
-            let cap = position - Vector::new(0., 15. * scale);
-            let width = (glyph.chars().count() as f32 * 10. + 15.).max(42.);
-            let plate = canvas::Path::rounded_rectangle(
-                cap - Vector::new(width * 0.5, 18.) * scale,
-                Size::new(width, 36.) * scale,
-                (8. * scale).into(),
-            );
-            frame.fill(
-                &plate,
-                chrome(Color::from_rgba8(24, 20, 18, 0.73), colors.ink),
-            );
-            outline(
-                &mut frame,
-                &plate,
-                if active {
-                    colors.accent
-                } else {
-                    chrome(Color::from_rgb8(151, 125, 80), colors.edge)
-                },
-                1.4 * scale,
-            );
-            label(
-                &mut frame,
-                glyph,
-                cap,
-                18.3 * scale,
-                ink(Color::from_rgb8(254, 230, 180)),
-                Font {
-                    weight: font::Weight::Bold,
-                    ..Font::DEFAULT
-                },
-            );
             label(
                 &mut frame,
                 tr(name),
                 position + Vector::new(0., 24. * scale),
                 19.4 * scale,
-                ink(Color::from_rgb8(225, 212, 188)),
+                ink,
                 SEMIBOLD,
             );
         }
@@ -1013,14 +1041,17 @@ impl canvas::Program<Message> for PauseWheel {
                     format!("{title} ›")
                 };
                 let position = layout.page_control(control);
-                let offset = Vector::new(0., if i == 0 { 22. } else { -22. }) * scale;
+                highlight_key(&mut frame, control, position);
+                let offset = Vector::new(0., 22. * scale);
                 self.display.glyphs.bumpers()[i].paint(&mut frame, position - offset, 36. * scale);
                 label(
                     &mut frame,
                     &caption,
                     position + offset,
                     28.5 * scale,
-                    if focused(control) {
+                    if self.focus == control {
+                        Color::WHITE
+                    } else if hover == Some(control) {
                         colors.accent
                     } else {
                         chrome(Color::from_rgb8(255, 224, 159), colors.text)

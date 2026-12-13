@@ -206,7 +206,14 @@ fn tab_style(theme: &Theme, status: button::Status, active: bool) -> button::Sty
     let highlighted = active || matches!(status, button::Status::Hovered | button::Status::Pressed);
     let background = highlighted.then(|| {
         iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-            .add_stop(0., colors.selected)
+            .add_stop(
+                0.,
+                if active {
+                    colors.selected
+                } else {
+                    colors.raised
+                },
+            )
             .add_stop(1., colors.ink)
             .into()
     });

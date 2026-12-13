@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::f32::consts::TAU;
 
 use super::{Kind, Open, Pick, Rules};
-use crate::companion::{Companion, Message, Page, WheelControl, settings};
+use crate::companion::{Companion, Message, Page, WheelControl, focus, settings};
 use crate::{rooms, skin};
 
 #[derive(Clone, Copy, Debug)]
@@ -308,19 +308,19 @@ impl Wheel {
                 row(cells.into_iter().enumerate().map(|(x, index)| {
                     let face: Element<'_, Message> = if let Some(i) = index {
                         let entry = &page.entries[i];
-                        let style = if self.focus == Some(i) {
-                            skin::Button::Selected
-                        } else {
-                            skin::Button::Bronze
-                        };
                         let label = text(&entry.name).size(15).center().width(Fill).height(Fill);
-                        button(label)
-                            .on_press(Message::Wheel(Action::Inspect(i)))
-                            .style(move |theme, status| skin::button_style(theme, style, status))
-                            .padding(4)
-                            .width(Fill)
-                            .height(Fill)
-                            .into()
+                        focus::highlight(
+                            button(label)
+                                .on_press(Message::Wheel(Action::Inspect(i)))
+                                .style(|theme, status| {
+                                    skin::button_style(theme, skin::Button::Bronze, status)
+                                }),
+                            self.focus == Some(i),
+                        )
+                        .padding(4)
+                        .width(Fill)
+                        .height(Fill)
+                        .into()
                     } else if (x, y) == (2, 2) {
                         skin::heading(&page.label, 19)
                             .center()

@@ -4,10 +4,9 @@ use tiny_skia::{
     FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, SpreadMode, Transform,
 };
 
-use super::Message;
+use super::{Message, focus::CYAN};
 
 const ICE: Color = color!(0xe8ffff);
-const CYAN: Color = color!(0x5debff);
 const BLUE: Color = color!(0x0082ef);
 
 pub(super) fn halo() -> Element<'static, Message> {
