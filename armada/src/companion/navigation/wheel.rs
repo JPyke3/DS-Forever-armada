@@ -1,3 +1,4 @@
+mod art;
 pub(in crate::companion) mod context;
 
 use std::collections::HashMap;
@@ -5,7 +6,7 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::path::Path;
 
 use iced::widget::{canvas, image};
-use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch};
+use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, font, mouse, touch};
 
 use super::{Destination, Tab, bundled_image, draw_glyph, icon_art, kit_art};
 use crate::companion::controller::{Badge, Face, Glyphs};
@@ -91,7 +92,7 @@ const WHEEL_PAGES: [[Option<WheelEntry>; 8]; 3] = [
         WheelEntry::new("spellbook", "Spellbook"),
         WheelEntry::new("settings", "Game Menu"),
         WheelEntry::new("chat", "Chat"),
-        WheelEntry::new("map", "Quest &\nMaps"),
+        WheelEntry::new("map", "Quest & Maps"),
         WheelEntry::new("talents", "Talents"),
     ],
     [
@@ -377,7 +378,7 @@ impl PauseWheel {
         let wheel = WheelLayout::pause(size);
         if matches!(self.page, WheelPage::Main(_)) {
             for control in [WheelControl::Previous, WheelControl::Next] {
-                if paint::at(wheel.page_control(control), 164.0 * wheel.scale).contains(cursor) {
+                if paint::at(wheel.page_control(control), 150. * wheel.scale).contains(cursor) {
                     return Some(control);
                 }
             }
@@ -394,10 +395,17 @@ impl PauseWheel {
     }
 }
 
+// Start uses thousandths of the viewport width, capped to leave the rim visible on wide screens.
+const START_SIZE: Size = Size::new(1000., 616.);
+const OUTER: f32 = 294.;
+const INNER: f32 = 126.;
+const HUB: f32 = 121.2;
+
 struct WheelLayout {
     center: Point,
     scale: f32,
     radius: f32,
+    hub: f32,
     footer: f32,
     width: f32,
 }
@@ -410,17 +418,19 @@ impl WheelLayout {
             center: Point::new(size.width / 2.0, (95.0 * scale + footer) / 2.0),
             scale,
             radius: 352.0 * scale,
+            hub: 120. * scale,
             footer,
             width: size.width,
         }
     }
 
     fn pause(size: Size) -> Self {
-        let scale = (size.width / 1140.).min(size.height / 730.);
+        let scale = (size.width / START_SIZE.width).min(size.height / START_SIZE.height);
         Self {
             center: Point::new(size.width / 2., size.height / 2.),
             scale,
-            radius: 352. * scale,
+            radius: OUTER * scale,
+            hub: HUB * scale,
             width: size.width,
             footer: size.height,
         }
@@ -432,28 +442,32 @@ impl WheelLayout {
         } else {
             1.
         };
-        self.center + Vector::new(side * (self.width * 0.5 - 116. * self.scale), 0.)
+        self.center
+            + Vector::new(
+                side * (self.width * 0.5 - 95. * self.scale),
+                -9. * self.scale,
+            )
     }
 
     fn corner(&self, control: WheelControl) -> Rectangle {
-        let inset = 90.0 * self.scale;
+        let inset = 95. * self.scale;
         let x = match control {
             WheelControl::Power => inset,
             WheelControl::EditHome | WheelControl::Screens => self.width - inset,
             _ => unreachable!("corner control"),
         };
         let y = if control == WheelControl::Screens {
-            self.center.y * 2. - inset
+            self.center.y * 2. - 60. * self.scale
         } else {
-            inset
+            60. * self.scale
         };
-        paint::at(Point::new(x, y), 142.0 * self.scale)
+        paint::at(Point::new(x, y), 124. * self.scale)
     }
 
     fn hit(&self, cursor: Point) -> Option<WheelControl> {
         let offset = cursor - self.center;
         let distance = offset.x.hypot(offset.y);
-        if distance <= 120.0 * self.scale {
+        if distance <= self.hub {
             return Some(WheelControl::Resume);
         }
         (distance <= self.radius).then(|| {
@@ -464,17 +478,24 @@ impl WheelLayout {
         })
     }
 
-    fn wedge(&self, angle: f32) -> canvas::Path {
-        let start = angle - FRAC_PI_4 / 2.0 + 0.018;
-        let angles = (0..=20).map(|step| start + step as f32 * (FRAC_PI_4 - 0.036) / 20.0);
-        let radial =
-            |angle: f32, radius: f32| self.center + Vector::new(angle.cos(), angle.sin()) * radius;
-        paint::polygon(
-            angles
-                .clone()
-                .map(|angle| radial(angle, self.radius - 12.0 * self.scale))
-                .chain(angles.rev().map(|angle| radial(angle, 112.0 * self.scale))),
-        )
+    fn wedge(&self, angle: f32, compact: bool) -> impl Iterator<Item = Point> {
+        let (inner, outer, half) = if compact {
+            (
+                112. * self.scale,
+                self.radius - 12. * self.scale,
+                FRAC_PI_4 / 2. - 0.018,
+            )
+        } else {
+            (INNER * self.scale, self.radius, FRAC_PI_4 * 0.488)
+        };
+        let angles = (0..=24).map(move |step| angle + half * (step as f32 / 12. - 1.));
+        let radial = move |angle: f32, radius: f32| {
+            self.center + Vector::new(angle.cos(), angle.sin()) * radius
+        };
+        angles
+            .clone()
+            .map(move |a| radial(a, outer))
+            .chain(angles.rev().map(move |a| radial(a, inner)))
     }
 }
 
@@ -530,6 +551,50 @@ struct RingEntry {
     enabled: bool,
 }
 
+const SEMIBOLD: Font = Font {
+    weight: font::Weight::Semibold,
+    ..Font::DEFAULT
+};
+
+fn label(
+    frame: &mut canvas::Frame,
+    text: &str,
+    center: Point,
+    size: f32,
+    color: Color,
+    font: Font,
+) {
+    paint::label(
+        frame,
+        text,
+        center + Vector::new(0., size * 0.12),
+        size,
+        Color::BLACK.scale_alpha(0.8 * color.a),
+        font,
+    );
+    paint::label(frame, text, center, size, color, font);
+}
+
+fn icon_shadow(frame: &mut canvas::Frame, center: Point, size: f32, selected: bool) {
+    let (color, offset, spread) = if selected {
+        (Color::from_rgb8(255, 189, 57), 0., 0.28)
+    } else {
+        (Color::BLACK, 0.04, 0.14)
+    };
+    for step in 1..=6 {
+        let blur = size * spread * step as f32 / 6.;
+        let rect = paint::at(center + Vector::new(0., size * offset), size + 2. * blur);
+        frame.fill(
+            &canvas::Path::rounded_rectangle(
+                rect.position(),
+                rect.size(),
+                (size * 0.14 + blur).into(),
+            ),
+            color.scale_alpha(0.15 - 0.02 * step as f32),
+        );
+    }
+}
+
 impl PauseWheel {
     fn draw_ring(
         &self,
@@ -540,7 +605,7 @@ impl PauseWheel {
         slices: [Option<RingEntry>; 8],
         compact: bool,
     ) -> (canvas::Frame, canvas::Frame) {
-        use paint::{at, label, outline};
+        use paint::{at, outline};
         let colors = skin::colors(theme);
         let chrome = |classic, themed| {
             if skin::is_classic(theme) {
@@ -559,126 +624,161 @@ impl PauseWheel {
         let mut frame = paint::frame(renderer, bounds);
         if compact {
             frame.fill_rectangle(Point::ORIGIN, bounds.size(), colors.ink);
+            let wheel = canvas::Path::circle(center, layout.radius);
+            frame.fill(&wheel, chrome(Color::from_rgb8(21, 16, 12), colors.panel));
+            outline(
+                &mut frame,
+                &wheel,
+                chrome(Color::from_rgb8(100, 87, 65), colors.edge),
+                3.0 * scale,
+            );
         }
-        let wheel = canvas::Path::circle(center, layout.radius);
-        frame.fill(&wheel, chrome(Color::from_rgb8(21, 16, 12), colors.panel));
-        outline(
-            &mut frame,
-            &wheel,
-            chrome(Color::from_rgb8(100, 87, 65), colors.edge),
-            3.0 * scale,
-        );
+        let mut caption = None;
         for (index, entry) in slices.iter().enumerate() {
             let angle = index as f32 * FRAC_PI_4 - FRAC_PI_2;
+            let direction = Vector::new(angle.cos(), angle.sin());
             let selected = focused(WheelControl::Slice(index));
             let enabled = entry.as_ref().is_some_and(|e| e.enabled);
-            let wedge = layout.wedge(angle);
-            let tint = if selected {
-                chrome(Color::from_rgb8(151, 87, 32), colors.selected)
-            } else if enabled {
-                chrome(Color::from_rgb8(74, 51, 38), colors.field)
-            } else {
-                chrome(Color::from_rgb8(32, 27, 24), colors.panel)
-            };
-            let tip = center + Vector::new(angle.cos(), angle.sin()) * layout.radius;
-            frame.fill(
-                &wedge,
-                canvas::Gradient::Linear(
-                    canvas::gradient::Linear::new(center, tip)
-                        .add_stop(0., colors.ink)
-                        .add_stop(0.69, tint)
-                        .add_stop(1., colors.ink),
+            let wedge = paint::polygon(layout.wedge(angle, compact));
+            if compact || !skin::is_classic(theme) {
+                let tint = if selected {
+                    chrome(Color::from_rgb8(151, 87, 32), colors.selected)
+                } else if enabled {
+                    chrome(Color::from_rgb8(74, 51, 38), colors.field)
+                } else {
+                    chrome(Color::from_rgb8(32, 27, 24), colors.panel)
+                };
+                frame.fill(
+                    &wedge,
+                    canvas::Gradient::Linear(
+                        canvas::gradient::Linear::new(center, center + direction * layout.radius)
+                            .add_stop(0., colors.ink)
+                            .add_stop(0.69, tint)
+                            .add_stop(1., colors.ink),
+                    ),
+                );
+            } else if selected {
+                frame.fill(&wedge, Color::from_rgb8(115, 53, 31));
+            }
+            let (edge, width) = match (compact, selected) {
+                (true, true) => (colors.accent, 5.),
+                (true, false) => (chrome(Color::from_rgb8(153, 119, 74), colors.edge_dim), 2.),
+                (false, true) => (chrome(Color::from_rgb8(255, 223, 121), colors.accent), 4.2),
+                (false, false) => (
+                    chrome(Color::from_rgb8(177, 138, 80), colors.edge_dim),
+                    1.68,
                 ),
-            );
+            };
             outline(
                 &mut frame,
                 &wedge,
-                if selected {
-                    colors.accent
+                if enabled || compact {
+                    edge
                 } else {
-                    chrome(Color::from_rgb8(153, 119, 74), colors.edge_dim)
+                    edge.scale_alpha(0.35)
                 },
-                if selected { 5. } else { 2. } * scale,
+                width * scale,
             );
-            if let Some(entry) = entry {
-                let (radius, lift, icon, font, text_y) = if compact {
-                    (233.0, 29.0, 58.0, 23.0, 45.0)
+            let Some(entry) = entry else { continue };
+            if selected {
+                caption = Some(entry.title.as_ref());
+            }
+            let (radius, lift, icon, font, text_y) = if compact {
+                (233., 29., 58., 23., 45.)
+            } else {
+                (211.2, 14.6, 65.5, 22.8, 50.55)
+            };
+            let slot = center + direction * (radius * scale);
+            let position = slot - Vector::new(0., lift * scale);
+            let color = if !enabled {
+                colors.muted
+            } else if compact {
+                chrome(Color::from_rgb8(255, 226, 169), colors.accent)
+            } else {
+                chrome(Color::from_rgb8(255, 235, 169), colors.accent)
+            };
+            let (icon_center, side) = if selected && !compact {
+                (position - Vector::new(0., 4. * scale), icon * 1.13 * scale)
+            } else {
+                (position, icon * scale)
+            };
+            if let Some(art) = entry.art.as_ref().or_else(|| self.art.get(entry.key)) {
+                if !compact {
+                    icon_shadow(&mut frame, icon_center, side, selected);
+                }
+                let handle = if compact {
+                    art.clone()
                 } else {
-                    (240.0, 23.0, 78.0, 27.0, 60.0)
+                    skin::icon::framed(art.clone())
                 };
-                let position = center + Vector::new(angle.cos(), angle.sin()) * (radius * scale)
-                    - Vector::new(0.0, lift * scale);
-                let color = if enabled {
-                    chrome(Color::from_rgb8(255, 226, 169), colors.accent)
-                } else {
-                    colors.muted
-                };
-                if let Some(art) = entry.art.as_ref().or_else(|| self.art.get(entry.key)) {
-                    frame.draw_image(
-                        at(position, icon * scale),
-                        iced::advanced::image::Image::new(art.clone()).opacity(if enabled {
-                            1.0_f32
-                        } else {
-                            0.54_f32
-                        }),
-                    );
-                } else {
-                    let key = if entry.key == "settings" {
-                        "settings-menu"
+                frame.draw_image(
+                    at(icon_center, side),
+                    iced::advanced::image::Image::new(handle).opacity(if enabled {
+                        1.0_f32
                     } else {
-                        entry.key
-                    };
-                    draw_glyph(&mut frame, key, position, (icon - 15.0) * scale, color);
-                }
-                for (line, word) in entry.title.lines().enumerate() {
-                    label(
-                        &mut frame,
-                        word,
-                        position + Vector::new(0.0, (text_y + line as f32 * 25.0) * scale),
-                        font * scale,
-                        color,
-                        skin::BOOK,
-                    );
-                }
+                        0.54_f32
+                    }),
+                );
+            } else if enabled || compact {
+                let key = if entry.key == "settings" {
+                    "settings-menu"
+                } else {
+                    entry.key
+                };
+                draw_glyph(&mut frame, key, icon_center, side - 15. * scale, color);
+            }
+            let baseline = if !compact && !enabled && !self.art.contains_key(entry.key) {
+                slot
+            } else {
+                position + Vector::new(0., text_y * scale)
+            };
+            let draw_label = if compact { paint::label } else { label };
+            for (line, word) in entry.title.lines().enumerate() {
+                draw_label(
+                    &mut frame,
+                    word,
+                    baseline + Vector::new(0., line as f32 * 25. * scale),
+                    font * scale,
+                    color,
+                    skin::BOOK,
+                );
             }
         }
 
         if !compact {
-            let circle = canvas::Path::circle(center, 119. * scale);
-            frame.fill(&circle, chrome(Color::from_rgb8(24, 20, 19), colors.panel));
+            let circle = canvas::Path::circle(center, layout.hub);
+            if !skin::is_classic(theme) {
+                frame.fill(&circle, colors.panel);
+            }
             outline(
                 &mut frame,
                 &circle,
-                if focused(WheelControl::Resume) {
-                    skin::GOLD
-                } else {
-                    colors.edge
-                },
-                2. * scale,
+                chrome(Color::from_rgb8(195, 153, 84), colors.edge),
+                1.4 * scale,
             );
-            frame.draw_image(
-                at(center - Vector::new(0., 37. * scale), 106. * scale),
-                &self.swirl,
-            );
+            let crest = center - Vector::new(0., 33. * scale);
+            frame.fill(&canvas::Path::circle(crest, 48. * scale), Color::BLACK);
+            frame.draw_image(at(crest, 96. * scale), &self.swirl);
             let page = match self.page {
                 WheelPage::Main(index) => PAGE_NAMES[index],
                 WheelPage::Emotes => "Emotes",
             };
+            let title = caption.unwrap_or_else(|| tr(page));
             label(
                 &mut frame,
-                tr(page),
-                center + Vector::new(0., 39. * scale),
-                33. * scale,
-                Color::from_rgb8(254, 214, 145),
+                title,
+                center + Vector::new(0., 34. * scale),
+                29.7 * scale,
+                chrome(Color::from_rgb8(255, 218, 131), colors.accent),
                 skin::BOOK,
             );
             label(
                 &mut frame,
-                &format!("{}  ·  {}", self.badge.symbol, tr("Back")),
-                center + Vector::new(0., 76. * scale),
-                20. * scale,
+                &format!("{} · {}", self.badge.symbol, tr("Back")),
+                center + Vector::new(0., 68. * scale),
+                18.2 * scale,
                 colors.text,
-                iced::Font::DEFAULT,
+                Font::DEFAULT,
             );
             return (frame, paint::frame(renderer, bounds));
         }
@@ -691,7 +791,7 @@ impl PauseWheel {
         if self.back.is_none() {
             front.fill(&ring, chrome(Color::from_rgb8(30, 28, 25), colors.raised));
             outline(&mut front, &ring, colors.text, 2.0 * scale);
-            label(
+            paint::label(
                 &mut front,
                 self.badge.symbol,
                 center,
@@ -717,30 +817,38 @@ impl PauseWheel {
             image(self.sky.clone())
                 .width(Fill)
                 .height(Fill)
-                .content_fit(iced::ContentFit::Cover)
-                .opacity(0.57_f32),
+                .content_fit(iced::ContentFit::Cover),
+            canvas(art::Backdrop(self)).width(Fill).height(Fill),
             canvas(self).width(Fill).height(Fill)
         ]
         .into()
     }
 
     pub(in crate::companion) fn shortcuts(&self, scale: f32) -> iced::Element<'_, Message> {
-        use iced::widget::{button, column, row, text};
+        use iced::widget::{button, column, container, row, text};
         use iced::{Alignment, Fill};
         let shortcut = |(control, arrow, name): (WheelControl, &'static str, &'static str)| {
             let active = self.focus == control;
-            button(
-                row![
-                    text(arrow)
-                        .shaping(text::Shaping::Advanced)
-                        .size(31. * scale)
-                        .style(super::book_title),
-                    text(tr(name)).size(24. * scale)
-                ]
-                .spacing(12. * scale)
-                .align_y(Alignment::Center),
+            let mark = container(
+                text(arrow)
+                    .shaping(text::Shaping::Advanced)
+                    .size(22. * scale),
             )
-            .padding(9. * scale)
+            .center_x(45. * scale)
+            .center_y(45. * scale)
+            .style(move |theme| {
+                container::Style::default().border(iced::Border {
+                    radius: (23. * scale).into(),
+                    color: skin::colors(theme).text,
+                    width: 1.,
+                })
+            });
+            button(
+                row![mark, text(tr(name)).size(25. * scale).font(SEMIBOLD)]
+                    .spacing(10. * scale)
+                    .align_y(Alignment::Center),
+            )
+            .padding([15. * scale, 17. * scale])
             .width(Fill)
             .style(if active {
                 button::primary
@@ -791,13 +899,13 @@ impl canvas::Program<Message> for PauseWheel {
 
     fn draw(
         &self,
-        _: &Self::State,
+        pressed: &Self::State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        use paint::{bevel, label, outline};
+        use paint::outline;
 
         let colors = skin::colors(theme);
         let chrome = |classic, themed| {
@@ -813,7 +921,12 @@ impl canvas::Program<Message> for PauseWheel {
         let hovered = cursor
             .position_in(bounds)
             .and_then(|point| self.at(bounds.size(), point));
-        let focused = |control| self.focus == control || hovered == Some(control);
+        let target = match (pressed, self.focus) {
+            (Some((_, control)), _) => *control,
+            (None, WheelControl::Resume) => hovered.unwrap_or(self.focus),
+            (None, control) => control,
+        };
+        let focused = |control| target == control;
         let slices = std::array::from_fn(|index| {
             self.entries()[index].map(|entry| RingEntry {
                 key: entry.key,
@@ -824,42 +937,74 @@ impl canvas::Program<Message> for PauseWheel {
         });
         let (mut frame, front) = self.draw_ring(renderer, theme, bounds, focused, slices, false);
 
-        let ink = chrome(Color::from_rgb8(255, 226, 169), colors.text);
         let shoulders = self.glyphs.shoulders().0;
         let mut key = |control, position: Point, glyph: &str, name: &str| {
-            let color = if !self.enabled(control) {
-                colors.muted
-            } else if focused(control) {
-                colors.accent
-            } else {
-                ink
+            let turn = matches!(control, WheelControl::Previous | WheelControl::Next);
+            let active = focused(control);
+            let ink = |classic| {
+                if !self.enabled(control) {
+                    colors.muted
+                } else if active {
+                    colors.accent
+                } else {
+                    chrome(classic, colors.text)
+                }
             };
-            let cap = position - Vector::new(0., 23. * scale);
-            let width = if glyph.chars().count() > 3 { 92. } else { 54. };
-            let plate = bevel(
-                Rectangle::new(
-                    cap - Vector::new(width * 0.5, 21.) * scale,
-                    Size::new(width, 42.) * scale,
-                ),
-                6. * scale,
+            let (cap_y, name_y, font, size, text_color) = if turn {
+                let side = if control == WheelControl::Next {
+                    -1.
+                } else {
+                    1.
+                };
+                (
+                    -22. * side,
+                    22. * side,
+                    skin::BOOK,
+                    28.5,
+                    Color::from_rgb8(255, 224, 159),
+                )
+            } else {
+                (-15., 24., SEMIBOLD, 19.4, Color::from_rgb8(225, 212, 188))
+            };
+            let cap = position + Vector::new(0., cap_y * scale);
+            let width = (glyph.chars().count() as f32 * 10. + 15.).max(42.);
+            let plate = canvas::Path::rounded_rectangle(
+                cap - Vector::new(width * 0.5, 18.) * scale,
+                Size::new(width, 36.) * scale,
+                (8. * scale).into(),
             );
-            frame.fill(&plate, colors.ink);
-            outline(&mut frame, &plate, color, 1.2 * scale);
+            frame.fill(
+                &plate,
+                chrome(Color::from_rgba8(24, 20, 18, 0.73), colors.ink),
+            );
+            outline(
+                &mut frame,
+                &plate,
+                if active {
+                    colors.accent
+                } else {
+                    chrome(Color::from_rgb8(151, 125, 80), colors.edge)
+                },
+                1.4 * scale,
+            );
             label(
                 &mut frame,
                 glyph,
                 cap,
-                21. * scale,
-                color,
-                iced::Font::DEFAULT,
+                18.3 * scale,
+                ink(Color::from_rgb8(254, 230, 180)),
+                Font {
+                    weight: font::Weight::Bold,
+                    ..Font::DEFAULT
+                },
             );
             label(
                 &mut frame,
                 name,
-                position + Vector::new(0., 32. * scale),
-                28. * scale,
-                color,
-                skin::BOOK,
+                position + Vector::new(0., name_y * scale),
+                size * scale,
+                ink(text_color),
+                font,
             );
         };
         for control in CORNERS {
@@ -889,15 +1034,19 @@ impl canvas::Program<Message> for PauseWheel {
                     &caption,
                 );
             }
-            label(
-                &mut frame,
-                &format!("{} / 3", page + 1),
-                Point::new(92. * scale, bounds.height - 70. * scale),
-                25. * scale,
-                ink,
-                iced::Font::DEFAULT,
-            );
         }
+        let pager = match self.page {
+            WheelPage::Main(page) => format!("{} / 3", page + 1),
+            WheelPage::Emotes => tr("Emotes").to_owned(),
+        };
+        label(
+            &mut frame,
+            &pager,
+            Point::new(95. * scale, bounds.height - 60. * scale),
+            21.5 * scale,
+            chrome(Color::from_rgb8(217, 193, 151), colors.text),
+            SEMIBOLD,
+        );
         if self.shop_page() {
             for (index, line) in [self.legacy_lock.as_ref(), self.shop_lock.as_ref()]
                 .into_iter()
@@ -1025,6 +1174,31 @@ mod tests {
         assert_eq!(wheel.center_stick(up, true), Some(WheelControl::Slice(0)));
         assert_eq!(wheel.focus, WheelControl::Resume);
         assert_eq!(wheel.center_stick(up, true), None);
+    }
+
+    #[test]
+    fn start_hit_targets_follow_the_ring_on_tall_and_wide_displays() {
+        let wheel = PauseWheel::new(Path::new(""), Glyphs::Xbox);
+        for (size, radius) in [
+            (Size::new(712., 443.), 150.),
+            (Size::new(1920., 890.), 305.),
+        ] {
+            let center = Point::new(size.width / 2., size.height / 2.);
+            assert_eq!(wheel.at(size, center), Some(WheelControl::Resume));
+            for (index, (x, y)) in [(0, (0., -1.)), (2, (1., 0.)), (4, (0., 1.)), (6, (-1., 0.))] {
+                let icon = center + Vector::new(x, y) * radius;
+                assert_eq!(wheel.at(size, icon), Some(WheelControl::Slice(index)));
+            }
+        }
+        let size = Size::new(712., 443.);
+        assert_eq!(
+            wheel.at(size, Point::new(68., 198.)),
+            Some(WheelControl::Previous)
+        );
+        assert_eq!(
+            wheel.at(size, Point::new(644., 228.)),
+            Some(WheelControl::Next)
+        );
     }
 
     #[test]
