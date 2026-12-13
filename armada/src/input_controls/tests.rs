@@ -1383,6 +1383,15 @@ fn spellbook_save_sends_one_sequence_and_accepts_only_the_matching_receipt() {
     assert_eq!(&payload[18..], format!("{checksum:04x}"));
 
     fixture.advance(Duration::from_millis(300));
+    for receipt in [
+        json!({"type":"spellsaveack"}),
+        json!({"type":"spellsaveack","rev":123,"ok":true}),
+        json!({"type":"spellsaveack","rev":123,"nonce":nonce}),
+    ] {
+        fixture.observe_at(receipt, fixture.now.wall);
+        assert!(fixture.controls.spell_request_pending());
+        assert!(fixture.controls.take_spell_save_result().is_none());
+    }
     fixture.observe_at(
         json!({"type":"spellsaveack", "rev":123, "nonce":nonce + 1, "ok":true}),
         fixture.now.wall,
