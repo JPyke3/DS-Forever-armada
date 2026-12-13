@@ -133,7 +133,7 @@ impl Cursor {
 
     pub(super) fn inline<'a>(&self, map: &'a TerrainView) -> Pane<'a> {
         let open = || msg(Action::GuideMap(MapAction::Open(Origin::Guide, false)));
-        let terrain = map.view(1.).map(move |event| match event {
+        let terrain = map.view(1., None).map(move |event| match event {
             terrain_view::Message::ExpandGuide => open(),
             e => Message::Map(e),
         });

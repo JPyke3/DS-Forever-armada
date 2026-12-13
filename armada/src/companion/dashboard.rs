@@ -1149,9 +1149,17 @@ impl Dashboard {
             ))
             .spacing(8.0 * scale);
 
+        let shade = overview.then(|| {
+            iced::gradient::Linear::new(iced::Degrees(180.))
+                .add_stop(0., Color::BLACK.scale_alpha(0.38))
+                .add_stop(0.34, Color::TRANSPARENT)
+                .add_stop(0.75, Color::TRANSPARENT)
+                .add_stop(1., Color::from_rgba8(14, 10, 8, 0.84))
+                .into()
+        });
         let mut map = stack![Space::new(Fill, Fill)]
             .push_maybe(map_hold())
-            .push(map.view(scale).map(Message::DashboardMap));
+            .push(map.view(scale, shade).map(Message::DashboardMap));
         if matches!(mode, Mode::Preview { .. }) {
             map = stack![self.widget(map, Widget::Map, mode, scale)];
         }
@@ -1175,18 +1183,7 @@ impl Dashboard {
                 false,
                 reveal,
             );
-            let fade = container(Space::new(Fill, Fill)).style(|_| {
-                container::Style::default().background(
-                    iced::gradient::Linear::new(iced::Degrees(180.))
-                        .add_stop(0., Color::BLACK.scale_alpha(0.38))
-                        .add_stop(0.34, Color::TRANSPARENT)
-                        .add_stop(0.75, Color::TRANSPARENT)
-                        .add_stop(1., Color::from_rgba8(14, 10, 8, 0.84)),
-                )
-            });
-            let region = map
-                .push(fade)
-                .push(column![header].push_maybe(buffs.map(opaque)).width(Fill));
+            let region = map.push(column![header].push_maybe(buffs.map(opaque)).width(Fill));
             let width = ((1. - reveal) * 500.).round() as u16;
             let region = row![]
                 .push_maybe((width > 0).then(|| Space::with_width(Length::FillPortion(width))))

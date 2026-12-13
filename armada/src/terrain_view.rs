@@ -323,18 +323,19 @@ impl TerrainView {
                 .is_some()
     }
 
-    pub(crate) fn view(&self, scale: f32) -> Element<'_, Message> {
-        self.render(scale, None)
+    pub(crate) fn view(&self, scale: f32, shade: Option<iced::Background>) -> Element<'_, Message> {
+        self.render(scale, None, shade)
     }
 
     pub(crate) fn room_view<'a>(&'a self, navigation: Navigation<'a>) -> Element<'a, Message> {
-        self.render(1.0, Some(navigation))
+        self.render(1.0, Some(navigation), None)
     }
 
     fn render<'a>(
         &'a self,
         scale: f32,
         navigation: Option<Navigation<'a>>,
+        shade: Option<iced::Background>,
     ) -> Element<'a, Message> {
         let room = self.mode == Some(MapView::Room);
         let guide_map = matches!(navigation, Some(Navigation::Room { expanded: true, .. }));
@@ -377,6 +378,9 @@ impl TerrainView {
             );
         }
         let mut map = map
+            .push_maybe(shade.map(|fill| {
+                container(Space::new(Fill, Fill)).style(move |_| container::background(fill))
+            }))
             .push(
                 canvas(MapCanvas {
                     view: self,
