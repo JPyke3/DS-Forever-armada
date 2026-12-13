@@ -847,19 +847,18 @@ impl PauseWheel {
                     width: 1.,
                 })
             });
-            button(
-                row![mark, text(tr(name)).size(25. * scale).font(SEMIBOLD)]
-                    .spacing(10. * scale)
-                    .align_y(Alignment::Center),
-            )
-            .padding([15. * scale, 17. * scale])
-            .width(Fill)
-            .style(if active {
-                button::primary
-            } else {
-                button::text
-            })
-            .on_press(Message::Pause(control))
+            let prompt = row![mark, text(tr(name)).size(25. * scale).font(SEMIBOLD)]
+                .spacing(10. * scale)
+                .align_y(Alignment::Center);
+            button(container(prompt).center_x(Fill))
+                .padding([15. * scale, 17. * scale])
+                .width(Fill)
+                .style(if active {
+                    button::primary
+                } else {
+                    button::text
+                })
+                .on_press(Message::Pause(control))
         };
         let [up, down, left, right] = FOOTER.map(shortcut);
         column![row![up, down], row![left, right]]

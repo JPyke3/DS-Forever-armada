@@ -699,24 +699,23 @@ impl Companion {
         let command = |face, label: &'static str, press| {
             let badge = self.controller.display().glyphs.badge(face);
             let mark = ButtonGlyph::Face(badge).view(45. * scale);
-            button(
-                row![
-                    mark,
-                    text(tr(label))
-                        .size(26. * scale)
-                        .font(Font {
-                            weight: iced::font::Weight::Semibold,
-                            ..Font::DEFAULT
-                        })
-                        .wrapping(text::Wrapping::None)
-                ]
-                .align_y(Alignment::Center)
-                .spacing(10. * scale),
-            )
-            .padding([10. * scale, 9. * scale])
-            .width(Fill)
-            .style(button::text)
-            .on_press(Message::Command(press))
+            let prompt = row![
+                mark,
+                text(tr(label))
+                    .size(26. * scale)
+                    .font(Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..Font::DEFAULT
+                    })
+                    .wrapping(text::Wrapping::None)
+            ]
+            .align_y(Alignment::Center)
+            .spacing(10. * scale);
+            button(container(prompt).center_x(Fill))
+                .padding([10. * scale, 9. * scale])
+                .width(Fill)
+                .style(button::text)
+                .on_press(Message::Command(press))
         };
         let primary = row![]
             .push_maybe(
