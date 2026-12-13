@@ -2685,6 +2685,45 @@ local function spellState(id, hasTarget)
     return o
 end
 
+local function hudResource(current, maximum, percent, ...)
+    local max = maximum and maximum > 0 and maximum or nil
+    if max and current and current >= 0 then
+        return current, max, "unit"
+    end
+    local ratio = SN(percent, ...)
+    if ratio and ratio >= 0 and ratio <= 1 then return ratio * 100, 100, "pct" end
+    return nil, max
+end
+
+local function hudVitals(unit)
+    local power = SN(UnitPowerType, unit)
+    local maxPower = SN(UnitPowerMax, unit, power)
+    local v = { powerType = power }
+    v.hp, v.hpMax, v.hpSrc = hudResource(SN(UnitHealth, unit), SN(UnitHealthMax, unit), UnitHealthPercent, unit, false)
+    if maxPower == 0 then
+        v.mpMax, v.mpSrc = 0, "none"
+    else
+        v.mp, v.mpMax, v.mpSrc = hudResource(SN(UnitPower, unit, power), maxPower, UnitPowerPercent, unit, power, false)
+    end
+    -- Smart Y supplies player health and mana. In other forms the active power is a different pool.
+    local needsMana = power == 0 and not v.mpSrc
+    if unit == "player" and (not v.hpSrc or needsMana) then
+        local ok, player = CALL(WC.vitals)
+        if ok and type(player) == "table" then
+            if not v.hpSrc and player.hp then
+                v.hp, v.hpMax, v.hpSrc = player.hp, player.hpMax, player.hpSrc
+            end
+            if needsMana and player.mpSrc then
+                v.mp = player.mpSrc ~= "none" and player.mp or nil
+                v.mpMax, v.mpSrc = player.mpMax, player.mpSrc
+            end
+        end
+    end
+    return v
+end
+
+local refreshPlayerVitals = false
+
 local function buildState()
     local combat = S(InCombatLockdown) == true
     local hasTarget = S(UnitExists, "target") == true
@@ -2709,11 +2748,15 @@ local function buildState()
     WC.slotSid = sids
     local edgeIn = WC.regenEdge == "in" and ((SN(GetTime) or 0) - (WC.regenEdgeAt or 0)) < 1
     local st = { c = combat or edgeIn, aa = autoAttack == true, ar = autoRepeat == true, L = L }
-    -- Home follows PLAYER_TARGET_CHANGED on the existing HUD update budget.
-    -- Each state replaces the previous one, so omitting a target also clears it.
+    local player = hudVitals("player")
+    -- False marks a live sample in which even the maxima and power type are unavailable.
+    st.player = next(player) and player or false
+    refreshPlayerVitals = not player.hpSrc or player.hpSrc == "model"
+        or (player.powerType == 0 and (not player.mpSrc or player.mpSrc == "model"))
     local name = hasTarget and realStr(S(UnitName, "target"))
     if name then
-        st.target = { name = name, level = SN(UnitLevel, "target"), hpMax = SN(UnitHealthMax, "target") }
+        st.target = hudVitals("target")
+        st.target.name, st.target.level = name, SN(UnitLevel, "target")
     end
     do                                                          -- b-bar-gcd: the running GCD (game time) for the flagged slots
         local g, now = WC.gcdRun, SN(GetTime) or 0
@@ -7657,6 +7700,8 @@ local STATE_EVENTS = {
 local UNIT_EVENTS = { "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_SUCCEEDED",
     "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_DELAYED",
     "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_CHANNEL_UPDATE", "UNIT_SPELLCAST_CHANNEL_STOP" }
+local VITAL_EVENTS = { UNIT_HEALTH = true, UNIT_MAXHEALTH = true, UNIT_POWER_UPDATE = true,
+    UNIT_MAXPOWER = true, UNIT_DISPLAYPOWER = true }
 local LAYOUT_EVENTS = {
     "UPDATE_BONUS_ACTIONBAR", "GAMEPAD_STANCE_BAR_OVERRIDE_CHANGED", "GAMEPAD_POSSESS_BAR_OVERRIDE_CHANGED",
     "PET_BAR_UPDATE", "CVAR_UPDATE", "SPELLS_CHANGED",
@@ -7693,6 +7738,10 @@ for _, e in ipairs(UNIT_EVENTS) do
     IS_UNIT[e] = true
     local ok, r = pcall(function() return ev:RegisterUnitEvent(e, "player") end)
     if not ok or r == false then reg(e) end     -- plain registration; the handler filters the unit
+end
+for event in pairs(VITAL_EVENTS) do
+    local ok, registered = pcall(ev.RegisterUnitEvent, ev, event, "player", "target")
+    if not ok or registered == false then reg(event) end
 end
 
 local blockedN = 0
@@ -7759,6 +7808,12 @@ local function onLogin()
     installHooks()
     trySetupKeys()
     updateRangePoll()
+    if type(C_Timer.NewTicker) == "function" then
+        -- The player model also changes on its own one-second tick.
+        C_Timer.NewTicker(1, function()
+            if refreshPlayerVitals and type(WC.vitals) == "function" then requestState() end
+        end)
+    end
     if #missing > 0 then WC.emit({ type = "cap", hudMissingEvents = missing }) end
     C_Timer.After(2, function() pcall(WC.hudProbe) end)   -- the login probe
     requestState()
@@ -7815,6 +7870,9 @@ ev:SetScript("OnEvent", function(_, event, a1, a2, a3)
     elseif event == "PLAYER_TARGET_CHANGED" then
         updateRangePoll()
         faceSoon()                      -- range + the face icons (hudS.F), one read a frame later
+    elseif VITAL_EVENTS[event] then
+        local unit = SV(a1)
+        if unit == "player" or unit == "target" then requestState() end
     elseif IS_FACE[event] then
         faceSoon()
     elseif event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" then
@@ -7899,9 +7957,7 @@ function WC.collectPlayer()
         name  = S(UnitName, "player"),
         level = SN(UnitLevel, "player"),
         class = S(UnitClass, "player"),
-        -- current health/power are PERMANENTLY secret on this build, in and out of combat.
-        -- They are deliberately NOT on the wire: sending a constant "?" would put a permanent
-        -- nonzero floor in the secret counter and hide a real change if the map ever shifts.
+        -- Current values and their sources ride actionbar.hudS.player.
         hpMax = SN(UnitHealthMax, "player"),
         powerMax = SN(UnitPowerMax, "player"),
         zone = S(GetZoneText),
