@@ -58,10 +58,13 @@ impl State {
                 .width(Fill)
                 .on_press_maybe((picking && dest != session.dest).then(|| edit(Edit::Tab(dest))))
         };
+        let [left, right] = display.glyphs.bumpers();
         let mut tabs = row![
+            left.view(22.),
             tab("Out of combat", Destination::Controller { combat: false }),
             tab("In combat", Destination::Controller { combat: true }),
         ]
+        .align_y(Alignment::Center)
         .spacing(5);
         if snapshot.bar(false).is_some() {
             tabs = tabs.push(tab("Tap to cast", Destination::Bar { combat: false }));
@@ -73,6 +76,7 @@ impl State {
             ));
         }
 
+        tabs = tabs.push(right.view(22.));
         let form_name = |form: u8| {
             if form == 0 {
                 tr("Caster").to_owned()
@@ -198,7 +202,7 @@ impl State {
                             .map(|entry| cast_slot_name(entry, &fields["spellbook"]))
                             .filter(|name| !name.is_empty())
                             .unwrap_or_else(|| tr("Empty").into());
-                        let button = action(
+                        let button = crate::rooms::cursor_action(
                             text(format!("{} · {name}", slot.number())).center(),
                             session.bar_slot == slot,
                         )

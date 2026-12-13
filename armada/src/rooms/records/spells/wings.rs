@@ -302,7 +302,9 @@ impl Wing {
         let active = self.set == diagram.active;
         let u = self.unit;
         let accent = accent(self.set);
-        let edge = if active || hover == Some(Hit::Layer(self.set)) {
+        let edge = if active {
+            focus::CYAN
+        } else if hover == Some(Hit::Layer(self.set)) {
             accent
         } else {
             color("#806b50")
@@ -333,7 +335,7 @@ impl Wing {
             .map(|(x, y)| self.at(x, y)),
         );
         f.fill(&path, accent.scale_alpha(if active { 0.18 } else { 0.085 }));
-        outline(f, &path, edge, if active { 2. } else { 1. });
+        outline(f, &path, edge, if active { 3. } else { 1. });
         for x in [-382., 382.] {
             for y in [-60., 60.] {
                 let dot = polygon(
@@ -350,7 +352,7 @@ impl Wing {
                 tr("Active"),
                 self.at(0., -84.),
                 (19. * u).max(10.),
-                accent,
+                edge,
                 Font::DEFAULT,
             );
         }
