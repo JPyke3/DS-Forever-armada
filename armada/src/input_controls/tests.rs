@@ -2257,9 +2257,14 @@ fn polestar_frames_use_the_live_pnav_row_and_checksum() {
     report["hub"]["pad"]["sizes"]["pnav"] = json!(40);
     fixture.observe(report.clone());
     fixture.controls.polestar_at(command, fixture.now).unwrap();
-    for col in [38, 12, 18, 24, 29, 2, 1] {
+    let Request::TapSequence(taps) = fixture.receive_request() else {
+        panic!("Polestar split one command across multiple Proton starts");
+    };
+    let expected = [38, 12, 18, 24, 29, 2, 1];
+    assert_eq!(taps.len(), expected.len());
+    for (tap, col) in taps.iter().zip(expected) {
         let x = 360. + 6. * f64::from(col);
-        assert_eq!(coordinates(&fixture.receive()), (x, 54., x + 6., 56.));
+        assert_eq!(coordinates(tap), (x, 54., x + 6., 56.));
     }
     for invalid in [
         Command::Step { stamp: 10, step: 2 },
