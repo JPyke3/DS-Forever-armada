@@ -1,4 +1,3 @@
-//! Rounded artwork for both canvas slots and image widgets.
 use iced::Color;
 use iced::advanced::image::{Handle, Id};
 use image::{Rgba, RgbaImage, imageops};

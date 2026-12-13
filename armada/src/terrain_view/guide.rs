@@ -320,6 +320,8 @@ impl TerrainView {
                     && (above + h * 0.5 - player.y).abs() < h * 0.5 + 12.;
                 let y = if above < 2. || (overlaps && below + h < size.height) {
                     below
+                } else if overlaps {
+                    (player.y - 20. - h).max(3.)
                 } else {
                     above
                 };

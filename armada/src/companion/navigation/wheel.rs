@@ -397,8 +397,7 @@ impl PauseWheel {
     }
 }
 
-// Start uses thousandths of the viewport width, capped to leave the rim visible on wide screens.
-const START_SIZE: Size = Size::new(1000., 616.);
+const PAUSE_REFERENCE_SIZE: Size = Size::new(1000., 616.);
 const OUTER: f32 = 294.;
 const INNER: f32 = 126.;
 const HUB: f32 = 121.2;
@@ -427,7 +426,8 @@ impl WheelLayout {
     }
 
     fn pause(size: Size) -> Self {
-        let scale = (size.width / START_SIZE.width).min(size.height / START_SIZE.height);
+        let scale = (size.width / PAUSE_REFERENCE_SIZE.width)
+            .min(size.height / PAUSE_REFERENCE_SIZE.height);
         Self {
             center: Point::new(size.width / 2., size.height / 2.),
             scale,
@@ -699,17 +699,13 @@ impl PauseWheel {
             } else {
                 chrome(Color::from_rgb8(255, 235, 169), colors.accent)
             };
-            let (icon_center, side) = if selected && !compact {
-                {
-                    let lift = self.lift.eased();
-                    (
-                        position - Vector::new(0., 4. * scale * lift),
-                        icon * (1. + 0.13 * lift) * scale,
-                    )
-                }
+            let lift = if selected && !compact {
+                self.lift.eased()
             } else {
-                (position, icon * scale)
+                0.
             };
+            let icon_center = position - Vector::new(0., 4. * scale * lift);
+            let side = icon * (1. + 0.13 * lift) * scale;
             if let Some(art) = entry.art.as_ref().or_else(|| self.art.get(entry.key)) {
                 if !compact {
                     icon_shadow(&mut frame, icon_center, side, selected);

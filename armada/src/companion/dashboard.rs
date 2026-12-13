@@ -1196,6 +1196,15 @@ impl Dashboard {
                         .height(Fill),
                 )
                 .height(Fill);
+            let region = stack![Space::new(Fill, Fill)]
+                .push_maybe((width > 0).then(|| {
+                    image(super::navigation::SKY.clone())
+                        .width(Fill)
+                        .height(Fill)
+                        .content_fit(iced::ContentFit::Cover)
+                        .opacity(0.72_f32)
+                }))
+                .push(region);
             let goal = self.card().map(|q| {
                 let card = self.widget(self.overview_goal(q, scale), Widget::Quest, mode, scale);
                 super::navigation::surface::reveal(

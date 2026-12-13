@@ -1,5 +1,3 @@
-//! Static radial fills underneath the wheel's live icons, text and focus outline.
-
 use super::*;
 use std::sync::LazyLock;
 use tiny_skia::{
@@ -14,8 +12,7 @@ struct Tile {
     handle: image::Handle,
 }
 
-// The SVG gradient spans each slice's bounding box, including diagonal slices.
-fn radial(path: tiny_skia::Path, radius: f32, stops: &[(f32, [u8; 4])]) -> Tile {
+fn radial_in_path_bounds(path: tiny_skia::Path, radius: f32, stops: &[(f32, [u8; 4])]) -> Tile {
     let bounds = path.bounds();
     let rect = bounds.round_out().unwrap();
     let mut pixels = Pixmap::new(rect.width(), rect.height()).unwrap();
@@ -62,7 +59,7 @@ fn radial(path: tiny_skia::Path, radius: f32, stops: &[(f32, [u8; 4])]) -> Tile 
 }
 
 static SECTORS: LazyLock<[Tile; 8]> = LazyLock::new(|| {
-    let layout = WheelLayout::pause(START_SIZE);
+    let layout = WheelLayout::pause(PAUSE_REFERENCE_SIZE);
     std::array::from_fn(|index| {
         let mut path = PathBuilder::new();
         let mut points = layout.wedge(index as f32 * FRAC_PI_4 - FRAC_PI_2, false);
@@ -73,7 +70,7 @@ static SECTORS: LazyLock<[Tile; 8]> = LazyLock::new(|| {
             path.line_to(offset.x, offset.y);
         }
         path.close();
-        radial(
+        radial_in_path_bounds(
             path.finish().unwrap(),
             0.5,
             &[
@@ -87,7 +84,7 @@ static SECTORS: LazyLock<[Tile; 8]> = LazyLock::new(|| {
 });
 
 static HUB_ART: LazyLock<Tile> = LazyLock::new(|| {
-    radial(
+    radial_in_path_bounds(
         PathBuilder::from_circle(0., 0., HUB).unwrap(),
         0.5,
         &[(0., [46, 41, 35, 255]), (1., [21, 18, 19, 255])],
@@ -95,7 +92,7 @@ static HUB_ART: LazyLock<Tile> = LazyLock::new(|| {
 });
 
 static SHADOW: LazyLock<Tile> = LazyLock::new(|| {
-    radial(
+    radial_in_path_bounds(
         PathBuilder::from_circle(0., 6., OUTER + 45.).unwrap(),
         0.5,
         &[
@@ -110,7 +107,7 @@ static SHADOW: LazyLock<Tile> = LazyLock::new(|| {
 
 static VIGNETTE: LazyLock<Tile> = LazyLock::new(|| {
     let square = tiny_skia::Rect::from_xywh(0., 0., 256., 256.).unwrap();
-    radial(
+    radial_in_path_bounds(
         PathBuilder::from_rect(square),
         std::f32::consts::FRAC_1_SQRT_2,
         &[

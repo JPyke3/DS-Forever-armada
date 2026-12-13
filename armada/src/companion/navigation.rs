@@ -95,7 +95,7 @@ impl Navigation {
         Self {
             icons,
             home_art: HomeArt::new(),
-            hall: bundled_image(include_bytes!("../../thirdparty/sreyes/hall-of-thanes.jpg")),
+            hall: HALL.clone(),
             last: Page::Room(CHARACTER),
             before_menu: Page::Home,
             compact: Motion::new(410, 0.),
@@ -276,36 +276,36 @@ impl Companion {
     }
 
     pub(super) fn start(&self, scale: f32) -> Element<'_, Message> {
-        focus::button_with_id(
-            button(
-                row![
-                    self.navigation.home_art.swirl(false, 86. * scale),
-                    text(tr("Start"))
-                        .font(BOOK)
-                        .size(36. * scale)
-                        .color(Color::from_rgb8(255, 240, 203)),
-                    room_glyph("down", 28. * scale, true)
-                ]
-                .align_y(Alignment::Center)
-                .spacing(10. * scale),
-            )
-            .style(|theme, status| {
-                let mut style = button::text(theme, status);
-                style.background = Some(
-                    iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-                        .add_stop(0., Color::BLACK.scale_alpha(0.25))
-                        .add_stop(0.64, Color::BLACK.scale_alpha(0.53))
-                        .add_stop(1., Color::TRANSPARENT)
-                        .into(),
-                );
-                style.border.radius = 48.0.into();
-                style
-            })
-            .padding([2. * scale, 9. * scale]),
-            Message::Command(PadPress::Start),
+        let open = Message::Command(PadPress::Start);
+        let label = row![
+            self.navigation.home_art.swirl(false, 86. * scale),
+            text(tr("Start"))
+                .font(BOOK)
+                .size(36. * scale)
+                .color(Color::from_rgb8(255, 240, 203)),
+            room_glyph("down", 28. * scale, true)
+        ]
+        .align_y(Alignment::Center)
+        .spacing(10. * scale);
+        let hit = container(label)
+            .padding([6. * scale, 9. * scale])
+            .style(|_| {
+                container::Style::default()
+                    .background(
+                        iced::gradient::Linear::new(iced::Degrees(90.))
+                            .add_stop(0., Color::BLACK.scale_alpha(0.25))
+                            .add_stop(0.64, Color::BLACK.scale_alpha(0.53))
+                            .add_stop(1., Color::TRANSPARENT),
+                    )
+                    .border(iced::border::rounded(48.))
+            });
+        focus::control(
+            iced::widget::mouse_area(hit)
+                .on_press(open.clone())
+                .interaction(mouse::Interaction::Pointer),
+            open,
             Some("home-start"),
         )
-        .into()
     }
 
     pub(super) fn home_strip(&self, scale: f32) -> Element<'_, Message> {
@@ -593,13 +593,19 @@ impl Companion {
         } else {
             icon
         };
+        let title = || {
+            text(groups.map_or_else(|| tr(current.title()), |names| names[1]))
+                .size(52. * scale)
+                .font(BOOK)
+        };
         let title = button(
             row![
                 icon,
-                text(groups.map_or_else(|| tr(current.title()), |names| names[1]))
-                    .size(52. * scale)
-                    .font(BOOK)
-                    .style(book_title),
+                stack![
+                    container(title().color(Color::BLACK.scale_alpha(0.87)))
+                        .padding(iced::padding::top(2. * scale)),
+                    title().style(book_title)
+                ],
                 room_glyph("focus", 26. * scale, true)
             ]
             .spacing(12. * scale)
@@ -786,7 +792,6 @@ impl Companion {
             false,
             progress,
         );
-        // Full wings need their own row. Compact wings frame the commands in the middle.
         if self.full_wings() {
             Element::from(column![container(controls).center_x(Fill), band])
         } else {
@@ -813,7 +818,15 @@ const BOLD: Font = Font {
     ..Font::DEFAULT
 };
 const SKY_BYTES: &[u8] = include_bytes!("../../art/polestar-sky.jpg");
-static SKY: LazyLock<image::Handle> = LazyLock::new(|| bundled_image(SKY_BYTES));
+static HALL: LazyLock<image::Handle> = LazyLock::new(|| {
+    let image =
+        ::image::load_from_memory(include_bytes!("../../thirdparty/sreyes/hall-of-thanes.jpg"))
+            .expect("bundled hall")
+            .thumbnail(960, 640)
+            .into_rgba8();
+    image::Handle::from_rgba(image.width(), image.height(), image.into_raw())
+});
+pub(super) static SKY: LazyLock<image::Handle> = LazyLock::new(|| bundled_image(SKY_BYTES));
 
 pub(super) fn guide_icon(size: f32) -> iced::widget::Image {
     static ICON: LazyLock<image::Handle> = LazyLock::new(|| {

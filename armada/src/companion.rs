@@ -1643,6 +1643,9 @@ impl Companion {
             && (self.display == Display::Single
                 || self.inline_guide_map()
                 || (!matches!(self.page, Page::Room(_)) && !self.settings.prefs.lighter));
+        if !visible && self.log.world.in_world && !self.settings.prefs.lighter {
+            return;
+        }
         self.dashboard_map.refresh_minimap(
             self.terrain.as_ref(),
             if visible { map } else { &Value::Null },
@@ -2941,6 +2944,9 @@ impl Companion {
         self.navigation
             .enter(self.page, page, !self.reduced_motion());
         self.page = page;
+        if page == Page::Home || self.inline_guide_map() {
+            self.refresh_dashboard_map();
+        }
         self.sync_local_pad();
         if page == Page::HomeMenu {
             if let Some(controls) = &mut self.controls {
@@ -3476,7 +3482,11 @@ impl Companion {
                     .map(|widget| widget.map(Message::Room)),
                 Some(self.start(scale)),
                 DashboardMode::Play {
-                    reveal: self.reveal_progress(),
+                    reveal: if self.reduced_motion() {
+                        1.
+                    } else {
+                        1. - self.navigation.compact.eased()
+                    },
                     compact: if self.reduced_motion() || self.full_wings() {
                         0.
                     } else {
@@ -3497,6 +3507,11 @@ impl Companion {
             && !binding
             && matches!(self.page, Page::Room(_) | Page::Settings);
         let home = self.page == Page::Home && self.log.world.in_world;
+        let track = if self.reduced_motion() {
+            if home { 1. } else { 0. }
+        } else {
+            1. - self.navigation.compact.eased()
+        };
         let page = column![]
             .push_maybe((home || room).then(|| self.masthead(scale)))
             .push(self.reveal_room(main, scale))
@@ -3520,12 +3535,12 @@ impl Companion {
             .push_maybe(room.then(|| {
                 self.room_bar(scale, back.is_some() || self.page == Page::Settings, false)
             }))
-            .push_maybe(
-                (home && layout.xp_bar)
-                    .then(|| self.dashboard.dock_track(Navigation::TRACK * scale, false)),
-            )
+            .push_maybe(((home || room) && layout.xp_bar && track > 0.02).then(|| {
+                self.dashboard
+                    .dock_track(Navigation::TRACK * scale * track, false)
+            }))
             .height(Fill);
-        let page = if room {
+        let page = if room && self.page != Page::Settings && !self.inline_guide_map() {
             self.navigation.backdrop(page.into())
         } else {
             page.into()
