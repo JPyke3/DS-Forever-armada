@@ -1,5 +1,5 @@
 use super::*;
-use crate::world::{Docs, GuidePin, GuidePins, PinKind};
+use crate::world::{ActiveRoute, Docs, GuidePin, GuidePins, NavPath, PinKind};
 use std::sync::{Arc, LazyLock};
 
 const GOLD: Color = Color::from_rgb(249. / 255., 202. / 255., 112. / 255.);
@@ -28,7 +28,7 @@ impl GuideLayer {
         (Self::Spawns, "Spawn markers"),
         (Self::Goals, "Other goals"),
         (Self::HandIns, "Hand-ins"),
-        (Self::Services, "Nearby services"),
+        (Self::Services, "Service markers"),
         (Self::Available, "Available quests"),
         (Self::Travel, "Travel stops"),
         (Self::Upcoming, "Upcoming steps"),
@@ -52,6 +52,8 @@ impl GuideOptions {
 #[derive(Default)]
 pub(super) struct GuideOverlay {
     pins: Option<Arc<GuidePins>>,
+    active: Option<Arc<ActiveRoute>>,
+    confirmed: bool,
     label: Option<String>,
     title: Option<String>,
     objective: Option<String>,
@@ -63,17 +65,38 @@ impl TerrainView {
         self.guide_options = options;
         self.guide = GuideOverlay::default();
         let ps = &docs.polestar;
+        if !options.enabled || docs.corpse_run() {
+            return;
+        }
+        self.guide.confirmed = ps.has_active_route_feed();
+        self.guide.active = ps.active_route().cloned();
+        self.guide.pins.clone_from(&ps.pins);
+        if let Some(route) = &self.guide.active {
+            let point = route.immediate();
+            self.guide.coords = Some((point.map, point.x, point.y));
+            self.guide.title.clone_from(&point.title);
+            if route.trip() || route.next.is_some() {
+                let fallback = if route.next.is_some() {
+                    "Next travel stop"
+                } else {
+                    "Destination"
+                };
+                self.guide.label = Some(
+                    point
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| crate::localization::tr(fallback).into()),
+                );
+                return;
+            }
+        }
         let Some(g) = ps
             .guide
             .as_ref()
-            .filter(|g| g.have && !g.none && !g.complete)
+            .filter(|g| g.have && !g.none && !g.complete && g.companion != Some(false))
         else {
             return;
         };
-        if !options.enabled || docs.corpse_run() || g.companion == Some(false) {
-            return;
-        }
-        self.guide.pins.clone_from(&ps.pins);
         let step = ps.step.as_ref();
         let detail = g.shown.and_then(|i| ps.details.get(&(g.stamp, i)));
         self.guide.label = step
@@ -89,10 +112,14 @@ impl TerrainView {
             .or_else(|| detail?.title.as_ref())
             .or(g.title.as_ref())
             .cloned();
-        self.guide.title = step
-            .and_then(|s| s.quest_title.clone())
-            .or_else(|| detail?.title.clone());
+        self.guide.title = self.guide.title.take().or_else(|| {
+            step.and_then(|s| s.quest_title.clone())
+                .or_else(|| detail?.title.clone())
+        });
         self.guide.objective = step.and_then(|s| s.action.clone());
+        if self.guide.confirmed || g.waiting {
+            return;
+        }
         self.guide.coords = step.and_then(|s| Some((s.map, s.x?, s.y?)));
         if let Some(target) = ps.pins.as_ref().and_then(|pins| pins.target.as_ref()) {
             self.guide.coords = Some((target.map, target.x, target.y));
@@ -113,9 +140,16 @@ impl TerrainView {
             .filter(|p| self.place["mapID"].as_i64() == Some(p.map))
     }
 
+    fn guide_path(&self) -> Option<&NavPath> {
+        if self.guide.confirmed {
+            self.guide.active.as_ref()?.path.as_ref()
+        } else {
+            self.guide_pins()?.path.as_ref()
+        }
+    }
+
     pub(crate) fn guide_animating(&self) -> bool {
-        self.guide_options.shows(GuideLayer::Route)
-            && self.guide_pins().is_some_and(|p| p.path.is_some())
+        self.guide_options.shows(GuideLayer::Route) && self.guide_path().is_some()
     }
 
     pub(crate) fn guide_label(&self) -> Option<&str> {
@@ -137,9 +171,15 @@ impl TerrainView {
     }
 
     fn target(&self, projection: MapProjection) -> Option<(f64, f64)> {
-        if let Some(pin) = self
-            .guide_pins()
-            .and_then(|s| s.markers.iter().find(|p| p.kind == PinKind::Target))
+        if let Some(route) = &self.guide.active
+            && let Some((c, x, y)) = route.immediate().world
+        {
+            return projection.world_marker(c, x, y);
+        }
+        if !self.guide.confirmed
+            && let Some(pin) = self
+                .guide_pins()
+                .and_then(|s| s.markers.iter().find(|p| p.kind == PinKind::Target))
         {
             return projection.world_marker(pin.continent, pin.north, pin.west);
         }
@@ -174,7 +214,8 @@ impl TerrainView {
                 .filter(|p| p.x.is_finite() && p.y.is_finite())
         };
         let inside = |p: Point| p.x >= 0. && p.y >= 0. && p.x <= size.width && p.y <= size.height;
-        if let Some(pins) = self.guide_pins() {
+        let trip = self.guide.active.as_ref().is_some_and(|route| route.trip());
+        if let Some(pins) = self.guide_pins().filter(|_| !trip) {
             for pin in &pins.markers {
                 let Some(pt) = world(pin.continent, pin.north, pin.west) else {
                     continue;
@@ -213,47 +254,52 @@ impl TerrainView {
                         .with_width(1.2),
                 );
             }
-            if opts.shows(Route)
-                && let Some(path) = &pins.path
-            {
-                static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-                let t = START.elapsed().as_secs_f32();
-                let mut budget = 360;
-                for leg in &path.legs {
-                    let mut offset = (t * 22.) % 17.;
-                    for pair in leg.points.windows(2) {
-                        let [a, b] = [pair[0], pair[1]].map(|(x, y)| world(leg.continent, x, y));
-                        let (Some(a), Some(b)) = (a, b) else { continue };
-                        let len = a.distance(b);
-                        if !len.is_finite() || len < 0.1 {
-                            continue;
-                        }
-                        if let Some((first, last)) = clip(a, b, Rectangle::with_size(size)) {
-                            let delta = b - a;
-                            let line = canvas::Path::line(a + delta * first, a + delta * last);
-                            for (ink, width) in [
-                                (INK.scale_alpha(0.72), 6.),
-                                (Color::from_rgb8(95, 58, 24), 3.),
-                            ] {
-                                layer.stroke(
-                                    &line,
-                                    canvas::Stroke::default().with_color(ink).with_width(width),
-                                );
-                            }
-                            let mut d = first * len + (offset - first * len).rem_euclid(17.);
-                            while d <= last * len && budget > 0 {
-                                let pos = a + delta * (d / len);
-                                layer.fill(&canvas::Path::circle(pos, 5.), GOLD.scale_alpha(0.3));
-                                layer.fill(&canvas::Path::circle(pos, 2.2), GOLD);
-                                budget -= 1;
-                                d += 17.;
-                            }
-                        }
-                        offset = (offset - len).rem_euclid(17.);
+        }
+        if opts.shows(Route)
+            && let Some(path) = self.guide_path()
+        {
+            static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+            let t = START.elapsed().as_secs_f32();
+            let mut budget = 360;
+            for leg in &path.legs {
+                let mut offset = (t * 22.) % 17.;
+                for pair in leg.points.windows(2) {
+                    let [a, b] = [pair[0], pair[1]].map(|(x, y)| world(leg.continent, x, y));
+                    let (Some(a), Some(b)) = (a, b) else { continue };
+                    let len = a.distance(b);
+                    if !len.is_finite() || len < 0.1 {
+                        continue;
                     }
+                    if let Some((first, last)) = clip(a, b, Rectangle::with_size(size)) {
+                        let delta = b - a;
+                        let line = canvas::Path::line(a + delta * first, a + delta * last);
+                        for (ink, width) in [
+                            (INK.scale_alpha(0.72), 6.),
+                            (Color::from_rgb8(95, 58, 24), 3.),
+                        ] {
+                            layer.stroke(
+                                &line,
+                                canvas::Stroke::default().with_color(ink).with_width(width),
+                            );
+                        }
+                        let mut d = first * len + (offset - first * len).rem_euclid(17.);
+                        while d <= last * len && budget > 0 {
+                            let pos = a + delta * (d / len);
+                            layer.fill(&canvas::Path::circle(pos, 5.), GOLD.scale_alpha(0.3));
+                            layer.fill(&canvas::Path::circle(pos, 2.2), GOLD);
+                            budget -= 1;
+                            d += 17.;
+                        }
+                    }
+                    offset = (offset - len).rem_euclid(17.);
                 }
             }
+        }
+        if let Some(pins) = self.guide_pins() {
             for pin in pins.markers.iter().rev() {
+                if trip && pin.kind != PinKind::Service {
+                    continue;
+                }
                 if let Some(pt) = world(pin.continent, pin.north, pin.west).filter(|&p| inside(p)) {
                     marker(layer, pt, pin, opts, expanded);
                 }
@@ -289,7 +335,12 @@ impl TerrainView {
                 vertical_alignment: iced::alignment::Vertical::Center,
                 ..Default::default()
             };
-            layer.fill_text(label("?".into(), pt, 1.55 * r));
+            let glyph = match self.guide.active.as_ref() {
+                Some(route) if route.next.is_some() => "›",
+                Some(route) if route.trip() => "◆",
+                _ => "?",
+            };
+            layer.fill_text(label(glyph.into(), pt, 1.55 * r));
             if let Some(name) = self.guide.title.as_deref().or_else(|| self.guide_label())
                 && size.width > 160.
                 && size.height - bounds.header - bounds.footer > 124.
@@ -543,6 +594,63 @@ mod tests {
         options.set(GuideLayer::Route, false);
         view.sync_guide(options, &replay.world.docs);
         assert!(!view.guide_animating());
+    }
+
+    #[test]
+    fn a_confirmed_trip_shows_its_next_stop_even_without_a_guide() {
+        use serde_json::json;
+        use std::io::Write;
+
+        let mut log = tempfile::NamedTempFile::new().unwrap();
+        let mut replay = crate::world::WorldLog::new(log.path().into());
+        let mut view = TerrainView::new(1.);
+        view.place = json!({"mapID":47});
+        for (i, doc) in [
+            json!({"type":"full","map":view.place}),
+            json!({"type":"pguide","have":true,"none":true}),
+            json!({"type":"pgactive","trip":1,
+                "dest":{"m":47,"x":0.63,"y":0.36,"t":"Vendor Rissa"},
+                "next":{"m":47,"x":0.52,"y":0.49,"t":"Flight master"},
+                "legs":[{"c":0,"p":[0,0,10,20]}]}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            writeln!(log, "[N][Lua] WCB1|{}|1/1|{}", i + 1, doc).unwrap();
+        }
+        assert!(replay.poll());
+        let mut options = GuideOptions::default();
+        view.sync_guide(options, &replay.world.docs);
+        assert_eq!(view.guide_label(), Some("Flight master"));
+        assert_eq!(view.guide_coords(), "52.0, 49.0");
+        assert!(view.guide_animating());
+        assert_eq!(
+            replay
+                .world
+                .docs
+                .polestar
+                .active_route()
+                .unwrap()
+                .destination
+                .title
+                .as_deref(),
+            Some("Vendor Rissa")
+        );
+        options.enabled = false;
+        view.sync_guide(options, &replay.world.docs);
+        assert!(view.guide_label().is_none() && !view.guide_animating());
+        assert!(view.guide_coords().is_empty());
+
+        writeln!(
+            log,
+            r#"[N][Lua] WCB1|4|1/1|{{"type":"pgactive","none":true}}"#
+        )
+        .unwrap();
+        assert!(replay.poll());
+        options.enabled = true;
+        view.sync_guide(options, &replay.world.docs);
+        assert!(view.guide_label().is_none() && !view.guide_animating());
+        assert!(view.guide_coords().is_empty());
     }
 
     #[test]

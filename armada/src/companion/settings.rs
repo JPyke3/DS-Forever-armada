@@ -799,7 +799,7 @@ impl Companion {
                 let enabled = self.settings.prefs.polestar.enabled;
                 column![
                     tile("Polestar companion", column![
-                        note(tr("Show Polestar in Quests, Home and maps. Turning this off leaves the game add-on and its progress intact.")),
+                        note(tr("Use Polestar for Nearby, Quests, maps and guide sync. Turning this off ends routes started by Respec and keeps Polestar installed.")),
                         choices([
                             ("Off", !enabled, Preference::Polestar(false)),
                             ("On", enabled, Preference::Polestar(true)),

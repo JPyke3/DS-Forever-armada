@@ -1,11 +1,11 @@
-set 537
+set 538
 455a1c62224559784d6eef20635bcb35  WowCompanion/ActionBar.lua
 7e5a20b72484328341d28e71100c9690  WowCompanion/Bags.lua
 d08a050e3d30e268fcd9ba44c028fa14  WowCompanion/Chat.lua
 922cc518a3522afacf7f7387a47dd4c2  WowCompanion/Coords.lua
 104b6f9a430e8a0690f84a2bc04654e1  WowCompanion/Core.lua
 128a271749b6bb50f6f0cdea183735cc  WowCompanion/Harvest.lua
-613aab98d9fadc174d7973d1f47fd090  WowCompanion/Map.lua
+b17cf501a8c7be3b504909d9f60567bc  WowCompanion/Map.lua
 4ed262b33e624e55e68fb4c82b620ac8  WowCompanion/MapArt.lua
 01d9c806fc69aa88acb743b8b02a8c87  WowCompanion/Media/compass_band.tga
 e84a472bd2171196d2db355d379c8673  WowCompanion/Media/respec.tga
@@ -30,7 +30,7 @@ b714c4048d5fd47aec1a857c174cc433  WowCompanion/Media/wings_glow.tga
 d1710d1e199c2c8f19b40a2512b694f1  WowCompanion/Safety.lua
 36e8f86c7771b232be9af1b49df0be0d  WowCompanion/Sink.lua
 af708f2dc0d8986bdb4634b1dde4a368  WowCompanion/TapPad.lua
-f821ac41b3fcf50f200d2f96b955d083  WowCompanion/Trail.lua
+7f721fbefae3eb749083fa6cc5fd8e78  WowCompanion/Trail.lua
 e2b618c2509de0382ad78550de3587fb  WowCompanion/WowCompanion.toc
 55891dad15eb314483bc4d90c56e4daa  WowCompanionCalendar/Calendar.lua
 23b09660d552cd0ecd2ca1a1e72c9cf7  WowCompanionCalendar/WowCompanionCalendar.toc

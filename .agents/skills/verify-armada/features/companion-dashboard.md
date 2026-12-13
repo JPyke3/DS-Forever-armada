@@ -160,3 +160,32 @@ Replay the world fixture and append the first seven lines of `fixtures/social.lo
 5. Return to Friends, select Ash and choose **Whisper**. Chat should show the draft hint for Ash. No message is sent.
 
 Standalone sessions can inspect rows. The simulated transport tests cover the pick window, acknowledgements and action cells.
+
+## Nearby services and Polestar routes
+
+Run `luajit armada/tests/quest-navigation.lua` from the repository root. The same script can replay the add-on's log records using synthetic guide and travel data.
+
+Inside `session companion`, run `armada-ui doctor` and wait for **Waiting for the world.** Load the fixture by copying it into a fresh log. To advance the same session, append only the new lines.
+
+```bash
+log="$ARMADA_GAME_FLAVOR/Logs/General.log"
+frames=$(mktemp -d)
+for state in nearby vendor transfer arrived guide-free disabled; do
+    luajit armada/tests/quest-navigation.lua --fixture "$state" > "$frames/$state.log"
+done
+cp "$frames/nearby.log" "$log"
+
+advance() {
+    local current
+    current=$(wc -l < "$log")
+    head -n "$current" "$frames/$1.log" | cmp "$log" - || return
+    tail -n "+$((current + 1))" "$frames/$1.log" >> "$log"
+}
+```
+
+1. Open **Nearby** beside **Raven Hill**. Check that **Vendor** has focus, followed by **Flight master**, **Repair**, and **Innkeeper**. Press Down four times and Enter for **More services**. Page Down shows the next page. Escape returns to the quick list and then closes it.
+2. Run `advance vendor` and check **Vendor Rissa**, the previous objective, and **Back to guide** on Home. Run `advance transfer` and check **Raven Hill flight master** on Home and Map, with **Vendor Rissa** as the destination. Open **Nearby** from Map.
+3. Return Home and run `advance arrived`. The guide objective and waypoint return. Resize to `1240x1080` and repeat the transfer in a fresh session to check the Thor layout.
+4. Start a fresh replay with `guide-free.log` and check that **Vendor Rissa** has an **End trip** button. Use a fresh replay with `disabled.log` to check that the Nearby entry, Polestar objective and map route clear. To check the persisted preference, replay `transfer.log` and use **Settings → Add-ons → Polestar companion → Off**.
+
+The standalone companion can inspect service choices. Selecting them against WoW, the top-screen arrow, and a physical controller require a launcher session with Polestar and Codex installed.

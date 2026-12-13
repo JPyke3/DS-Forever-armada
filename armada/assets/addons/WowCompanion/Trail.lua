@@ -415,11 +415,9 @@ do
             psHold = psOn and C.psAt and GetTime() - C.psAt < 5 or false
         end
         C.psHold = psHold and true or false
-        local psW
-        if psHold and psLoc then
-            psW = C.world(PS.m, PS.x, PS.y)
-            if psW then t.quest, C.qsrc, C.qid = psW, "polestar", num(PS.q) end  -- (an accept / go-to step: no quest, C.qid nil)
-        end
+        local point = WC.pg and WC.pg.displayTarget
+        local psW = point and C.world(point.m, point.x, point.y)
+        if psW then t.quest, C.qsrc, C.qid = psW, "polestar", psHold and PS and num(PS.q) or nil end
         -- cp45 / cpin1 (Map.lua WC.cpin; the user, 2026-11-30: "Yes, add it"): DS Forever's custom pin, while the app says it is the
         -- focus, is the compass's objective - its arrow and distance - over Polestar's goal and the focused quest (the player's own pick
         -- of the moment; t.stq keeps the game's super-tracked spot for the engine reads). No quest: C.qid nil, as a Polestar go-to step
@@ -1741,7 +1739,7 @@ do
             local okH, h = pcall(PN.ghostHeld)
             gh = okH and h == true
         end
-        if type(PN) ~= "table" or not (PN.active or C.psHold or gh) or type(PN.legs) ~= "table" or not num(PN.legsAt) or now - PN.legsAt > PA.STALE_S then
+        if (WC.pg and WC.pg.disabled()) or type(PN) ~= "table" or not (PN.active or (WC.pg and WC.pg.displayTarget) or gh) or type(PN.legs) ~= "table" or not num(PN.legsAt) or now - PN.legsAt > PA.STALE_S then
             PA.st, C.paWhy = {}, "off"
             return nil
         end

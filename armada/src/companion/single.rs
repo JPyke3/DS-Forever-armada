@@ -385,7 +385,16 @@ impl Companion {
                             .map(Message::DashboardMap),
                     )
                     .on_press(Event::Sheet(Sheet::Map).into());
-                    glass(column![button, map], alpha)
+                    let header = row![button].push_maybe(
+                        (self.page == Page::Home && self.dashboard.nearby_available).then(|| {
+                            chip(
+                                "Nearby",
+                                false,
+                                super::nearby_message(rooms::quests::NearbyEvent::Open),
+                            )
+                        }),
+                    );
+                    glass(column![header, map], alpha)
                 }
                 Dock::Quest => {
                     self.dashboard
@@ -558,6 +567,22 @@ impl Companion {
                 )
                 .push_maybe(chat.voice_controls().map(|voice| voice.map(Message::Room)));
         } else if room == MAP {
+            if self.dashboard.nearby_available && self.rooms.quest_room("map") {
+                header = header.push(chip(
+                    "Nearby",
+                    false,
+                    super::nearby_message(rooms::quests::NearbyEvent::Open),
+                ));
+            }
+            if self.settings.prefs.polestar.enabled
+                && let Some((id, label)) = rooms::quests::trip_end(&self.log.world.docs)
+            {
+                header = header.push(chip(
+                    label,
+                    false,
+                    super::nearby_message(rooms::quests::NearbyEvent::EndTrip(id)),
+                ));
+            }
             let sheet = self.single.sheet != Sheet::Closed;
             let y = self.controller.display().command_badge(controller::Face::Y);
             let label = if sheet { "Compact map" } else { "Map details" };

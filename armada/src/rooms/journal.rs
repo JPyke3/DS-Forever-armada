@@ -189,6 +189,9 @@ impl State {
                 return Task::none();
             }
             Message::Route => {
+                if !quests.polestar_enabled() {
+                    return Task::none();
+                }
                 if let Some(spot) = self.spot(docs)
                     && !docs.corpse_run()
                 {
@@ -486,7 +489,10 @@ pub(super) fn view<'a>(
                     ]
                     .spacing(6)
                     .height(Fill);
-                    if !docs.corpse_run() && spot.map < 36u32.pow(3) {
+                    if rooms.quests.polestar_enabled()
+                        && !docs.corpse_run()
+                        && spot.map < 36u32.pow(3)
+                    {
                         spot_view = spot_view.push(focus::button(
                             action(text(tr("Route here")), false),
                             RoomMessage::Journal(Message::Route),

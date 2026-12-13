@@ -174,6 +174,7 @@ impl Cursor {
         world: &'a World,
         map: &'a TerrainView,
         options: GuideOptions,
+        nearby: bool,
     ) -> Pane<'a> {
         let Mode::Map { origin, layers } = self.mode else {
             unreachable!()
@@ -206,6 +207,7 @@ impl Cursor {
                 .wrapping(text::Wrapping::None),
             button_row("layers", "Layers", next)
         ]
+        .push_maybe(nearby.then(|| button_row("goal", "Nearby", Action::Nearby(NearbyEvent::Open))))
         .align_y(Center)
         .spacing(10);
         let mut body = stack![terrain, container(header).padding(10).width(Fill)];
@@ -255,29 +257,33 @@ impl Cursor {
             map.guide_objective()
                 .unwrap_or(tr("No current destination"))
         };
-        let summary = row![
-            mark("star", GOLD, 29.),
-            column![
-                text(title)
-                    .font(SERIF)
-                    .size(21)
-                    .color(color("#9eeaf2"))
-                    .width(Fill)
-                    .wrapping(text::Wrapping::None),
-                text(info).size(14).color(color("#e3d1b7"))
+        let summary =
+            row![
+                mark("star", GOLD, 29.),
+                column![
+                    text(title)
+                        .font(SERIF)
+                        .size(21)
+                        .color(color("#9eeaf2"))
+                        .width(Fill)
+                        .wrapping(text::Wrapping::None),
+                    text(info).size(14).color(color("#e3d1b7"))
+                ]
+                .width(Fill),
+                text(map.guide_distance().unwrap_or_default())
+                    .color(GOLD)
+                    .size(19),
+                button_row(
+                    "book",
+                    "Guide",
+                    Action::GuideMap(MapAction::Return(Origin::Guide))
+                )
             ]
-            .width(Fill),
-            text(map.guide_distance().unwrap_or_default())
-                .color(GOLD)
-                .size(19),
-            button_row(
-                "book",
-                "Guide",
-                Action::GuideMap(MapAction::Return(Origin::Guide))
-            )
-        ]
-        .spacing(9)
-        .align_y(Center);
+            .push_maybe(trip_end(&world.docs).map(|(id, label)| {
+                button_row("back", label, Action::Nearby(NearbyEvent::EndTrip(id)))
+            }))
+            .spacing(9)
+            .align_y(Center);
         body.push(
             container(sheet(summary).width(Fill))
                 .align_bottom(Fill)

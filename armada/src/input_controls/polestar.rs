@@ -2,7 +2,8 @@ use super::{Clock, Dispatch, InputControls, PostOrigin, Request, TapRow, io};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Command {
-    Companion(bool),
+    Attach { guide_focus: bool },
+    Detach,
     Open,
     Renew,
     Close,
@@ -46,7 +47,7 @@ impl Command {
             Self::NewTab { .. } => 27,
             Self::Skip { .. } => 28,
             Self::Undo { .. } => 29,
-            Self::Companion(_) => 30,
+            Self::Attach { .. } | Self::Detach => 30,
             Self::Navigate { .. } | Self::Keep | Self::Cancel => return None,
         })
     }
@@ -54,7 +55,7 @@ impl Command {
     /// Map.lua's pnav row. Only columns 0..35 are digits. 36..39 start or end a command.
     fn columns(self) -> Option<Vec<u32>> {
         let (stamp, index) = match self {
-            Self::Open | Self::Close | Self::Companion(_) => (468, None),
+            Self::Open | Self::Close | Self::Attach { .. } | Self::Detach => (468, None),
             Self::Renew => (469, None),
             Self::Undo { stamp }
             | Self::Back { stamp }
@@ -107,7 +108,8 @@ impl Command {
             cells.push(index as u32 % 36);
         }
         match self {
-            Self::Companion(enabled) => cells.push(u32::from(enabled)),
+            Self::Attach { .. } => cells.push(1),
+            Self::Detach => cells.push(0),
             Self::Tick { goal, .. } if (1..36).contains(&goal) => cells.push(goal as u32),
             Self::Tool { value, .. } if value == 0 || (6..=20).contains(&value) => {
                 cells.push(value as u32)
@@ -116,6 +118,9 @@ impl Command {
             _ => {}
         }
         cells.push(cells[2..].iter().sum::<u32>() % 36);
+        if let Self::Attach { guide_focus } = self {
+            cells.extend([38, if guide_focus { 8 } else { 9 }]);
+        }
         Some(cells)
     }
 }
@@ -174,13 +179,14 @@ mod tests {
     fn guide_commands_keep_the_stamp_and_all_arguments_inside_the_frame() {
         let stamp = 487;
         let step = 61;
+        assert_eq!(Detach.columns().unwrap(), [38, 12, 30, 13, 0, 0, 7]);
         assert_eq!(
-            Companion(false).columns().unwrap(),
-            [38, 12, 30, 13, 0, 0, 7]
+            Attach { guide_focus: true }.columns().unwrap(),
+            [38, 12, 30, 13, 0, 1, 8, 38, 8]
         );
         assert_eq!(
-            Companion(true).columns().unwrap(),
-            [38, 12, 30, 13, 0, 1, 8]
+            Attach { guide_focus: false }.columns().unwrap(),
+            [38, 12, 30, 13, 0, 1, 8, 38, 9]
         );
         assert_eq!(Open.columns().unwrap(), [38, 12, 13, 13, 0, 26]);
         assert_eq!(Renew.columns().unwrap(), [38, 12, 13, 13, 1, 27]);

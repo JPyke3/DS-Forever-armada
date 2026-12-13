@@ -1010,12 +1010,11 @@ impl TerrainView {
             }
             if let Some(projection) = projection {
                 let world = |c, x, y| projection.world_marker(c, x, y).map(pixel);
-                if let Some(path) = docs
-                    .polestar
-                    .path
-                    .as_ref()
-                    .filter(|p| p.death == dead && (dead || self.guide_options.enabled))
-                {
+                if let Some(path) = docs.polestar.path.as_ref().filter(|p| {
+                    self.guide_options.enabled
+                        && p.death == dead
+                        && (dead || docs.polestar.active_route().is_none())
+                }) {
                     for leg in &path.legs {
                         let mut points = leg
                             .points
@@ -1044,7 +1043,8 @@ impl TerrainView {
                         );
                     }
                 }
-                if let Some(death) = &docs.death
+                if self.guide_options.enabled
+                    && let Some(death) = &docs.death
                     && let (Some(c), Some(x), Some(y)) = (death.continent, death.x, death.y)
                     && let Some(point) = world(c, x, y)
                 {

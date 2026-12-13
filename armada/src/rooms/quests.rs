@@ -10,6 +10,9 @@ mod book;
 mod guide;
 pub(crate) use guide::mark as polestar_mark;
 mod map;
+pub(crate) use map::trip_end;
+mod nearby;
+pub(crate) use nearby::Event as NearbyEvent;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Origin {
@@ -58,6 +61,7 @@ pub(crate) struct State {
     book: book::Cursor,
     map: map::Cursor,
     renew_route: Option<Instant>,
+    nearby: nearby::Menu,
     error: Option<String>,
 }
 
@@ -75,6 +79,7 @@ pub enum Action {
     Map(map::Cursor),
     GuideMap(MapAction),
     Command(Command),
+    Nearby(NearbyEvent),
     Idle,
 }
 
@@ -251,6 +256,10 @@ impl State {
             }
     }
 
+    pub(crate) fn polestar_enabled(&self) -> bool {
+        self.options.enabled
+    }
+
     pub(super) fn take_error(&mut self) -> Option<String> {
         self.error.take()
     }
@@ -260,6 +269,7 @@ impl State {
         if !options.enabled {
             self.guide = guide::Cursor::default();
             self.renew_route = None;
+            self.nearby = Default::default();
         }
         self.sync(world);
     }
@@ -448,7 +458,7 @@ impl State {
                 return self.update(room, Action::Command(command), world, controls);
             }
             Action::Map(cursor) => self.map = cursor,
-            Action::GuideMap(_) => return Task::none(),
+            Action::GuideMap(_) | Action::Nearby(_) => return Task::none(),
             Action::Command(command) => {
                 self.error = match controls {
                     Some(input) => self
@@ -1096,23 +1106,33 @@ mod tests {
         let now = Instant::now();
         let mut session = guide::Session::default();
         assert_eq!(
-            session.companion(true, ps, now),
-            Some(Command::Companion(true))
+            session.companion(true, false, ps, now),
+            Some(Command::Attach { guide_focus: false })
         );
-        session.heartbeat = Some(now + Duration::from_secs(20));
-        assert_eq!(session.companion(true, ps, now), None);
+        session.heartbeat = Some((now + Duration::from_secs(20), false));
         assert_eq!(
-            session.companion(false, ps, now),
-            Some(Command::Companion(false))
+            session.companion(true, true, ps, now),
+            Some(Command::Attach { guide_focus: true })
+        );
+        assert_eq!(session.companion(true, false, ps, now), None);
+        assert_eq!(
+            session.companion(false, false, ps, now),
+            Some(Command::Detach)
         );
         let off = replay(&[json!({"type":"pguide","have":true,"comp":false})]);
-        assert_eq!(session.companion(false, &off.docs.polestar, now), None);
         assert_eq!(
-            session.companion(true, &off.docs.polestar, now),
-            Some(Command::Companion(true))
+            session.companion(false, false, &off.docs.polestar, now),
+            None
+        );
+        assert_eq!(
+            session.companion(true, false, &off.docs.polestar, now),
+            Some(Command::Attach { guide_focus: false })
         );
         let old = replay(&[json!({"type":"pguide","have":true})]);
-        assert_eq!(session.companion(true, &old.docs.polestar, now), None);
+        assert_eq!(
+            session.companion(true, false, &old.docs.polestar, now),
+            None
+        );
     }
 
     #[test]
