@@ -12,8 +12,8 @@ Save a Battle.net login for the selected WoW installation, enter one for a singl
 
 ## How to get to it (user POV)
 
-- Select **Battle.net login** at **Play WoW Forever** or **Menu → Battle.net login**. The form is titled **Configure Login**. Enter an email and password, then select **Save login** or **Use once**. Select **Use game sign-in** to continue with manual sign-in. In Thor Gaming Mode, the lower display's **Battle.net login** shortcut opens this same form on the upper display.
-- To remove a stored login, open **Menu → Battle.net login**, then select **Forget saved login** twice.
+- Select **Game → Battle.net login**. The form is titled **Configure Login**. Enter an email and password, then select **Save login** or **Use once**. Select **Use game sign-in** to continue with manual sign-in. In Thor Gaming Mode, the lower display's **Battle.net login** shortcut opens this same form on the upper display.
+- To remove a stored login, open **Game → Battle.net login**, then select **Forget saved login** twice.
 - Start WoW with the AppImage to reach the native Battle.net sign-in screen.
 
 ## Desktop fixture and Thor

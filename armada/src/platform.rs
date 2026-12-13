@@ -12,7 +12,8 @@ pub(crate) use display::{
     monitor_count, place, place_lower_setup, wayland_output_size, wings_handle,
 };
 pub(crate) use gamepad::{
-    PadButton, PadInput, TriggerLayer, desktop_gamepad, steam_face_swap, trigger_layers,
+    LauncherInput, PadButton, PadInput, TriggerLayer, desktop_gamepad, steam_face_swap,
+    trigger_layers,
 };
 pub(crate) use log_watch::log_changes;
 

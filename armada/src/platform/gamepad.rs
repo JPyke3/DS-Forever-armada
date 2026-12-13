@@ -24,7 +24,7 @@ const COMPOSITE: &str = "org.shadowblip.Input.CompositeDevice";
 const OUTPUT: &str = "org.shadowblip.Input.Target";
 const MANAGER: &str = "/org/shadowblip/InputPlumber";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum PadButton {
     Accept,
     Back,
@@ -32,6 +32,15 @@ pub(crate) enum PadButton {
     Down,
     Left,
     Right,
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum LauncherInput {
+    Navigate(PadButton),
+    Previous,
+    Next,
+    Start,
+    StickReleased,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +77,7 @@ fn trigger_layer_stream() -> impl Stream<Item = Option<TriggerLayer>> {
     )
 }
 
-fn button_event(path: &str, payload: &glib::Variant) -> Option<(PadButton, bool)> {
+fn button_event(path: &str, payload: &glib::Variant) -> Option<(LauncherInput, bool)> {
     let target = path.strip_prefix(TARGET_PATH)?;
     if target.is_empty() || !target.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
@@ -78,15 +87,19 @@ fn button_event(path: &str, payload: &glib::Variant) -> Option<(PadButton, bool)
     if !matches!(value, 0.0 | 1.0) {
         return None;
     }
+    use LauncherInput::*;
     let button = match name.strip_prefix("DBus:").unwrap_or(&name) {
-        "ui_accept" => Some(PadButton::Accept),
-        "ui_back" => Some(PadButton::Back),
-        "ui_up" => Some(PadButton::Up),
-        "ui_down" => Some(PadButton::Down),
-        "ui_left" => Some(PadButton::Left),
-        "ui_right" => Some(PadButton::Right),
-        _ => None,
-    }?;
+        "ui_accept" => Navigate(PadButton::Accept),
+        "ui_back" => Navigate(PadButton::Back),
+        "ui_up" => Navigate(PadButton::Up),
+        "ui_down" => Navigate(PadButton::Down),
+        "ui_left" => Navigate(PadButton::Left),
+        "ui_right" => Navigate(PadButton::Right),
+        "ui_l1" => Previous,
+        "ui_r1" => Next,
+        "ui_option" => Start,
+        _ => return None,
+    };
     Some((button, value == 1.0))
 }
 
@@ -147,8 +160,8 @@ impl PadInput {
         self.queue.lock().unwrap().repeat(Instant::now())
     }
 
-    pub(crate) fn take(&self) -> Option<PadButton> {
-        self.take_edge(false).map(|(button, _, _)| button)
+    pub(crate) fn take_launcher(&self) -> Option<LauncherInput> {
+        self.queue.lock().unwrap().launcher.pop_front()
     }
 
     pub(crate) fn take_edge(&self, release: bool) -> Option<(PadButton, bool, Instant)> {
@@ -181,7 +194,7 @@ async fn receive_buttons(queue: Arc<Mutex<PadQueue>>, launcher: bool) {
                     if down {
                         queue.launcher_press(button, PadSource::InputPlumber, now);
                     }
-                } else {
+                } else if let LauncherInput::Navigate(button) = button {
                     queue.edge(button, down, now);
                 }
             }
@@ -198,7 +211,8 @@ struct PadQueue {
     buttons: VecDeque<(PadButton, bool, Instant)>,
     held: Option<(PadButton, Instant)>,
     focused_since: Option<SystemTime>,
-    last_press: [Option<(PadSource, Instant)>; 6],
+    launcher: VecDeque<LauncherInput>,
+    last_press: HashMap<LauncherInput, (PadSource, Instant)>,
 }
 
 impl PadQueue {
@@ -210,26 +224,30 @@ impl PadQueue {
         if !active {
             self.buttons.clear();
             self.held = None;
-            self.last_press.fill(None);
+            self.launcher.clear();
+            self.last_press.clear();
         }
     }
 
-    fn launcher_press(&mut self, button: PadButton, source: PadSource, now: Instant) {
-        if !self.active {
+    fn launcher_press(&mut self, button: LauncherInput, source: PadSource, now: Instant) {
+        if !self.active || self.launcher.len() >= MAX_PENDING_BUTTONS {
             return;
         }
-        let last = &mut self.last_press[button as usize];
         // InputPlumber can publish the same press on D-Bus and on an evdev target.
-        if last.is_some_and(|(previous, time)| {
-            previous != source && now.duration_since(time) < Duration::from_millis(100)
-        }) {
+        if self
+            .last_press
+            .get(&button)
+            .is_some_and(|&(previous, time)| {
+                previous != source && now.duration_since(time) < Duration::from_millis(100)
+            })
+        {
             return;
         }
-        *last = Some((source, now));
-        self.push(button, true, now);
+        self.last_press.insert(button, (source, now));
+        self.launcher.push_back(button);
     }
 
-    fn evdev_press(&mut self, button: PadButton, event_time: SystemTime) {
+    fn evdev_press(&mut self, button: LauncherInput, event_time: SystemTime) {
         if self.focused_since.is_some_and(|focus| event_time >= focus) {
             self.launcher_press(button, PadSource::Evdev, Instant::now());
         }
@@ -281,55 +299,46 @@ enum PadControl {
 #[derive(Default)]
 struct PadControls {
     axes: HashMap<AbsoluteAxisCode, AbsInfo>,
-    pressed: HashMap<PadControl, PadButton>,
+    pressed: HashMap<PadControl, LauncherInput>,
+    stick: [f64; 2],
+    direction: Option<PadButton>,
 }
 
 impl PadControls {
-    fn event(&mut self, event: InputEvent) -> Option<PadButton> {
+    fn event(&mut self, event: InputEvent) -> Option<LauncherInput> {
         use AbsoluteAxisCode as Axis;
         use KeyCode as Key;
+        use LauncherInput::*;
 
         let (control, button) = match event.destructure() {
             EventSummary::Key(_, key, value @ (0 | 1)) => {
                 let button = match key {
-                    Key::BTN_SOUTH => PadButton::Accept,
-                    Key::BTN_EAST => PadButton::Back,
-                    Key::BTN_DPAD_UP => PadButton::Up,
-                    Key::BTN_DPAD_DOWN => PadButton::Down,
-                    Key::BTN_DPAD_LEFT => PadButton::Left,
-                    Key::BTN_DPAD_RIGHT => PadButton::Right,
+                    Key::BTN_SOUTH => Navigate(PadButton::Accept),
+                    Key::BTN_EAST => Navigate(PadButton::Back),
+                    Key::BTN_TL => Previous,
+                    Key::BTN_TR => Next,
+                    Key::BTN_START => Start,
+                    Key::BTN_DPAD_UP => Navigate(PadButton::Up),
+                    Key::BTN_DPAD_DOWN => Navigate(PadButton::Down),
+                    Key::BTN_DPAD_LEFT => Navigate(PadButton::Left),
+                    Key::BTN_DPAD_RIGHT => Navigate(PadButton::Right),
                     _ => return None,
                 };
                 (PadControl::Key(key), (value == 1).then_some(button))
             }
             EventSummary::AbsoluteAxis(_, axis, value) => {
-                let control = PadControl::Axis(axis);
                 let (low, high) = match axis {
-                    Axis::ABS_X | Axis::ABS_HAT0X => (PadButton::Left, PadButton::Right),
-                    Axis::ABS_Y | Axis::ABS_HAT0Y => (PadButton::Up, PadButton::Down),
+                    Axis::ABS_X | Axis::ABS_Y => return self.stick_event(axis, value),
+                    Axis::ABS_HAT0X => (PadButton::Left, PadButton::Right),
+                    Axis::ABS_HAT0Y => (PadButton::Up, PadButton::Down),
                     _ => return None,
                 };
-                let button = if matches!(axis, Axis::ABS_HAT0X | Axis::ABS_HAT0Y) {
-                    match value.cmp(&0) {
-                        std::cmp::Ordering::Less => Some(low),
-                        std::cmp::Ordering::Equal => None,
-                        std::cmp::Ordering::Greater => Some(high),
-                    }
-                } else {
-                    let range = self.axes.get(&axis)?;
-                    let min = f64::from(range.minimum());
-                    let max = f64::from(range.maximum());
-                    let offset = f64::from(value) - (max + min) / 2.0;
-                    let direction = if offset < 0.0 { low } else { high };
-                    let fraction = if self.pressed.get(&control) == Some(&direction) {
-                        0.33
-                    } else {
-                        0.5
-                    };
-                    let deadzone = ((max - min) / 2.0 * fraction).max(f64::from(range.flat()));
-                    (offset.abs() > deadzone).then_some(direction)
+                let button = match value.cmp(&0) {
+                    std::cmp::Ordering::Less => Some(Navigate(low)),
+                    std::cmp::Ordering::Equal => None,
+                    std::cmp::Ordering::Greater => Some(Navigate(high)),
                 };
-                (control, button)
+                (PadControl::Axis(axis), button)
             }
             _ => return None,
         };
@@ -341,6 +350,40 @@ impl PadControls {
             self.pressed.remove(&control);
             None
         }
+    }
+
+    fn stick_event(&mut self, axis: AbsoluteAxisCode, value: i32) -> Option<LauncherInput> {
+        let range = self.axes.get(&axis)?;
+        let min = f64::from(range.minimum());
+        let max = f64::from(range.maximum());
+        let offset = f64::from(value) - (max + min) / 2.;
+        self.stick[usize::from(axis == AbsoluteAxisCode::ABS_Y)] =
+            if offset.abs() <= f64::from(range.flat()) || max <= min {
+                0.
+            } else {
+                2. * offset / (max - min)
+            };
+        let [x, y] = self.stick;
+        let magnitude = x.hypot(y);
+        if magnitude <= 0.33 {
+            return self.direction.take().map(|_| LauncherInput::StickReleased);
+        }
+        if magnitude <= 0.5 {
+            return None;
+        }
+        let direction = if x.abs() > y.abs() {
+            if x > 0. {
+                PadButton::Right
+            } else {
+                PadButton::Left
+            }
+        } else if y > 0. {
+            PadButton::Down
+        } else {
+            PadButton::Up
+        };
+        (self.direction.replace(direction) != Some(direction))
+            .then_some(LauncherInput::Navigate(direction))
     }
 }
 
@@ -831,6 +874,7 @@ fn load_steam_face_swap(gamepad_info: &Path, user: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    use super::LauncherInput::*;
     use super::*;
     use glib::variant::ObjectPath;
 
@@ -878,15 +922,19 @@ mod tests {
         let path = format!("{TARGET_PATH}12");
         assert_eq!(
             button_event(&path, &("DBus:ui_down", 1.0_f64).to_variant()),
-            Some((PadButton::Down, true))
+            Some((Navigate(PadButton::Down), true))
+        );
+        assert_eq!(
+            button_event(&path, &("DBus:ui_option", 1.0_f64).to_variant()),
+            Some((Start, true))
         );
         assert_eq!(
             button_event(&path, &("ui_accept", 1.0_f64).to_variant()),
-            Some((PadButton::Accept, true))
+            Some((Navigate(PadButton::Accept), true))
         );
         assert_eq!(
             button_event(&path, &("ui_accept", 0.0_f64).to_variant()),
-            Some((PadButton::Accept, false))
+            Some((Navigate(PadButton::Accept), false))
         );
         assert_eq!(button_event(&path, &("ui_accept", true).to_variant()), None);
         assert_eq!(
@@ -956,79 +1004,114 @@ mod tests {
         assert_eq!(controls.event(axis(Axis::ABS_X, 165)), None);
         assert_eq!(
             controls.event(axis(Axis::ABS_X, 220)),
-            Some(PadButton::Right)
+            Some(Navigate(PadButton::Right))
         );
         assert_eq!(controls.event(axis(Axis::ABS_X, 175)), None);
         assert_eq!(controls.event(axis(Axis::ABS_X, 220)), None);
-        assert_eq!(controls.event(axis(Axis::ABS_X, 20)), Some(PadButton::Left));
-        assert_eq!(controls.event(axis(Axis::ABS_X, 128)), None);
+        assert_eq!(
+            controls.event(axis(Axis::ABS_X, 20)),
+            Some(Navigate(PadButton::Left))
+        );
+        assert_eq!(controls.event(axis(Axis::ABS_X, 128)), Some(StickReleased));
 
         assert_eq!(
             controls.event(key(KeyCode::BTN_DPAD_UP, 1)),
-            Some(PadButton::Up)
+            Some(Navigate(PadButton::Up))
         );
         assert_eq!(controls.event(axis(Axis::ABS_HAT0Y, -1)), None);
         assert_eq!(controls.event(key(KeyCode::BTN_DPAD_UP, 0)), None);
         assert_eq!(controls.event(axis(Axis::ABS_HAT0Y, 0)), None);
         assert_eq!(
             controls.event(axis(Axis::ABS_HAT0Y, -1)),
-            Some(PadButton::Up)
+            Some(Navigate(PadButton::Up))
         );
 
         assert_eq!(
             controls.event(key(KeyCode::BTN_SOUTH, 1)),
-            Some(PadButton::Accept)
+            Some(Navigate(PadButton::Accept))
         );
         assert_eq!(controls.event(key(KeyCode::BTN_SOUTH, 2)), None);
         assert_eq!(
             controls.event(key(KeyCode::BTN_EAST, 1)),
-            Some(PadButton::Back)
+            Some(Navigate(PadButton::Back))
         );
         assert_eq!(controls.event(key(KeyCode::KEY_ENTER, 1)), None);
+    }
+
+    #[test]
+    fn launcher_bumpers_start_and_stick_release_are_distinct_from_dpad() {
+        use AbsoluteAxisCode as Axis;
+        let range = AbsInfo::new(0, -100, 100, 0, 0, 0);
+        let mut pad = PadControls {
+            axes: HashMap::from([(Axis::ABS_X, range), (Axis::ABS_Y, range)]),
+            ..PadControls::default()
+        };
+        let key = |code, value| evdev::KeyEvent::new(code, value).into();
+        let axis = |code, value| evdev::AbsoluteAxisEvent::new(code, value).into();
+        for (code, input) in [
+            (KeyCode::BTN_START, Start),
+            (KeyCode::BTN_TL, Previous),
+            (KeyCode::BTN_TR, Next),
+        ] {
+            assert_eq!(pad.event(key(code, 1)), Some(input));
+            assert_eq!(pad.event(key(code, 0)), None);
+        }
+        assert_eq!(
+            pad.event(axis(Axis::ABS_HAT0X, 1)),
+            Some(Navigate(PadButton::Right))
+        );
+        assert_eq!(pad.event(axis(Axis::ABS_HAT0X, 0)), None);
+        assert_eq!(
+            pad.event(axis(Axis::ABS_X, 65)),
+            Some(Navigate(PadButton::Right))
+        );
+        assert_eq!(
+            pad.event(axis(Axis::ABS_Y, -90)),
+            Some(Navigate(PadButton::Up))
+        );
+        assert_eq!(pad.event(axis(Axis::ABS_X, 0)), None);
+        assert_eq!(pad.event(axis(Axis::ABS_Y, 0)), Some(StickReleased));
+        assert_eq!(pad.event(axis(Axis::ABS_Y, 4)), None);
     }
 
     #[test]
     fn launcher_pad_delivers_each_press_once_while_focused() {
         let mut queue = PadQueue::default();
         let now = Instant::now();
-        queue.launcher_press(PadButton::Accept, PadSource::InputPlumber, now);
+        queue.launcher_press(Navigate(PadButton::Accept), PadSource::InputPlumber, now);
         queue.set_active(true);
-        queue.evdev_press(PadButton::Accept, SystemTime::UNIX_EPOCH);
-        assert!(queue.buttons.is_empty());
+        queue.evdev_press(Navigate(PadButton::Accept), SystemTime::UNIX_EPOCH);
+        assert!(queue.launcher.is_empty());
 
-        queue.launcher_press(PadButton::Down, PadSource::Evdev, now);
-        queue.launcher_press(PadButton::Down, PadSource::InputPlumber, now);
-        queue.launcher_press(PadButton::Down, PadSource::Evdev, now);
-        queue.launcher_press(PadButton::Back, PadSource::InputPlumber, now);
-        queue.launcher_press(PadButton::Back, PadSource::Evdev, now);
+        queue.launcher_press(Navigate(PadButton::Down), PadSource::Evdev, now);
+        queue.launcher_press(Navigate(PadButton::Down), PadSource::InputPlumber, now);
+        queue.launcher_press(Navigate(PadButton::Down), PadSource::Evdev, now);
+        queue.launcher_press(Navigate(PadButton::Back), PadSource::InputPlumber, now);
+        queue.launcher_press(Navigate(PadButton::Back), PadSource::Evdev, now);
         assert_eq!(
-            queue
-                .buttons
-                .drain(..)
-                .map(|(button, _, _)| button)
-                .collect::<Vec<_>>(),
-            [PadButton::Down, PadButton::Down, PadButton::Back]
+            queue.launcher.drain(..).collect::<Vec<_>>(),
+            [
+                Navigate(PadButton::Down),
+                Navigate(PadButton::Down),
+                Navigate(PadButton::Back)
+            ]
         );
 
         queue.launcher_press(
-            PadButton::Back,
+            Navigate(PadButton::Back),
             PadSource::Evdev,
             now + Duration::from_millis(120),
         );
         assert_eq!(
-            queue.buttons.front().map(|&(button, _, _)| button),
-            Some(PadButton::Back)
+            queue.launcher.front().copied(),
+            Some(Navigate(PadButton::Back))
         );
         queue.set_active(false);
         queue.set_active(true);
-        queue.evdev_press(PadButton::Accept, SystemTime::now());
+        queue.evdev_press(Navigate(PadButton::Accept), SystemTime::now());
         assert_eq!(
-            queue
-                .buttons
-                .drain(..)
-                .map(|(button, _, _)| button)
-                .collect::<Vec<_>>(),
-            [PadButton::Accept]
+            queue.launcher.drain(..).collect::<Vec<_>>(),
+            [Navigate(PadButton::Accept)]
         );
     }
 
@@ -1048,7 +1131,6 @@ mod tests {
             (Key::BTN_TL2, 1, Both),
             (Key::BTN_TL2, 2, Both),
             (Key::BTN_TR2, 0, Left),
-            (Key::BTN_TR, 1, Left),
             (Key::BTN_TL2, 0, Base),
         ] {
             let event = evdev::KeyEvent::new(code, value).into();

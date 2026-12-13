@@ -32,8 +32,16 @@ If you already use DS Forever Armada, keep the AppImage at the same path so your
 
 1. Download `Respec-Forever-aarch64.AppImage` from [Releases](https://github.com/JPyke3/DS-Forever-armada/releases).
 2. Make the AppImage executable in your file manager or run `chmod +x Respec-Forever-*.AppImage`. Open it.
-3. On first launch, select **US**, **EU**, **Korea**, or **Taiwan**. Choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
-4. When the checks finish, select **Play** and sign in in WoW. To sign in through Respec, select **Battle.net login**, enter your email and password, and choose **Save login** or **Use once**. Unlock the system wallet if prompted. Respec reuses a saved login for the same client.
+3. On first launch, open **Game → Game region** and select **US**, **EU**, **Korea**, or **Taiwan**. Confirm **Install directly** to download the game, or select **Choose folder** and point it to the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
+4. When the checks finish, select **Play WoW Forever** and sign in in WoW. To sign in through Respec, select **Battle.net login**, enter your email and password, and choose **Save login** or **Use once**. Unlock the system wallet if prompted. Respec reuses a saved login for the same client.
+
+Use left and right on the D-pad or left stick to switch between **Game**, **Graphics**, **Add-ons**, and **System**. The bumpers also switch sections. Move up or down to choose a row. Press **A** to select it. Press **B** to cancel a dialog or return to the first row of **Game**. Press **B** there to open the quit prompt.
+
+Press **Start** for the quick ring. Aim the left stick and release it, or choose a direction on the D-pad and press **A**. You can also tap sections, rows, and prompts. On a keyboard, use the arrow keys, **Q** and **E** for the bumpers, **Enter** to select, **Escape** to go back, and **Space** for the ring.
+
+The launcher shows the animated fairy throughout setup. Its sparks move across a black background while game art is unavailable. Once Respec has cached paintings from your game files, the fairy reveals them.
+
+Open **Game → Launch checks** to review the client and runtime. Use **Graphics** to change Vela, 3D render scale, frame limit, and memory settings after setup.
 
 On a normal launch, tagged AppImages check GitHub Releases for a newer Respec version, including previews. Respec compares SemVer precedence, so `preview.10` follows `preview.9`. Older releases and changes to build metadata alone never prompt an update.
 
@@ -43,9 +51,9 @@ If you use DS Forever Armada Preview 5 or earlier, install a release that includ
 
 **Mainland China (CN)** requires [NetEase sign-in in a browser](https://github.com/Jreese702/DS-Forever/blob/6439cef143ae0cc16a878c770fd930689c998a46/companion/app/src/main/java/com/jrees/wowcompanion/GameRegion.kt#L94-L99). WoW’s in-game password screen cannot complete that step. Respec can read CN patch tables, but it cannot launch a mainland China session. A saved CN region, a CN build, or an inherited CN portal stops setup. If you also play in a supported region, select it and confirm its game folder.
 
-The launcher installs the bundled add-ons, enables their game log, and starts WoW. A saved or one-use login uses a private, temporary `login.txt` beside the selected client. Save credentials only for a client you trust. On Thor, the companion takes over the lower display. The startup animation reveals art from your game files as it becomes available. Open **Menu** to change folders, replace or forget your login, or update an installation created by Respec. The launcher downloads QuestieDB from its publisher. Polestar is optional.
+The launcher installs the bundled add-ons, enables their game log, and starts WoW. A saved or one-use login uses a private, temporary `login.txt` beside the selected client. Save credentials only for a client you trust. On Thor, the companion takes over the lower display. Open **Game → Battle.net login** to replace or forget your login. Open **System** to change folders or **Check for updates** on an installation created by Respec. The launcher downloads QuestieDB from its publisher. Polestar is optional.
 
-For a game-only session, open **Menu** and turn off **Respec enhancements**. On the next launch, Respec moves its bundled add-ons and the packages it manages to `Interface/.dsf-disabled-addons` and leaves the lower display available. Your other add-ons, saved variables, and optional install choices stay in place. Turn enhancements back on to restore the moved add-ons before you play.
+For a game-only session, open **Add-ons** and turn off **Respec enhancements**. On the next launch, Respec moves its bundled add-ons and the packages it manages to `Interface/.dsf-disabled-addons` and leaves the lower display available. Your other add-ons, saved variables, and optional install choices stay in place. Turn enhancements back on to restore the moved add-ons before you play.
 
 If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Respec-Forever-aarch64.AppImage`. The default download and Wine prefix are under `~/.local/share/ds-forever-armada/`. Proton output goes to `~/.local/state/ds-forever-armada/session.log`.
 
@@ -53,13 +61,13 @@ Set `DSF_RECLAIM_LOG_PADDING=1` when starting the launcher to free disk blocks u
 
 Game data and `WTF/` settings stay outside the AppImage.
 
-To add in-game graphics tuning, open **Menu** and select **Install Forever Smart Graphics**. Open `/fsg` in WoW to choose a target FPS and enable Smart mode. The launcher keeps any existing copy of the add-on. While Smart mode is on, the launcher’s frame limit steps aside for the next start and the saved choice stays. It applies again when Smart mode is off. Low-memory graphics still apply. The [fork catalogue](forever-forks.md) and [optimization review](fork-optimizations.md) record the upstream performance work.
+To add in-game graphics tuning, open **Add-ons → Smart Graphics** and select **On**. Open `/fsg` in WoW to choose a target FPS and enable Smart mode. The launcher keeps any existing copy of the add-on. While Smart mode is on, the launcher’s frame limit steps aside for the next start and the saved choice stays. It applies again when Smart mode is off. Low-memory graphics still apply. The [fork catalogue](forever-forks.md) and [optimization review](fork-optimizations.md) record the upstream performance work.
 
 ### Choose a Proton version
 
-Open **Menu**, then select **Proton version** below **Game region**. **Automatic (Armada default)** first looks for an executable `compatibilitytools.d/armada-proton/proton` in your Steam directory. Armada Store Proton can run without **Steam Linux Runtime 4 (ARM64)**. If Armada Store Proton is unavailable, Automatic tries the system ARM64 Proton. With **Steam Linux Runtime 4 (ARM64)** installed, Automatic then tries other Steam ARM64 builds, starting with the patched compatibility build when available.
+Open **System → Proton version**. **Automatic (Armada default)** first looks for an executable `compatibilitytools.d/armada-proton/proton` in your Steam directory. Armada Store Proton can run without **Steam Linux Runtime 4 (ARM64)**. If Armada Store Proton is unavailable, Automatic tries the system ARM64 Proton. With **Steam Linux Runtime 4 (ARM64)** installed, Automatic then tries other Steam ARM64 builds, starting with the patched compatibility build when available.
 
-Select a build to save it for future launches. If the saved version becomes unavailable, select **Proton version** on the error screen to choose an installed build or return to **Automatic (Armada default)**. Select **Back**, then **Try again**.
+Select a build to save it for future launches. If the saved version becomes unavailable, select **Proton version** on the error screen to choose an installed build or return to **Automatic (Armada default)**. After saving the version, select **Try again**.
 
 For a launch-specific override, set `DSF_PROTON=/path/to/arm64-proton` to a directory containing an executable `proton`. The override takes precedence over the saved choice.
 
@@ -69,7 +77,7 @@ For a launch-specific override, set `DSF_PROTON=/path/to/arm64-proton` to a dire
 2. In Steam, choose **Games → Add a Non-Steam Game to My Library → Browse** and select the AppImage. Name the shortcut **Respec: Forever**. Under **Compatibility**, leave **Force the use of a specific Steam Play compatibility tool** unchecked. The AppImage starts ARM64 Proton for WoW.
 3. Switch to Gaming Mode and launch **Respec: Forever** from your library. Under the shortcut’s **Controller** settings, enable Steam Input and start with the **Gamepad** layout. Add a **Show Virtual Keyboard** binding to type through the Steam overlay. [Steam Input bindings](https://partner.steamgames.com/doc/features/steam_controller/legacy_mode)
 
-In Thor Gaming Mode, the upper display shows setup, Battle.net entry, and the launcher controls. The lower display shows the checks and offers touch shortcuts, including **Play** and **Battle.net login** when the game is ready. The Steam overlay and virtual keyboard stay on the upper display. After you select **Play**, Gamescope runs WoW on the upper display and the companion on the lower display. The lower-screen shell returns when the launcher session ends. With one display, the launcher shows setup and checks together.
+In Thor Gaming Mode, the upper display shows setup, Battle.net entry, and the launcher controls. The lower display shows the checks and offers touch shortcuts, including **Play** and **Battle.net login** when the game is ready. The Steam overlay and virtual keyboard stay on the upper display. After you select **Play**, Gamescope runs WoW on the upper display and the companion on the lower display. The lower-screen shell returns when the launcher session ends. With one display, open **Game → Launch checks** after setup.
 
 On a single Steam display with X11 or XWayland, the companion appears over the game when you enter the world. Tap **Chat**, **Quests**, the map or **Bags** to open a room. In Chat, **Type** opens the companion keyboard. On the map, **Y** switches between the compact view and the larger map with buffs, debuffs and mail. Press **B** to close a detail or return to the game. Hold a party row to set focus. Starting Respec outside Steam on one display keeps the companion windowed.
 

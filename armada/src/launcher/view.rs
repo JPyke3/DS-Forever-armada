@@ -1,11 +1,13 @@
+mod crossbar;
+mod motifs;
+
 use std::borrow::Cow;
 use std::path::Path;
-use std::sync::LazyLock;
 
 use iced::advanced::widget::{Id, Operation, operate, operation};
 use iced::widget::{
-    Column, Space, button, checkbox, column, container, horizontal_rule, image, progress_bar, row,
-    rule, scrollable, stack, text, text_input,
+    Column, button, column, container, horizontal_rule, progress_bar, row, rule, scrollable, stack,
+    text, text_input,
 };
 use iced::{
     Alignment, Border, Color, Element, Fill, Font, Length, Rectangle, Shadow, Shrink, Size, Task,
@@ -15,7 +17,6 @@ use iced::{
 use crate::appearance::Presentation;
 use crate::companion::controller::Face;
 use crate::launch::vela::{Blocker, Launch, Mode, Npu};
-use crate::launch::{LaunchChoice, LaunchPreferences};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, SERIF};
@@ -23,7 +24,7 @@ use crate::skin::{self, SERIF};
 use super::lower::{Context, Press, Shortcut, SignIn, Status};
 use super::{
     Action, AppUpdate, CheckState, Checks, Edit, Field, Launcher, Message, Overlay, Page,
-    ProtonPicker, Region, Step,
+    ProtonPicker, Step,
 };
 
 const UPDATE_CHECK_WARNING: &str = "The installed version may be too old to connect.";
@@ -74,53 +75,31 @@ pub(super) fn render(launcher: &Launcher, id: window::Id) -> Element<'_, Message
 
     let size = launcher.main_size;
     let layout = Layout::new(size);
-    let width = match (&launcher.overlay, &launcher.page) {
-        (None, Page::Ready) => 392,
-        (None, Page::Working | Page::Opening { .. }) => 480,
-        (None, Page::Graphics | Page::Vela) => 500,
-        (Some(Overlay::Login(_)), _) => 640,
-        _ => 560,
-    };
-    let content = match &launcher.overlay {
-        Some(Overlay::Folder { path, error }) => folder_picker(launcher, path, *error, layout),
-        Some(Overlay::Login(form)) => login_form(launcher, form, layout),
-        None => page(launcher, layout),
-    };
-    let content = if launcher.scene.has_art() {
-        content
-    } else {
-        static MARK: LazyLock<image::Handle> =
-            LazyLock::new(|| image::Handle::from_bytes(skin::LOGO));
-        let size = layout.px(48);
-        let brand = row![
-            image(MARK.clone()).width(size).height(size),
-            text(skin::APP_TITLE)
-                .font(skin::BOOK)
-                .size(layout.px(24))
-                .color(skin::TEXT),
-        ]
-        .spacing(layout.px(12))
-        .align_y(Alignment::Center);
-        column![brand, content].spacing(layout.px(15)).into()
-    };
-    let panel = container(
-        scrollable(content)
-            .id(scrollable::Id::new(PANEL_SCROLL))
-            .width(layout.width(width)),
-    )
-    .width(Fill)
-    .align_bottom(Fill)
-    .padding(layout.margin);
     let screen = if launcher.split() || size.width / size.height > 1.4 {
         Screen::Top
     } else {
         Screen::Single
     };
-    stack![
-        launcher.scene.view(screen, launcher.appearance.art_light),
-        panel,
-    ]
-    .into()
+    let backdrop = container(launcher.scene.view(screen, launcher.appearance.art_light))
+        .style(|_| container::background(Color::BLACK));
+    if matches!(launcher.page, Page::Ready | Page::Folder(_)) {
+        return stack![backdrop, crossbar::render(launcher, layout)].into();
+    }
+
+    let content = match &launcher.overlay {
+        Some(Overlay::Folder { path, error }) => folder_picker(launcher, path, *error, layout),
+        Some(Overlay::Proton(picker)) => proton_options(launcher, picker, layout),
+        _ => page(launcher, layout),
+    };
+    let panel = container(
+        scrollable(content)
+            .id(scrollable::Id::new(PANEL_SCROLL))
+            .width(layout.width(560)),
+    )
+    .width(Fill)
+    .align_bottom(Fill)
+    .padding(layout.margin);
+    stack![backdrop, crossbar::brand(size), panel].into()
 }
 
 pub(super) fn reveal_focus() -> Task<Message> {
@@ -185,7 +164,14 @@ pub(super) fn lower<'a>(
     status: Status,
 ) -> Element<'a, Message> {
     let layout = Layout::new(size);
-    let content = checks(model, status, &appearance.theme, layout);
+    let content = framed(
+        column![
+            title_text("World of Warcraft: Forever", layout.px(27)),
+            checks(model, status, &appearance.theme, layout, true)
+        ]
+        .spacing(layout.px(7)),
+        layout,
+    );
     stack![
         scene.view(Screen::Bottom, appearance.art_light),
         container(scrollable(content).width(layout.width(480)))
@@ -193,107 +179,6 @@ pub(super) fn lower<'a>(
             .center(Fill),
     ]
     .into()
-}
-
-pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
-    if let Some(overlay) = &launcher.overlay {
-        return match overlay {
-            Overlay::Folder { .. } => {
-                let mut actions = vec![Action::Edit(Field::Folder), Action::UseFolder];
-                if launcher.folder_dialog.is_none() {
-                    actions.push(Action::Browse);
-                }
-                actions.push(Action::Back);
-                actions
-            }
-            Overlay::Login(form) if form.busy => Vec::new(),
-            Overlay::Login(_) => {
-                let mut actions = vec![
-                    Action::Edit(Field::Email),
-                    Action::Edit(Field::Password),
-                    Action::SaveLogin,
-                    Action::UseOnce,
-                    Action::ManualLogin,
-                ];
-                if can_forget_login(launcher) {
-                    actions.push(Action::ForgetLogin);
-                }
-                actions.push(Action::Back);
-                actions
-            }
-        };
-    }
-
-    let regions = Region::ALL.map(Action::Region);
-    match launcher.page {
-        Page::AppUpdate { ref state, .. } => match state {
-            AppUpdate::Available(_) => vec![Action::UpdateApp, Action::SkipAppUpdate],
-            AppUpdate::Checking(_) | AppUpdate::Failed(_) => vec![Action::SkipAppUpdate],
-            _ => Vec::new(),
-        },
-        Page::Folder(_) if launcher.region.is_none() => regions.to_vec(),
-        Page::Folder(_) => regions
-            .into_iter()
-            .chain(
-                launcher
-                    .enhancements
-                    .then_some([Action::Polestar, Action::SmartGraphics])
-                    .into_iter()
-                    .flatten(),
-            )
-            .chain([Action::Install, Action::Choose])
-            .collect(),
-        Page::Menu => menu_actions(launcher)
-            .into_iter()
-            .chain(regions)
-            .chain([Action::ProtonVersion, Action::Enhancements])
-            .chain(launcher.enhancements.then_some(Action::Polestar))
-            .chain([Action::Back])
-            .collect(),
-        Page::Graphics => {
-            let mut actions: Vec<_> = launcher
-                .enhancements
-                .then_some(Action::SmartGraphics)
-                .into_iter()
-                .collect();
-            if launcher.launch_preferences.is_some() {
-                actions.push(Action::LaunchChoice(LaunchChoice::RecommendedGraphics));
-                actions.extend(
-                    LaunchChoice::FRAME
-                        .into_iter()
-                        .chain(LaunchChoice::VIDEO_MEMORY)
-                        .chain(LaunchChoice::LOW_MEMORY)
-                        .map(|(_, choice)| Action::LaunchChoice(choice)),
-                );
-            }
-            actions.extend([Action::Vela, Action::Back]);
-            actions
-        }
-        Page::ProtonVersion(ref picker) => std::iter::once(Action::ProtonChoice(None))
-            .chain((0..picker.directories().len()).map(|index| Action::ProtonChoice(Some(index))))
-            .chain([Action::Back])
-            .collect(),
-        Page::Vela => Mode::ALL
-            .into_iter()
-            .filter(|&mode| vela_mode_enabled(launcher, mode))
-            .map(LaunchChoice::Vela)
-            .chain(
-                LaunchChoice::GAME_RESOLUTION
-                    .into_iter()
-                    .filter(|_| launcher.launch_preferences.is_some())
-                    .map(|(_, choice)| choice),
-            )
-            .map(Action::LaunchChoice)
-            .chain([Action::Back])
-            .collect(),
-        Page::Ready => vec![Action::Play, Action::ConfigureLogin, Action::Menu],
-        Page::Working if !launcher.cancelled() => vec![Action::CancelSetup],
-        Page::Working | Page::Opening { .. } => Vec::new(),
-        Page::Failed(_) => vec![Action::Retry, Action::Choose],
-        Page::RuntimeFailed(_) => vec![Action::Retry, Action::ProtonVersion, Action::Choose],
-        Page::UpdateRequired(_) => vec![Action::Update, Action::Choose],
-        Page::UpdateCheckFailed => vec![Action::Retry, Action::PlayAnyway],
-    }
 }
 
 pub(super) fn back_shortcut(
@@ -323,38 +208,16 @@ fn back_label(page: &Page, overlay: bool, action: Action) -> Option<&'static str
     }
 }
 
-fn menu_actions(launcher: &Launcher) -> Vec<Action> {
-    let mut actions = vec![Action::Choose, Action::ConfigureLogin];
-    if launcher
-        .ready_game
-        .as_ref()
-        .is_some_and(|game| game.root.join(".ds-streamed").is_file())
-    {
-        actions.push(Action::Update);
-    }
-    actions.push(Action::Graphics);
-    actions
-}
-
-fn can_forget_login(launcher: &Launcher) -> bool {
-    launcher.saved_for.is_some() || launcher.paths.config.join("use-saved-login").is_file()
-}
-
-pub(super) fn vela_mode_enabled(launcher: &Launcher, mode: Mode) -> bool {
-    launcher.launch_preferences.is_some()
-        && (mode == Mode::Off
-            || launcher
-                .vela
-                .as_ref()
-                .is_some_and(|vela| matches!(vela.next_launch(mode), Launch::Request(..))))
-}
-
 fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
     let (title, content) = match &launcher.page {
         Page::AppUpdate { state, .. } => match state {
             AppUpdate::Checking(_) => (
                 "Checking for a Respec update",
-                status_line(&launcher.checks, true, layout).push(buttons(launcher, &[Action::SkipAppUpdate], layout)),
+                status_line(&launcher.checks, true, layout).push(buttons(
+                    launcher,
+                    &[Action::SkipAppUpdate],
+                    layout,
+                )),
             ),
             AppUpdate::Available(update) => (
                 "Respec update available",
@@ -362,7 +225,10 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
                     styled_body_text(
                         tr_format(
                             "Respec: Forever {version} is ready to install. You have {current}. Respec restarts after it verifies the download.",
-                            &[("version", update.version()), ("current", update.current_version())],
+                            &[
+                                ("version", update.version()),
+                                ("current", update.current_version())
+                            ],
                         ),
                         layout,
                     ),
@@ -388,26 +254,7 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
                 ],
             ),
         },
-        Page::Folder(detail) if launcher.region.is_none() => (
-            "Choose a game region",
-            column![body_text(detail, layout), region_options(launcher, layout)],
-        ),
-        Page::Folder(detail) => {
-            let detail = if detail.is_empty() {
-                "Install it directly, or choose the folder with .build.info, Data, and the Windows ARM64 client."
-            } else {
-                detail
-            };
-            (
-                "Where is WoW Forever?",
-                column![
-                    body_text(detail, layout).style(skin::muted_text),
-                    region_options(launcher, layout),
-                    addon_options(launcher, true, layout),
-                    buttons(launcher, &[Action::Install, Action::Choose], layout),
-                ],
-            )
-        }
+        Page::Folder(_) | Page::Ready => unreachable!("rendered by the crossbar"),
         Page::Working => {
             let title = launcher
                 .active
@@ -436,82 +283,6 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             }
             ("Opening the game", content)
         }
-        Page::Ready => {
-            let sign_in = match launcher.sign_in() {
-                SignIn::InGame => "Sign in when the game opens.",
-                SignIn::Saved => "Use the saved Battle.net login for this client.",
-                SignIn::Once => "Use the entered Battle.net login for this launch.",
-            };
-            let secondary = row![
-                control(
-                    launcher,
-                    Action::ConfigureLogin,
-                    Length::FillPortion(2),
-                    true,
-                    layout
-                ),
-                control(launcher, Action::Menu, Length::FillPortion(1), true, layout),
-            ]
-            .spacing(layout.px(8));
-            (
-                "Play WoW Forever",
-                column![
-                    body_text(sign_in, layout).style(skin::muted_text),
-                    control(launcher, Action::Play, Fill, true, layout),
-                    secondary,
-                ],
-            )
-        }
-        Page::Menu => {
-            let mut content = column![
-                buttons(launcher, &menu_actions(launcher), layout),
-                region_options(launcher, layout),
-                control(launcher, Action::ProtonVersion, Shrink, true, layout),
-                toggle(
-                    launcher,
-                    "Respec enhancements",
-                    launcher.enhancements,
-                    Action::Enhancements,
-                    layout,
-                ),
-                body_text("Use the companion and Respec add-ons.", layout)
-                    .style(skin::muted_text),
-            ];
-            if let Some(error) = &launcher.enhancements_error {
-                content = content.push(body_text(error, layout).style(skin::accent_text));
-            }
-            (
-                "Setup options",
-                content
-                    .push(addon_options(launcher, false, layout))
-                    .push(control(launcher, Action::Back, Shrink, true, layout)),
-            )
-        }
-        Page::Graphics => {
-            let note = launcher
-                .launch_preferences
-                .and_then(LaunchPreferences::frame_limit_note)
-                .unwrap_or("These settings apply the next time you play.");
-            let mut content = column![body_text(note, layout).style(skin::muted_text)];
-            if launcher.enhancements {
-                content = content.push(smart_graphics_option(launcher, layout));
-            }
-            if launcher.launch_preferences.is_some() {
-                content = content.push(graphics_options(launcher, layout));
-            }
-            if let Some(error) = &launcher.graphics_error {
-                content = content.push(body_text(error, layout).style(skin::accent_text));
-            }
-            (
-                "Graphics",
-                content
-                    .push(graphics_divider())
-                    .push(control(launcher, Action::Vela, Fill, true, layout))
-                    .push(control(launcher, Action::Back, Shrink, true, layout)),
-            )
-        }
-        Page::ProtonVersion(picker) => (PROTON_VERSION, proton_options(launcher, picker, layout)),
-        Page::Vela => ("Vela", vela_detail(launcher, layout)),
         Page::Failed(error) => (
             "WoW Forever couldn’t start",
             column![
@@ -545,21 +316,14 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             ],
         ),
     };
-    let device = match launcher.page {
-        Page::Graphics | Page::Vela => launcher
-            .vela
-            .as_ref()
-            .and_then(|vela| vela.device.as_deref()),
-        _ => None,
-    };
-    panel(launcher, title, device, content, layout)
+    panel(launcher, title, content, layout)
 }
 
 fn proton_options<'a>(
     launcher: &Launcher,
     picker: &'a ProtonPicker,
     layout: Layout,
-) -> Column<'a, Message> {
+) -> Element<'a, Message> {
     let mut content = column![];
     let effective = picker
         .installed
@@ -612,7 +376,12 @@ fn proton_options<'a>(
     if let Some(error) = &picker.error {
         content = content.push(body_text(error, layout).style(skin::accent_text));
     }
-    content.push(control(launcher, Action::Back, Shrink, true, layout))
+    panel(
+        launcher,
+        PROTON_VERSION,
+        content.push(control(launcher, Action::Back, Shrink, true, layout)),
+        layout,
+    )
 }
 
 fn proton_name(directory: &Path) -> Cow<'_, str> {
@@ -620,113 +389,6 @@ fn proton_name(directory: &Path) -> Cow<'_, str> {
         .file_name()
         .unwrap_or(directory.as_os_str())
         .to_string_lossy()
-}
-
-fn region_options(launcher: &Launcher, layout: Layout) -> Element<'static, Message> {
-    row![
-        body_text("Game region", layout).width(Shrink),
-        row(Region::ALL
-            .into_iter()
-            .map(|region| { control(launcher, Action::Region(region), Shrink, true, layout) }))
-        .spacing(layout.px(5)),
-    ]
-    .align_y(Alignment::Center)
-    .spacing(layout.px(10))
-    .wrap()
-    .into()
-}
-
-fn addon_options(
-    launcher: &Launcher,
-    smart_graphics: bool,
-    layout: Layout,
-) -> Element<'static, Message> {
-    let mut options = column![].spacing(layout.px(2));
-    if !launcher.enhancements {
-        return options.into();
-    }
-    options = options.push(toggle(
-        launcher,
-        "Install the Polestar quest guide",
-        launcher.polestar,
-        Action::Polestar,
-        layout,
-    ));
-    if smart_graphics {
-        options = options.push(smart_graphics_option(launcher, layout));
-    }
-    options.into()
-}
-
-fn smart_graphics_option(launcher: &Launcher, layout: Layout) -> Element<'static, Message> {
-    toggle(
-        launcher,
-        "Install Forever Smart Graphics",
-        launcher.smart_graphics,
-        Action::SmartGraphics,
-        layout,
-    )
-}
-
-fn graphics_options(launcher: &Launcher, layout: Layout) -> Element<'static, Message> {
-    let group = |title, choices: &[(&'static str, LaunchChoice)]| {
-        graphics_choices(
-            launcher,
-            title,
-            choices.iter().map(|&(label, choice)| (label, choice, true)),
-            layout,
-        )
-    };
-    column![
-        row![
-            control(
-                launcher,
-                Action::LaunchChoice(LaunchChoice::RecommendedGraphics),
-                Shrink,
-                true,
-                layout,
-            ),
-            body_text("30 FPS, low-memory graphics and FidelityFX", layout).style(skin::muted_text),
-        ]
-        .align_y(Alignment::Center)
-        .spacing(layout.px(6))
-        .wrap(),
-        group("Frame limit", &LaunchChoice::FRAME),
-        group("Video memory cap", &LaunchChoice::VIDEO_MEMORY),
-        group("Low-memory graphics", &LaunchChoice::LOW_MEMORY),
-    ]
-    .spacing(layout.px(4))
-    .into()
-}
-
-fn graphics_choices(
-    launcher: &Launcher,
-    title: &'static str,
-    choices: impl IntoIterator<Item = (&'static str, LaunchChoice, bool)>,
-    layout: Layout,
-) -> Element<'static, Message> {
-    row![
-        body_text(title, layout)
-            .size(layout.px(14))
-            .width(layout.px(150)),
-        row(choices.into_iter().map(|(label, choice, enabled)| {
-            control_with_label(
-                launcher,
-                Action::LaunchChoice(choice),
-                tr(label),
-                Shrink,
-                enabled,
-                layout,
-            )
-            .into()
-        }))
-        .spacing(layout.px(5))
-        .wrap(),
-    ]
-    .align_y(Alignment::Center)
-    .spacing(layout.px(6))
-    .wrap()
-    .into()
 }
 
 fn graphics_divider<'a>() -> rule::Rule<'a, iced::Theme> {
@@ -758,32 +420,14 @@ fn vela_detail(launcher: &Launcher, layout: Layout) -> Column<'_, Message> {
         content =
             content.push(body_text("Checking Vela availability…", layout).style(skin::muted_text));
     }
-    let choices = Mode::ALL.into_iter().filter_map(|mode| {
-        let enabled = vela_mode_enabled(launcher, mode);
-        (mode != Mode::Cunny || enabled).then_some((
-            mode.label(),
-            LaunchChoice::Vela(mode),
-            enabled,
-        ))
-    });
     content = content
-        .push(graphics_divider())
-        .push(graphics_choices(launcher, "Vela", choices, layout))
-        .push(graphics_choices(
-            launcher,
-            "3D render scale",
-            LaunchChoice::GAME_RESOLUTION
-                .map(|(label, choice)| (label, choice, launcher.launch_preferences.is_some())),
-            layout,
-        ))
-        .push(body_text(
-            "At 1080p, 67% renders the world at 720p and 50% at 540p. The UI stays at full resolution. Applies at launch. Smart Graphics may adjust the scale in-game.",
-            layout,
-        ).style(skin::muted_text))
-        .push(body_text(
-            "Experimental. Enhance smooths edges without the NPU. It can reduce FPS.",
-            layout,
-        ).style(skin::muted_text))
+        .push(
+            body_text(
+                "Experimental. Enhance smooths edges without the NPU. It can reduce FPS.",
+                layout,
+            )
+            .style(skin::muted_text),
+        )
         .push(graphics_divider());
     if let Some(vela) = &launcher.vela {
         let reason = match vela.npu {
@@ -843,17 +487,10 @@ fn vela_detail(launcher: &Launcher, layout: Layout) -> Column<'_, Message> {
         .align_y(Alignment::Center)
         .spacing(layout.px(6)),
     );
-    if let Some(error) = &launcher.graphics_error {
-        content = content.push(body_text(error, layout).style(skin::accent_text));
+    if let Some(device) = launcher.vela.as_ref().and_then(|v| v.device.as_deref()) {
+        content = content.push(body_text(device, layout).style(skin::muted_text));
     }
-    content.push(
-        row![
-            control(launcher, Action::Back, Shrink, true, layout),
-            body_text("Return to Graphics", layout).style(skin::muted_text),
-        ]
-        .align_y(Alignment::Center)
-        .spacing(layout.px(14)),
-    )
+    content.spacing(layout.px(6))
 }
 
 fn buttons(launcher: &Launcher, actions: &[Action], layout: Layout) -> Element<'static, Message> {
@@ -900,7 +537,7 @@ fn folder_picker<'a>(
         .spacing(layout.px(7))
         .wrap(),
     );
-    panel(launcher, "Select WoW Forever folder", None, content, layout)
+    panel(launcher, "Select WoW Forever folder", content, layout)
 }
 
 fn login_form<'a>(
@@ -914,7 +551,7 @@ fn login_form<'a>(
         control(launcher, Action::UseOnce, Shrink, enabled, layout),
         control(launcher, Action::ManualLogin, Shrink, enabled, layout),
     ];
-    if can_forget_login(launcher) {
+    if launcher.can_forget_login() {
         buttons = buttons.push(control(
             launcher,
             Action::ForgetLogin,
@@ -955,7 +592,7 @@ fn login_form<'a>(
         ),
         buttons.spacing(layout.px(7)).wrap(),
     ];
-    panel(launcher, "Configure Login", None, content, layout)
+    panel(launcher, "Configure Login", content, layout)
 }
 
 fn field<'a>(
@@ -1011,54 +648,6 @@ fn field<'a>(
     )
 }
 
-fn toggle(
-    launcher: &Launcher,
-    label: &'static str,
-    checked: bool,
-    action: Action,
-    layout: Layout,
-) -> Element<'static, Message> {
-    let focused = launcher.focused_action() == Some(action);
-    let toggle = checkbox(tr(label), checked)
-        .font(skin::body_font())
-        .size(layout.px(17))
-        .text_size(layout.px(16))
-        .spacing(layout.px(8))
-        .on_toggle(move |_| Message::Action(action))
-        .style(move |theme, status| {
-            let colors = skin::colors(theme);
-            checkbox::Style {
-                background: if matches!(status, checkbox::Status::Hovered { .. }) {
-                    colors.raised
-                } else {
-                    colors.ink
-                }
-                .into(),
-                icon_color: colors.accent,
-                border: Border {
-                    color: if checked { colors.accent } else { colors.edge },
-                    width: 1.0,
-                    radius: 3.0.into(),
-                },
-                text_color: Some(if checked { colors.accent } else { colors.text }),
-            }
-        });
-    let toggle = container(toggle)
-        .padding([layout.px(6), layout.px(8)])
-        .style(move |theme| {
-            container::Style::default().border(Border {
-                color: if focused {
-                    skin::colors(theme).focus
-                } else {
-                    Color::TRANSPARENT
-                },
-                width: 2.0,
-                radius: 4.0.into(),
-            })
-        });
-    focus_bounds(toggle, Shrink, focused)
-}
-
 fn control<'a>(
     launcher: &Launcher,
     action: Action,
@@ -1067,9 +656,7 @@ fn control<'a>(
     layout: Layout,
 ) -> Element<'a, Message> {
     let label = match action {
-        Action::Install => "Install directly",
         Action::Choose => "Choose folder",
-        Action::ConfigureLogin => "Battle.net login",
         Action::ManualLogin => "Use game sign-in",
         Action::Update => "Update",
         Action::UpdateApp => "Update and restart",
@@ -1077,29 +664,16 @@ fn control<'a>(
             back_label(&launcher.page, launcher.overlay.is_some(), action).unwrap()
         }
         Action::Retry => "Try again",
-        Action::Play => "Play",
         Action::PlayAnyway => "Play anyway",
-        Action::Menu => "Menu",
-        Action::Graphics => "Graphics",
         Action::ProtonVersion => PROTON_VERSION,
         Action::ProtonChoice(None) => "Automatic (Armada default)",
-        Action::Vela => "Vela",
-        Action::LaunchChoice(LaunchChoice::RecommendedGraphics) => LaunchChoice::RECOMMENDED_LABEL,
-        Action::Region(region) => region.label(),
         Action::Browse if !enabled => "Waiting for picker…",
         Action::Browse => "Browse…",
         Action::UseFolder => "Use folder",
         Action::UseOnce => "Use once",
         Action::SaveLogin => "Save login",
         Action::ForgetLogin => "Forget saved login",
-        Action::Edit(_)
-        | Action::Enhancements
-        | Action::Polestar
-        | Action::SmartGraphics
-        | Action::ProtonChoice(Some(_))
-        | Action::LaunchChoice(_) => {
-            unreachable!()
-        }
+        _ => unreachable!("custom launcher control"),
     };
     control_with_label(launcher, action, tr(label), width, enabled, layout)
 }
@@ -1114,23 +688,10 @@ fn control_with_label<'a>(
 ) -> Element<'a, Message> {
     let focused = enabled && launcher.focused_action() == Some(action);
     let kind = match action {
-        Action::Region(region) if launcher.region == Some(region) => skin::Button::Selected,
-        Action::ProtonChoice(index)
-            if matches!(&launcher.page, Page::ProtonVersion(picker) if picker.selected(index)) =>
-        {
+        Action::ProtonChoice(index) if matches!(&launcher.overlay, Some(Overlay::Proton(picker)) if picker.selected(index)) => {
             skin::Button::Selected
         }
-        Action::LaunchChoice(choice)
-            if launcher
-                .launch_preferences
-                .is_some_and(|prefs| prefs.selected(choice)) =>
-        {
-            skin::Button::Selected
-        }
-        Action::Back if matches!(launcher.page, Page::Graphics | Page::Vela) => skin::Button::Red,
-        Action::Play
-        | Action::Install
-        | Action::Update
+        Action::Update
         | Action::UpdateApp
         | Action::Retry
         | Action::UseFolder
@@ -1138,12 +699,7 @@ fn control_with_label<'a>(
         _ => skin::Button::Bronze,
     };
     let (size, height, horizontal_padding) = match action {
-        Action::Play => (25, 56, 15),
-        Action::LaunchChoice(LaunchChoice::Vela(_) | LaunchChoice::GameResolution(_))
-        | Action::Region(_)
-        | Action::ProtonChoice(_) => (15, 33, 8),
-        Action::LaunchChoice(_) => (14, 33, 8),
-        Action::Back if matches!(launcher.page, Page::Graphics | Page::Vela) => (16, 36, 20),
+        Action::ProtonChoice(_) => (15, 33, 8),
         Action::SaveLogin
         | Action::UseOnce
         | Action::ManualLogin
@@ -1169,44 +725,9 @@ fn control_with_label<'a>(
     };
 
     let padding = [layout.px(4), layout.px(horizontal_padding)];
-    let button = if action == Action::Vela {
-        let mode = launcher.launch_preferences.unwrap_or_default().vela;
-        let status = launcher
-            .vela
-            .as_ref()
-            .map_or("Checking availability…", |vela| {
-                match vela.next_launch(Mode::Enhance) {
-                    Launch::Request(..) if vela.npu == Npu::Ready => "NPU ready",
-                    Launch::Request(..) => "NPU unavailable",
-                    Launch::Unavailable(Blocker::External) => "Managed externally",
-                    Launch::Unavailable(Blocker::LoaderOverride) => "Custom Vulkan paths",
-                    _ => "Vela unavailable",
-                }
-            });
-        button(
-            row![
-                text(label)
-                    .font(SERIF)
-                    .size(layout.px(size))
-                    .style(skin::accent_text),
-                Space::with_width(Fill),
-                text(tr_format(
-                    "{mode} · {status}",
-                    &[("mode", &tr(mode.label())), ("status", &tr(status))],
-                ))
-                .font(skin::body_font())
-                .shaping(text::Shaping::Advanced)
-                .size(layout.px(15)),
-                text("›").size(layout.px(size)).style(skin::accent_text),
-            ]
-            .align_y(Alignment::Center)
-            .spacing(layout.px(8)),
-        )
-        .padding(padding)
-        .style(style)
-    } else {
+    let button = {
         let caption = text(label)
-            .font(SERIF)
+            .font(skin::BOOK)
             .shaping(text::Shaping::Advanced)
             .size(layout.px(size))
             .width(if width == Shrink { Shrink } else { Fill })
@@ -1241,25 +762,17 @@ fn focus_bounds<'a>(
 fn panel<'a>(
     launcher: &Launcher,
     title: &'a str,
-    device: Option<&'a str>,
     content: Column<'a, Message>,
     layout: Layout,
 ) -> Element<'a, Message> {
-    let heading = row![title_text(title, layout.px(31))]
-        .push_maybe(device.map(|name| {
-            body_text(name, layout)
-                .width(Shrink)
-                .style(skin::muted_text)
-        }))
-        .align_y(Alignment::Center)
-        .spacing(layout.px(8));
+    let heading = crossbar::book(title, 33. * layout.scale, crossbar::GOLD);
     let mut body =
         column![heading, content.width(Fill).spacing(layout.px(10)),].spacing(layout.px(9));
-    let actions = actions(launcher);
+    let actions = launcher.actions();
     if !actions.is_empty() {
         body = body.push(controller_legend(launcher, &actions, layout));
     }
-    framed(body, layout)
+    crossbar::dialog_frame(body, layout.scale, [16. * layout.scale, 20. * layout.scale])
 }
 
 fn controller_legend(
@@ -1267,47 +780,30 @@ fn controller_legend(
     actions: &[Action],
     layout: Layout,
 ) -> Element<'static, Message> {
-    let hint = |symbol, ink, label| {
-        let glyph = container(
-            text(symbol)
-                .size(layout.px(13))
-                .shaping(text::Shaping::Advanced)
-                .color(ink),
-        )
-        .center(layout.px(19))
-        .style(|theme| {
-            let colors = skin::colors(theme);
-            container::Style::default()
-                .background(colors.raised)
-                .border(Border {
-                    color: colors.edge,
-                    width: 1.0,
-                    radius: 99.0.into(),
-                })
-        });
+    let hint = |face, label| {
         row![
-            glyph,
-            body_text(label, layout)
-                .size(layout.px(13))
-                .width(Shrink)
-                .style(skin::muted_text)
+            crossbar::cap(launcher, Some(face), layout.scale * 0.68),
+            body_text(label, layout).size(layout.px(14)).width(Shrink)
         ]
         .align_y(Alignment::Center)
-        .spacing(layout.px(5))
+        .spacing(layout.px(6))
     };
-    let mut legend = row![].spacing(layout.px(12)).align_y(Alignment::Center);
+    let mut legend = row![].spacing(layout.px(15)).align_y(Alignment::Center);
     if actions.len() > 1 {
-        legend = legend.push(hint(
-            "✚",
-            launcher.pad_display.command_badge(Face::A).ink,
-            "Navigate",
-        ));
+        legend = legend.push(
+            row![
+                motifs::Icon::Plus.draw(22. * layout.scale, crossbar::GOLD),
+                body_text("Navigate", layout)
+                    .size(layout.px(14))
+                    .width(Shrink)
+            ]
+            .align_y(Alignment::Center)
+            .spacing(layout.px(6)),
+        );
     }
-    let select = launcher.pad_display.command_badge(Face::A);
-    legend = legend.push(hint(select.symbol, select.ink, "Select"));
+    legend = legend.push(hint(Face::A, "Select"));
     if let Some((_, label)) = back_shortcut(&launcher.page, launcher.overlay.is_some(), actions) {
-        let back = launcher.pad_display.command_badge(Face::B);
-        legend = legend.push(hint(back.symbol, back.ink, label));
+        legend = legend.push(hint(Face::B, label));
     }
     legend.wrap().into()
 }
@@ -1398,10 +894,10 @@ fn checks(
     status: Status,
     theme: &iced::Theme,
     layout: Layout,
-) -> Element<'static, Message> {
+    enhancements: bool,
+) -> Column<'static, Message> {
     let colors = skin::colors(theme);
-    let mut rows =
-        column![title_text("World of Warcraft: Forever", layout.px(27))].spacing(layout.px(7));
+    let mut rows = Column::new().spacing(layout.px(7));
     if status.context != Context::Opening {
         for (step, title) in [
             (Step::Folder, "Game folder"),
@@ -1411,7 +907,9 @@ fn checks(
             (Step::Addons, "Add-ons"),
             (Step::Game, "Start World of Warcraft"),
         ] {
-            let (mark, color, label) = if step < model.step {
+            let (mark, color, label) = if step == Step::Addons && !enhancements {
+                ("◆", colors.muted, "Respec add-ons are off.")
+            } else if step < model.step {
                 if step == Step::Art && !model.art_ready {
                     ("◆", colors.muted, "Game art (waiting for local files)")
                 } else {
@@ -1503,7 +1001,7 @@ fn checks(
             .spacing(layout.px(8)),
         );
     }
-    framed(rows, layout)
+    rows
 }
 
 fn check_row(
@@ -1538,21 +1036,13 @@ mod tests {
     #[test]
     fn back_only_offers_the_available_exit_action() {
         assert_eq!(
-            back_shortcut(&Page::Ready, false, &[Action::Play, Action::Menu]),
+            back_shortcut(&Page::Ready, false, &[Action::Play, Action::ConfigureLogin]),
             None
         );
         assert_eq!(back_shortcut(&Page::Ready, true, &[]), None);
         assert_eq!(
             back_shortcut(&Page::Ready, true, &[Action::UseOnce, Action::Back]),
             Some((Action::Back, "Cancel"))
-        );
-        assert_eq!(
-            back_shortcut(
-                &Page::Graphics,
-                false,
-                &[Action::SmartGraphics, Action::Back]
-            ),
-            Some((Action::Back, "Back"))
         );
         assert_eq!(
             back_shortcut(&Page::Working, false, &[Action::CancelSetup]),

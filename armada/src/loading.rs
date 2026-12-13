@@ -69,9 +69,7 @@ struct Rendered {
 impl LoadingScene {
     pub fn new(assets: &Path) -> Self {
         let fields = Fields::open(&assets.join("art/loading_fields.zip"))
-            .inspect_err(|error| {
-                eprintln!("Respec: loading animation unavailable: {error}")
-            })
+            .inspect_err(|error| eprintln!("Respec: loading animation unavailable: {error}"))
             .ok();
         let mut arrivals = [0.; 257];
         for step in 0..256 {
@@ -110,10 +108,6 @@ impl LoadingScene {
 
     pub fn advance(&mut self) {
         self.0.get_mut().frame_time = Instant::now();
-    }
-
-    pub fn has_art(&self) -> bool {
-        !self.0.borrow().paths.is_empty()
     }
 
     pub fn set_art(&mut self, pack: Option<&Path>) {
@@ -629,5 +623,58 @@ fn sparks(
                 GradientStop::new(1., color(tint, 0.)),
             ],
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_animates_on_black_and_reveals_cached_paintings() {
+        let mut scene = LoadingScene::new(Path::new(env!("CARGO_MANIFEST_DIR")));
+        scene.0.get_mut().seed = 13;
+        let frame = |scene: &mut LoadingScene, elapsed| {
+            let scene = scene.0.get_mut();
+            scene.frame_time = scene.started + elapsed;
+            let image::Handle::Rgba { pixels, .. } =
+                scene.render(Screen::Single, (124, 108)).unwrap()
+            else {
+                panic!("expected a rendered frame");
+            };
+            pixels
+        };
+
+        let elapsed = Duration::from_millis(7500);
+        let fallback = frame(&mut scene, elapsed);
+        let is_black = |pixel: &[u8]| pixel == [0, 0, 0, 255];
+        assert!(fallback.chunks_exact(4).any(is_black));
+        assert!(fallback.chunks_exact(4).any(|pixel| !is_black(pixel)));
+        assert_ne!(frame(&mut scene, elapsed + FRAME_INTERVAL), fallback);
+
+        let packs = tempfile::tempdir().unwrap();
+        let corrupt = packs.path().join("corrupt");
+        let cached = packs.path().join("cached");
+        let relative = format!("ui/kit/scene_{}.png", PAINTINGS[0]);
+        for pack in [&corrupt, &cached] {
+            std::fs::create_dir_all(pack.join("ui/kit")).unwrap();
+        }
+        std::fs::write(corrupt.join(&relative), b"broken").unwrap();
+        scene.set_art(Some(&corrupt));
+        assert_eq!(frame(&mut scene, elapsed), fallback);
+
+        ::image::RgbaImage::from_pixel(8, 6, ::image::Rgba([160, 0, 0, 255]))
+            .save(cached.join(relative))
+            .unwrap();
+        scene.set_art(Some(&cached));
+        let revealed = frame(&mut scene, elapsed);
+        assert!(
+            revealed
+                .chunks_exact(4)
+                .any(|pixel| { pixel[0] > 0 && pixel[1..] == [0, 0, 255] })
+        );
+
+        scene.set_art(None);
+        assert_eq!(frame(&mut scene, elapsed), fallback);
     }
 }
