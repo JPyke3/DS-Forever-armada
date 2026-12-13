@@ -8,7 +8,8 @@ use super::{GameResolution, LaunchPreferences};
 const BOM: &[u8] = b"\xef\xbb\xbf";
 const CENTERING: &str = "GamePadCursorCentering";
 const RESAMPLE: &str = "ResampleQuality";
-const RESOLUTION_KEYS: [&str; 4] = [
+const RENDER_SCALE: &str = "RenderScale";
+const LEGACY_WINDOW_KEYS: [&str; 4] = [
     "gxWindow",
     "gxMaximize",
     "gxWindowedResolution",
@@ -43,22 +44,33 @@ pub(super) struct ConfigUpdate {
 #[derive(Deserialize, Serialize)]
 pub(super) struct ResolutionJournal {
     resolution: GameResolution,
-    originals: [Option<Vec<String>>; 4],
+    originals: ResolutionOriginals,
     applied: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum ResolutionOriginals {
+    LegacyWindow([Option<Vec<String>>; 4]),
+    RenderScale { render_scale: Vec<String> },
 }
 
 impl ResolutionJournal {
     pub fn read(saved: &[u8]) -> io::Result<Self> {
         let journal: Self =
             serde_json::from_slice(saved).map_err(|_| invalid_resolution_journal())?;
-        if resolution_values(journal.resolution).is_none() {
+        if render_scale(journal.resolution).is_none() {
             return Err(invalid_resolution_journal());
         }
         Ok(journal)
     }
 
-    pub fn is_applied(&self, resolution: GameResolution) -> bool {
-        self.applied && self.resolution == resolution
+    pub fn is_current(&self, config: &[u8], resolution: GameResolution) -> bool {
+        self.applied
+            && self.resolution == resolution
+            && matches!(self.originals, ResolutionOriginals::RenderScale { .. })
+            && render_scale(resolution)
+                .is_some_and(|wanted| scale_is_set(&current_values(config, RENDER_SCALE), wanted))
     }
 
     pub fn mark_pending(&mut self) -> io::Result<Vec<u8>> {
@@ -72,28 +84,23 @@ impl ResolutionJournal {
     }
 
     pub fn apply(config: &[u8], resolution: GameResolution) -> Option<(Self, Vec<u8>)> {
-        let wanted = resolution_values(resolution)?;
-        let active = current_resolution_values(config);
-        let mut replacements = [None, None, None, None];
-        let mut added = [None; 4];
-        let originals = std::array::from_fn(|index| {
-            let current = &active[index];
-            let value = wanted[index].as_bytes();
-            if !current.is_empty() && current.iter().all(|&existing| existing == value) {
-                return None;
-            }
-            if current.is_empty() {
-                added[index] = Some(wanted[index]);
-            } else {
-                replacements[index] = Some(vec![value; current.len()]);
-            }
-            Some(current.iter().map(hex::encode).collect())
-        });
-        let bytes = rewrite_resolution(config, replacements, added);
+        let wanted = render_scale(resolution)?;
+        let current = current_values(config, RENDER_SCALE);
+        if scale_is_set(&current, wanted) {
+            return None;
+        }
+        let bytes = rewrite_values(
+            config,
+            RENDER_SCALE,
+            std::iter::repeat_n(wanted.as_bytes(), current.len()),
+            current.is_empty().then_some(wanted),
+        );
         Some((
             Self {
                 resolution,
-                originals,
+                originals: ResolutionOriginals::RenderScale {
+                    render_scale: current.into_iter().map(hex::encode).collect(),
+                },
                 applied: false,
             },
             bytes,
@@ -101,77 +108,111 @@ impl ResolutionJournal {
     }
 
     pub fn restore(&self, config: &[u8]) -> io::Result<Vec<u8>> {
-        let wanted = resolution_values(self.resolution).ok_or_else(invalid_resolution_journal)?;
-        let active = current_resolution_values(config);
-        let mut originals: [Option<Vec<Vec<u8>>>; 4] = Default::default();
-        for (index, saved) in self.originals.iter().enumerate() {
-            let Some(saved) = saved else { continue };
-            let values = saved
-                .iter()
-                .map(|encoded| {
-                    let value = hex::decode(encoded).map_err(|_| invalid_resolution_journal())?;
-                    if value
-                        .iter()
-                        .any(|byte| matches!(byte, b'"' | b'\r' | b'\n'))
-                    {
-                        return Err(invalid_resolution_journal());
+        let mut restored = config.to_vec();
+        match &self.originals {
+            ResolutionOriginals::LegacyWindow(originals) => {
+                let size = match self.resolution {
+                    GameResolution::Default => return Err(invalid_resolution_journal()),
+                    GameResolution::P720 => "1280x720",
+                    GameResolution::P540 => "960x540",
+                };
+                for ((key, wanted), original) in LEGACY_WINDOW_KEYS
+                    .into_iter()
+                    .zip(["1", "0", size, size])
+                    .zip(originals)
+                {
+                    if let Some(original) = original {
+                        restore_values(&mut restored, key, wanted, original)?;
                     }
-                    Ok(value)
-                })
-                .collect::<io::Result<Vec<_>>>()?;
-            let current = &active[index];
-            if current.len() == values.len().max(1)
-                && current
-                    .iter()
-                    .all(|&value| value == wanted[index].as_bytes())
-            {
-                originals[index] = Some(values);
+                }
+            }
+            ResolutionOriginals::RenderScale {
+                render_scale: original,
+            } => {
+                let wanted =
+                    render_scale(self.resolution).ok_or_else(invalid_resolution_journal)?;
+                restore_values(&mut restored, RENDER_SCALE, wanted, original)?;
             }
         }
-        let replacements = originals.each_ref().map(|original| {
-            original
-                .as_ref()
-                .map(|values| values.iter().map(Vec::as_slice).collect())
-        });
-        Ok(rewrite_resolution(config, replacements, [None; 4]))
+        Ok(restored)
     }
 }
 
-fn resolution_values(resolution: GameResolution) -> Option<[&'static str; 4]> {
-    let size = match resolution {
-        GameResolution::Default => return None,
-        GameResolution::P720 => "1280x720",
-        GameResolution::P540 => "960x540",
-    };
-    Some(["1", "0", size, size])
+fn render_scale(resolution: GameResolution) -> Option<&'static str> {
+    match resolution {
+        GameResolution::Default => None,
+        GameResolution::P720 => Some("0.666667"),
+        GameResolution::P540 => Some("0.5"),
+    }
 }
 
-fn resolution_value(line: &[u8]) -> Option<(usize, Match<'_>)> {
-    let entry = cvar(line)?;
-    let index = RESOLUTION_KEYS
+fn scale_is_set(current: &[&[u8]], wanted: &str) -> bool {
+    !current.is_empty() && current.iter().all(|value| matches_scale(value, wanted))
+}
+
+fn matches_scale(value: &[u8], wanted: &str) -> bool {
+    let number = |bytes| std::str::from_utf8(bytes).ok()?.parse::<f64>().ok();
+    // WoW can write the same scale with different decimal precision.
+    number(value)
+        .zip(number(wanted.as_bytes()))
+        .is_some_and(|(value, wanted)| (value - wanted).abs() < 0.000_000_5)
+}
+
+fn restore_values(
+    config: &mut Vec<u8>,
+    key: &str,
+    wanted: &str,
+    original: &[String],
+) -> io::Result<()> {
+    let values = original
         .iter()
-        .position(|key| entry[1].eq_ignore_ascii_case(key.as_bytes()))?;
-    Some((index, entry.get(2).unwrap()))
+        .map(|encoded| {
+            let value = hex::decode(encoded).map_err(|_| invalid_resolution_journal())?;
+            if value
+                .iter()
+                .any(|byte| matches!(byte, b'"' | b'\r' | b'\n'))
+            {
+                return Err(invalid_resolution_journal());
+            }
+            Ok(value)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let current = current_values(config, key);
+    if current.len() == values.len().max(1)
+        && current.iter().all(|value| {
+            if key == RENDER_SCALE {
+                matches_scale(value, wanted)
+            } else {
+                *value == wanted.as_bytes()
+            }
+        })
+    {
+        *config = rewrite_values(config, key, values.iter().map(Vec::as_slice), None);
+    }
+    Ok(())
 }
 
-fn current_resolution_values(config: &[u8]) -> [Vec<&[u8]>; 4] {
-    let mut values: [Vec<_>; 4] = Default::default();
-    for line in config
+fn cvar_value<'a>(line: &'a [u8], key: &str) -> Option<Match<'a>> {
+    let entry = cvar(line)?;
+    entry[1]
+        .eq_ignore_ascii_case(key.as_bytes())
+        .then(|| entry.get(2).unwrap())
+}
+
+fn current_values<'a>(config: &'a [u8], key: &str) -> Vec<&'a [u8]> {
+    config
         .strip_prefix(BOM)
         .unwrap_or(config)
         .split_inclusive(|&b| b == b'\n')
-    {
-        if let Some((index, value)) = resolution_value(line) {
-            values[index].push(value.as_bytes());
-        }
-    }
-    values
+        .filter_map(|line| cvar_value(line, key).map(|value| value.as_bytes()))
+        .collect()
 }
 
-fn rewrite_resolution(
+fn rewrite_values<'a>(
     config: &[u8],
-    replacements: [Option<Vec<&[u8]>>; 4],
-    added: [Option<&str>; 4],
+    key: &str,
+    mut replacements: impl Iterator<Item = &'a [u8]>,
+    added: Option<&str>,
 ) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(config.len());
     let lines = if let Some(lines) = config.strip_prefix(BOM) {
@@ -180,18 +221,12 @@ fn rewrite_resolution(
     } else {
         config
     };
-    let newline = newline(config);
-    for (key, value) in RESOLUTION_KEYS.into_iter().zip(added) {
-        if let Some(value) = value {
-            bytes.extend_from_slice(format!("SET {key} \"{value}\"").as_bytes());
-            bytes.extend_from_slice(newline);
-        }
+    if let Some(value) = added {
+        bytes.extend_from_slice(format!("SET {key} \"{value}\"").as_bytes());
+        bytes.extend_from_slice(newline(config));
     }
-    let mut replacements = replacements.map(|values| values.map(Vec::into_iter));
     for line in lines.split_inclusive(|&b| b == b'\n') {
-        if let Some((index, value)) = resolution_value(line)
-            && let Some(replacements) = &mut replacements[index]
-        {
+        if let Some(value) = cvar_value(line, key) {
             if let Some(replacement) = replacements.next() {
                 bytes.extend_from_slice(&line[..value.start()]);
                 bytes.extend_from_slice(replacement);
@@ -397,7 +432,7 @@ fn journal_bytes(journal: &impl Serialize) -> io::Result<Vec<u8>> {
 fn invalid_resolution_journal() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Respec’s game resolution recovery record is invalid.",
+        "Respec’s render scale recovery record is invalid.",
     )
 }
 

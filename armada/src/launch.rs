@@ -551,8 +551,8 @@ impl LaunchChoice {
     ];
     pub const GAME_RESOLUTION: [(&'static str, Self); 3] = [
         ("WoW default", Self::GameResolution(GameResolution::Default)),
-        ("720p", Self::GameResolution(GameResolution::P720)),
-        ("540p", Self::GameResolution(GameResolution::P540)),
+        ("67%", Self::GameResolution(GameResolution::P720)),
+        ("50%", Self::GameResolution(GameResolution::P540)),
     ];
 }
 

@@ -190,16 +190,17 @@ fn prepare_resolution(
     resolution: GameResolution,
     saved: Option<(ResolutionJournal, u32)>,
 ) -> io::Result<()> {
-    if saved
-        .as_ref()
-        .map_or(resolution == GameResolution::Default, |(journal, _)| {
-            journal.is_applied(resolution)
-        })
-    {
+    if saved.is_none() && resolution == GameResolution::Default {
         return Ok(());
     }
     let (mut config, mode) = read_existing(flavor, Path::new(CONFIG))?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Config.wtf disappeared."))?;
+    if saved
+        .as_ref()
+        .is_some_and(|(journal, _)| journal.is_current(&config, resolution))
+    {
+        return Ok(());
+    }
     let config_path = flavor.join(CONFIG);
     let journal_path = flavor.join(RESOLUTION_JOURNAL);
     let directory = fs::File::open(config_path.parent().unwrap())?;
@@ -219,9 +220,7 @@ fn prepare_resolution(
     }
     if let Some((mut journal, wanted)) = ResolutionJournal::apply(&config, resolution) {
         write(&journal_path, &journal.mark_pending()?, None)?;
-        if wanted != config {
-            write(&config_path, &wanted, Some(mode))?;
-        }
+        write(&config_path, &wanted, Some(mode))?;
         write(&journal_path, &journal.mark_applied()?, None)?;
     }
     Ok(())

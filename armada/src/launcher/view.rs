@@ -771,13 +771,13 @@ fn vela_detail(launcher: &Launcher, layout: Layout) -> Column<'_, Message> {
         .push(graphics_choices(launcher, "Vela", choices, layout))
         .push(graphics_choices(
             launcher,
-            "Game resolution",
+            "3D render scale",
             LaunchChoice::GAME_RESOLUTION
                 .map(|(label, choice)| (label, choice, launcher.launch_preferences.is_some())),
             layout,
         ))
         .push(body_text(
-            "Applies on the next WoW launch, even with Vela Off. WoW default restores settings changed by the preset.",
+            "At 1080p, 67% renders the world at 720p and 50% at 540p. The UI stays at full resolution. Applies at launch. Smart Graphics may adjust the scale in-game.",
             layout,
         ).style(skin::muted_text))
         .push(body_text(

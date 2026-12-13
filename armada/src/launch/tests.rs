@@ -564,7 +564,7 @@ fn launch_config_preserves_selected_account_identity_and_restores_managed_textur
 }
 
 #[test]
-fn game_resolution_is_opt_in_independent_of_vela_and_reversible() {
+fn render_scale_presets_keep_the_native_window_and_restore_normalized_scales() {
     let fixture = Fixture::new();
     let game = fixture.game();
     let profile = fixture.path().join("settings.json");
@@ -595,38 +595,36 @@ fn game_resolution_is_opt_in_independent_of_vela_and_reversible() {
     let defaults = fs::read_to_string(&config).unwrap();
     assert!(defaults.contains("SET gxMaximize \"1\"\n"));
     assert!(defaults.contains("SET gxWindowedResolution \"1920x1080\"\n"));
-    let mut original = format!(
-        "\u{feff}\tset GXWINDOW \"0\"  \r\nSET gxWindow \"1\"\r\n{}SET RenderScale \"0.8\"\r\n",
+    let config_text = format!(
+        "\u{feff}\tset GXWINDOW \"0\"  \r\nSET gxFullscreenResolution \"1920x1080\"\r\n\
+         {}SET RenderScale \"0.8\"\r\n\tset RENDERSCALE \"0.7\"  \r\nSET ResampleQuality \"2\"\r\n",
         defaults.replace('\n', "\r\n"),
-    )
-    .into_bytes();
-    original.extend_from_slice(b"unknown \xff bytes");
+    );
+    let config_bytes = |first, second| {
+        let mut bytes = config_text
+            .replace("\"0.8\"", &format!("\"{first}\""))
+            .replace("\"0.7\"", &format!("\"{second}\""))
+            .into_bytes();
+        bytes.extend_from_slice(b"unknown \xff bytes");
+        bytes
+    };
+    let original = config_bytes("0.8", "0.7");
     fs::write(&config, &original).unwrap();
 
-    for (choice, size) in [
-        (GameResolution::P720, "1280x720"),
-        (GameResolution::P540, "960x540"),
+    for (choice, saved_choice, scale, normalized) in [
+        (GameResolution::P720, "720p", "0.666667", "0.6666667"),
+        (GameResolution::P540, "540p", "0.5", "0.500000"),
     ] {
         select(choice);
         let preferences = prepare();
         assert!(preferences.selected(LaunchChoice::GameResolution(choice)));
         assert_eq!(preferences.vela, vela::Mode::Off);
-        let active = fs::read(&config).unwrap();
-        let expected = String::from_utf8_lossy(&original)
-            .replacen(
-                '\u{feff}',
-                &format!("\u{feff}SET gxFullscreenResolution \"{size}\"\r\n"),
-                1,
-            )
-            .replace("GXWINDOW \"0\"", "GXWINDOW \"1\"")
-            .replace("gxMaximize \"1\"", "gxMaximize \"0\"")
-            .replace(
-                "gxWindowedResolution \"1920x1080\"",
-                &format!("gxWindowedResolution \"{size}\""),
-            );
-        assert_eq!(String::from_utf8_lossy(&active), expected);
-        assert!(active.ends_with(b"unknown \xff bytes"));
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+        assert_eq!(saved["game_resolution"], saved_choice);
+        assert_eq!(fs::read(&config).unwrap(), config_bytes(scale, scale));
         assert!(journal.is_file());
+        fs::write(&config, config_bytes(normalized, normalized)).unwrap();
     }
 
     select(GameResolution::Default);
@@ -646,7 +644,7 @@ fn game_resolution_is_opt_in_independent_of_vela_and_reversible() {
 }
 
 #[test]
-fn game_resolution_restores_owned_settings_after_interrupted_launch() {
+fn legacy_window_presets_recover_before_the_saved_render_scale_is_applied() {
     let fixture = Fixture::new();
     let game = fixture.game();
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
@@ -656,67 +654,131 @@ fn game_resolution_restores_owned_settings_after_interrupted_launch() {
         game_resolution: Some(GameResolution::Default),
         ..LaunchPreferences::default()
     };
+    let preset = LaunchPreferences {
+        game_resolution: Some(GameResolution::P540),
+        ..normal
+    };
     let prepare =
-        |preferences| addons::prepare(&assets, &game, "us", false, preferences, true).unwrap();
+        |preferences| addons::prepare(&assets, &game, "us", false, preferences, false).unwrap();
+    prepare(LaunchPreferences::default());
+    let original = format!(
+        "SET RenderScale \"0.7\"\n{}",
+        fs::read_to_string(&config).unwrap()
+    );
+    let reduced = format!(
+        "SET gxWindow \"1\"\nSET gxFullscreenResolution \"960x540\"\n{}",
+        original
+            .replace("gxMaximize \"1\"", "gxMaximize \"0\"")
+            .replace(
+                "gxWindowedResolution \"1920x1080\"",
+                "gxWindowedResolution \"960x540\""
+            )
+    );
+    let resized = "\tset gxWindowedResolution \"1440x900\"";
+    for (applied, current, restored, selection) in [
+        (true, reduced.clone(), original.clone(), preset),
+        (
+            false,
+            reduced.replace("SET gxWindowedResolution \"960x540\"", resized),
+            original.replace("SET gxWindowedResolution \"1920x1080\"", resized),
+            preset,
+        ),
+        (false, original.clone(), original.clone(), preset),
+        (true, reduced, original, normal),
+    ] {
+        fs::write(&config, current).unwrap();
+        fs::write(
+            &journal,
+            format!(
+                r#"{{"resolution":"540p","originals":[[],["31"],["313932307831303830"],[]],"applied":{applied}}}"#
+            ),
+        )
+        .unwrap();
+
+        prepare(selection);
+        if selection == preset {
+            assert_eq!(
+                fs::read_to_string(&config).unwrap(),
+                restored.replace("RenderScale \"0.7\"", "RenderScale \"0.5\"")
+            );
+            prepare(normal);
+        }
+        assert_eq!(fs::read_to_string(&config).unwrap(), restored);
+        assert!(!journal.exists());
+    }
+}
+
+#[test]
+fn render_scale_presets_reapply_after_runtime_changes_and_preserve_edits() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let config = game.flavor().join("WTF/Config.wtf");
+    let journal = config.with_file_name(".armada-game-resolution.json");
+    let normal = LaunchPreferences::default();
+    let preset = LaunchPreferences {
+        game_resolution: Some(GameResolution::P540),
+        ..normal
+    };
+    let prepare =
+        |preferences| addons::prepare(&assets, &game, "us", false, preferences, false).unwrap();
+    prepare(normal);
+    let original = fs::read_to_string(&config).unwrap();
+    prepare(preset);
+    let active = fs::read_to_string(&config).unwrap();
+    let edited = active.replace("RenderScale \"0.5\"", "RenderScale \"0.6\"");
+
+    fs::write(&config, &edited).unwrap();
+    prepare(normal);
+    assert_eq!(fs::read_to_string(&config).unwrap(), edited);
+    assert!(!journal.exists());
+
+    fs::write(&config, original).unwrap();
+    prepare(preset);
+    fs::write(&config, &edited).unwrap();
+    prepare(preset);
+    assert_eq!(fs::read_to_string(&config).unwrap(), active);
+    prepare(normal);
+    assert_eq!(fs::read_to_string(&config).unwrap(), edited);
+    assert!(!journal.exists());
+}
+
+#[test]
+fn render_scale_recovers_from_a_pending_apply_with_or_without_the_config_write() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let config = game.flavor().join("WTF/Config.wtf");
+    let journal = config.with_file_name(".armada-game-resolution.json");
+    let normal = LaunchPreferences::default();
     let preset = LaunchPreferences {
         game_resolution: Some(GameResolution::P720),
         ..normal
     };
-    prepare(LaunchPreferences::default());
-    let original = fs::read_to_string(&config)
-        .unwrap()
-        .replace("SET gxMaximize \"1\"\n", "");
-    fs::write(&config, &original).unwrap();
-    prepare(preset);
-
-    let applied = fs::read_to_string(&config).unwrap();
-    let edited = applied
-        .replace(
-            "SET gxWindowedResolution \"1280x720\"",
-            "\tset gxWindowedResolution \"1440x900\"",
-        )
-        .replace("SET gxMaximize \"0\"\n", "")
-        .replace(
-            "SET GamePadCursorCentering \"1\"\n",
-            "SET RenderScale \"0.6\"\nSET GamePadCursorCentering \"1\"\n",
-        );
-    fs::write(&config, &edited).unwrap();
-    prepare(preset);
-    assert_eq!(fs::read_to_string(&config).unwrap(), edited);
-
-    let mut pending: serde_json::Value =
-        serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
-    pending["applied"] = false.into();
-    fs::write(&journal, pending.to_string()).unwrap();
+    let prepare =
+        |preferences| addons::prepare(&assets, &game, "us", false, preferences, false).unwrap();
     prepare(normal);
-    let restored = original
-        .replace(
-            "SET gxWindowedResolution \"1920x1080\"",
-            "\tset gxWindowedResolution \"1440x900\"",
-        )
-        .replace(
-            "SET GamePadCursorCentering \"1\"\n",
-            "SET RenderScale \"0.6\"\nSET GamePadCursorCentering \"1\"\n",
-        );
-    assert_eq!(fs::read_to_string(&config).unwrap(), restored);
-    assert!(!journal.exists());
-    prepare(normal);
-    assert_eq!(fs::read_to_string(&config).unwrap(), restored);
+    let original = fs::read_to_string(&config).unwrap();
+    let active = format!("SET RenderScale \"0.666667\"\n{original}");
 
-    prepare(preset);
-    fs::write(&config, &restored).unwrap();
-    let mut pending: serde_json::Value =
-        serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
-    pending["applied"] = false.into();
-    fs::write(&journal, pending.to_string()).unwrap();
-    prepare(preset);
-    assert!(
-        fs::read_to_string(&config)
-            .unwrap()
-            .contains("SET gxFullscreenResolution \"1280x720\"\n")
-    );
-    prepare(normal);
-    assert_eq!(fs::read_to_string(&config).unwrap(), restored);
+    for current in [&original, &active] {
+        for selection in [normal, preset] {
+            prepare(preset);
+            let mut pending: serde_json::Value =
+                serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+            pending["applied"] = false.into();
+            fs::write(&journal, pending.to_string()).unwrap();
+            fs::write(&config, current).unwrap();
+
+            prepare(selection);
+            if selection == preset {
+                assert_eq!(fs::read_to_string(&config).unwrap(), active);
+                prepare(normal);
+            }
+            assert_eq!(fs::read_to_string(&config).unwrap(), original);
+            assert!(!journal.exists());
+        }
+    }
 }
 
 #[test]
