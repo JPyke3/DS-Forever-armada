@@ -557,6 +557,7 @@ impl Companion {
                 return self.navigate_pad(press);
             }
         }
+        let nearby = self.nearby_surface() && self.rooms.quests.nearby_open();
         let quest_room =
             matches!(self.page, Page::Room(room) if matches!(room.key, "map" | "quests"));
         let buffs = self.page == Page::Room(crate::companion::BUFFS);
@@ -576,7 +577,7 @@ impl Companion {
                 return self.back();
             }
         }
-        if key == Named::Tab && modifiers.is_empty() && self.can_browse() && !buffs {
+        if !nearby && key == Named::Tab && modifiers.is_empty() && self.can_browse() && !buffs {
             return self.navigate_pad(crate::input_controls::PadPress::Select);
         }
         if modifiers.is_empty()
@@ -595,7 +596,8 @@ impl Companion {
             });
         }
         if (buffs && (modifiers.is_empty() || key == Named::Tab))
-            || ((quest_room
+            || ((nearby
+                || quest_room
                 || spellbook
                 || self.page == Page::Settings
                 || collections
@@ -606,7 +608,7 @@ impl Companion {
         {
             use crate::input_controls::PadPress;
             use crate::platform::PadButton;
-            if (quest_room || spellbook || buffs || collections || social || bags)
+            if (nearby || quest_room || spellbook || buffs || collections || social || bags)
                 && matches!(key, Named::PageUp | Named::PageDown)
             {
                 return self.navigate_pad(if key == Named::PageUp {

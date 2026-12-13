@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iced::widget::{
@@ -226,6 +227,10 @@ pub(super) struct Dashboard {
     party: Option<Vec<PartyMember>>,
     quest: Option<Quest>,
     polestar: Option<Quest>,
+    route: Option<Arc<crate::world::ActiveRoute>>,
+    trip_end: Option<(i64, &'static str)>,
+    pub(super) nearby_available: bool,
+    pub(super) nearby_error: Option<String>,
     guide_step: Option<(i64, i64)>,
     automatic_focus: bool,
     task: Option<Quest>,
@@ -307,6 +312,10 @@ impl Dashboard {
             party: None,
             quest: None,
             polestar: None,
+            route: None,
+            trip_end: None,
+            nearby_available: false,
+            nearby_error: None,
             guide_step: None,
             automatic_focus: false,
             task: None,
@@ -671,6 +680,11 @@ impl Dashboard {
 
     pub(super) fn sync_guide(&mut self, docs: &Docs, enabled: bool) {
         self.polestar = enabled.then(|| guide_objective(docs)).flatten();
+        self.route = (enabled && !docs.corpse_run())
+            .then(|| docs.polestar.active_route().cloned())
+            .flatten();
+        self.trip_end = enabled.then(|| rooms::quests::trip_end(docs)).flatten();
+
         self.guide_step = docs
             .polestar
             .guide
@@ -694,6 +708,9 @@ impl Dashboard {
     }
 
     pub(super) fn quest_height(&self, docks: Docks, scale: f32) -> Option<f32> {
+        if self.trip_end.is_some() {
+            return Some(100. * scale);
+        }
         let quest = self.card()?;
         let lines = match docks.look() {
             CardLook::Name => 0,
@@ -715,6 +732,9 @@ impl Dashboard {
         height: f32,
         alpha: f32,
     ) -> Element<'_, Message> {
+        if self.trip_end.is_some() {
+            return self.trip_card(scale);
+        }
         let quest = self.card();
         let title = quest.map_or_else(|| tr("Focused quest"), |q| &q.title);
         let look = docks.look();
@@ -801,6 +821,66 @@ impl Dashboard {
         .into()
     }
 
+    fn trip_card(&self, scale: f32) -> Element<'_, Message> {
+        let (Some(route), Some((id, end))) = (&self.route, self.trip_end) else {
+            return Space::new(Fill, 0.).into();
+        };
+        let crate::world::RouteSource::Trip { label, .. } = &route.source else {
+            return Space::new(Fill, 0.).into();
+        };
+        let destination = route
+            .destination
+            .title
+            .as_deref()
+            .unwrap_or(tr("Destination"));
+        let title = if let Some(label) = label {
+            format!("{label}  ·  {destination}")
+        } else {
+            destination.to_owned()
+        };
+        let stop = route.next.as_ref().map(|stop| {
+            tr_format(
+                "Next stop · {stop}",
+                &[("stop", &stop.title.as_deref().unwrap_or(tr("Travel stop")))],
+            )
+        });
+        let previous = self
+            .card()
+            .filter(|_| !self.guide_card() || self.guide_step.is_some())
+            .map(|q| {
+                tr_format(
+                    "Previous objective · {objective}",
+                    &[("objective", &q.title)],
+                )
+            });
+        let small_line = |s: String| text(s).size(20. * scale).wrapping(text::Wrapping::None);
+        let change = focus::button(
+            map_button(text(tr(end)).size(20. * scale)).padding([6. * scale, 10. * scale]),
+            super::nearby_message(rooms::quests::NearbyEvent::EndTrip(id)),
+        );
+        container(
+            row![
+                column![
+                    text(title)
+                        .font(skin::BOOK)
+                        .size(33. * scale)
+                        .color(GOLD)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .push_maybe(stop.map(small_line))
+                .push_maybe(self.nearby_error.clone().or(previous).map(small_line))
+                .width(Fill),
+                change
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8. * scale),
+        )
+        .padding([6. * scale, 18. * scale])
+        .width(Fill)
+        .style(|theme| framed(theme, Color::from_rgba(0.085, 0.069, 0.08, 0.94)))
+        .into()
+    }
+
     fn overview_goal<'a>(&self, quest: &'a Quest, scale: f32) -> Element<'a, Message> {
         let context = if self.guide_card() {
             self.guide_step
@@ -809,7 +889,20 @@ impl Dashboard {
         } else {
             tr("Focused quest").into()
         };
-        let caption = if let Some(next) = quest.details.get(quest.next) {
+        let travel = self
+            .route
+            .as_ref()
+            .filter(|_| self.guide_card())
+            .and_then(|route| route.next.as_ref())
+            .map(|stop| {
+                tr_format(
+                    "Next stop · {stop}",
+                    &[("stop", &stop.title.as_deref().unwrap_or(tr("Travel stop")))],
+                )
+            });
+        let caption = if let Some(travel) = travel {
+            format!("{context}  ·  {travel}")
+        } else if let Some(next) = quest.details.get(quest.next) {
             format!("{context}  ·  {next}")
         } else {
             context
@@ -919,6 +1012,9 @@ impl Dashboard {
             });
         let scene = preview.unwrap_or_else(|| self.scene());
         let goal = self.card().filter(|_| layout.docks(scene).shows_quest());
+        let trip =
+            preview.is_none() && self.trip_end.is_some() && layout.docks(scene).shows_quest();
+        let show_goal = trip || goal.is_some();
         let slide = if preview.is_some() {
             0.
         } else {
@@ -993,6 +1089,15 @@ impl Dashboard {
                 .push_maybe(map_hold()),
             )
             .align_y(Alignment::Center)
+            .push_maybe((preview.is_none() && self.nearby_available).then(|| {
+                focus::button_with_id(
+                    map_button(text(tr("Nearby")).size(22. * scale))
+                        .height(53. * scale)
+                        .padding([0., 10. * scale]),
+                    super::nearby_message(rooms::quests::NearbyEvent::Open),
+                    Some("nearby"),
+                )
+            }))
             .push_maybe(menus.then(|| {
                 tooltip(
                     focus::button(
@@ -1026,7 +1131,7 @@ impl Dashboard {
                 .add_stop(0., Color::BLACK.scale_alpha(0.38))
                 .add_stop(0.34, Color::TRANSPARENT);
             let ink = Color::from_rgb8(14, 10, 8);
-            let (shade, bottom) = if goal.is_some() {
+            let (shade, bottom) = if show_goal {
                 let shade = shade
                     .add_stop(0.54, Color::TRANSPARENT)
                     .add_stop(0.65, ink.scale_alpha(0.10))
@@ -1070,11 +1175,7 @@ impl Dashboard {
                     - MAP_HEADER_HEIGHT
                     - 12.
                     - if belt.is_some() { BELT_HEIGHT } else { 0. }
-                    - if goal.is_some() {
-                        OVERVIEW_GOAL_HEIGHT
-                    } else {
-                        0.
-                    };
+                    - if show_goal { OVERVIEW_GOAL_HEIGHT } else { 0. };
                 self.party_view(
                     members,
                     scale,
@@ -1107,9 +1208,14 @@ impl Dashboard {
                     .opacity(0.72_f32)
             }))
             .push(region);
-        let goal = goal.map(|q| {
+        let goal = if trip {
+            Some(self.trip_card(scale))
+        } else {
+            goal.map(|q| self.overview_goal(q, scale))
+        };
+        let goal = goal.map(|card| {
             let goal = surface(
-                self.overview_goal(q, scale),
+                card,
                 iced::Vector::new(0., OVERVIEW_GOAL_HEIGHT * scale * (1. - reveal)),
                 false,
             );
@@ -1575,7 +1681,10 @@ fn party_members(party: &Value) -> Option<Vec<PartyMember>> {
 
 fn guide_objective(docs: &Docs) -> Option<Quest> {
     let ps = &docs.polestar;
-    let guide = ps.guide.as_ref().filter(|g| g.have)?;
+    let guide = ps
+        .guide
+        .as_ref()
+        .filter(|g| g.have && g.companion != Some(false))?;
     let detail = guide
         .shown
         .or(guide.live)
@@ -1824,7 +1933,18 @@ mod tests {
         assert_eq!(home.card().unwrap().title, "Delivery");
         home.set_task(Some(("Alchemy".into(), vec![])));
         assert_eq!(home.card().unwrap().title, "Alchemy");
-        home.sync_guide(docs, false);
+
+        writeln!(log, r#"[N][Lua] WCB1|3|1/1|{{"type":"pgactive","trip":1,"back":true,"dest":{{"m":47,"x":0.63,"y":0.36,"t":"Vendor Rissa"}},"next":{{"m":47,"x":0.52,"y":0.49,"t":"Flight master"}}}}"#).unwrap();
+        assert!(replay.poll());
+        home.sync_guide(&replay.world.docs, true);
+        assert_eq!(home.trip_end, Some((1, "Back to previous route")));
+        assert_eq!(
+            home.route.as_ref().unwrap().immediate().title.as_deref(),
+            Some("Flight master")
+        );
+        assert_eq!(home.card().unwrap().title, "Alchemy");
+        home.sync_guide(&replay.world.docs, false);
+        assert!(home.trip_end.is_none() && home.route.is_none());
         assert!(home.polestar.is_none());
         home.set_task(None);
         assert_eq!(home.card().unwrap().title, "Delivery");

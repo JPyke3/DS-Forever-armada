@@ -1064,6 +1064,7 @@ impl Docs {
             "pglist" => keep(&mut self.polestar.list, GuideList::parse(&doc)),
             "pgstep" => self.polestar.detail(&doc),
             "pgroute" => self.polestar.route(&doc),
+            "pgactive" => keep(&mut self.polestar.active, Some(ActiveRoute::parse(&doc))),
             "pgop" => {
                 let Some(answer) = PolestarAnswer::parse(&doc) else {
                     return false;
@@ -1730,6 +1731,8 @@ impl Interact {
 #[derive(Debug, Default, PartialEq)]
 pub struct Polestar {
     pub pins: Option<Arc<GuidePins>>,
+    // A clear from the game also supersedes legacy targets embedded in guide pins.
+    active: Option<Option<Arc<ActiveRoute>>>,
     pub guide: Option<Guide>,
     pub list: Option<GuideList>,
     pub route: Option<Route>,
@@ -1748,12 +1751,30 @@ pub struct Polestar {
 }
 
 impl Polestar {
+    pub(crate) fn active_route(&self) -> Option<&Arc<ActiveRoute>> {
+        let guide = self.guide.as_ref()?;
+        self.active
+            .as_ref()?
+            .as_ref()
+            .filter(|route| route.matches(guide))
+    }
+
+    pub(crate) fn has_active_route_feed(&self) -> bool {
+        self.active.is_some()
+    }
+
     fn guide(&mut self, doc: &Map<String, Value>) -> bool {
         let Some(next) = Guide::parse(doc) else {
             return false;
         };
         if self.pins.as_ref().is_some_and(|p| !p.matches(&next)) {
             self.pins = None;
+        }
+        if self
+            .active_route()
+            .is_some_and(|route| !route.matches(&next))
+        {
+            self.active = Some(None);
         }
         if !next.have
             || next.none
@@ -1775,7 +1796,12 @@ impl Polestar {
                 self.path = None;
             }
         }
-        if !next.have {
+        if !next.have || next.companion == Some(false) {
+            self.active = self.active.take().map(|_| None);
+            if next.companion == Some(false) {
+                self.path = None;
+            }
+            self.nav = None;
             self.list = None;
         }
         if !next.route
@@ -1929,6 +1955,16 @@ pub struct GuideTool {
     pub stamp: i64,
     pub value: Option<i64>,
     pub title: Option<String>,
+    pub service: Option<ServiceKey>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ServiceKey {
+    Vendor,
+    Flight,
+    Repair,
+    Innkeeper,
+    Other { key: String, line: Option<i64> },
 }
 
 impl GuideTool {
@@ -1940,6 +1976,16 @@ impl GuideTool {
             stamp: doc_whole(row, "s").filter(|s| (432..1296).contains(s))?,
             value: doc_whole(row, "v"),
             title: doc_text(row, "t", 100),
+            service: doc_text(row, "key", 48).map(|key| {
+                let line = doc_bounded(row, "line", 1, 100000);
+                match (key.as_str(), line) {
+                    ("vendor", None) => ServiceKey::Vendor,
+                    ("flight", None) => ServiceKey::Flight,
+                    ("repair", None) => ServiceKey::Repair,
+                    ("innkeeper", None) => ServiceKey::Innkeeper,
+                    _ => ServiceKey::Other { key, line },
+                }
+            }),
         })
     }
 }
@@ -1979,6 +2025,7 @@ pub struct Guide {
     pub status: Option<String>,
     pub tabs: Vec<GuideTab>,
     pub tools: Vec<GuideTool>,
+    pub nearby: bool,
     pub hidden: bool,
     pub new_tab: bool,
     pub active_tab: Option<i64>,
@@ -2020,6 +2067,7 @@ impl Guide {
             undo: doc_bounded(doc, "u", 0, 1000).unwrap_or(0),
             open: doc_flag(doc, "tb"),
             status: doc_text(doc, "st", 4000),
+            nearby: doc_flag(doc, "nearby"),
             hidden: doc_flag(doc, "hidden"),
             new_tab: doc_flag(doc, "newTab"),
             tools: doc_field(doc, "tools")
@@ -2329,6 +2377,109 @@ pub struct GuideTarget {
     pub y: f64,
     pub title: Option<String>,
     pub trip: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct ActiveRoute {
+    pub source: RouteSource,
+    pub destination: RoutePoint,
+    pub next: Option<RoutePoint>,
+    pub path: Option<NavPath>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum RouteSource {
+    Guide {
+        id: String,
+        stamp: i64,
+        step: i64,
+    },
+    Trip {
+        id: i64,
+        label: Option<String>,
+        back: bool,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub struct RoutePoint {
+    pub map: i64,
+    pub x: f64,
+    pub y: f64,
+    pub title: Option<String>,
+    pub world: Option<(i64, f64, f64)>,
+}
+
+impl RoutePoint {
+    fn parse(value: &Value) -> Option<Self> {
+        let row = value.as_object()?;
+        let (x, y) = position(row.get("x"), row.get("y"))?;
+        Some(Self {
+            map: doc_bounded(row, "m", 1, 100000)?,
+            x,
+            y,
+            title: doc_text(row, "t", 90),
+            world: doc_whole(row, "c")
+                .zip(number(row.get("wx")))
+                .zip(number(row.get("wy")))
+                .map(|((c, x), y)| (c, x, y)),
+        })
+    }
+}
+
+impl ActiveRoute {
+    fn parse(doc: &Map<String, Value>) -> Option<Arc<Self>> {
+        if doc_flag(doc, "none") {
+            return None;
+        }
+        let source = if let Some(id) = doc_bounded(doc, "trip", 1, i64::MAX) {
+            RouteSource::Trip {
+                id,
+                label: doc_text(doc, "label", 90),
+                back: doc_flag(doc, "back"),
+            }
+        } else {
+            RouteSource::Guide {
+                id: doc_text(doc, "gid", 120)?,
+                stamp: doc_bounded(doc, "gs", 432, 1295)?,
+                step: doc_bounded(doc, "i", 1, MAX_STEPS as i64)?,
+            }
+        };
+        Some(Arc::new(Self {
+            source,
+            destination: RoutePoint::parse(doc.get("dest")?)?,
+            next: doc.get("next").and_then(RoutePoint::parse),
+            path: NavPath::read(doc, false).flatten().filter(|p| {
+                !p.death
+                    && p.legs.len() <= 32
+                    && p.legs.iter().map(|l| l.points.len()).sum::<usize>() <= 320
+            }),
+        }))
+    }
+
+    fn matches(&self, guide: &Guide) -> bool {
+        guide.have
+            && guide.companion != Some(false)
+            && match &self.source {
+                RouteSource::Trip { .. } => true,
+                RouteSource::Guide { id, stamp, step } => {
+                    !guide.none
+                        && !guide.complete
+                        && !guide.waiting
+                        && guide.id.as_deref() == Some(id)
+                        && guide.stamp == *stamp
+                        && guide.shown == Some(*step)
+                }
+            }
+    }
+
+    pub(crate) fn immediate(&self) -> &RoutePoint {
+        self.next.as_ref().unwrap_or(&self.destination)
+    }
+
+    pub(crate) fn trip(&self) -> bool {
+        matches!(self.source, RouteSource::Trip { .. })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

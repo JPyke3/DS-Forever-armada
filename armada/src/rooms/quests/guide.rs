@@ -110,7 +110,7 @@ impl Guide {
 }
 
 impl GuideTool {
-    fn command(&self, value: i64) -> Command {
+    pub(super) fn command(&self, value: i64) -> Command {
         Command::Tool {
             stamp: self.stamp,
             slot: self.slot,

@@ -10,6 +10,9 @@ mod book;
 mod guide;
 pub(crate) use guide::mark as polestar_mark;
 mod map;
+pub(crate) use map::trip_end;
+mod nearby;
+pub(crate) use nearby::Event as NearbyEvent;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Origin {
@@ -58,6 +61,7 @@ pub(crate) struct State {
     book: book::Cursor,
     map: map::Cursor,
     renew_route: Option<Instant>,
+    nearby: nearby::Menu,
     error: Option<String>,
 }
 
@@ -75,6 +79,7 @@ pub enum Action {
     Map(map::Cursor),
     GuideMap(MapAction),
     Command(Command),
+    Nearby(NearbyEvent),
     Idle,
 }
 
@@ -251,6 +256,10 @@ impl State {
             }
     }
 
+    pub(crate) fn polestar_enabled(&self) -> bool {
+        self.options.enabled
+    }
+
     pub(super) fn take_error(&mut self) -> Option<String> {
         self.error.take()
     }
@@ -260,6 +269,7 @@ impl State {
         if !options.enabled {
             self.guide = guide::Cursor::default();
             self.renew_route = None;
+            self.nearby = Default::default();
         }
         self.sync(world);
     }
@@ -448,7 +458,7 @@ impl State {
                 return self.update(room, Action::Command(command), world, controls);
             }
             Action::Map(cursor) => self.map = cursor,
-            Action::GuideMap(_) => return Task::none(),
+            Action::GuideMap(_) | Action::Nearby(_) => return Task::none(),
             Action::Command(command) => {
                 self.error = match controls {
                     Some(input) => self

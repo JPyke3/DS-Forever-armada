@@ -92,11 +92,43 @@ P.UI = {
 }
 P.Handins, P.RoutePlan = {Ready=value({101})}, {Unneeded=value({102})}
 P.Free = {IsOn=value(false),Toggle=function() end}
-local trip
-P.Nav.nearby = {MenuItems=value({{key="innkeeper",label="Innkeeper"}}), Go=function(key) service,trip = key,{}; return true end}
+local trip, manual, failure, nextStop
+local services = {
+    {key="innkeeper",label="Innkeeper"},
+    {key="vendor",label=fixture and "Vendor" or "Marchand",page={{key="vendor",label=fixture and "Nearest" or "Proche"},{key="reagents",label="Reagents"}}},
+    {key="flight",label="Flight master"},
+    {key="repair",label="Repair"},
+    {key="trainer",line=171,label="Alchemy trainer"},
+    {key="trainer",line=164,label="Blacksmithing trainer"},
+    {key="bank",label="Banker"},
+    {key="mailbox",label="Mailbox"},
+    {key="stable",label="Stable master"},
+    {key="auction",label="Auctioneer"},
+}
+local vendor = {map=47,x=0.34,y=0.54,title="Vendor Rissa"}
+local keeper = {map=47,x=0.41,y=0.53,title="Keeper Dawn"}
+P.Nav.nearby = {
+    MenuItems=value(services),
+    Find=function() return nil, failure end,
+    Go=function(key, line)
+        if failure then return false end
+        service, manual = line or key, nil
+        trip = {name=vendor.title,label=key=="vendor" and services[2].label or "Innkeeper",target=vendor}
+        return true
+    end,
+}
 P.Nav.Trip = function() return trip end
-P.Nav.EndTrip = function() trip=nil end
-P.Nav.API.Target = value({map=47,x=0.41,y=0.53,title="Keeper Dawn"})
+P.Nav.IsOverride = function() return trip ~= nil or manual ~= nil end
+P.Nav.EndTrip = function() trip=nil; return true end
+P.Nav.GetRouteGeometry = function()
+    local stop = nextStop or (trip and trip.target)
+    if not stop then return geometry end
+    return {legs={{kind="walk",pts={{0,400,750},{0,412,735},{0,1000-stop.y*1000,1000-stop.x*1000}}}}}
+end
+P.Nav.API.Target = function()
+    local t = trip and trip.target or manual or (guide and keeper)
+    if t then return {map=t.map,x=t.x,y=t.y,title=t.title,next=nextStop} end
+end
 P.Compat = {IsOnQuest=value(true), IsQuestReadyForTurnIn=value(false), GetQuestTitle=C_QuestLog.GetTitleForQuestID}
 P.CharState = value({skipped={woods=skipped}})
 E.GetStepIndex = function() return shown end
@@ -126,12 +158,15 @@ local layers = {
     ["maps.services"]={{c=0,wx=401,wy=618}}, ["nav.upcoming"]={{map=47,x=44,y=43,text="3"}},
 }
 P.Compat.MapToWorld = function(m,x,y,f)
-    if x==41 and y==53 then assert(f=="e") end
+    if x==41 and y==53 and f then assert(f=="e") end
     if m==47 then return 0,1000-y*10,1000-x*10 end
 end
 P.Pins = {GetLayer=function(name) return layers[name] end, IsLayerVisible=value(true)}
-E.GetWaypoint = value({map=47,x=41,y=53,stepIndex=2,goalIndex=2,label="Keeper Dawn",kind="talk"})
-local emit = stage == "guide"
+local function waypoint() return guide and {map=47,x=41,y=53,stepIndex=shown,goalIndex=2,label="Keeper Dawn",kind="talk"} end
+E.GetWaypoint = waypoint
+local replayStage = stage == "nearby" or stage == "vendor" or stage == "transfer"
+    or stage == "arrived" or stage == "guide-free" or stage == "disabled"
+local emit = stage == "guide" or replayStage
 C_Log = { LogMessage=function(line) if fixture and emit then print("[N][Lua] " .. line) end end }
 dofile(addon .. "WowCompanion/Safety.lua")
 dofile(addon .. "WowCompanion/Sink.lua")
@@ -157,6 +192,7 @@ WC.pad = nil
 dofile(addon .. "WowCompanionQuests/Quests.lua")
 WC.send(WC.encode({type="hello"}))
 WC.send(WC.encode({type="full",player={name="Proofrunner",level=22,class="Priest"},
+    actionbar={hudS={player={hp=1150,hpMax=1260,mp=460,mpMax=720,powerType=0}}},
     map={mapID=47, zone="Duskwood", subzone="Raven Hill", x=0.25, y=0.60, rect={c=0,t=1000,b=0,l=1000,r=0},
          quests={{questID=101,x=0.41,y=0.53},{questID=102,x=0.15,y=0.63}}}}))
 WC.snapshot("login")
@@ -181,9 +217,9 @@ local function frame(op, stamp, ...)
     assert(last.pgop and last.pgop.op == op)
     return last.pgop.ok, last.pgop.why
 end
-local function tool(key)
+local function tool(key, serviceKey, line)
     for i, row in ipairs(last.pguide.tools) do
-        if row.k == key then
+        if row.k == key and (not serviceKey or (row.key == serviceKey and row.line == line)) then
             return function(arg) return frame(26, row.s, math.floor(i / 36), i % 36, arg or 0) end
         end
     end
@@ -273,13 +309,111 @@ local function checkMenu()
     assert(frame(30, 468, 1) and frame(13, 468))
 end
 if not fixture then checkMenu() end
+if replayStage then
+    E.PendingRouteChoice = value(nil)
+    WC.pg.dirty(false)
+end
 Polestar.Nav.API.Active = function() return true, nil end
 assert(frame(30, 468, 1))
 tick()
 assert(last.pgpins.m==47 and last.pgpins.gs==last.pguide.gs and last.pgpins.i==shown)
 assert(last.pgpins.pins[1].x==470 and last.pgpins.pins[1].y==590 and #last.pgpins.pins[2].h==8)
-assert(last.pgpins.legs[1].p[5]==415 and #last.pgpins.pins==10)
-assert(last.pgpins.target.m==47 and last.pgpins.target.x==0.41 and last.pgpins.target.t=="Keeper Dawn")
+assert(last.pgactive.legs[1].p[5]==415 and #last.pgpins.pins==10)
+assert(last.pgactive.dest.m==47 and last.pgactive.dest.x==0.41 and last.pgactive.dest.t=="Keeper Dawn")
+
+local function checkNearby()
+    assert(frame(13, 468))
+    local vendorTool = tool("service", "vendor")
+    for _, serviceRow in ipairs(last.pguide.tools) do
+        if serviceRow.key == "vendor" then assert(serviceRow.t == (fixture and "Vendor" or "Marchand")) end
+    end
+    if fixture and stage == "nearby" then return end
+    if not fixture then
+        failure = "missing"
+        local ok, why = vendorTool()
+        assert(not ok and why == "nearby missing" and not trip and last.pgactive.dest.t == "Keeper Dawn")
+        failure = nil
+        -- An installed service key can move to another stamped slot.
+        services[1], services[2] = services[2], services[1]
+        assert(not vendorTool() and last.pgop.why == "changed" and not trip)
+        vendorTool = tool("service", "vendor")
+        InCombatLockdown = value(true)
+        assert(not vendorTool() and last.pgop.why == "combat" and not trip)
+        InCombatLockdown = value(false)
+        assert(tool("service", "trainer", 171)() and service == 171)
+        assert(tool("endTrip")())
+    end
+    if stage == "guide-free" then
+        guide = nil
+        WC.pg.dirty(true)
+        tick()
+        assert(last.pguide.none and last.pgactive.none)
+        vendorTool = tool("service", "vendor")
+    end
+    local shownBefore = shown
+    assert(vendorTool() and shown == shownBefore and service == "vendor")
+    assert(last.pgactive.trip and last.pgactive.dest.t == "Vendor Rissa" and not last.pgactive.next)
+    if not fixture then
+        UnitIsGhost = value(true)
+        tick()
+        assert(last.pgactive.none and trip)
+        UnitIsGhost = value(false)
+        tick()
+        assert(last.pgactive.dest.t == "Vendor Rissa" and trip)
+    end
+    if fixture and (stage == "vendor" or stage == "guide-free") then return end
+    nextStop = {map=47,x=0.30,y=0.57,title="Raven Hill flight master",kind="walk"}
+    tick()
+    assert(last.pgactive.next.t == nextStop.title and last.pgactive.dest.t == "Vendor Rissa")
+    if fixture and stage == "transfer" then return end
+    nextStop = nil
+    if stage == "disabled" then
+        assert(frame(30, 468, 0) and last.pgactive.none and not trip and not last.pguide.comp)
+        return
+    end
+    local oldEnd = tool("endTrip")
+    P.Nav.EndTrip() -- Polestar completed the trip.
+    tick()
+    assert(last.pgactive.dest.t == "Keeper Dawn")
+    if fixture then return end
+    assert(vendorTool())
+    assert(not oldEnd() and last.pgop.why == "changed" and trip)
+    assert(tool("endTrip")() and not trip and last.pgactive.dest.t == "Keeper Dawn")
+
+    -- Preserve the confirmed manual route through a service detour.
+    local api, oldNavigate, oldActive = P.Nav.API, P.Nav.API.Navigate, P.Nav.API.Active
+    api.Navigate = function(_, map, x, y)
+        manual = {map=map,x=x,y=y,title="Manual quest"}
+        trip = nil
+        return true
+    end
+    api.Active = function() return true, manual and "DSForever" end
+    tap({36,0,1,11,14,27,19,2})
+    local previous = manual
+    assert(vendorTool() and last.pgactive.back and not manual)
+    assert(tool("endTrip")() and manual and manual.x == previous.x and last.pgactive.none)
+    assert(vendorTool() and last.pgactive.back)
+    tap({36,0,1,11,11,27,19,2})
+    previous = manual
+    tick()
+    assert(last.pgactive.none and manual == previous)
+    tap({39})
+    manual = nil
+    api.Navigate, api.Active = oldNavigate, oldActive
+
+    E.GetWaypoint = value(nil)
+    tick()
+    assert(last.pgactive.none and last.pgpins.pins[1].k == "target")
+    E.GetWaypoint = waypoint
+    assert(frame(30, 468, 0))
+    assert(not vendorTool() and last.pgop.why == "disabled")
+    tap({38,7})
+    tap({38,10})
+    assert(shown == shownBefore and options["behavior.autoAccept"])
+    assert(frame(30, 468, 1) and frame(13, 468))
+end
+if not fixture or replayStage then checkNearby() end
+if fixture and replayStage then return end
 if not fixture then
     P.Pins.IsLayerVisible = function(name) return name ~= "nav.spots" end
     tick()

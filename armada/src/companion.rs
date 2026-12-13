@@ -286,6 +286,10 @@ enum Message {
     DashboardMap(terrain_view::Message),
 }
 
+fn nearby_message(event: rooms::quests::NearbyEvent) -> Message {
+    Message::Room(rooms::Message::Quest(rooms::quests::Action::Nearby(event)))
+}
+
 impl Message {
     fn runs_while_page_paused(&self) -> bool {
         matches!(
@@ -1136,7 +1140,9 @@ impl Companion {
             Message::FaceLeft if self.page == Page::HomeMenu => {
                 self.select_pause(WheelControl::EditHome)
             }
-            Message::FaceLeft if matches!(self.page, Page::Room(SOCIAL | QUESTS)) => {
+            Message::FaceLeft
+                if matches!(self.page, Page::Room(SOCIAL | QUESTS)) || self.nearby_surface() =>
+            {
                 self.navigate_pad(PadPress::FaceLeft)
             }
             Message::FaceTop
@@ -1217,6 +1223,22 @@ impl Companion {
             Message::Tool(tool) if self.pause_tool().is_some() => self.open_pause_tool(tool),
             Message::Tool(_) => Task::none(),
             Message::Settings(event) => self.update_settings(event),
+            Message::Room(rooms::Message::Quest(rooms::quests::Action::Nearby(event))) => {
+                if !self.nearby_surface() {
+                    return Task::none();
+                }
+                self.rooms
+                    .quests
+                    .nearby_event(event, &self.log.world, self.controls.as_mut());
+                self.dashboard.nearby_error = self.rooms.quests.nearby_error().map(str::to_owned);
+                if self.rooms.quests.nearby_open() {
+                    focus::clear()
+                } else if self.page == Page::Home {
+                    focus::set("nearby")
+                } else {
+                    Task::none()
+                }
+            }
             Message::OpenPolestar => {
                 let ps = &self.log.world.docs.polestar;
                 if (self.page == Page::Home || self.display == Display::Single)
@@ -1691,6 +1713,11 @@ impl Companion {
         self.dashboard_map.sync_guide(options, &self.log.world.docs);
         self.dashboard
             .sync_guide(&self.log.world.docs, options.enabled);
+        self.dashboard.nearby_available = self.rooms.quests.nearby_available(&self.log.world.docs);
+        if !self.dashboard.nearby_available {
+            self.rooms.quests.dismiss_nearby();
+        }
+        self.dashboard.nearby_error = self.rooms.quests.nearby_error().map(str::to_owned);
     }
 
     fn refresh_dashboard_map(&mut self) {
@@ -1716,6 +1743,7 @@ impl Companion {
 
     fn refresh(&mut self) -> Task<Message> {
         let was_in_world = self.log.world.in_world;
+        let nearby_was_open = self.rooms.quests.nearby_open();
         let previous_bags = &self.log.world.fields["bagsctl"];
         use crate::input_controls::bags::Mode;
         let was_searching = Mode::parse(previous_bags) == Some(Mode::Search);
@@ -2090,6 +2118,8 @@ impl Companion {
                     self.page == Page::Room(QUESTS) && self.rooms.quest_room("quests");
                 self.rooms.quests.advance_guide(
                     guide_visible,
+                    self.page == Page::Home
+                        || (self.page == Page::Room(MAP) && self.rooms.quest_room("map")),
                     &self.log.world.docs.polestar,
                     controls,
                     now,
@@ -2114,6 +2144,7 @@ impl Companion {
                 self.rooms.portrait.transport_failed(requested, error);
             }
         }
+        self.dashboard.nearby_error = self.rooms.quests.nearby_error().map(str::to_owned);
         self.pause.shop_lock = match &self.controls {
             Some(c) => c.shop_lock(),
             None => Some(match &self.log.world.docs.shop {
@@ -2281,6 +2312,15 @@ impl Companion {
             journal,
             follow_grid,
             npc_focus,
+            if nearby_was_open
+                && !self.rooms.quests.nearby_open()
+                && self.page == Page::Home
+                && self.dashboard.nearby_available
+            {
+                focus::set("nearby")
+            } else {
+                Task::none()
+            },
         ])
     }
 
@@ -2556,6 +2596,24 @@ impl Companion {
         }
         if self.wheel.is_some() {
             return self.wheel_pad(press);
+        }
+        if self.nearby_surface() {
+            use rooms::quests::NearbyEvent::*;
+            if self.rooms.quests.nearby_open() {
+                let event = match press {
+                    Navigate(PadButton::Up) => Move(true),
+                    Navigate(PadButton::Down) => Move(false),
+                    Navigate(PadButton::Accept) => Accept,
+                    Navigate(PadButton::Back) => Back,
+                    PadPress::PageLeft => Page(false),
+                    PadPress::PageRight => Page(true),
+                    _ => return Task::none(),
+                };
+                return self.handle(nearby_message(event));
+            }
+            if press == PadPress::FaceLeft && self.dashboard.nearby_available {
+                return self.handle(nearby_message(Open));
+            }
         }
         if let Some(tool) = self.pause_tool() {
             return self.navigate_tool(tool, press);
@@ -2834,6 +2892,7 @@ impl Companion {
         if self.page == page {
             return Task::none();
         }
+        self.rooms.quests.dismiss_nearby();
         if self.single.sheet != single::Sheet::Closed
             && let Some(controls) = &mut self.controls
         {
@@ -3062,7 +3121,38 @@ impl Companion {
         focus::set(id)
     }
 
+    fn nearby_surface(&self) -> bool {
+        self.log.world.in_world
+            && (self.page == Page::Home
+                || (self.page == Page::Room(MAP) && self.rooms.quest_room("map")))
+            && self.wheel.is_none()
+            && self.context.is_none()
+            && !self.covered()
+    }
+
+    fn with_nearby<'a>(&'a self, main: Element<'a, Message>, top: f32) -> Element<'a, Message> {
+        if !self.nearby_surface() {
+            return main;
+        }
+        let Some(nearby) = self.rooms.quests.nearby_overlay(
+            &self.log.world.docs,
+            self.controls.is_some(),
+            self.controller.display(),
+        ) else {
+            return main;
+        };
+        stack![
+            main,
+            container(nearby.map(Message::Room))
+                .padding(iced::Padding::default().top(top).left(15.))
+        ]
+        .into()
+    }
+
     fn back(&mut self) -> Task<Message> {
+        if self.nearby_surface() && self.rooms.quests.nearby_open() {
+            return self.handle(nearby_message(rooms::quests::NearbyEvent::Back));
+        }
         if self.rooms.chat.cancel_talk()
             || self.rooms.chat.dismiss_menu()
             || self.dashboard.editor.dismiss()
@@ -3462,7 +3552,7 @@ impl Companion {
         if self.display == Display::Single
             && let Some(view) = self.single_view()
         {
-            return stack![view]
+            return stack![self.with_nearby(view, 52.)]
                 .push_maybe(
                     self.rooms
                         .chat
@@ -3586,6 +3676,14 @@ impl Companion {
             ),
             _ => self.waiting(scale),
         };
+        let main = self.with_nearby(
+            main,
+            if self.page == Page::Home {
+                102. * scale
+            } else {
+                46. * scale
+            },
+        );
         let room = self.log.world.in_world
             && !binding
             && matches!(self.page, Page::Room(_) | Page::Settings);

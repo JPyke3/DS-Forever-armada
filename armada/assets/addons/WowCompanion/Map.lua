@@ -2737,12 +2737,14 @@ function WC.pnav.say(op, ok, why)
 end
 function WC.pnav.go(m, x, y)
     if WC.pg.disabled() then return WC.pnav.say("go", false, "disabled") end
+    if InCombatLockdown() or UnitIsGhost("player") then return WC.pnav.say("go", false, "unavailable") end
     local api = WC.pnav.api()
     if not api then return WC.pnav.say("go", false, "no Polestar") end
     local okN, res = pcall(api.Navigate, WC.pnav.OWNER, m, x, y, "Respec")
     if not okN or res == false then return WC.pnav.say("go", false, okN and "refused" or tostring(res):sub(1, 120)) end
     -- ps3 (the user, 2026-11-11: "also the compass is still tracking my focused wow quest"): the GO kept (m, x, y, goAt), so the
     -- top-screen compass (Trail.lua C.targets) can tell when it IS Polestar's own step
+    WC.pg.previousRoute, WC.pg.resumeRoute = nil, nil
     WC.pnav.active, WC.pnav.keepAt, WC.pnav.sig = true, GetTime(), nil
     WC.pnav.m, WC.pnav.x, WC.pnav.y, WC.pnav.goAt = m, x, y, GetTime()
     WC.pnav.say("go", true)
@@ -2750,7 +2752,7 @@ end
 -- pn4: the app's light blue row holds (its 38, 8 within KEEP_S)
 function WC.pnav.psOn()
     local at = WC.pnav.psAt
-    return type(at) == "number" and GetTime() - at <= WC.pnav.KEEP_S
+    return not WC.pg.disabled() and type(at) == "number" and GetTime() - at <= WC.pnav.KEEP_S
 end
 function WC.pnav.cancel(why)
     if not WC.pnav.active then return end
@@ -2806,7 +2808,7 @@ end
 -- cd1: the advice sent when it changes (and every 10 s while it stands), "none" once after it goes
 function WC.pnav.deathTick()
     local P = WC.pnav
-    local d = P.death()
+    local d = not WC.pg.disabled() and P.death()
     if d then
         local sig = table.concat({ d.c, tostring(d.s), tostring(d.via), tostring(d.x), tostring(d.y), tostring(d.cn) }, ",")
         if sig ~= P.dSig or GetTime() - (P.dAt or 0) > 10 then
@@ -3017,7 +3019,7 @@ if WC.pad and type(WC.pad.op) == "function" then
         if P.qolAt and col <= 7 and GetTime() - P.qolAt <= 2 then P.qolAt = nil; return pcall(WC.pqol.choose, col) end
         if P.qolAt and (col == 8 or col == 9) and GetTime() - P.qolAt <= 2 then             -- pn4 / ps4: the Polestar row holds / not (WC.pnav.psOn)
             P.qolAt = nil
-            P.psAt, P.psSaid = (col == 8) and GetTime() or nil, true             -- (psSaid: this app says; Trail.lua stops guessing)
+            P.psAt, P.psSaid = (col == 8 and not WC.pg.disabled()) and GetTime() or nil, true             -- (psSaid: this app says; Trail.lua stops guessing)
             return
         end
         if P.qolAt and (col == 10 or col == 11) and GetTime() - P.qolAt <= 2 then           -- pk1 / pk3: skip / previous (WC.pskip), in a fight too
@@ -3046,6 +3048,7 @@ if WC.pad and type(WC.pad.op) == "function" then
             if #d == 7 then
                 P.digits = nil
                 P.go((d[1] * 36 + d[2]) * 36 + d[3], (d[4] * 36 + d[5]) / 1295, (d[6] * 36 + d[7]) / 1295)
+                pcall(WC.pg.publishActive)
             end
         end
     end)
@@ -3081,12 +3084,12 @@ do
         if P.active and GetTime() - P.keepAt > P.KEEP_S then pcall(P.cancel, "no word from the app") end
         -- cd1: also while a ghost with Polestar holding its corpse run (its route is the way back, whoever set it)
         local okH, gh = pcall(P.ghostHeld)
-        gh = okH and gh == true
+        gh = not WC.pg.disabled() and okH and gh == true
         pcall(P.deathTick)
-        local manual = P.active and not WC.pg.releasing
+        local manual = P.active and not WC.pg.releasing and not WC.pg.disabled()
         pcall(P.follow, manual or P.psOn() or gh or WC.pg.attached())
         local okG, raw = false, nil
-        if manual or P.psOn() or gh then okG, raw = pcall(P.geom) end
+        if manual or P.psOn() or gh or WC.pg.displayTarget then okG, raw = pcall(P.geom, WC.pg.displayTarget ~= nil and not manual and not gh) end
         pcall(P.diag, okG, raw)
         local okR, legs, sig = false, nil, nil
         if okG and raw then okR, legs, sig = pcall(P.route, false, raw) end
@@ -3096,7 +3099,7 @@ do
         local okF, full, fsig = false, nil, nil
         if okR and legs then okF, full, fsig = pcall(P.route, true, raw) end
         if okF and full then P.legs, P.legSig, P.legsAt = full, fsig, GetTime() else P.legs, P.legSig, P.legsAt = nil, nil, nil end
-        if not okR or not legs or #legs == 0 then
+        if not okR or not legs or #legs == 0 or not (manual or P.psOn() or gh) then
             if P.published then
                 P.published, P.sig = nil, nil
                 pcall(function() WC.send(WC.encode({ type = "pnavroute", v = "pn9", none = true })); WC.push() end)
@@ -3177,6 +3180,7 @@ function WC.pqol.say()
     end)
 end
 function WC.pqol.choose(mask)
+    if WC.pg.disabled() then return end
     if type(WowCompanionDB) ~= "table" then WowCompanionDB = {} end
     if type(WowCompanionDB.pqol) ~= "table" then WowCompanionDB.pqol = {} end
     local k = WC.pqol.key()
@@ -3484,6 +3488,7 @@ function WC.pskip.now()
     if type(WC.pg) == "table" and type(WC.pg.isOpen) == "function" and WC.pg.isOpen() then pcall(WC.pg.flush) end
 end
 function WC.pskip.skip()
+    if WC.pg.disabled() then return WC.pskip.say("skip", false, "disabled") end
     local E = WC.pskip.engine()
     if not E then return WC.pskip.say("skip", false, "no Polestar") end
     local gid = WC.pskip.guide(E)
@@ -3497,6 +3502,7 @@ function WC.pskip.skip()
     return WC.pskip.say("skip", true, nil, s)
 end
 function WC.pskip.prev()
+    if WC.pg.disabled() then return WC.pskip.say("prev", false, "disabled") end
     local E, P = WC.pskip.engine()
     if not E then return WC.pskip.say("prev", false, "no Polestar") end
     local gid, gk = WC.pskip.guide(E)
@@ -3528,6 +3534,7 @@ end
 -- the step doc, once a second (and at once after a skip / previous: WC.pskip.now, pk3)
 function WC.pstep.tick()
     local P = WC.pstep
+    if WC.pg.disabled() then P.last, P.sig = nil, nil; return end
     local okR, d = pcall(P.read)
     if not okR then d = { none = true, why = "err" } end                 -- ps9: read threw - said (why), never silence
     if not d then P.last = nil; return end
@@ -3631,7 +3638,7 @@ function WC.pg.disabled()
     return type(WowCompanionDB) == "table" and WowCompanionDB.pgOff == true
 end
 function WC.pg.attached()
-    return WC.pg.at ~= nil and GetTime() - WC.pg.at <= WC.pg.OPEN_S
+    return not WC.pg.disabled() and WC.pg.at ~= nil and GetTime() - WC.pg.at <= WC.pg.OPEN_S
 end
 function WC.pg.restoreWindow()
     local db = type(WowCompanionDB) == "table" and WowCompanionDB.pgHidden
@@ -3667,20 +3674,28 @@ function WC.pg.disconnect()
     WC.pnav.psAt, WC.pnav.psSaid = nil, true
     WC.pnav.follow(false)
     pg.clearPins()
+    pg.previousRoute, pg.resumeRoute = nil, nil
+    pg.publishActive()
     pg.releasing = WC.pnav.active or pg.trip ~= nil
     pg.dirty(false)
     pg.release()
 end
 function WC.pg.release()
-    if WC.pg.releasing and not InCombatLockdown() then
+    local pg = WC.pg
+    local nav = _G.Polestar and _G.Polestar.Nav
+    if pg.releasing and not InCombatLockdown() and not (nav and nav.IsHeld and nav.IsHeld()) then
         WC.pnav.cancel("companion disconnected")
-        local nav = _G.Polestar and _G.Polestar.Nav
-        if WC.pg.trip and nav and nav.Trip and nav.EndTrip and nav.Trip() == WC.pg.trip then
-            nav.EndTrip()
+        local trip = pg.trip
+        if trip and nav then
+            if nav.Trip and nav.EndTrip and nav.Trip() == trip then
+                nav.EndTrip()
+            elseif trip.target and nav.GetTarget and nav.ReleaseTarget and nav.GetTarget() == trip.target then
+                nav.ReleaseTarget()
+            end
         end
-        WC.pg.releasing, WC.pg.trip = nil, nil
+        pg.releasing, pg.trip = nil, nil
     end
-    WC.pg.restoreWindow()
+    pg.restoreWindow()
 end
 -- the tab is open in the app (op 13 within OPEN_S)
 function WC.pg.isOpen()
@@ -3701,6 +3716,10 @@ function WC.pg.listen()
         pcall(P.On, m, function() WC.pg.dirty(steps) end)
     end
     pcall(P.On, "SETTING_CHANGED", function() WC.pg.dirty(false) end)
+    pcall(P.On, "NAV_TRIP", function()
+        WC.pg.dirty(false)
+        C_Timer.After(0, function() pcall(WC.pg.publishActive) end)
+    end)
     WC.pg.heard = true
 end
 function WC.pg.player(P)
@@ -3884,10 +3903,10 @@ end
 -- receipt so a delayed tap cannot target a different quest, tab or setting.
 function WC.pg.controls(E, P, id, step, wanted)
     local menu, selected = {}, nil
-    local function add(key, run, value, label, target)
+    local function add(key, run, value, label, target, service, line)
         if type(run) ~= "function" then return end
         local token = table.concat({ tostring(id), key, tostring(target), tostring(value) }, "\n")
-        menu[#menu + 1] = { k = key, s = WC.pg.hash(token), v = value, t = WC.pg.plain(label, 100) }
+        menu[#menu + 1] = { k = key, s = WC.pg.hash(token), v = value, t = WC.pg.plain(label, 100), key = service, line = line }
         if wanted == #menu then selected = run end
     end
     local function read(fn, ...)
@@ -3970,26 +3989,53 @@ function WC.pg.controls(E, P, id, step, wanted)
             end
         end
     end
-    if read(nav.Trip) then add("endTrip", nav.EndTrip) end
+    local trip = not UnitIsGhost("player") and read(nav.Trip)
+    if trip then
+        local serial = WC.pg.tripId(trip)
+        add("endTrip", nav.EndTrip, serial, nil, serial)
+    end
     local nearby = nav.nearby
     if nearby and type(nearby.Go) == "function" then
-        local function service(item)
+        local function service(item, label)
             local key, line = item.key, item.line
-            if key and item.label and not item.known then
+            if key and label and not item.known then
                 add("service", function()
+                    if UnitIsGhost("player") then return false, "ghost" end
                     local before = read(nav.Trip)
+                    local pn = WC.pnav
+                    local api = pn.api()
+                    local active, owner
+                    if api and api.Active then active, owner = api.Active() end
+                    local previous = before and before == WC.pg.trip and WC.pg.previousRoute or nil
+                    if active and owner == pn.OWNER and pn.active then
+                        previous = { m = pn.m, x = pn.x, y = pn.y, id = id, step = step }
+                    end
                     local ok = nearby.Go(key, line)
                     local after = read(nav.Trip)
-                    if after and after ~= before then WC.pg.trip = after end
-                    return ok
-                end, nil, item.label, key .. "/" .. tostring(line))
+                    if after and after ~= before then
+                        WC.pg.trip, WC.pg.previousRoute = after, previous
+                        if pn.active then
+                            pn.active = false
+                            pn.say("cancel", true, "nearby trip")
+                        end
+                        pn.legs, pn.legsAt = nil, nil
+                        return true
+                    end
+                    if not ok and nearby.Find then
+                        local place, reason = nearby.Find(key, line)
+                        if not place then return false, "nearby " .. tostring(reason) end
+                    end
+                    return false, "refused"
+                end, nil, label, key .. "/" .. tostring(line), key, line)
             end
         end
         for _, item in ipairs(read(nearby.MenuItems) or {}) do
             if item.page or item.weapons then
-                for _, sub in ipairs(item.page or item.weapons) do service(sub) end
+                for _, sub in ipairs(item.page or item.weapons) do
+                    service(sub, sub.key == item.key and sub.line == nil and item.label or sub.label)
+                end
             else
-                service(item)
+                service(item, item.label)
             end
         end
     end
@@ -4036,11 +4082,13 @@ end
 -- ---- the summary (every 15 s and on change): what Home's header and the tab's top need
 function WC.pg.summary()
     local E, G, P = WC.pg.api()
-    if not E then return { type = "pguide", v = WC.pg.V, have = false } end
+    if not E then return { type = "pguide", v = WC.pg.V, have = false, comp = not WC.pg.disabled() } end
     local id, g = WC.pg.active(E, G)
     local open = WC.pg.isOpen()
     local d = { type = "pguide", v = WC.pg.V, have = true, tb = open or nil,
                 comp = not WC.pg.disabled(), attached = WC.pg.attached() }
+    local nav = P.Nav or {}
+    d.nearby = nav.nearby and type(nav.nearby.Go) == "function" and type(nav.nearby.MenuItems) == "function" or nil
     local okI, s = pcall(E.GetStepIndex)
     d.s = okI and WC.pg.num(s) or nil
     if open then
@@ -4188,7 +4236,7 @@ function WC.pg.clearPins()
 end
 function WC.pg.pinDoc()
     local pg, pn = WC.pg, WC.pnav
-    if not pg.attached() or pn.active or pn.ghostHeld() or pn.psOn() then return end
+    if not pg.attached() or pn.active or pn.ghostHeld() then return end
     local E, G, P = pg.api()
     if not E then return end
     local id, map, index = pg.active(E, G), C_Map.GetBestMapForUnit("player"), E.GetStepIndex()
@@ -4246,31 +4294,109 @@ function WC.pg.pinDoc()
             end
         end
     end
-    -- A service trip can replace the guide waypoint without changing steps.
-    -- API.Target reports live unit coordinates, unlike the percent-based pin.
+    if #out > 0 then return doc end
+end
+function WC.pg.tripId(trip)
+    local pg = WC.pg
+    if pg.seenTrip ~= trip then
+        pg.seenTrip, pg.tripSerial = trip, (pg.tripSerial or 0) + 1
+    end
+    return pg.tripSerial
+end
+function WC.pg.activeDoc()
+    local pg, pn = WC.pg, WC.pnav
+    if pg.disabled() or UnitIsGhost("player") then return end
+    local E, G, P = pg.api()
     local api = pn.api()
-    if api and type(api.Target) == "function" then
-        local ok, target = pcall(api.Target)
-        if ok and type(target) == "table" and pg.num(target.map) and pg.num(target.x) and pg.num(target.y)
-            and target.x >= 0 and target.x <= 1 and target.y >= 0 and target.y <= 1 then
-            doc.target = { m = target.map, x = target.x, y = target.y, t = pg.plain(target.title, 90),
-                trip = P.Nav.Trip and P.Nav.Trip() ~= nil or nil }
-            if not (out[1] and out[1].k == "target") and not (pins and pins.IsLayerVisible) then
-                add({ map = target.map, x = target.x * 100, y = target.y * 100, area = target.area }, "target")
-            end
+    if not (E and api and api.Target) then return end
+    local nav = P.Nav
+    if nav.IsHeld and nav.IsHeld() then return end
+    local id, step = pg.active(E, G), E.GetStepIndex()
+    if not (pg.attached() or pg.isOpen()) then return end
+    local trip = nav.Trip and nav.Trip()
+    local override = nav.IsOverride and nav.IsOverride()
+    if pg.trip and not trip and override and nav.GetTarget and nav.StartTrip then
+        -- A corpse hold can invalidate Polestar's trip while retaining its override.
+        local saved = pg.trip
+        if saved.target and nav.GetTarget() == saved.target then
+            trip = nav.StartTrip(saved.target, saved.name, saved.label, saved.ends)
+            pg.trip = trip or saved
         end
     end
-    local raw = pn.geom(true)
-    if raw then
-        local legs, n = pn.route(false, raw), 0
+    if pg.trip and trip ~= pg.trip then
+        pg.resumeRoute = not trip and not override and pg.previousRoute or nil
+        pg.trip, pg.previousRoute = nil, nil
+    end
+    local previous = pg.resumeRoute
+    if previous then
+        if trip or override or previous.id ~= id or previous.step ~= step or not nav.IsOverride then
+            pg.resumeRoute = nil
+        elseif not InCombatLockdown() then
+            pn.go(previous.m, previous.x, previous.y)
+            pg.resumeRoute = nil
+            override = nav.IsOverride()
+        end
+    end
+    local function point(t)
+        if type(t) ~= "table" or not (pg.num(t.map) and pg.num(t.x) and pg.num(t.y))
+            or not (t.map >= 1 and t.map <= 100000 and t.map % 1 == 0
+                and t.x >= 0 and t.x <= 1 and t.y >= 0 and t.y <= 1) then return end
+        local d = { m = t.map, x = t.x, y = t.y, t = pg.plain(t.title, 90) }
+        if P.Compat and P.Compat.MapToWorld then
+            local ok, c, x, y = pcall(P.Compat.MapToWorld, t.map, t.x * 100, t.y * 100)
+            if ok and pg.num(c) and pg.num(x) and pg.num(y) then d.c, d.wx, d.wy = c, x, y end
+        end
+        return d
+    end
+    local target = api.Target()
+    local dest = point(target)
+    if not dest then return end
+    local doc = { type = "pgactive", dest = dest, next = point(target.next) }
+    if trip then
+        doc.trip, doc.label = pg.tripId(trip), pg.plain(trip.label, 90)
+        doc.back = pg.trip == trip and pg.previousRoute ~= nil or nil
+    elseif id and pg.num(step) and not override then
+        local wp = E.GetWaypoint and E.GetWaypoint()
+        if not wp or (wp.stepIndex and wp.stepIndex ~= step) then return end
+        doc.gid, doc.gs, doc.i = pg.plain(tostring(id), 120), pg.hash(id), step
+    else
+        return
+    end
+    if not target.handedOff then
+        local raw = pn.geom(true)
+        local legs = raw and pn.route(false, raw) or {}
         doc.legs = {}
+        local n = 0
         for _, leg in ipairs(legs) do
             n = n + #leg.p / 2
             if n > 320 or #doc.legs >= 32 then break end
             doc.legs[#doc.legs + 1] = leg
         end
     end
-    if doc.target or #out > 0 or (doc.legs and #doc.legs > 0) then return doc end
+    return doc
+end
+function WC.pg.publishActive()
+    local pg = WC.pg
+    local ok, doc = pcall(pg.activeDoc)
+    doc = ok and doc or nil
+    local trip = doc and doc.trip
+    if pg.activeTrip ~= trip then
+        pg.activeTrip = trip
+        pg.dirty(false)
+    end
+    local before = pg.displayTarget
+    local next = doc and (doc.trip or WC.pnav.psOn()) and (doc.next or doc.dest) or nil
+    if before and (not next or before.m ~= next.m or before.x ~= next.x or before.y ~= next.y) then
+        WC.pnav.legs, WC.pnav.legsAt = nil, nil
+    end
+    pg.displayTarget = next
+    local wire = WC.encode(doc or { type = "pgactive", none = true })
+    local now = GetTime()
+    if pg.activeSig ~= wire or now - pg.activeAt >= 10 then
+        pg.activeSig, pg.activeAt = wire, now
+        WC.send(wire)
+        WC.push()
+    end
 end
 function WC.pg.publishPins()
     local ok, doc = pcall(WC.pg.pinDoc)
@@ -4422,7 +4548,9 @@ function WC.pg.run(op, stamp, a)
         else
             WC.pg.disconnect()
         end
-        if changed then WC.pg.flush(true) end
+        if changed then
+            if E then WC.pg.flush(true) else WC.pg.send(WC.pg.summary()) end
+        end
         return WC.pg.say(op, true)
     end
     if WC.pg.disabled() and op ~= 14 then return WC.pg.say(op, false, "disabled") end
@@ -4451,7 +4579,7 @@ function WC.pg.run(op, stamp, a)
     if op == 26 then                                                     -- a menu slot and optional opacity (6..20)
         local k, value = a[1] * 36 + a[2], a[3]
         local rows, run = WC.pg.controls(E, P, id, E.GetStepIndex(), k)
-        if not run or rows[k].s ~= stamp then
+        if not WC.pg.isOpen() or not run or rows[k].s ~= stamp then
             WC.pg.flush(true)
             return WC.pg.say(op, false, "changed")
         end
@@ -4462,6 +4590,7 @@ function WC.pg.run(op, stamp, a)
         local ok, result, why = pcall(run, opacity and value or nil)
         WC.pg.dirty(false)
         WC.pg.flush(true)
+        pcall(WC.pg.publishActive)
         if not ok or result == false then return WC.pg.say(op, false, ok and why or "refused", k) end
         return WC.pg.say(op, true, nil, k)
     end
@@ -4954,7 +5083,8 @@ do
         -- no Polestar we know: said ONCE ({have = false}: the app's tab and Home's header go, never a stale guide), then no doc
         if not PG.api() then
             PG.clearPins()
-            if PG.gone ~= true then PG.gone, PG.sig = true, nil; PG.send({ type = "pguide", v = PG.V, have = false }) end
+            pcall(PG.publishActive)
+            if PG.gone ~= true then PG.gone, PG.sig = true, nil; PG.send(PG.summary()) end
             return
         end
         PG.gone = false
@@ -4978,6 +5108,7 @@ do
             pcall(PG.keep.note)                                          -- pgk1: the mirror of Polestar's progress (after the look only)
         end
         pcall(PG.publishPins)
+        pcall(PG.publishActive)
     end)
 end
 

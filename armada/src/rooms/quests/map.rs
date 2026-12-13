@@ -61,6 +61,21 @@ fn route_label(docs: &Docs) -> Option<String> {
     if docs.corpse_run() {
         return Some(tr("Return to corpse").into());
     }
+    if let Some(route) = docs.polestar.active_route() {
+        let destination = route
+            .destination
+            .title
+            .as_deref()
+            .unwrap_or(tr("Destination"));
+        return Some(match &route.next {
+            Some(stop) => format!(
+                "{}  ·  {}  ·  {destination}",
+                tr("Next stop"),
+                stop.title.as_deref().unwrap_or(tr("Travel stop"))
+            ),
+            None => destination.to_owned(),
+        });
+    }
     if let Some(nav) = docs.polestar.nav.as_ref().filter(|n| !n.ok) {
         return nav.why.clone();
     }
@@ -78,6 +93,31 @@ fn navigating(docs: &Docs) -> bool {
         .nav
         .as_ref()
         .is_some_and(|answer| answer.ok && answer.op.as_deref() == Some("go"))
+}
+
+pub(crate) fn trip_end(docs: &Docs) -> Option<(i64, &'static str)> {
+    if docs.corpse_run() {
+        return None;
+    }
+    let route = docs.polestar.active_route()?;
+    let crate::world::RouteSource::Trip { id, back, .. } = route.source else {
+        return None;
+    };
+    let guide = docs
+        .polestar
+        .guide
+        .as_ref()
+        .is_some_and(|g| !g.none && !g.complete);
+    Some((
+        id,
+        if back {
+            "Back to previous route"
+        } else if guide {
+            "Back to guide"
+        } else {
+            "End trip"
+        },
+    ))
 }
 
 impl State {
@@ -106,7 +146,16 @@ impl State {
         use PadPress::*;
         let list = log(&world.fields["quests"], self.selected.as_ref());
         let selected = list.quests.get(list.index);
+        let trip = self
+            .options
+            .enabled
+            .then(|| trip_end(&world.docs))
+            .flatten();
         let action = match press {
+            Navigate(Up) if self.map.focus == Focus::Map && trip.is_some() => {
+                let (id, _) = trip?;
+                Action::Nearby(NearbyEvent::EndTrip(id))
+            }
             FaceTop
                 if self.options.enabled
                     && !world.docs.corpse_run()
@@ -175,11 +224,12 @@ impl State {
         quest_id: Option<u64>,
         target: Option<(f64, f64)>,
     ) -> Pane<'a> {
+        let trip = self.options.enabled && trip_end(&world.docs).is_some();
         let navigation = Navigation::Room {
             expanded: false,
             docs: &world.docs,
             quest_id,
-            target,
+            target: target.filter(|_| !trip),
         };
         map.room_view(navigation).map(move |message| match message {
             terrain_view::Message::QuestMarker(id) => msg(Action::Select(QuestKey {
@@ -198,7 +248,12 @@ impl State {
         badge: controller::Badge,
     ) -> Pane<'a> {
         if self.full_map() {
-            return self.guide.map_view(world, map, self.options);
+            return self.guide.map_view(
+                world,
+                map,
+                self.options,
+                self.nearby_available(&world.docs),
+            );
         }
         let place = &world.fields["map"];
         let doc = &world.fields["quests"];
@@ -211,7 +266,23 @@ impl State {
                 .push(iced::widget::horizontal_space())
                 .spacing(9)
                 .align_y(iced::Alignment::Center);
-        if self.options.enabled && navigating(&world.docs) && !world.docs.corpse_run() {
+        if self.nearby_available(&world.docs) {
+            header = header.push(press(
+                action(text(tr("Nearby")).size(16), false),
+                msg(Action::Nearby(NearbyEvent::Open)),
+            ));
+        }
+        let trip = self
+            .options
+            .enabled
+            .then(|| trip_end(&world.docs))
+            .flatten();
+        if let Some((id, label)) = trip {
+            header = header.push(press(
+                action(text(tr(label)).size(16), false),
+                msg(Action::Nearby(NearbyEvent::EndTrip(id))),
+            ));
+        } else if self.options.enabled && navigating(&world.docs) && !world.docs.corpse_run() {
             let caption = if self.map.focus == Focus::Map {
                 format!("▲  {}", tr("Stop route"))
             } else {
@@ -225,7 +296,14 @@ impl State {
                 msg(Action::Command(Command::Cancel)),
             ));
         }
-        if self.options.enabled && map.guide_label().is_some() {
+        if self.options.enabled
+            && world
+                .docs
+                .polestar
+                .guide
+                .as_ref()
+                .is_some_and(|g| g.have && !g.none && !g.complete && g.companion != Some(false))
+        {
             header = header.push(press(
                 action(text("Polestar").size(16), false),
                 msg(Action::GuideMap(MapAction::Open(Origin::Map, false))),
@@ -238,8 +316,10 @@ impl State {
                 .height(Fill)
         ]
         .push_maybe(
-            route_label(&world.docs)
-                .filter(|_| self.options.enabled || world.docs.corpse_run())
+            self.options
+                .enabled
+                .then(|| route_label(&world.docs))
+                .flatten()
                 .map(|s| text(s).size(16).color(GOLD)),
         )
         .spacing(4)
@@ -312,6 +392,11 @@ impl State {
                 iced::widget::horizontal_space(),
                 note(legend).shaping(text::Shaping::Advanced)
             ])
+            .push_maybe(
+                self.nearby_error()
+                    .filter(|_| !self.nearby_open())
+                    .map(note),
+            )
             .push_maybe(self.error.clone().map(note))
             .spacing(5)
             .height(Fill)

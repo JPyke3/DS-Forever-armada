@@ -12,6 +12,14 @@ pub(in crate::rooms::quests) struct Session {
 fn refusal(reason: Option<&str>) -> String {
     tr(match reason {
         Some("combat") => "This action is unavailable in combat.",
+        Some("ghost") => "Return to your body before changing routes.",
+        Some("nearby missing") => "Install the Polestar Codex addon to find nearby services.",
+        Some("nearby disabled") => "Enable the Polestar Codex addon in WoW.",
+        Some("nearby empty") => "Reinstall the Polestar Codex addon.",
+        Some("nearby none" | "nearby rank") => {
+            "Polestar found no matching service for your faction."
+        }
+        Some("disabled") => "Enable Polestar companion in Settings to use this control.",
         Some("changed") => "The guide changed. Check the selection and try again.",
         Some("nothing") => "Polestar has no change to make here.",
         Some("garbled") => "The game received an incomplete command. Try again.",
@@ -51,10 +59,14 @@ impl Session {
             return Some(Err(error));
         }
         let (command, serial, deadline) = self.pending?;
-        let reply = ps
-            .answer
-            .as_ref()
-            .filter(|reply| ps.reply_serial != serial && Some(reply.op) == command.op());
+        let reply = ps.answer.as_ref().filter(|reply| {
+            ps.reply_serial != serial
+                && Some(reply.op) == command.op()
+                && match command {
+                    Command::Tool { slot, .. } => reply.index.is_none_or(|index| index == slot),
+                    _ => true,
+                }
+        });
         let result = match reply {
             Some(answer) if answer.ok => Ok(command),
             Some(answer) => Err(refusal(answer.why.as_deref())),
@@ -72,14 +84,15 @@ impl Session {
         now: Instant,
     ) -> Option<Command> {
         let guide = ps.guide.as_ref()?;
-        let refresh = enabled && (!guide.attached || self.heartbeat.is_none_or(|at| at <= now));
+        let refresh =
+            enabled && guide.have && (!guide.attached || self.heartbeat.is_none_or(|at| at <= now));
         (guide.companion? != enabled || refresh).then_some(Command::Companion(enabled))
     }
 
     fn due(
         &mut self,
         visible: bool,
-        cursor: &Cursor,
+        cursor: Option<&Cursor>,
         ps: &Polestar,
         now: Instant,
     ) -> Option<Command> {
@@ -93,7 +106,7 @@ impl Session {
         if now >= at {
             return Some(Command::Renew);
         }
-        let Some(want) = cursor.missing(ps) else {
+        let Some(want) = cursor.and_then(|cursor| cursor.missing(ps)) else {
             self.request = None;
             return None;
         };
@@ -121,14 +134,24 @@ impl State {
     pub(crate) fn advance_guide(
         &mut self,
         visible: bool,
+        map_visible: bool,
         ps: &Polestar,
         input: &mut InputControls,
         now: Instant,
     ) {
         let visible =
             visible && self.tab == Tab::Polestar && ps.guide.as_ref().is_some_and(|g| g.have);
+        let nearby = map_visible
+            && (self.nearby.open() || ps.active_route().is_some_and(|route| route.trip()));
         let session = &mut self.session;
         if let Some(reply) = session.poll(ps, input, now) {
+            if self.nearby.pending.is_some() {
+                self.nearby.complete(reply.clone().map(|_| ()));
+            } else if self.nearby.open()
+                && let Err(error) = &reply
+            {
+                self.nearby.complete(Err(error.clone()));
+            }
             match reply {
                 Ok(Command::Companion(enabled)) => {
                     session.heartbeat = enabled.then_some(now + Duration::from_secs(20));
@@ -166,21 +189,22 @@ impl State {
         if session.pending.is_some() || session.retry.is_some_and(|at| at > now) {
             return;
         }
-        if !ps.guide.as_ref().is_some_and(|g| g.have) {
-            *session = Session::default();
-            return;
-        }
         let enabled = self.options.enabled;
-        let Some(command) = session.companion(enabled, ps, now).or_else(|| {
-            if enabled {
-                session.due(visible, &self.guide, ps, now)
+        let command = session.companion(enabled, ps, now).or_else(|| {
+            if ps.guide.as_ref().is_none_or(|g| !g.have) {
+                *session = Session::default();
+                None
+            } else if enabled {
+                session.due(visible || nearby, visible.then_some(&self.guide), ps, now)
             } else {
                 None
             }
-        }) else {
-            return;
-        };
-        if session.send(input, command, ps, now).is_err() {
+        });
+        let Some(command) = command else { return };
+        if let Err(error) = session.send(input, command, ps, now) {
+            if nearby && self.nearby.open() {
+                self.nearby.complete(Err(error));
+            }
             session.retry = Some(now + Duration::from_millis(600));
             return;
         }
@@ -203,14 +227,20 @@ mod tests {
         let ps = Polestar::default();
         let mut session = Session::default();
         let cursor = Cursor::default();
-        assert_eq!(session.due(false, &cursor, &ps, now), None);
-        assert_eq!(session.due(true, &cursor, &ps, now), Some(Command::Open));
-        session.renew = Some(now + Duration::from_secs(20));
-        assert_eq!(session.due(true, &cursor, &ps, now), None);
+        assert_eq!(session.due(false, Some(&cursor), &ps, now), None);
         assert_eq!(
-            session.due(true, &cursor, &ps, now + Duration::from_secs(20)),
+            session.due(true, Some(&cursor), &ps, now),
+            Some(Command::Open)
+        );
+        session.renew = Some(now + Duration::from_secs(20));
+        assert_eq!(session.due(true, Some(&cursor), &ps, now), None);
+        assert_eq!(
+            session.due(true, Some(&cursor), &ps, now + Duration::from_secs(20)),
             Some(Command::Renew)
         );
-        assert_eq!(session.due(false, &cursor, &ps, now), Some(Command::Close));
+        assert_eq!(
+            session.due(false, Some(&cursor), &ps, now),
+            Some(Command::Close)
+        );
     }
 }
