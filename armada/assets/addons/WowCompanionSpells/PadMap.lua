@@ -5412,14 +5412,22 @@ WC.padMapDropCommand = function(key)
 end
 
 WC.padMapFightSpells = function()
-    local out, seen = {}, {}
+    local out, seen, items, seenItems = {}, {}, {}, {}
     local function add(e)
-        if type(e) == "table" and OV.ftKind(e) == "macro" then                 -- m165: a macro's state is the spell it would cast now's
-            local lk = OV.macLook(e.n)
-            if lk and type(lk.ms) == "number" and not seen[lk.ms] then seen[lk.ms] = true; out[#out + 1] = lk.ms end
-            return
+        if type(e) ~= "table" then return end
+        local kind = OV.ftKind(e)
+        local spell, item
+        if kind == "macro" then
+            local look = OV.macLook(e.n)
+            if look then spell, item = look.ms, look.mt end
+        elseif kind == "spell" then spell = e.id
+        elseif kind == "item" then item = e.id end
+        if type(spell) == "number" and not seen[spell] then
+            seen[spell], out[#out + 1] = true, spell
         end
-        if type(e) == "table" and OV.ftKind(e) == "spell" and type(e.id) == "number" and not seen[e.id] then seen[e.id] = true; out[#out + 1] = e.id end
+        if type(item) == "number" and not seenItems[item] then
+            seenItems[item], items[#items + 1] = true, item
+        end
     end
     for _, e in pairs(faceStore()) do add(e) end
     if combatOn() then for _, e in pairs(OV.ftdb()) do add(e) end end
@@ -5431,7 +5439,7 @@ WC.padMapFightSpells = function()
     for _, tab in ipairs(OV.hold.TABS) do for k in pairs(OV.hold.db(false, tab)) do add(OV.hold.at(k, tab)) end end
     -- m210: each spell radial's shown spell (its buttons wear it: their usable / mana / range tints by spell id)
     for n = 1, 6 do local sid = OV.srShown(n); if sid and not seen[sid] then seen[sid] = true; out[#out + 1] = sid end end
-    return out
+    return out, items
 end
 
 -- ---------------------------------------------------------------- m150 STICK BUTTONS (GitHub #78)

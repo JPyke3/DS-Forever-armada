@@ -1,10 +1,11 @@
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use iced::widget::canvas;
 use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch};
 use serde_json::Value;
 
-use super::{Cast, Cooldown, Dashboard, FRAME_EDGE, clean_text};
+use super::{ActionLook, Cast, Cooldown, Dashboard, FRAME_EDGE, HudLayer, clean_text};
 use crate::companion::bottom::Preferences;
 use crate::companion::{
     Message,
@@ -154,12 +155,24 @@ impl<'a> ControllerBand<'a> {
             base,
             material,
             divider,
-            canvas(self).width(Fill).height(height)
+            canvas(self).width(Fill).height(height),
+            canvas(Feedback::Band(self)).width(Fill).height(height),
         ]
         .push_maybe(
             (self.grow < 0.8 && self.slide < 1.)
                 .then(|| canvas(Identifiers(self)).width(Fill).height(height)),
         )
+        .into()
+    }
+
+    pub(super) fn overlay_view(self) -> iced::Element<'a, Message> {
+        use iced::Fill;
+        use iced::widget::stack;
+
+        stack![
+            canvas(self).width(Fill).height(Fill),
+            canvas(Feedback::Band(self)).width(Fill).height(Fill),
+        ]
         .into()
     }
 
@@ -393,12 +406,13 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                     frame.translate(Vector::new(0., 72. * self.compact));
                     let x = width / 2.0;
                     if dashboard.controller_live {
-                        use crate::platform::TriggerLayer::*;
+                        use HudLayer::*;
                         let triggers = self.controller.glyphs.shoulders().1;
                         let active = dashboard.active_layer;
                         let y = if thin { 32. } else { 67. };
                         for (i, trigger) in triggers.into_iter().enumerate() {
-                            let lit = active == Both || active == [Left, Right][i];
+                            let lit =
+                                active == BothTriggers || active == [LeftTrigger, RightTrigger][i];
                             let point = Point::new(x + [-61., 61.][i], y);
                             let rect =
                                 Rectangle::new(point - Vector::new(54., 29.), Size::new(108., 58.));
@@ -433,9 +447,12 @@ impl canvas::Program<Message> for ControllerBand<'_> {
                         }
                         let caption = match active {
                             Base => tr("Base"),
-                            Left => tr("Left"),
-                            Right => tr("Right"),
-                            Both => tr("Both"),
+                            LeftTrigger => tr("Left"),
+                            RightTrigger => tr("Right"),
+                            BothTriggers => tr("Both"),
+                            Friendly => tr("Friendly Targeting"),
+                            Hostile => tr("Hostile Targeting"),
+                            Shortcuts => tr("Shortcuts"),
                         };
                         label(
                             frame,
@@ -633,6 +650,27 @@ fn draw_paused_badge(
     );
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShoulderBadge {
+    Friendly,
+    Hostile,
+    Shortcuts,
+}
+
+fn shoulder_badges(layer: HudLayer, swapped: bool) -> [ShoulderBadge; 2] {
+    use ShoulderBadge::*;
+    let mut badges = match layer {
+        HudLayer::Friendly => [Friendly, Shortcuts],
+        HudLayer::Hostile => [Shortcuts, Hostile],
+        HudLayer::Shortcuts => [Shortcuts, Shortcuts],
+        _ => [Friendly, Hostile],
+    };
+    if swapped {
+        badges.swap(0, 1);
+    }
+    badges
+}
+
 struct BandArt<'a> {
     dashboard: &'a Dashboard,
     controller: controller::Display,
@@ -656,25 +694,58 @@ impl BandArt<'_> {
             [(0., 0.34), (0.27, 0.), (1., 0.), (1., 1.), (0., 1.)]
                 .map(|(u, v)| Point::new(x(u), y(v))),
         );
+        let pressed = self.dashboard.shoulders[side];
         frame.fill(
             &plate,
-            if skin::is_classic(self.theme) {
+            if pressed {
+                colors.selected
+            } else if skin::is_classic(self.theme) {
                 Color::from_rgb8(32, 25, 17)
             } else {
                 colors.panel
             },
         );
-        outline(frame, &plate, self.edge(), 3.);
+        outline(
+            frame,
+            &plate,
+            if pressed { colors.accent } else { self.edge() },
+            3.,
+        );
         let center = Point::new(x(0.5), y(0.45));
         let k = rect.width / 122.;
         if self.dashboard.controller_live {
-            let color = [Color::from_rgb8(91, 212, 83), Color::from_rgb8(239, 73, 62)][side];
-            outline(frame, &canvas::Path::circle(center, 20. * k), color, 4. * k);
-            for (dx, dy) in [(22., 0.), (-22., 0.), (0., 22.), (0., -22.)] {
-                frame.fill(
-                    &canvas::Path::circle(center + Vector::new(dx * k, dy * k), 3.8 * k),
-                    color,
-                );
+            let kind =
+                shoulder_badges(self.dashboard.active_layer, self.dashboard.swap_targets)[side];
+            if kind == ShoulderBadge::Shortcuts {
+                for dx in [-12., 12.] {
+                    for dy in [-12., 12.] {
+                        let tile = at(center + Vector::new(dx * k, dy * k), 14. * k);
+                        frame.fill(
+                            &canvas::Path::rounded_rectangle(
+                                tile.position(),
+                                tile.size(),
+                                (3. * k).into(),
+                            ),
+                            colors.accent,
+                        );
+                    }
+                }
+            } else {
+                let color = match kind {
+                    ShoulderBadge::Friendly => Color::from_rgb8(91, 212, 83),
+                    _ => Color::from_rgb8(239, 73, 62),
+                };
+                outline(frame, &canvas::Path::circle(center, 20. * k), color, 4. * k);
+                for (dx, dy) in [(22., 0.), (-22., 0.), (0., 22.), (0., -22.)] {
+                    let tick = center + Vector::new(dx * k, dy * k);
+                    frame.fill(
+                        &polygon(
+                            [(0., -4.), (4., 0.), (0., 4.), (-4., 0.)]
+                                .map(|(x, y)| tick + Vector::new(x * k, y * k)),
+                        ),
+                        color,
+                    );
+                }
             }
         }
         let badge = Point::new(x(0.81), y(0.87));
@@ -685,8 +756,8 @@ impl BandArt<'_> {
                 Size::new(42. * k, 16. * k),
             ),
             false,
-            false,
-            false,
+            pressed,
+            pressed,
             self.theme,
         );
         let (shoulders, _) = self.controller.glyphs.shoulders();
@@ -695,7 +766,7 @@ impl BandArt<'_> {
             shoulders[side],
             badge,
             14. * k,
-            colors.text,
+            if pressed { colors.accent } else { colors.text },
             Font::DEFAULT,
         );
     }
@@ -735,7 +806,6 @@ impl BandArt<'_> {
 
         let slot = &dashboard.actions[controller.at_position(index)];
         let left = index < 4;
-        let part = index % 4;
 
         let center = square.center();
         let size = square.width;
@@ -800,14 +870,8 @@ impl BandArt<'_> {
         } else {
             slot_label(frame, &slot.label, center, size * 0.17, colors.text);
         }
-        if controller.cooldown_numbers {
-            countdown(frame, dashboard.now, slot.cooldown, center, size);
-        }
-        if let Some(look) = slot.alert {
-            skills::alert(frame, center, size * 0.44, look, false);
-        }
         if let Some(alt) = &slot.alternate {
-            let badge = center + Vector::new(-size * 0.29, size * 0.29);
+            let badge = alternate_center(center, size);
             let radius = size * 0.19;
             let ring = canvas::Path::circle(badge, radius);
             frame.fill(&ring, colors.ink);
@@ -825,63 +889,253 @@ impl BandArt<'_> {
                     Font::DEFAULT,
                 );
             }
-            if controller.cooldown_numbers {
-                countdown(frame, dashboard.now, alt.cooldown, badge, radius * 2.);
-            }
-            if let Some(look) = alt.alert {
-                skills::alert(frame, badge, radius, look, true);
-            }
-        }
-        let badge = center + Vector::new(size * 0.31, size * -0.28);
-        if !simple && left {
-            let angle = part as f32 * std::f32::consts::FRAC_PI_2;
-            let triangle = [(-1.0, 0.0), (0.66, -0.85), (0.66, 0.85)].map(|(x, y)| {
-                badge
-                    + Vector::new(
-                        x * angle.cos() - y * angle.sin(),
-                        x * angle.sin() + y * angle.cos(),
-                    ) * (size * 0.085)
-            });
-            frame.fill(
-                &polygon(triangle),
-                if dashboard.controller_live {
-                    Color::from_rgb8(200, 170, 110)
-                } else {
-                    colors.muted
-                },
-            );
-        } else if !simple && let Some(glyph) = controller.badge_at(index) {
-            if let Some(art) = dashboard.art.get(glyph.art) {
-                frame.draw_image(at(badge, size * 0.44), art);
-            } else {
-                metal(frame, at(badge, size * 0.34), true, true, false, theme);
-                controller::ButtonGlyph::Face(glyph).draw_mark(frame, badge, size * 0.17);
-            }
-        }
-        if let Some(fill) = slot.charge.and_then(|c| c.progress(dashboard.now)) {
-            let radius = size * 0.48;
-            let ring = if fill >= 1. {
-                canvas::Path::circle(center, radius)
-            } else {
-                canvas::Path::new(|path| {
-                    let start = -std::f32::consts::FRAC_PI_2;
-                    path.arc(canvas::path::Arc {
-                        center,
-                        radius,
-                        start_angle: start.into(),
-                        end_angle: (start + fill * std::f32::consts::TAU).into(),
-                    });
-                })
-            };
-            outline(frame, &ring, skin::GOLD, size * 0.055);
         }
     }
 }
 
+enum Feedback<'a> {
+    Band(ControllerBand<'a>),
+    Upper(UpperBand<'a>),
+}
+
+impl canvas::Program<Message> for Feedback<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = paint::frame(renderer, bounds);
+        match *self {
+            Self::Band(band) if band.slide < 1. => {
+                frame.scale(band.scale);
+                frame.translate(Vector::new(
+                    0.,
+                    band.overlay.map_or(0., CombatOverlay::offset)
+                        - band.slide * rest_height(band.thin),
+                ));
+                for index in 0..band.dashboard.actions.len() {
+                    slot_feedback(
+                        &mut frame,
+                        band.dashboard,
+                        band.controller,
+                        theme,
+                        index,
+                        band.slot_bounds(index, bounds.width / band.scale),
+                        band.grow < 0.8,
+                    );
+                }
+            }
+            Self::Upper(band) => {
+                let Some(pieces) = band.pieces else {
+                    return vec![];
+                };
+                frame.scale_nonuniform(Vector::new(
+                    bounds.width / pieces.screen.width,
+                    bounds.height / pieces.screen.height,
+                ));
+                for (index, rect) in pieces.boxes[..8].iter().enumerate() {
+                    if let Some(rect) = rect {
+                        slot_feedback(
+                            &mut frame,
+                            band.dashboard,
+                            band.controller,
+                            theme,
+                            index,
+                            *rect,
+                            false,
+                        );
+                    }
+                }
+            }
+            _ => return vec![],
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+fn slot_feedback(
+    frame: &mut canvas::Frame,
+    dashboard: &Dashboard,
+    controller: controller::Display,
+    theme: &Theme,
+    index: usize,
+    square: Rectangle,
+    simple: bool,
+) {
+    let slot = &dashboard.actions[controller.at_position(index)];
+    let center = square.center();
+    let size = square.width;
+    let now = dashboard.now;
+    action_feedback(frame, center, size, slot.look, index >= 4 && !simple, now);
+    if controller.cooldown_numbers {
+        countdown(frame, now, slot.cooldown, center, size);
+    }
+    if let Some(look) = slot.alert {
+        skills::alert(frame, center, size * 0.44, look, false);
+    }
+    if let Some(alt) = &slot.alternate {
+        let badge = alternate_center(center, size);
+        let radius = size * 0.19;
+        action_feedback(frame, badge, radius * 2., alt.look, true, now);
+        if controller.cooldown_numbers {
+            countdown(frame, now, alt.cooldown, badge, radius * 2.);
+        }
+        if let Some(look) = alt.alert {
+            skills::alert(frame, badge, radius, look, true);
+        }
+    }
+    let badge = center + Vector::new(size * 0.31, size * -0.28);
+    if !simple && index < 4 {
+        let angle = (index % 4) as f32 * std::f32::consts::FRAC_PI_2;
+        let triangle = [(-1.0, 0.0), (0.66, -0.85), (0.66, 0.85)].map(|(x, y)| {
+            badge
+                + Vector::new(
+                    x * angle.cos() - y * angle.sin(),
+                    x * angle.sin() + y * angle.cos(),
+                ) * (size * 0.085)
+        });
+        frame.fill(
+            &polygon(triangle),
+            if dashboard.controller_live {
+                Color::from_rgb8(200, 170, 110)
+            } else {
+                skin::colors(theme).muted
+            },
+        );
+    } else if !simple && let Some(glyph) = controller.badge_at(index) {
+        if let Some(art) = dashboard.art.get(glyph.art) {
+            frame.draw_image(at(badge, size * 0.44), art);
+        } else {
+            metal(frame, at(badge, size * 0.34), true, true, false, theme);
+            controller::ButtonGlyph::Face(glyph).draw_mark(frame, badge, size * 0.17);
+        }
+    }
+    if let Some(fill) = slot.charge.and_then(|c| c.progress(dashboard.now)) {
+        let radius = size * 0.48;
+        let ring = if fill >= 1. {
+            canvas::Path::circle(center, radius)
+        } else {
+            canvas::Path::new(|path| {
+                let start = -std::f32::consts::FRAC_PI_2;
+                path.arc(canvas::path::Arc {
+                    center,
+                    radius,
+                    start_angle: start.into(),
+                    end_angle: (start + fill * std::f32::consts::TAU).into(),
+                });
+            })
+        };
+        outline(frame, &ring, skin::GOLD, size * 0.055);
+    }
+}
+
+fn alternate_center(center: Point, size: f32) -> Point {
+    center + Vector::new(-size * 0.29, size * 0.29)
+}
+
+fn action_feedback(
+    frame: &mut canvas::Frame,
+    center: Point,
+    size: f32,
+    look: ActionLook,
+    round: bool,
+    now: Instant,
+) {
+    let shape = |fraction| {
+        let rect = at(center, size * fraction);
+        if round {
+            canvas::Path::circle(center, rect.width / 2.)
+        } else {
+            canvas::Path::rounded_rectangle(rect.position(), rect.size(), (size * 0.08).into())
+        }
+    };
+    if look.mana_short {
+        let face = shape(0.61);
+        frame.fill(&face, Color::from_rgba8(20, 58, 220, 0.39));
+        outline(
+            frame,
+            &face,
+            Color::from_rgb8(126, 178, 255),
+            (size * 0.025).max(1.),
+        );
+    } else if look.dimmed {
+        frame.fill(&shape(0.71), Color::BLACK.scale_alpha(0.56));
+    }
+    if look.attacking {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        let phase = (now.saturating_duration_since(*START).as_millis() % 800) as f32 / 800.;
+        let intensity = 0.65 + 0.35 * (phase * std::f32::consts::TAU).cos();
+        let hot = Color::from_rgba8(255, 86, 35, intensity);
+        let face = shape(0.78);
+        frame.fill(&face, hot.scale_alpha(0.32));
+        outline(frame, &face, hot, (size * 0.042).max(1.));
+    }
+    if look.controlled {
+        let point = center + Vector::new(0., -0.34) * size;
+        let rect = Rectangle::new(
+            point - Vector::new(size * 0.15, size * 0.095),
+            Size::new(size * 0.30, size * 0.19),
+        );
+        let badge =
+            canvas::Path::rounded_rectangle(rect.position(), rect.size(), (size * 0.04).into());
+        frame.fill(&badge, Color::from_rgb8(61, 30, 72));
+        outline(frame, &badge, Color::from_rgb8(221, 174, 242), 1.);
+        label(
+            frame,
+            tr("CC"),
+            point,
+            (size * 0.15).max(8.),
+            Color::WHITE,
+            Font::DEFAULT,
+        );
+    }
+    if let Some(count) = look.count {
+        let text = count.to_string();
+        let width = size * (0.12 * text.len() as f32 + 0.10);
+        let point = center + Vector::new(size * 0.40 - width / 2., size * 0.35);
+        let rect = Rectangle::new(
+            point - Vector::new(width / 2., size * 0.11),
+            Size::new(width, size * 0.22),
+        );
+        let badge =
+            canvas::Path::rounded_rectangle(rect.position(), rect.size(), (size * 0.05).into());
+        frame.fill(&badge, Color::BLACK.scale_alpha(0.85));
+        let color = if count == 0 {
+            Color::from_rgb8(255, 156, 110)
+        } else {
+            Color::WHITE
+        };
+        let font = Font {
+            weight: iced::font::Weight::Bold,
+            ..Font::DEFAULT
+        };
+        label(frame, &text, point, (size * 0.19).max(8.), color, font);
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(in crate::companion) struct UpperBand<'a> {
     pub dashboard: &'a Dashboard,
     pub controller: controller::Display,
     pub pieces: Option<super::Pieces>,
+}
+
+impl<'a> UpperBand<'a> {
+    pub(in crate::companion) fn view(self) -> iced::Element<'a, Message> {
+        use iced::Fill;
+        use iced::widget::stack;
+
+        stack![
+            canvas(self).width(Fill).height(Fill),
+            canvas(Feedback::Upper(self)).width(Fill).height(Fill),
+        ]
+        .into()
+    }
 }
 
 impl canvas::Program<Message> for UpperBand<'_> {
@@ -1121,7 +1375,7 @@ mod tests {
     use super::*;
     use crate::companion::icons::LiveIcons;
     use crate::companion::{Companion, Display, Page, REFERENCE_LAYOUT_SIZE, settings};
-    use crate::platform::TriggerLayer;
+    use crate::platform::{PadModifiers, TriggerLayer};
 
     #[test]
     fn gaming_mode_hud_follows_local_trigger_press_and_release_before_wow_reports_them() {
@@ -1164,7 +1418,10 @@ mod tests {
             (TriggerLayer::Both, "Renew", 24),
             (TriggerLayer::Right, "Smite", 16),
         ] {
-            let _ = companion.update(Message::TriggerLayer(Some(layer)));
+            let _ = companion.update(Message::PadModifiers(Some(PadModifiers {
+                triggers: layer,
+                ..PadModifiers::default()
+            })));
             assert_eq!(companion.dashboard.actions[0].label, label);
             assert_eq!(
                 companion.dashboard.actions[0].touch_cast,
@@ -1176,14 +1433,183 @@ mod tests {
         report(&mut companion);
         assert_eq!(companion.dashboard.actions[0].label, "Smite");
 
-        let _ = companion.update(Message::TriggerLayer(Some(TriggerLayer::Base)));
+        let _ = companion.update(Message::PadModifiers(Some(PadModifiers::default())));
         assert_eq!(companion.dashboard.actions[0].label, "Heal");
         report(&mut companion);
         assert_eq!(companion.dashboard.actions[0].label, "Heal");
         assert_eq!(companion.page, Page::Home);
 
-        let _ = companion.update(Message::TriggerLayer(None));
+        let _ = companion.update(Message::PadModifiers(None));
         assert_eq!(companion.dashboard.actions[0].label, "Shield");
+    }
+
+    #[test]
+    fn shoulder_layers_show_wows_fixed_actions_and_release_before_the_log() {
+        use ShoulderBadge::{Friendly, Hostile, Shortcuts};
+        let mut dashboard = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.);
+        let mut fields = json!({
+            "actionbar": {
+                "activeLayer": "sc",
+                "hud": {"ok": true, "hidden": true, "cv": {"swapT": false}, "L": {
+                    "n": [{"p": 5, "k": "fixed", "fx": "interact"}],
+                    "lt": [{"p": 5, "k": "spell", "n": "Shield"}],
+                    "fr": [{"p": 1, "k": "fixed", "i": "atlas:gamepad-targeting-left", "c": 0},
+                           {"p": 7, "k": "fixed", "e": true}],
+                    "ho": [{"p": 8, "k": "fixed", "i": "atlas:gamepad-targeting-last-hostile"}],
+                    "sc": [{"p": 7, "k": "fixed", "i": "atlas:gamepad-radial-icon-bags"}]
+                }},
+                "hudS": {"bu": 1, "c": true, "aa": true, "F": {"fr7": {"e": 0, "i": 42}}}
+            },
+            "padmap": {"sets": [{"set": 1, "slots": [
+                {"pos": 1, "kind": "combat", "c": {"id": 1, "n": "Wrong Spell"}, "hc": {"id": 2}}
+            ]}]}
+        });
+        let docs = Default::default();
+        let now = Instant::now();
+        dashboard.update(&fields, &docs, now);
+        assert_eq!(dashboard.actions[6].label, "Bags");
+        assert_eq!(dashboard.shoulders, [true; 2]);
+
+        let update_pad = |dashboard: &mut Dashboard, fields: &Value, triggers, shoulders| {
+            dashboard.set_pad_modifiers(
+                Some(PadModifiers {
+                    triggers,
+                    shoulders,
+                }),
+                fields,
+                &docs,
+            );
+        };
+        update_pad(&mut dashboard, &fields, TriggerLayer::Base, [true, false]);
+        assert_eq!(dashboard.actions[0].label, "Target Left");
+        assert_eq!(dashboard.actions[6].label, "");
+        assert!(dashboard.actions[0].touch_cast.is_none());
+        assert!(dashboard.actions[0].alternate.is_none());
+        assert!(!dashboard.actions[0].look.attacking);
+        assert_eq!(
+            shoulder_badges(dashboard.active_layer, false),
+            [Friendly, Shortcuts]
+        );
+
+        fields["actionbar"]["hudS"]["F"]["fr7"]["e"] = json!(1);
+        dashboard.update(&fields, &docs, now);
+        assert_eq!(dashboard.actions[6].label, "Assist");
+        assert_eq!(dashboard.actions[6].icon, Some(42));
+
+        fields["actionbar"]["hud"]["L"]["fr"][1] = json!({"p": 3, "k": "fixed", "targetPos": 7});
+        fields["actionbar"]["hudS"]["F"]["fr3"] = json!({"e": 1, "i": 43});
+        dashboard.update(&fields, &docs, now);
+        assert_eq!(dashboard.actions[2].label, "Assist");
+        assert_eq!(dashboard.actions[2].icon, Some(43));
+        assert!(dashboard.actions[6].label.is_empty());
+
+        update_pad(&mut dashboard, &fields, TriggerLayer::Left, [true, true]);
+        assert_eq!(dashboard.actions[4].label, "Shield");
+        assert_eq!(dashboard.shoulders, [true; 2]);
+        assert_eq!(
+            shoulder_badges(dashboard.active_layer, false),
+            [Friendly, Hostile]
+        );
+
+        update_pad(&mut dashboard, &fields, TriggerLayer::Base, [true, true]);
+        assert_eq!(dashboard.actions[6].label, "Bags");
+        assert_eq!(
+            shoulder_badges(dashboard.active_layer, false),
+            [Shortcuts, Shortcuts]
+        );
+
+        update_pad(&mut dashboard, &fields, TriggerLayer::Base, [true, false]);
+        fields["actionbar"]["hud"]["cv"]["swapT"] = json!(true);
+        dashboard.update(&fields, &docs, now);
+        assert_eq!(dashboard.actions[7].label, "Last");
+        assert_eq!(
+            shoulder_badges(dashboard.active_layer, true),
+            [Hostile, Shortcuts]
+        );
+
+        update_pad(&mut dashboard, &fields, TriggerLayer::Base, [false; 2]);
+        dashboard.update(&fields, &docs, now);
+        assert_eq!(dashboard.actions[4].label, "Interact");
+        assert_eq!(dashboard.actions[6].label, "");
+        dashboard.set_pad_modifiers(None, &fields, &docs);
+        assert_eq!(dashboard.actions[6].label, "Bags");
+    }
+
+    #[test]
+    fn wing_status_follows_the_action_shown_on_each_face_and_hold_badge() {
+        let mut dashboard = Dashboard::new(Path::new(""), None, Rc::new(LiveIcons::new(false)), 1.);
+        let mut fields = json!({
+            "actionbar": {
+                "hud": {"ok": true, "L": {
+                    "n": [{"p": 1, "k": "spell", "id": 1},
+                          {"p": 2, "k": "spell", "id": 2},
+                          {"p": 3, "k": "item", "id": 3},
+                          {"p": 4, "k": "item", "id": 4},
+                          {"p": 5, "k": "fixed", "fx": "interact"},
+                          {"p": 6, "k": "spell", "id": 6603},
+                          {"p": 7, "k": "spell", "id": 75},
+                          {"p": 8, "k": "spell", "id": 8}],
+                    "lt": [{"p": 1, "k": "spell", "id": 9}]
+                }},
+                "hudS": {
+                    "bu": 1, "c": false, "aa": true, "ar": true,
+                    "L": {"n": [{"p": 1, "u": 0, "m": 1}, {"p": 2, "u": 0},
+                                {"p": 3, "cnt": 0}, {"p": 7, "ar": 1}, {"p": 8, "chk": 1}],
+                          "lt": [{"p": 1, "u": 0, "cc": 1}]},
+                    "fs": [{"i": 11, "u": 0, "cc": 1}],
+                    "items": {"31": {"cnt": 0}, "32": {"cnt": 4}}
+                }
+            },
+            "padmap": {"sets": [{"set": 1, "slots": [
+                {"pos": 5, "kind": "fixed", "cf": {"id": 11, "n": "Under CC"},
+                 "hc": {"t": "item", "key": "i:32", "n": "Potion"}},
+                {"pos": 6, "kind": "combat", "c": {"t": "item", "key": "i:31", "n": "No Potions"}}
+            ]}]}
+        });
+        let docs = Default::default();
+        let now = Instant::now();
+        dashboard.update(&fields, &docs, now);
+        let [
+            mana,
+            unusable,
+            empty,
+            unknown,
+            interact,
+            attack,
+            ranged,
+            unrelated,
+        ] = dashboard.actions.each_ref().map(|slot| slot.look);
+        assert!(mana.mana_short && !mana.controlled);
+        assert!(unusable.dimmed && !unusable.controlled && !unusable.mana_short);
+        assert_eq!(empty.count, Some(0));
+        assert!(empty.dimmed);
+        assert_eq!(unknown.count, None);
+        assert!(!unknown.dimmed);
+        assert!(interact.attacking && attack.attacking && ranged.attacking);
+        assert!(!unrelated.attacking);
+
+        dashboard.set_pad_modifiers(
+            Some(PadModifiers {
+                triggers: TriggerLayer::Left,
+                shoulders: [false; 2],
+            }),
+            &fields,
+            &docs,
+        );
+        let controlled = dashboard.actions[0].look;
+        assert!(controlled.controlled && controlled.dimmed && !controlled.mana_short);
+        dashboard.set_pad_modifiers(Some(PadModifiers::default()), &fields, &docs);
+
+        fields["actionbar"]["hudS"]["c"] = json!(true);
+        dashboard.update(&fields, &docs, now);
+        let spell = &dashboard.actions[4];
+        assert_eq!(spell.label, "Under CC");
+        assert!(spell.look.controlled && !spell.look.attacking);
+        assert_eq!(spell.alternate.as_ref().unwrap().look.count, Some(4));
+        let item = &dashboard.actions[5];
+        assert_eq!(item.label, "No Potions");
+        assert_eq!(item.look.count, Some(0));
+        assert!(item.look.dimmed && !item.look.controlled && !item.look.attacking);
     }
 
     #[test]
@@ -1201,7 +1627,14 @@ mod tests {
         });
         let docs = Default::default();
         dashboard.update(&fields, &docs, Instant::now());
-        dashboard.set_trigger_layer(Some(TriggerLayer::Left), &fields, &docs);
+        dashboard.set_pad_modifiers(
+            Some(PadModifiers {
+                triggers: TriggerLayer::Left,
+                shoulders: [true; 2],
+            }),
+            &fields,
+            &docs,
+        );
         assert_eq!(dashboard.actions[0].label, "Heal");
 
         fields["actionbar"]["hudS"]["bu"] = json!(1);

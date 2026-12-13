@@ -5,7 +5,7 @@ use evdev::{
     AbsoluteAxisCode as Axis, EventSummary, InputEvent, KeyCode as Key, SynchronizationCode,
 };
 
-use crate::platform::{PadButton, TriggerLayer};
+use crate::platform::{PadButton, PadModifiers, TriggerLayer};
 
 use super::{PadEvent, PadPhase, PadPress, Sector, WheelShortcut};
 
@@ -113,13 +113,14 @@ impl NativePad {
         }
     }
 
-    pub(crate) fn trigger_layer(&self) -> TriggerLayer {
+    pub(crate) fn modifiers(&self) -> PadModifiers {
         let down = |button| self.held.values().any(|&held| held == button);
-        match (down(PadPress::TriggerLeft), down(PadPress::TriggerRight)) {
-            (true, true) => TriggerLayer::Both,
-            (true, false) => TriggerLayer::Left,
-            (false, true) => TriggerLayer::Right,
-            (false, false) => TriggerLayer::Base,
+        PadModifiers {
+            triggers: TriggerLayer::from_held(
+                down(PadPress::TriggerLeft),
+                down(PadPress::TriggerRight),
+            ),
+            shoulders: [down(PadPress::PageLeft), down(PadPress::PageRight)],
         }
     }
 
@@ -379,7 +380,7 @@ mod tests {
     };
 
     use crate::input_controls::{NativePad, PadEvent, PadPhase, PadPress, WheelShortcut};
-    use crate::platform::PadButton;
+    use crate::platform::{PadButton, PadModifiers, TriggerLayer};
 
     use super::Sector;
     use PadButton::{Accept, Back, Down, Left, Right, Up};
@@ -496,6 +497,19 @@ mod tests {
             assert_eq!(pad.key(key, 0), Some(Press(Navigate(button))));
             assert_eq!(pad.key(key, 0), None);
         }
+    }
+
+    #[test]
+    fn routed_shoulders_keep_their_page_presses_while_reporting_held_buttons() {
+        let mut pad = Controller::entered(Room);
+        assert_eq!(pad.key(Key::BTN_TL, 1), Some(Press(PadPress::PageLeft)));
+        assert_eq!(pad.key(Key::BTN_TR, 1), Some(Press(PadPress::PageRight)));
+        assert_eq!(pad.pad.modifiers().shoulders, [true, true]);
+        assert_eq!(pad.pad.modifiers().triggers, TriggerLayer::Base);
+        assert_eq!(pad.key(Key::BTN_TR, 0), None);
+        assert_eq!(pad.pad.modifiers().shoulders, [true, false]);
+        assert_eq!(pad.key(Key::BTN_TL, 0), None);
+        assert_eq!(pad.pad.modifiers(), PadModifiers::default());
     }
 
     #[test]

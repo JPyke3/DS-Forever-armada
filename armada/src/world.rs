@@ -35,6 +35,47 @@ pub(crate) static LOG_TIME: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HudLayer {
+    #[default]
+    Base,
+    LeftTrigger,
+    RightTrigger,
+    BothTriggers,
+    Friendly,
+    Hostile,
+    Shortcuts,
+}
+
+impl HudLayer {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Base => "n",
+            Self::LeftTrigger => "lt",
+            Self::RightTrigger => "rt",
+            Self::BothTriggers => "lr",
+            Self::Friendly => "fr",
+            Self::Hostile => "ho",
+            Self::Shortcuts => "sc",
+        }
+    }
+
+    pub(crate) fn from_report(value: &Value) -> Option<Self> {
+        let key = value.as_str()?;
+        [
+            Self::Base,
+            Self::LeftTrigger,
+            Self::RightTrigger,
+            Self::BothTriggers,
+            Self::Friendly,
+            Self::Hostile,
+            Self::Shortcuts,
+        ]
+        .into_iter()
+        .find(|layer| layer.key() == key)
+    }
+}
+
 #[derive(Default)]
 struct LogRead {
     status: Option<String>,
@@ -729,7 +770,7 @@ impl World {
         if let Some(mut bar) = take_object(&mut doc, "actionbar") {
             bar.retain(|key, value| match key.as_str() {
                 "hud" | "hudS" => nonempty_object(value),
-                "activeLayer" => matches!(value.as_str(), Some("n" | "lt" | "rt" | "lr")),
+                "activeLayer" => HudLayer::from_report(value).is_some(),
                 _ => true,
             });
             changed |= self.merge("actionbar", bar);
@@ -5686,6 +5727,28 @@ mod tests {
         }
         assert_eq!(fields["actionbar"]["activeLayer"], "lt");
         assert_eq!(fields["actionbar"]["hud"]["ok"], true);
+    }
+
+    #[test]
+    fn shoulder_layer_packets_keep_the_existing_hud_layout() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        let hud = json!({"ok": true, "hidden": true, "L": {"sc": [{"p": 7, "k": "fixed"}]}});
+        log.send(
+            1,
+            json!({"type": "full", "actionbar": {"hud": hud, "hudS": {"bu": 1}}}),
+        );
+        for (sequence, layer) in [(2, "fr"), (3, "ho"), (4, "sc"), (5, "n")] {
+            log.send(
+                sequence,
+                json!({"type": "full", "actionbar": {"activeLayer": layer}}),
+            );
+            assert!(reader.poll());
+            let bar = &reader.world.fields["actionbar"];
+            assert_eq!(bar["activeLayer"], layer);
+            assert_eq!(bar["hud"], hud);
+            assert_eq!(bar["hudS"]["bu"], 1);
+        }
     }
 
     #[test]

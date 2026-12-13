@@ -1,6 +1,6 @@
 use super::{
-    Companion, Message, PadButton, PadEvent, PadPhase, PadPress, Page, Power, SPELLBOOK,
-    TriggerLayer,
+    Companion, Message, PadButton, PadEvent, PadModifiers, PadPhase, PadPress, Page, Power,
+    SPELLBOOK,
 };
 use crate::input_controls::{NativePad, bags::Intent};
 use crate::platform::pad_link::Packet;
@@ -65,10 +65,10 @@ impl Companion {
         Task::none()
     }
 
-    pub(super) fn controller_layer(&mut self, layer: Option<TriggerLayer>) {
-        self.rooms.book.trigger(layer);
+    pub(super) fn controller_modifiers(&mut self, modifiers: Option<PadModifiers>) {
+        self.rooms.book.trigger(modifiers.map(|pad| pad.triggers));
         self.dashboard
-            .set_trigger_layer(layer, &self.log.world.fields, &self.log.world.docs);
+            .set_pad_modifiers(modifiers, &self.log.world.fields, &self.log.world.docs);
     }
 
     pub(super) fn release_controller(&mut self) {
@@ -86,7 +86,7 @@ impl Companion {
             }
             PadFocus::Direct { turn, .. } => {
                 self.pause.direct = false;
-                self.controller_layer(Some(TriggerLayer::Base));
+                self.controller_modifiers(Some(PadModifiers::default()));
                 if let Some(link) = &self.pad_link {
                     link.release(turn);
                 }
@@ -162,11 +162,11 @@ impl Companion {
             if let Some(command) = command {
                 *bag_press_intent = command;
             }
-            let layer = pad.trigger_layer();
+            let previous = pad.modifiers();
             let event = pad.input(packet.event, Some(phase), now);
-            let next = pad.trigger_layer();
-            if next != layer {
-                self.controller_layer(Some(next));
+            let modifiers = pad.modifiers();
+            if modifiers != previous {
+                self.controller_modifiers(Some(modifiers));
             }
             if let Some(down) = accept_edge
                 && (self.interact.controller_down
@@ -224,7 +224,7 @@ impl Companion {
             bag_press_intent: None,
         };
         self.pause.direct = true;
-        self.controller_layer(Some(TriggerLayer::Base));
+        self.controller_modifiers(Some(PadModifiers::default()));
         self.sync_combat_overlay();
         self.sync_local_pad();
         if self.covered() || self.power != Power::Idle {
