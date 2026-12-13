@@ -510,37 +510,8 @@ impl canvas::Program<Message> for Identifiers<'_> {
             frame.fill(&rim, Color::from_rgb8(13, 11, 11));
             let gold = Color::from_rgb8(233, 194, 118);
             outline(&mut frame, &rim, gold, 1.6);
-            if i < 4 {
-                let angle = i as f32 * std::f32::consts::FRAC_PI_2;
-                let arrow = [
-                    (-1., 0.),
-                    (-0.12, -0.75),
-                    (-0.12, -0.23),
-                    (0.89, -0.23),
-                    (0.89, 0.23),
-                    (-0.12, 0.23),
-                    (-0.12, 0.75),
-                ]
-                .map(|(x, y)| {
-                    center
-                        + Vector::new(
-                            x * angle.cos() - y * angle.sin(),
-                            x * angle.sin() + y * angle.cos(),
-                        ) * (radius * 0.65)
-                });
-                frame.fill(&polygon(arrow), Color::from_rgb8(255, 238, 201));
-            } else if let Some(glyph) = band.controller.badge_at(i) {
-                label(
-                    &mut frame,
-                    glyph.symbol,
-                    center,
-                    radius * 1.39,
-                    glyph.ink,
-                    Font {
-                        weight: iced::font::Weight::Bold,
-                        ..Font::DEFAULT
-                    },
-                );
+            if let Some(glyph) = band.controller.button_at(i) {
+                glyph.draw_mark(&mut frame, center, radius);
             }
         }
         vec![frame.into_geometry()]
@@ -820,14 +791,7 @@ impl BandArt<'_> {
                 frame.draw_image(at(badge, size * 0.44), art);
             } else {
                 metal(frame, at(badge, size * 0.34), true, true, false, theme);
-                label(
-                    frame,
-                    glyph.symbol,
-                    badge,
-                    size * 0.23,
-                    glyph.ink,
-                    Font::DEFAULT,
-                );
+                controller::ButtonGlyph::Face(glyph).draw_mark(frame, badge, size * 0.17);
             }
         }
         if let Some(fill) = slot.charge.and_then(|c| c.progress(dashboard.now)) {

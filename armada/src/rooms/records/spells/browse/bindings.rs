@@ -1,5 +1,4 @@
 use super::*;
-use crate::companion::controller::button_glyph;
 use crate::rooms::collection_style::{BOLD, label};
 
 #[derive(Clone, PartialEq)]
@@ -33,27 +32,7 @@ impl Binding {
     }
 
     pub(super) fn chord<'a>(&self, display: Display, size: f32) -> Pane<'a> {
-        let mut chord = row![].align_y(Alignment::Center).spacing(1);
-        let [left, right] = display.glyphs.shoulders().1;
-        for (layer, trigger) in [(2, left), (3, right)] {
-            if self.set == layer || self.set == 4 {
-                chord = chord
-                    .push(button_glyph(trigger, INK, size, size * 0.5))
-                    .push(label("+", size * 0.55).color(INK));
-            }
-        }
-        let position = display.position_of(usize::from(self.pos - 1));
-        let (symbol, ink, scale) = match position {
-            0..=3 => (["⬅", "⬆", "➡", "⬇"][position], INK, 0.72),
-            8 => ("L3", INK, 0.5),
-            9 => ("R3", INK, 0.5),
-            _ => {
-                let face = display.badge_at(position).unwrap();
-                (face.symbol, face.ink, 0.64)
-            }
-        };
-        chord
-            .push(button_glyph(symbol, ink, size, size * scale))
+        chord(self.set, self.pos, display, size)
             .push_maybe(
                 (!self.alternate.is_empty())
                     .then(|| label(self.alternate, size * 0.55).font(BOLD).color(GOLD)),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::companion::controller::{Display, Face};
+use crate::companion::controller::{ButtonGlyph, Display, Face};
 use crate::input_controls::{
     PadPress,
     spellbook::{BindingOp, Side},
@@ -246,12 +246,6 @@ fn initials(name: &str) -> String {
         .collect()
 }
 
-fn red<'a>(caption: &str) -> iced::widget::Button<'a, Msg> {
-    action(text(caption.to_owned()).size(16).center(), false)
-        .padding([9, 10])
-        .style(|t, s| skin::button_style(t, skin::Button::Red, s))
-}
-
 fn layer(set: u8, display: Display) -> String {
     let [left, right] = display.glyphs.shoulders().1;
     match set {
@@ -262,18 +256,18 @@ fn layer(set: u8, display: Display) -> String {
     }
 }
 
-fn chord(set: u8, pos: u8, display: Display) -> String {
-    let key = match pos {
-        1..=4 => ["Left", "Up", "Right", "Down"][usize::from(pos) - 1],
-        5..=8 => button_name(usize::from(pos) - 1, display),
-        9 => "L3",
-        _ => "R3",
-    };
-    if set == 1 {
-        tr(key).into()
-    } else {
-        format!("{} + {}", layer(set, display), tr(key))
+fn chord<'a>(set: u8, pos: u8, display: Display, size: f32) -> iced::widget::Row<'a, Msg> {
+    let mut chord = row![].align_y(Alignment::Center).spacing(1);
+    let [left, right] = display.glyphs.shoulders().1;
+    for (layer, trigger) in [(2, left), (3, right)] {
+        if set == layer || set == 4 {
+            chord = chord
+                .push(ButtonGlyph::Key(trigger).view(size))
+                .push(text("+").size(size * 0.55).color(INK));
+        }
     }
+    let position = display.position_of(usize::from(pos - 1));
+    chord.push_maybe(display.button_at(position).map(|glyph| glyph.view(size)))
 }
 
 impl State {
@@ -321,18 +315,19 @@ impl State {
         let mut header = row![picture(art, icon, &name, 45), title.width(Fill)]
             .spacing(12)
             .align_y(Alignment::Center);
+        let command = |face, caption| {
+            row![
+                ButtonGlyph::Face(display.glyphs.badge(face)).view(23.),
+                text(tr(caption)).size(16),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8)
+        };
         if let Some(back) = intent(ctl, spell, BindingOp::Back) {
             header = header.push(
-                action(
-                    text(format!(
-                        "{}   {}",
-                        display.glyphs.badge(Face::B).name,
-                        tr("Cancel")
-                    )),
-                    false,
-                )
-                .padding([10, 16])
-                .on_press_maybe(w["review"].is_null().then_some(back)),
+                action(command(Face::B, "Cancel"), false)
+                    .padding([8, 16])
+                    .on_press_maybe(w["review"].is_null().then_some(back)),
             );
         }
         let tab = |caption: &str, value| {
@@ -487,12 +482,12 @@ impl State {
         } else {
             (tr("Press"), alternate)
         };
-        let label = format!(
-            "{}  /  {}  /  {}",
-            chord(set as u8, pos as u8, display),
-            side,
-            context
-        );
+        let target = row![
+            chord(set as u8, pos as u8, display, 25.),
+            text(format!("/  {side}  /  {context}")).size(16),
+        ]
+        .spacing(9)
+        .align_y(Alignment::Center);
         let skill = |icon, name: &str, rank: &Value| {
             column![
                 picture(art, icon, name, 60),
@@ -511,7 +506,7 @@ impl State {
             heading(tr_format("Replace {name}?", &[("name", &old_name)]))
                 .center()
                 .size(26),
-            text(label).center().size(16),
+            target,
             row![
                 skill(icon_id(&old["i"]), &old_name, &review["rank"]),
                 text("→")
@@ -536,23 +531,13 @@ impl State {
         if !info.is_empty() {
             modal = modal.push(note(tr(info).to_owned()));
         }
-        let back = action(
-            text(format!(
-                "{}   {}",
-                display.glyphs.badge(Face::B).name,
-                tr("Back")
-            ))
-            .center(),
-            true,
-        )
-        .width(Fill)
-        .padding(10);
-        let replace = red(&format!(
-            "{}   {}",
-            display.glyphs.badge(Face::A).name,
-            tr("Replace")
-        ))
-        .width(Fill);
+        let back = action(container(command(Face::B, "Back")).center_x(Fill), true)
+            .width(Fill)
+            .padding(9);
+        let replace = action(container(command(Face::A, "Replace")).center_x(Fill), false)
+            .padding(9)
+            .style(|t, s| skin::button_style(t, skin::Button::Red, s))
+            .width(Fill);
         modal = modal.push(
             row![
                 focus::confirm_button(back, intent(ctl, spell, BindingOp::Back).unwrap()),

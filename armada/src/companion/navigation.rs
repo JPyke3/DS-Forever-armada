@@ -8,7 +8,8 @@ use iced::{
 
 use super::{
     BAGS, CHARACTER, CHAT, Companion, Display, Message, NPC, Page, QUESTS, SOCIAL, SPELLBOOK,
-    controller::Face, focus, paint,
+    controller::{ButtonGlyph, Face},
+    focus, paint,
 };
 use crate::input_controls::PadPress;
 use crate::localization::tr;
@@ -697,8 +698,7 @@ impl Companion {
         };
         let command = |face, label: &'static str, press| {
             let badge = self.controller.display().glyphs.badge(face);
-            let mark =
-                super::controller::button_glyph(badge.symbol, badge.ink, 45. * scale, 25. * scale);
+            let mark = ButtonGlyph::Face(badge).view(45. * scale);
             button(
                 row![
                     mark,
