@@ -8700,6 +8700,10 @@ function OV.hmStep()
     OV.hmEat = au
     OV.hmTick(m, now, { combat = inCombat(), class = m.class, spirit = OV.hmSpirit(),
                         eatHp = au.food and au.food.rate or nil, drinkMp = au.drink and au.drink.rate or nil })
+    if WC.hudModelChanged and (m.hp ~= m.hudHp or m.mp ~= m.hudMp) then
+        m.hudHp, m.hudMp = m.hp, m.mp
+        WC.hudModelChanged()
+    end
     -- kept for a /reload, every 10 s
     if not OV.hmSavedAt or now - OV.hmSavedAt >= 10 then
         OV.hmSavedAt = now

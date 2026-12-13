@@ -2749,8 +2749,7 @@ local function buildState()
     local edgeIn = WC.regenEdge == "in" and ((SN(GetTime) or 0) - (WC.regenEdgeAt or 0)) < 1
     local st = { c = combat or edgeIn, aa = autoAttack == true, ar = autoRepeat == true, L = L }
     local player = hudVitals("player")
-    -- False marks a live sample in which even the maxima and power type are unavailable.
-    st.player = next(player) and player or false
+    st.player = next(player) and player or { available = false }
     refreshPlayerVitals = not player.hpSrc or player.hpSrc == "model"
         or (player.powerType == 0 and (not player.mpSrc or player.mpSrc == "model"))
     local name = hasTarget and realStr(S(UnitName, "target"))
@@ -2893,6 +2892,10 @@ local function requestState()
         stateQueued = false
         emitState(false)
     end)
+end
+
+function WC.hudModelChanged()
+    if refreshPlayerVitals then requestState() end
 end
 
 ---------------------------------------------------------------------------------------------------
@@ -7808,12 +7811,6 @@ local function onLogin()
     installHooks()
     trySetupKeys()
     updateRangePoll()
-    if type(C_Timer.NewTicker) == "function" then
-        -- The player model also changes on its own one-second tick.
-        C_Timer.NewTicker(1, function()
-            if refreshPlayerVitals and type(WC.vitals) == "function" then requestState() end
-        end)
-    end
     if #missing > 0 then WC.emit({ type = "cap", hudMissingEvents = missing }) end
     C_Timer.After(2, function() pcall(WC.hudProbe) end)   -- the login probe
     requestState()
@@ -7957,7 +7954,6 @@ function WC.collectPlayer()
         name  = S(UnitName, "player"),
         level = SN(UnitLevel, "player"),
         class = S(UnitClass, "player"),
-        -- Current values and their sources ride actionbar.hudS.player.
         hpMax = SN(UnitHealthMax, "player"),
         powerMax = SN(UnitPowerMax, "player"),
         zone = S(GetZoneText),

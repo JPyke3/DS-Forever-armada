@@ -1,6 +1,5 @@
--- Drive the packaged HUD events and inspect the encoded packets.
 local now, hud, packet, snapshots, sends = 0, nil, nil, 0, 0
-local timers, tickers = {}, {}
+local timers = {}
 local secret = 9049238
 local units = {
     player = { name = "Nettle", level = 7, hp = 320, hpMax = 480, mp = 80, mpMax = 120, powerType = 0 },
@@ -13,10 +12,7 @@ GetTime = function() return now end
 InCombatLockdown = function() return false end
 C_Timer = {
     After = function(delay, callback) timers[#timers + 1] = { at = now + delay, callback = callback } end,
-    NewTicker = function(delay, callback)
-        tickers[delay] = callback
-        return { Cancel = noop }
-    end,
+    NewTicker = function() return { Cancel = noop } end,
 }
 CreateFrame = function()
     return {
@@ -135,7 +131,7 @@ expect('"player":{"hp":360.5000,"hpMax":480,"hpSrc":"model","mp":32,"mpMax":100,
     "player estimates must carry their source and not replace the active power pool with mana")
 estimate.hp = 377
 advance(1)
-tickers[1]()
+wc.hudModelChanged()
 advance(0)
 expect('"hp":377,"hpMax":480,"hpSrc":"model"', "the HUD must refresh a model change without a unit event")
 
@@ -178,5 +174,5 @@ estimate = nil
 units.player = { name = "Nettle", level = 7, hp = secret, hpMax = secret, mp = secret, mpMax = secret, powerType = secret }
 fire("UNIT_MAXHEALTH", "player")
 advance(0.5)
-expect('"player":false', "a wholly unavailable live sample must explicitly clear the player vitals")
+expect('"player":{"available":false}', "a wholly unavailable live sample must explicitly clear the player vitals")
 print("Home HUD packets report exact vitals, percentages, and model estimates and clear hidden targets.")
