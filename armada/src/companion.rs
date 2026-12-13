@@ -667,6 +667,12 @@ impl Companion {
         ];
         if self.managed {
             subscriptions.push(platform::game_exit_signal().map(|()| Message::GameExited));
+            if self.display == Display::GamingMode
+                && self.controls.is_some()
+                && self.closing_at.is_none()
+            {
+                subscriptions.push(platform::log_changes(&self.log_path).map(|()| Message::Tick));
+            }
         }
         if self.closing_at.is_none() {
             subscriptions.push(platform::trigger_layers().map(Message::TriggerLayer));

@@ -2,6 +2,7 @@
 
 mod display;
 mod gamepad;
+mod log_watch;
 pub(crate) mod overlay;
 pub(crate) mod touch;
 
@@ -12,6 +13,7 @@ pub(crate) use display::{
 pub(crate) use gamepad::{
     PadButton, PadInput, TriggerLayer, desktop_gamepad, steam_face_swap, trigger_layers,
 };
+pub(crate) use log_watch::log_changes;
 
 use iced::{Subscription, futures::stream};
 use std::{
