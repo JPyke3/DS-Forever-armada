@@ -224,7 +224,7 @@ impl State {
 
 fn picture<'a>(art: &Art, icon: Option<u32>, name: &str, size: u16) -> Pane<'a> {
     let face: Pane<'a> = match art.icon(icon) {
-        Some(handle) => image_at(handle, size).into(),
+        Some(handle) => image_at(skin::icon::framed(handle), size).into(),
         None => text(initials(name))
             .font(SERIF)
             .color(GOLD)
@@ -234,7 +234,7 @@ fn picture<'a>(art: &Art, icon: Option<u32>, name: &str, size: u16) -> Pane<'a> 
     container(face)
         .center_x(size)
         .center_y(size)
-        .style(skin::panel)
+        .style(crate::rooms::collection_style::token)
         .into()
 }
 

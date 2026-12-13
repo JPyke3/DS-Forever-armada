@@ -1,79 +1,15 @@
 use super::*;
-use iced::widget::{button, column};
-use iced::{Alignment::Center, Radians, gradient::Linear};
+use crate::rooms::collection_style::{self as style, label, shadowed, tile};
+use iced::widget::column;
+use iced::{Alignment::Center, color};
 
-const GOLDEN: Color = Color::from_rgb(1., 0.84, 0.57);
-const CREAM: Color = Color::from_rgb(1., 0.93, 0.77);
-
-fn tile<'a>(content: impl Into<Pane<'a>>, selected: bool) -> iced::widget::Button<'a, Msg> {
-    button(container(content).center_y(Fill).width(Fill))
-        .width(Fill)
-        .height(Fill)
-        .padding([3, 10])
-        .clip(true)
-        .style(move |_, state| {
-            let hover = matches!(state, button::Status::Hovered | button::Status::Pressed);
-            let background = if selected {
-                Linear::new(Radians(1.9))
-                    .add_stop(0., color("#884321"))
-                    .add_stop(1., color("#452518"))
-                    .into()
-            } else if hover {
-                color("#34261d").into()
-            } else {
-                color("#171214").scale_alpha(0.28).into()
-            };
-            button::Style {
-                background: Some(background),
-                text_color: CREAM,
-                border: Border {
-                    width: if selected { 2. } else { 0.5 },
-                    color: if selected || hover {
-                        GOLDEN
-                    } else {
-                        color("#745638").scale_alpha(0.40)
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        })
-}
-
-fn label<'a>(value: impl Into<String>, size: u16) -> iced::widget::Text<'a> {
-    text(value.into())
-        .shaping(text::Shaping::Advanced)
-        .size(size)
-        .wrapping(text::Wrapping::None)
-}
-
-fn strip<'a>(content: impl Into<Pane<'a>>) -> iced::widget::Button<'a, Msg> {
-    button(container(content).center_x(Fill).center_y(Fill))
-        .height(54)
-        .width(Fill)
-        .padding([0, 4])
-        .clip(true)
-        .style(|_, state| button::Style {
-            background: Some(
-                match state {
-                    button::Status::Hovered | button::Status::Pressed => color("#38251a"),
-                    _ => Color::TRANSPARENT,
-                }
-                .into(),
-            ),
-            text_color: if state == button::Status::Disabled {
-                MUTED.scale_alpha(0.6)
-            } else {
-                CREAM
-            },
-            ..Default::default()
-        })
-}
+const GOLDEN: Color = color!(0xffd58a);
+const CREAM: Color = color!(0xffedc5);
 
 impl Browser<'_> {
     pub(in super::super) fn view<'a>(&self, art: &Art, display: Display, status: &str) -> Pane<'a> {
         let c = self.cursor;
-        let mut page = column![].height(Fill).spacing(4);
+        let mut page = column![].height(Fill);
         if matches!(c.screen, Screen::Inspect) {
             page = page.push(self.inspect(art, display));
         } else {
@@ -97,9 +33,9 @@ impl Browser<'_> {
                     } else if matches!(c.screen, Screen::Filters(_)) {
                         let choice = &self.choices[i];
                         let face = row![
-                            picture(art, choice.icon, choice.name, 46),
-                            label(choice.name, 20).font(skin::BOOK).width(Fill),
-                            text(choice.count).size(16).color(GOLDEN),
+                            picture(art, choice.icon, choice.name, 50),
+                            container(style::title(choice.name, 22.5, CREAM)).width(Fill),
+                            label(choice.count.to_string(), 16.).color(color!(0xd4c2a0)),
                         ]
                         .align_y(Center)
                         .spacing(12);
@@ -121,7 +57,9 @@ impl Browser<'_> {
                 }
                 grid = grid.push(band);
             }
-            page = page.push(grid).push(self.pages(display, base, end, len));
+            page = page
+                .push(style::sheet(grid))
+                .push(self.pages(display, base, end, len));
         }
         let message = if !status.is_empty() {
             status
@@ -151,71 +89,71 @@ impl Browser<'_> {
         } else {
             entry.subtitle.clone()
         };
-        let mut metadata = row![].align_y(Center).spacing(6);
+        let mut metadata = row![].align_y(Center).spacing(10);
         let tint = match school.as_str() {
             "Frost" => color("#96dcff"),
             "Fire" => color("#ffab69"),
             "Arcane" => color("#d6adff"),
             _ => color("#e3c79e"),
         };
-        metadata = metadata.push(label(sub, 14).color(tint));
+        metadata = metadata.push(shadowed(|| label(&sub, 13.4), tint));
         if let Some(binding) = card.bindings.first() {
             metadata = metadata.push(
-                container(label(binding.badge(display), 13).color(GOLDEN))
-                    .padding([0, 5])
-                    .style(|_| {
-                        container::Style::default()
-                            .background(color("#100e0f"))
-                            .border(Border {
-                                color: color("#946e3b"),
-                                width: 1.,
-                                radius: 4.into(),
-                            })
-                    }),
+                container(
+                    label(binding.badge(display), 11.5)
+                        .font(style::BOLD)
+                        .color(color!(0xffde8d)),
+                )
+                .padding([1, 5])
+                .style(|_| {
+                    container::Style::default()
+                        .background(color!(0x111012))
+                        .border(Border {
+                            color: color!(0xc6a456, 0.53),
+                            width: 1.,
+                            radius: 4.into(),
+                        })
+                }),
             );
         }
-        let title = text(entry.title.clone())
-            .font(skin::BOOK)
-            .size(if details { 22 } else { 20 })
-            .shaping(text::Shaping::Advanced);
+        let heading = shadowed(
+            || {
+                let title = label(&entry.title, if details { 19.2 } else { 18.3 })
+                    .font(skin::BOOK)
+                    .line_height(1.03);
+                if details {
+                    title
+                } else {
+                    title.wrapping(text::Wrapping::WordOrGlyph)
+                }
+            },
+            CREAM,
+        );
         let mut words = column![
-            container(title)
+            container(heading)
                 .clip(true)
-                .max_height(if details { 28 } else { 48 }),
-            metadata
+                .max_height(if details { 22 } else { 39 }),
+            metadata,
         ]
-        .spacing(2)
+        .spacing(1)
         .width(Fill);
         if details && let Some(line) = entry.details.iter().find(|line| !line.is_empty()) {
-            words = words.push(label(line, 13).color(INK));
+            words = words.push(shadowed(
+                || label(line, 12.25).line_height(1.22),
+                color!(0xede2d3),
+            ));
         }
-        row![picture(art, entry.icon, &entry.title, 48), words]
-            .align_y(Center)
-            .spacing(10)
-            .into()
+        let icon = match art.icon(entry.icon) {
+            Some(handle) => container(image_at(skin::icon::tinted(handle, tint), 44))
+                .style(style::token)
+                .into(),
+            None => picture(art, None, &entry.title, 44),
+        };
+        row![icon, words].align_y(Center).spacing(10).into()
     }
 
     fn pages<'a>(&self, display: Display, base: usize, end: usize, len: usize) -> Pane<'a> {
         let filters = matches!(self.cursor.screen, Screen::Filters(_));
-        let [lt, rt] = display.glyphs.shoulders().1;
-        let school = |i: usize| &self.room.sections[self.cards[self.visible[i]].school].title;
-        let turn = |key, trigger: &str| {
-            let msg = self.press(key);
-            let target =
-                if msg.is_none() || filters || matches!(self.cursor.filter, Filter::School(_)) {
-                    ""
-                } else if key == TriggerLeft {
-                    school(base - 1)
-                } else {
-                    school(end)
-                };
-            let caption = if key == TriggerLeft {
-                format!("{trigger}  ‹  {target}")
-            } else {
-                format!("{target}  ›  {trigger}")
-            };
-            strip(label(caption, 15)).on_press_maybe(msg)
-        };
         let current = if filters {
             tr("Filter spells")
         } else {
@@ -225,25 +163,35 @@ impl Browser<'_> {
                 .unwrap()
                 .name
         };
-        let range = format!("{}–{end} {} {len}", base + 1, tr("of"));
-        let current = if filters {
-            current.to_owned()
-        } else {
-            format!("{current}  ⌄")
+        let size = self.cursor.layout.size();
+        let turn = |key| {
+            let msg = self.press(key)?;
+            let name = if filters {
+                String::new()
+            } else {
+                let first = if key == TriggerLeft { base - size } else { end };
+                let last = (first + size).min(len) - 1;
+                let school =
+                    |i: usize| &self.room.sections[self.cards[self.visible[i]].school].title;
+                if matches!(self.cursor.filter, Filter::School(_)) {
+                    format!("{}–{}", first + 1, last + 1)
+                } else if school(first) == school(last) {
+                    school(first).clone()
+                } else {
+                    format!("{}–{}", school(first), school(last))
+                }
+            };
+            Some((name, msg))
         };
-        let center = row![
-            label(current, 18).color(GOLDEN),
-            label(range, 15).color(INK)
-        ]
-        .align_y(Center)
-        .spacing(14);
-        let center = strip(center)
-            .width(Length::FillPortion(2))
-            .on_press_maybe(if filters { None } else { self.press(FaceTop) });
-        row![turn(TriggerLeft, lt), center, turn(TriggerRight, rt)]
-            .spacing(4)
-            .height(54)
-            .into()
+        style::Pager {
+            keys: display.glyphs.shoulders().1,
+            turns: [turn(TriggerLeft), turn(TriggerRight)],
+            filter: current,
+            open: if filters { None } else { self.press(FaceTop) },
+            page: base..end,
+            total: len,
+        }
+        .view(false)
     }
 
     fn inspect<'a>(&self, art: &Art, display: Display) -> Pane<'a> {
@@ -287,7 +235,7 @@ impl Browser<'_> {
         let higher = self.press(Navigate(Right));
         if lower.is_some() || higher.is_some() {
             let rank = |name: &str, msg| {
-                action(label(name, 16).center().width(Fill), false)
+                action(label(name, 16.).center().width(Fill), false)
                     .width(Fill)
                     .padding(10)
                     .on_press_maybe(msg)

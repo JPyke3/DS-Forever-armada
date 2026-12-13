@@ -1,4 +1,5 @@
 use super::*;
+use crate::rooms::collection_style as style;
 use iced::widget::{Space, column};
 use iced::{Alignment::Center, Border};
 
@@ -327,6 +328,7 @@ impl State {
             };
             page = page.push(container(note(message)).center(Fill));
         } else {
+            let mut grid = column![].height(Fill);
             for y in 0..ROWS {
                 let mut line = row![].width(Fill).height(Fill);
                 for x in 0..cols {
@@ -343,36 +345,14 @@ impl State {
                         line = line.push(Space::with_width(Fill));
                     }
                 }
-                page = page.push(line);
+                grid = grid.push(line);
             }
+            page = page.push(style::sheet(grid));
         }
-        let range = if rows.is_empty() {
-            String::new()
-        } else {
-            tr_format(
-                "{first}–{last} of {total}",
-                &[
-                    ("first", &(base + 1)),
-                    ("last", &end),
-                    ("total", &rows.len()),
-                ],
-            )
-        };
-        let turn = |press| -> Pane<'static> {
+        let turn = |press| {
             let next = step(press, index, rows.len(), cols);
-            let right = press == PadPress::TriggerRight;
-            let key = text(if right { "›  RT" } else { "LT  ‹" }).size(16);
-            let direction = if right {
-                iced::Alignment::End
-            } else {
-                iced::Alignment::Start
-            };
             if next == index {
-                return container(key.color(MUTED))
-                    .width(Fill)
-                    .align_x(direction)
-                    .padding(10)
-                    .into();
+                return None;
             }
             let first = next / size * size;
             let last = (first + size).min(rows.len()) - 1;
@@ -381,47 +361,17 @@ impl State {
                 names.push('–');
                 names.push_str(title(&rows[last].id));
             }
-            let names = text(names)
-                .size(14)
-                .width(Fill)
-                .align_x(direction)
-                .wrapping(text::Wrapping::None);
-            let face = if right {
-                row![names, key]
-            } else {
-                row![key, names]
-            };
-            confirm_button(
-                button(face.align_y(Center).spacing(6))
-                    .width(Fill)
-                    .padding(10)
-                    .clip(true)
-                    .style(button::text),
-                Message::Social(Event::Focus(selection(&rows[next]))),
-            )
+            Some((names, Message::Social(Event::Focus(selection(&rows[next])))))
         };
-        let filter = row![
-            text(self.friends.scope.label()).size(17).color(INK),
-            text("▾")
-                .shaping(text::Shaping::Advanced)
-                .size(16)
-                .color(GOLD),
-            text(range).size(15)
-        ]
-        .spacing(10)
-        .align_y(Center);
-        let nav = row![
-            turn(PadPress::TriggerLeft),
-            press(
-                button(filter).style(button::text).padding(10),
-                Message::Social(Event::Menu(Menu::Filters))
-            ),
-            turn(PadPress::TriggerRight),
-        ]
-        .align_y(Center)
-        .height(56)
-        .spacing(8);
-        page.push(nav).into()
+        let nav = style::Pager {
+            keys: ["LT", "RT"],
+            turns: [turn(PadPress::TriggerLeft), turn(PadPress::TriggerRight)],
+            filter: self.friends.scope.label(),
+            open: Some(Message::Social(Event::Menu(Menu::Filters))),
+            page: base..end,
+            total: rows.len(),
+        };
+        page.push(nav.view(false)).into()
     }
 
     fn menu_view(&self, menu: Menu, active: &Event, doc: &Value) -> Pane<'static> {
@@ -440,8 +390,8 @@ impl State {
             let mut line = row![].width(Fill).height(Fill);
             for (event, label, meta) in pair {
                 let content = row![
-                    text(label.clone()).size(20).font(skin::BOOK).width(Fill),
-                    text(meta.clone()).size(16).color(MUTED),
+                    container(style::title(label, 22.5, color("#ffedc2"))).width(Fill),
+                    style::label(meta, 16.).color(color("#d4c2a0")),
                 ]
                 .align_y(Center);
                 line = line.push(tile(content, event == active, event.clone()));
@@ -456,42 +406,7 @@ impl State {
 }
 
 fn tile(content: Row<'static, Message>, selected: bool, event: Event) -> Pane<'static> {
-    let button = button(container(content).center_y(Fill).width(Fill))
-        .width(Fill)
-        .height(Fill)
-        .padding([2, 11])
-        .clip(true)
-        .style(move |theme, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let colors = skin::colors(theme);
-            let (start, end, edge) = if selected && skin::is_classic(theme) {
-                (color("#803f20"), color("#422115"), color("#ffd58a"))
-            } else if selected || hovered {
-                (colors.selected, colors.panel, colors.focus)
-            } else {
-                (
-                    colors.ink.scale_alpha(0.21),
-                    colors.panel.scale_alpha(0.22),
-                    colors.edge.scale_alpha(0.34),
-                )
-            };
-            button::Style {
-                background: Some(
-                    iced::gradient::Linear::new(iced::Radians(1.9))
-                        .add_stop(0., start)
-                        .add_stop(1., end)
-                        .into(),
-                ),
-                text_color: colors.text,
-                border: Border {
-                    width: if selected { 2. } else { 0.5 },
-                    color: edge,
-                    ..Border::default()
-                },
-                ..button::Style::default()
-            }
-        });
-    confirm_button(button, Message::Social(event))
+    confirm_button(style::tile(content, selected), Message::Social(event))
 }
 
 fn tint(data: &Value) -> Color {
@@ -516,9 +431,9 @@ fn token(friend: &Member<'_>, art: &Art) -> Pane<'static> {
     let data = friend.data;
     let edge = tint(data);
     let face: Pane<'_> = if let Some(icon) = class_icon(art, data) {
-        image_at(icon, 44)
+        image_at(skin::icon::portrait(icon), 40)
             .opacity(if data["on"] == false {
-                0.5_f32
+                0.62_f32
             } else {
                 1.0_f32
             })
@@ -530,14 +445,12 @@ fn token(friend: &Member<'_>, art: &Art) -> Pane<'static> {
             .color(edge)
             .into()
     };
-    let portrait = container(face).center(47).style(move |_| {
-        container::Style::default()
-            .background(skin::INK)
-            .border(Border {
-                width: 1.,
-                color: edge.scale_alpha(0.72),
-                radius: 8.into(),
-            })
+    let portrait = container(face).center(40).style(move |theme| {
+        style::token(theme).border(
+            iced::border::rounded(20)
+                .width(1)
+                .color(edge.scale_alpha(0.62)),
+        )
     });
     let (status, mark) = match presence(data) {
         Some(Presence::Offline) => (color("#878686"), (7, 7)),
@@ -548,7 +461,7 @@ fn token(friend: &Member<'_>, art: &Art) -> Pane<'static> {
     };
     let center = container(Space::new(mark.0, mark.1)).style(|_| {
         container::Style::default()
-            .background(skin::INK)
+            .background(color("#231e18"))
             .border(iced::border::rounded(4))
     });
     let dot = container(center).center(16).style(move |_| {
@@ -556,7 +469,7 @@ fn token(friend: &Member<'_>, art: &Art) -> Pane<'static> {
             .background(status)
             .border(Border {
                 width: 2.,
-                color: skin::INK,
+                color: color("#171112"),
                 radius: 8.into(),
             })
     });
@@ -584,23 +497,34 @@ fn subtitle(data: &Value, layout: Layout) -> String {
 
 fn cell(friend: &Member<'_>, art: &Art, layout: Layout) -> Row<'static, Message> {
     let data = friend.data;
-    let name = text(title(&friend.id).to_owned())
-        .font(skin::BOOK)
-        .size(20)
-        .color(tint(data))
-        .shaping(text::Shaping::Advanced)
-        .wrapping(text::Wrapping::None);
-    let name = row![name.width(Fill)].push_maybe(flag(&data["fav"]).then(|| {
-        text("★")
-            .shaping(text::Shaping::Advanced)
-            .size(16)
-            .color(GOLD)
-    }));
-    let secondary = text(subtitle(data, layout))
-        .size(14)
-        .color(if data["on"] == false { MUTED } else { INK })
-        .wrapping(text::Wrapping::None);
-    let words = column![name, secondary].width(Fill).clip(true);
+    let name = style::title(title(&friend.id), 20., tint(data));
+    let name = row![name]
+        .spacing(4)
+        .align_y(Center)
+        .push_maybe(flag(&data["fav"]).then(|| {
+            style::label("★", 13.4)
+                .font(style::SEMIBOLD)
+                .color(color("#ffe081"))
+        }));
+    let line = subtitle(data, layout);
+    let secondary = style::shadowed(
+        || {
+            style::label(
+                &line,
+                if layout == Layout::Overview {
+                    13.5
+                } else {
+                    13.25
+                },
+            )
+        },
+        if data["on"] == false {
+            tint(data)
+        } else {
+            color("#eadcc6")
+        },
+    );
+    let words = column![name, secondary].width(Fill).spacing(1.5).clip(true);
     row![token(friend, art), words].spacing(10).align_y(Center)
 }
 

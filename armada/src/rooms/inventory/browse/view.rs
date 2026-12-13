@@ -1,6 +1,7 @@
 use super::*;
-use crate::rooms::search;
+use crate::rooms::{collection_style as style, search};
 use iced::widget::{button, column};
+use iced::{Degrees, Shadow, color, gradient::Linear};
 
 const CLOSE: Message = Message::BagBrowse(Event::Show(Sheet::Items));
 
@@ -37,11 +38,7 @@ pub(in crate::rooms) fn page<'a>(
                 .push(note(entry.place()))
                 .push_maybe(actions.status().map(note));
             return surface(
-                row![
-                    container(entry.icon(art)).width(86).height(86),
-                    pane_scroll(card)
-                ]
-                .spacing(18),
+                row![entry.icon(art, Icon::Inspect), pane_scroll(card)].spacing(18),
                 Surface::Detail,
             )
             .into();
@@ -71,23 +68,20 @@ pub(in crate::rooms) fn page<'a>(
             .height(Fill)
             .into();
     }
-    let pager = spread.pager(browser.filter, glyphs);
+    let pager = spread.pager(
+        browser.filter,
+        glyphs,
+        !browser.details && spread.selected().is_some(),
+    );
     let content: Pane<'_> = if let Some(entry) = spread.selected() {
         let grid = spread.grid(art, browser.details);
         if browser.details {
-            column![grid, pager].spacing(6).height(Fill).into()
+            column![grid, pager].height(Fill).into()
         } else {
-            let side = column![entry.preview(art), pager].spacing(7).height(Fill);
-            row![
-                container(grid)
-                    .center(Fill)
-                    .style(|theme| container::Style::default()
-                        .background(skin::colors(theme).ink.scale_alpha(0.52))),
-                container(side).width(Length::FillPortion(1)).height(Fill)
-            ]
-            .height(Fill)
-            .spacing(10)
-            .into()
+            let side = column![entry.preview(art), container(pager).padding([0, 12])]
+                .width(Length::FillPortion(49))
+                .height(Fill);
+            row![grid, side].height(Fill).into()
         }
     } else {
         let label = if !doc["items"].is_array() {
@@ -111,8 +105,9 @@ pub(in crate::rooms) fn page<'a>(
         .push_maybe((!state.search.query().trim().is_empty()).then_some(bar))
         .push(content)
         .push_maybe(
-            actions
-                .status()
+            (controls.is_some() || fields["bagsctl"].is_object())
+                .then(|| actions.status())
+                .flatten()
                 .map(|line| container(note(line)).center_x(Fill)),
         )
         .spacing(7)
@@ -126,20 +121,17 @@ fn filters<'a>(spread: &Spread<'_>, group: Group, state: &'a BagState) -> Pane<'
         .iter()
         .find(|&&(g, _)| g == group)
         .map_or(Group::All, |&(g, _)| g);
-    let mut choices = column![heading(tr("Item types"))].spacing(10);
+    let mut choices = column![heading(tr("Item types"))].height(Fill);
     for pair in spread.groups.chunks(2) {
-        let mut line = row![].spacing(8);
+        let mut line = row![].height(Fill);
         for &(g, n) in pair {
             let selected = g == focus;
             let label = row![
-                text(g.label()).font(skin::BOOK).size(20).width(Fill),
-                note(n.to_string()),
+                container(style::title(g.label(), 22.5, color!(0xffedc2))).width(Fill),
+                style::label(n.to_string(), 16.).color(color!(0xd4c2a0)),
             ]
             .align_y(Alignment::Center);
-            line = line.push(press(
-                action(label, selected).width(Fill).padding([12, 16]),
-                Event::Apply(g).into(),
-            ));
+            line = line.push(press(style::tile(label, selected), Event::Apply(g).into()));
         }
         if pair.len() == 1 {
             line = line.push(Space::with_width(Fill));
@@ -147,63 +139,32 @@ fn filters<'a>(spread: &Spread<'_>, group: Group, state: &'a BagState) -> Pane<'
         choices = choices.push(line);
     }
     choices = choices.push(state.search.field(tr("Search"), false));
-    surface(container(choices).center(Fill).padding(12), Surface::Detail).into()
+    container(choices).center(Fill).padding(8).into()
 }
 
 impl Spread<'_> {
-    fn pager<'a>(&self, group: Group, glyphs: Glyphs) -> Pane<'a> {
-        let [left, right] = glyphs.shoulders().1;
-        let page = self.page();
-        let range = if page.is_empty() {
-            "0".into()
-        } else {
-            tr_format(
-                "{start}–{end} of {total}",
-                &[
-                    ("start", &(page.start + 1)),
-                    ("end", &page.end),
-                    ("total", &self.entries.len()),
-                ],
-            )
+    fn pager<'a>(&self, group: Group, glyphs: Glyphs, stacked: bool) -> Pane<'a> {
+        let turn = |next| {
+            self.turn(next)
+                .map(|key| (String::new(), Event::Select(key).into()))
         };
-        let turn = |next: bool, label: String| -> Pane<'a> {
-            let button = button(text(label).size(16))
-                .style(button::text)
-                .padding([12, 8]);
-            match self.turn(next) {
-                Some(key) => press(button, Event::Select(key).into()),
-                None => button.into(),
-            }
-        };
-        let filter = column![
-            text(format!("{}  ▾", group.label()))
-                .size(17)
-                .shaping(text::Shaping::Advanced)
-                .color(Color::from_rgb8(255, 223, 166)),
-            note(range).size(14),
-        ]
-        .align_x(Alignment::Center);
-        row![
-            turn(false, format!("{left}  ‹")),
-            press(
-                button(container(filter).center_x(Fill))
-                    .style(button::text)
-                    .width(Fill)
-                    .padding([3, 5]),
-                Event::Show(Sheet::Filter(group)).into(),
-            ),
-            turn(true, format!("›  {right}")),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .into()
+        style::Pager {
+            keys: glyphs.shoulders().1,
+            turns: [turn(false), turn(true)],
+            filter: group.label(),
+            open: Some(Event::Show(Sheet::Filter(group)).into()),
+            page: self.page(),
+            total: self.entries.len(),
+        }
+        .view(stacked)
     }
 
     fn grid<'a>(&self, art: &Art, details: bool) -> Pane<'a> {
         let page = self.page();
-        let mut grid = column![].spacing(if details { 3 } else { 6 }).height(Fill);
+        let gap = if details { 0. } else { 3.5 };
+        let mut grid = column![].spacing(gap).height(Fill);
         for row_index in 0..ROWS {
-            let mut line = row![].spacing(if details { 4 } else { 6 }).height(Fill);
+            let mut line = row![].spacing(gap).height(Fill);
             for col in 0..self.cols {
                 let index = page.start + row_index * self.cols + col;
                 if let Some(entry) = self.entries.get(index) {
@@ -215,16 +176,36 @@ impl Spread<'_> {
             grid = grid.push(line);
         }
         if details {
-            grid.into()
+            style::sheet(grid)
         } else {
-            container(grid)
-                .height(Fill)
+            let field = container(grid)
                 .width(Fill)
+                .height(Fill)
                 .max_width(390)
-                .max_height(390)
+                .max_height(390);
+            container(field)
+                .center_y(Fill)
+                .width(Length::FillPortion(51))
+                .align_x(Alignment::Center)
+                .padding(iced::Padding::new(8.).right(13.).bottom(9.))
+                .style(|_| {
+                    container::background(
+                        Linear::new(Degrees(110.))
+                            .add_stop(0., color!(0x211915, 0.89))
+                            .add_stop(1., color!(0x140e0d, 0.71)),
+                    )
+                })
                 .into()
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Icon {
+    Slot { selected: bool },
+    Row,
+    Preview,
+    Inspect,
 }
 
 impl Entry<'_> {
@@ -249,37 +230,57 @@ impl Entry<'_> {
 
     fn tint(&self) -> Color {
         match self.quality() {
+            Some(1) => color!(0xfff3d6),
             Some(2) => color("#7eed78"),
             Some(3) => color("#6dbaff"),
             Some(4) => color("#cf8fff"),
             Some(q) => color(ITEM_QUALITY[q]),
+            None if is_quest(self.item) => color!(0xffdb60),
             None => INK,
         }
     }
 
-    fn icon<'a>(&self, art: &Art) -> Pane<'a> {
+    fn icon<'a>(&self, art: &Art, kind: Icon) -> Pane<'a> {
+        let size = match kind {
+            Icon::Row => 44,
+            Icon::Slot { .. } => 76,
+            Icon::Preview => 73,
+            Icon::Inspect => 86,
+        };
+        let tint = self.tint();
+        let rim = match kind {
+            Icon::Slot { selected: true } => color!(0xfffacb),
+            Icon::Slot { selected: false } | Icon::Row => Color::from_rgb(
+                tint.r * 0.5 + 0.14,
+                tint.g * 0.5 + 0.10,
+                tint.b * 0.5 + 0.07,
+            ),
+            _ => tint,
+        };
         let icon: Pane<'a> = if let Some(icon) = art.icon(icon_id(&self.item["icon"])) {
-            image(icon).width(Fill).height(Fill).into()
+            container(image(skin::icon::tinted(icon, rim)))
+                .max_width(size)
+                .max_height(size)
+                .into()
         } else {
             container(
                 text(self.name())
                     .size(13)
                     .wrapping(text::Wrapping::WordOrGlyph),
             )
-            .center(Fill)
+            .center(size)
             .clip(true)
             .into()
         };
-        let mut layers = stack![icon].width(Fill).height(Fill);
-        if let Some(n) = count(&self.item["count"]).filter(|&n| n > 1) {
-            let badge = container(text(n.to_string()).color(Color::WHITE).size(15))
-                .padding([0, 3])
-                .style(|_| {
-                    container::Style::default()
-                        .background(Color::BLACK.scale_alpha(0.84))
-                        .border(iced::border::rounded(3))
-                });
-            layers = layers.push(container(badge).align_right(Fill).align_bottom(Fill));
+        let mut layers = stack![icon];
+        if kind != Icon::Preview
+            && let Some(n) = count(&self.item["count"]).filter(|&n| n > 1)
+        {
+            layers = layers.push(
+                container(stack_count(n))
+                    .align_right(Fill)
+                    .align_bottom(Fill),
+            );
         }
         if is_quest(self.item) {
             layers = layers.push(container(heading("!").size(18)).padding([0, 3]));
@@ -287,7 +288,31 @@ impl Entry<'_> {
                 layers = layers.push(quest_dot());
             }
         }
-        layers.into()
+        let face = container(layers);
+        match kind {
+            Icon::Slot { selected: true } => face.padding(1.5).style(|_| {
+                container::Style::default()
+                    .background(color!(0xffcc53))
+                    .border(iced::border::rounded(8).width(1).color(color!(0xfffacb)))
+                    .shadow(Shadow {
+                        color: color!(0xffaf3d),
+                        blur_radius: 13.,
+                        ..Default::default()
+                    })
+            }),
+            Icon::Preview => face.padding(3).style(|_| {
+                container::Style::default()
+                    .background(color!(0x25170b))
+                    .border(iced::border::rounded(13).width(1).color(color!(0xae8855)))
+                    .shadow(Shadow {
+                        color: color!(0xe9984b, 0.4),
+                        blur_radius: 21.,
+                        ..Default::default()
+                    })
+            }),
+            _ => face.style(style::token),
+        }
+        .into()
     }
 
     fn tile<'a>(&self, art: &Art, details: bool, selected: bool) -> Pane<'a> {
@@ -296,56 +321,32 @@ impl Entry<'_> {
         } else {
             Event::Select(self.key)
         };
-        let face: Pane<'a> = if details {
+        let tile = if details {
             let subtitle = joined([self.group.label().to_owned(), self.bag_name()]);
-            let label = column![
-                heading(self.name())
-                    .size(18)
-                    .color(self.tint())
-                    .wrapping(text::Wrapping::None),
-                note(subtitle).size(14).wrapping(text::Wrapping::None),
+            let words = column![
+                style::title(&self.name(), 20.3, self.tint()),
+                style::shadowed(|| style::label(&subtitle, 13.4), color!(0xeadcc6)),
             ]
+            .spacing(1.5)
             .width(Fill);
-            row![container(self.icon(art)).width(46).height(46), label]
+            let face = row![self.icon(art, Icon::Row), words]
                 .align_y(Alignment::Center)
-                .height(Fill)
-                .spacing(8)
-                .into()
+                .spacing(10);
+            style::tile(face, selected)
         } else {
-            self.icon(art)
+            let icon = self.icon(art, Icon::Slot { selected });
+            button(container(icon).center(Fill))
+                .width(Fill)
+                .height(Fill)
+                .padding(if selected { 0. } else { 2.5 })
+                .style(|_, status| button::Style {
+                    background: matches!(status, button::Status::Hovered | button::Status::Pressed)
+                        .then(|| color!(0xffd58a, 0.28).into()),
+                    border: iced::border::rounded(8),
+                    text_color: INK,
+                    ..Default::default()
+                })
         };
-        let edge = self
-            .quality()
-            .map(|_| self.tint())
-            .or_else(|| is_quest(self.item).then_some(GOLD));
-        let tile = action(face, selected)
-            .width(Fill)
-            .height(Fill)
-            .clip(true)
-            .padding(if details { 7 } else { 3 })
-            .style(move |theme, status| {
-                let colors = skin::colors(theme);
-                let lit = selected || status == button::Status::Hovered;
-                let mut style = skin::button_style(
-                    theme,
-                    if lit {
-                        skin::Button::Selected
-                    } else {
-                        skin::Button::Bronze
-                    },
-                    status,
-                );
-                style.border.radius = if details { 3. } else { 7. }.into();
-                style.border.width = if selected { 3. } else { 1. };
-                style.border.color = if lit {
-                    colors.focus
-                } else if details {
-                    colors.edge_dim
-                } else {
-                    edge.unwrap_or(colors.edge)
-                };
-                style
-            });
         press(tile, event.into())
     }
 
@@ -368,35 +369,52 @@ impl Entry<'_> {
             joined([word(&self.item["itype"]), word(&self.item["isub"])])
         });
         let info = joined([item_level(self.item), stack_size(self.item)]);
-        let tint = self.tint();
-        let icon = container(self.icon(art))
-            .width(80)
-            .height(80)
-            .padding(4)
-            .style(move |_| {
-                container::Style::default()
-                    .background(skin::INK)
-                    .border(iced::border::rounded(9).width(1).color(tint))
-            });
+        let name = self.name();
+        let place = self.place();
         let body = column![
-            icon,
-            text(self.name())
-                .font(skin::BOOK)
-                .size(28)
-                .color(tint)
-                .width(Fill)
-                .center(),
-            note(caption).color(GOLD),
+            container(self.icon(art, Icon::Preview)).padding(iced::padding::bottom(4)),
+            style::shadowed(
+                || text(name.clone())
+                    .font(skin::BOOK)
+                    .size(26.3)
+                    .line_height(1.05)
+                    .width(Fill)
+                    .center(),
+                self.tint()
+            ),
+            style::shadowed(
+                || style::label(&caption, 13.9).font(style::SEMIBOLD),
+                color!(0xe5c999)
+            ),
         ]
+        .push_maybe((!description.is_empty()).then(|| {
+            container(style::shadowed(
+                || {
+                    text(description.clone())
+                        .font(style::MEDIUM)
+                        .size(16.65)
+                        .width(Fill)
+                        .center()
+                },
+                color!(0xfff1da),
+            ))
+            .max_width(271)
+            .max_height(65)
+            .clip(true)
+        }))
         .push_maybe(
-            (!description.is_empty()).then(|| text(description).size(16).width(Fill).center()),
+            (!info.is_empty())
+                .then(|| style::shadowed(|| style::label(&info, 16.65), color!(0xfff1da))),
         )
-        .push_maybe((!info.is_empty()).then(|| text(info).size(16)))
-        .push(note(self.place()))
+        .push(style::shadowed(
+            || style::label(&place, 13.4),
+            color!(0xd7c4ac),
+        ))
         .align_x(Alignment::Center)
         .spacing(7);
         press(
-            action(container(body).center(Fill), false)
+            button(container(body).center(Fill))
+                .padding(iced::Padding::new(12.).bottom(0.))
                 .width(Fill)
                 .height(Fill)
                 .clip(true)
@@ -409,4 +427,31 @@ impl Entry<'_> {
             Event::Show(Sheet::Inspect(self.key)).into(),
         )
     }
+}
+
+fn stack_count<'a>(count: u64) -> Pane<'a> {
+    let number = || {
+        style::label(count.to_string(), 16.)
+            .font(iced::Font {
+                weight: iced::font::Weight::ExtraBold,
+                ..iced::Font::DEFAULT
+            })
+            .line_height(1.)
+    };
+    let outline = |left, top| {
+        container(number().color(Color::BLACK)).padding(iced::Padding {
+            left,
+            top,
+            right: 2. - left,
+            bottom: 2. - top,
+        })
+    };
+    stack![
+        outline(1., 2.),
+        outline(1., 0.),
+        outline(0., 1.),
+        outline(2., 1.),
+        container(number().color(Color::WHITE)).padding(1),
+    ]
+    .into()
 }

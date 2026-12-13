@@ -24,6 +24,7 @@ mod bag_actions;
 pub(crate) use bag_actions::follow_disenchant;
 mod calendar;
 pub(crate) mod chat;
+mod collection_style;
 pub(crate) mod collections;
 mod finder;
 mod inventory;
