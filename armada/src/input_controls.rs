@@ -34,7 +34,9 @@ mod single;
 pub(crate) mod social;
 pub(crate) use single::PartyAction;
 pub(crate) mod spellbook;
-pub(crate) use pad::{PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut};
+pub(crate) use pad::{
+    PadEvent, PadPhase, PadPress, PauseAction, Sector, WheelShortcut, native::NativePad,
+};
 use pad::{PadLayout, PadRelay, PadTap};
 use placement::CastCell;
 use settings::{Attempt, Cell, Feed, Lane, Progress};
