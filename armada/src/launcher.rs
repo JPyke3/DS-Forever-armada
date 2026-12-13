@@ -22,7 +22,7 @@ use crate::appimage::{self, AppImage, RestartNotice};
 use crate::companion::controller::Display as ControllerDisplay;
 use crate::launch::{
     self, Game, LaunchChoice, LaunchPreferences, LoginCredentials, ProtonInstallations, Region,
-    Settings,
+    Settings, vela,
 };
 use crate::loading::LoadingScene;
 use crate::localization::{tr, tr_format};
@@ -127,6 +127,7 @@ enum Action {
     Menu,
     Back,
     Graphics,
+    Vela,
     Region(Region),
     ProtonVersion,
     ProtonChoice(Option<usize>),
@@ -148,6 +149,7 @@ enum Message {
     Edit(Edit),
     FolderSelected(u64, Option<PathBuf>),
     LoginStored(Result<Option<PathBuf>, String>),
+    VelaDetected(u64, Option<vela::Capabilities>),
     Key(window::Id, PadButton),
     WindowOpened(window::Id),
     RestartWindowDrawn(window::Id),
@@ -174,6 +176,7 @@ enum Page {
     Menu,
     Graphics,
     ProtonVersion(ProtonPicker),
+    Vela,
     Failed(String),
     RuntimeFailed(String),
     UpdateRequired(String),
@@ -284,6 +287,8 @@ struct Launcher {
     smart_graphics: bool,
     launch_preferences: Option<LaunchPreferences>,
     graphics_error: Option<String>,
+    vela: Option<vela::Capabilities>,
+    vela_probe: u64,
     ready_game: Option<Game>,
     saved_for: Option<PathBuf>,
     last_request: Option<Request>,
@@ -359,6 +364,8 @@ impl Launcher {
                 .is_some_and(|settings| settings.smart_graphics),
             launch_preferences: None,
             graphics_error: None,
+            vela: None,
+            vela_probe: 0,
             ready_game: None,
             saved_for: None,
             last_request: None,
@@ -613,6 +620,12 @@ impl Launcher {
             Message::Key(id, button) if self.main_window == Some(id) => self.navigate(button),
             Message::Key(_, _) => Task::none(),
             Message::Action(action) => self.activate(action),
+            Message::VelaDetected(probe, capabilities) => {
+                if self.vela_probe == probe {
+                    self.vela = capabilities;
+                }
+                Task::none()
+            }
             Message::Edit(Edit { field, value }) => {
                 match (&mut self.overlay, field) {
                     (Some(Overlay::Folder { path, error }), Field::Folder) => {
@@ -772,7 +785,8 @@ impl Launcher {
                 }),
                 Page::Ready => Some(Action::Play),
                 Page::Menu => Some(Action::Choose),
-                Page::Graphics => Some(Action::Back),
+                Page::Graphics => Some(Action::Vela),
+                Page::Vela => Some(Action::LaunchChoice(LaunchChoice::Vela(vela::Mode::Off))),
                 Page::ProtonVersion(_) => Some(Action::ProtonChoice(None)),
                 Page::Failed(_) | Page::RuntimeFailed(_) | Page::UpdateCheckFailed => {
                     Some(Action::Retry)
@@ -891,6 +905,25 @@ impl Launcher {
                     .as_ref()
                     .and_then(|game| LaunchPreferences::read(&self.paths.settings(), &game.root));
                 self.show(Page::Graphics);
+                self.vela_probe = self.shortcut_epoch;
+                self.vela = None;
+                let probe = self.vela_probe;
+                Task::perform(
+                    async {
+                        tokio::task::spawn_blocking(vela::Capabilities::detect)
+                            .await
+                            .ok()
+                    },
+                    move |capabilities| Message::VelaDetected(probe, capabilities),
+                )
+            }
+            Action::Vela => {
+                self.graphics_error = None;
+                self.show(Page::Vela);
+                let mode = self.launch_preferences.unwrap_or_default().vela;
+                if view::vela_mode_enabled(self, mode) {
+                    self.focus = Some(Action::LaunchChoice(LaunchChoice::Vela(mode)));
+                }
                 Task::none()
             }
             Action::Region(region) => {
@@ -1078,6 +1111,9 @@ impl Launcher {
                 Overlay::Folder { .. } => Action::Choose,
                 Overlay::Login(_) => Action::ConfigureLogin,
             });
+        } else if matches!(self.page, Page::Vela) {
+            self.show(Page::Graphics);
+            self.focus = Some(Action::Vela);
         } else if matches!(self.page, Page::Graphics) {
             self.show(Page::Menu);
             self.focus = Some(Action::Graphics);

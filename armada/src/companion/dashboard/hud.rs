@@ -1134,7 +1134,7 @@ mod tests {
             false,
             None,
             REFERENCE_LAYOUT_SIZE,
-            settings::State::new(),
+            settings::State::new(None),
         );
         companion.log.world.in_world = true;
         companion.log.world.fields = json!({

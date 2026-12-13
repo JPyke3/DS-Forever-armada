@@ -525,7 +525,10 @@ fn play_game(
     let mut login = credentials
         .map(|credentials| launch::stage_login(game, credentials))
         .transpose()?;
-    let mut game_process = if let Some(login) = &mut login {
+    let launch::GameProcess {
+        child: mut game_process,
+        vela,
+    } = if let Some(login) = &mut login {
         login.spawn_game(runtime, game, &prefix, &log, preferences, session.as_ref())?
     } else {
         launch::spawn_game(runtime, game, &prefix, &log, preferences, session.as_ref())?
@@ -545,9 +548,17 @@ fn play_game(
     let running = matches!(game_process.try_wait(), Ok(None));
     let mut companion = if game_open && running {
         let child = if enhancements {
-            launch::launch_session_companion(game, runtime, &display, pack, &log, pad)
-                .inspect_err(|error| eprintln!("Could not open the companion: {error}"))
-                .ok()
+            launch::launch_session_companion(
+                game,
+                runtime,
+                &display,
+                pack,
+                &log,
+                pad,
+                vela.as_ref(),
+            )
+            .inspect_err(|error| eprintln!("Could not open the companion: {error}"))
+            .ok()
         } else {
             None
         };

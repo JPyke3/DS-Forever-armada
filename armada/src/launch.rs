@@ -31,6 +31,7 @@ mod login;
 mod smart_graphics;
 #[cfg(test)]
 mod tests;
+pub(crate) mod vela;
 
 pub(crate) use addons::prepare_for_launch;
 pub(crate) use game_window::wait_for_gamescope_window;
@@ -495,11 +496,24 @@ pub(crate) struct LaunchPreferences {
     pub frame_limit: Option<u32>,
     pub video_memory_limit: Option<u32>,
     pub low_memory_graphics: bool,
+    pub vela: vela::Mode,
+    pub game_resolution: Option<GameResolution>,
     pub ask_game_account: bool,
     pub frame_limit_aside: bool,
     frame_limit_with_smart: bool,
     apply_fidelityfx: bool,
     reticle_tooltip: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) enum GameResolution {
+    #[default]
+    #[serde(rename = "default")]
+    Default,
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "540p")]
+    P540,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -508,6 +522,8 @@ pub(crate) enum LaunchChoice {
     FrameLimit(Option<u32>),
     VideoMemoryLimit(Option<u32>),
     LowMemoryGraphics(bool),
+    Vela(vela::Mode),
+    GameResolution(GameResolution),
     AskGameAccount(bool),
     ReticleTooltip(bool),
 }
@@ -533,6 +549,11 @@ impl LaunchChoice {
         ("Off", Self::LowMemoryGraphics(false)),
         ("On", Self::LowMemoryGraphics(true)),
     ];
+    pub const GAME_RESOLUTION: [(&'static str, Self); 3] = [
+        ("WoW default", Self::GameResolution(GameResolution::Default)),
+        ("720p", Self::GameResolution(GameResolution::P720)),
+        ("540p", Self::GameResolution(GameResolution::P540)),
+    ];
 }
 
 const RECOMMENDED_FRAME_LIMIT: u32 = 30;
@@ -546,6 +567,10 @@ impl LaunchPreferences {
             LaunchChoice::FrameLimit(value) => self.frame_limit == value,
             LaunchChoice::VideoMemoryLimit(value) => self.video_memory_limit == value,
             LaunchChoice::LowMemoryGraphics(value) => self.low_memory_graphics == value,
+            LaunchChoice::Vela(mode) => self.vela == mode,
+            LaunchChoice::GameResolution(resolution) => {
+                self.game_resolution.unwrap_or_default() == resolution
+            }
             LaunchChoice::AskGameAccount(value) => self.ask_game_account == value,
             LaunchChoice::ReticleTooltip(enabled) => self.reticle_tooltip() == enabled,
         }
@@ -586,6 +611,10 @@ impl LaunchPreferences {
             }
             LaunchChoice::LowMemoryGraphics(enabled) => {
                 Some(("low_memory_graphics", enabled.into()))
+            }
+            LaunchChoice::Vela(mode) => Some(("vela", mode.code().into())),
+            LaunchChoice::GameResolution(resolution) => {
+                Some(("game_resolution", serde_json::json!(resolution)))
             }
             LaunchChoice::AskGameAccount(enabled) => Some(("ask_game_account", enabled.into())),
             LaunchChoice::ReticleTooltip(enabled) => Some(("reticle_tooltip", enabled.into())),
@@ -646,6 +675,13 @@ impl LaunchPreferences {
             frame_limit,
             video_memory_limit: limit("video_memory_limit", &VIDEO_MEMORY_LIMITS),
             low_memory_graphics: flag("low_memory_graphics") == Some(true),
+            vela: profile
+                .get("vela")
+                .and_then(serde_json::Value::as_str)
+                .map_or_else(vela::Mode::default, vela::Mode::from_setting),
+            game_resolution: profile
+                .get("game_resolution")
+                .and_then(|value| GameResolution::deserialize(value).ok()),
             ask_game_account: flag("ask_game_account") == Some(true),
             frame_limit_with_smart,
             frame_limit_aside: false,
@@ -773,6 +809,11 @@ pub(crate) fn proton_command(
     Ok(command)
 }
 
+pub(crate) struct GameProcess {
+    pub(crate) child: Child,
+    pub(crate) vela: Option<vela::Session>,
+}
+
 pub fn spawn_game(
     runtime: &Runtime,
     game: &Game,
@@ -780,7 +821,7 @@ pub fn spawn_game(
     log: &Path,
     preferences: LaunchPreferences,
     pad: Option<&crate::platform::pad_link::Session>,
-) -> Result<Child, String> {
+) -> Result<GameProcess, String> {
     check_manual_login(game)?;
     spawn_proton(runtime, game, prefix, log, preferences, pad)
 }
@@ -792,21 +833,36 @@ fn spawn_proton(
     log: &Path,
     preferences: LaunchPreferences,
     pad: Option<&crate::platform::pad_link::Session>,
-) -> Result<Child, String> {
-    let launch = || -> io::Result<Child> {
+) -> Result<GameProcess, String> {
+    let launch = || -> io::Result<GameProcess> {
         let mut command = proton_command(runtime, game, prefix, pad)?;
         preferences.configure(&mut command, game);
-        let output = OpenOptions::new()
+        let state = log.parent().unwrap_or(Path::new("."));
+        let (description, vela) = vela::configure(&mut command, preferences.vela, state);
+        let mut output = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .custom_flags(libc::O_APPEND)
             .mode(0o600)
             .open(log)?;
-        command
+        let _ = writeln!(
+            output,
+            "Respec Vela: saved={}, {description}",
+            preferences.vela.code()
+        );
+        if let Some(session) = &vela {
+            let _ = writeln!(
+                output,
+                "Respec Vela status: {}",
+                session.status.path.display()
+            );
+        }
+        let child = command
             .stdout(Stdio::from(output.try_clone()?))
             .stderr(Stdio::from(output))
-            .spawn()
+            .spawn()?;
+        Ok(GameProcess { child, vela })
     };
     launch()
         .map_err(|error| format!("Could not start World of Warcraft with ARM64 Proton. {error}"))
@@ -847,6 +903,7 @@ fn companion_command(
     proton_directory: &Path,
     display: &PlayDisplay,
     art: Option<&Path>,
+    vela: Option<&vela::StatusFile>,
 ) -> io::Result<Command> {
     let mut command = Command::new(env::current_exe()?);
     command
@@ -868,6 +925,13 @@ fn companion_command(
     if let Some(art) = art {
         command.env("DSF_ART_DIR", art);
     }
+    if let Some(status) = vela {
+        command
+            .arg("--session-vela-status")
+            .arg(&status.path)
+            .arg("--session-vela-mode")
+            .arg(status.mode.code());
+    }
     Ok(command)
 }
 
@@ -878,9 +942,16 @@ pub(crate) fn launch_session_companion(
     art: Option<&Path>,
     log: &Path,
     pad: Option<std::os::unix::net::UnixDatagram>,
+    vela: Option<&vela::Session>,
 ) -> Result<Child, String> {
     let launch = || -> io::Result<Child> {
-        let mut command = companion_command(game, runtime.proton.parent().unwrap(), display, art)?;
+        let mut command = companion_command(
+            game,
+            runtime.proton.parent().unwrap(),
+            display,
+            art,
+            vela.map(|session| &session.status),
+        )?;
         if let Some(socket) = pad {
             crate::platform::pad_link::attach(&mut command, socket);
         }

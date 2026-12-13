@@ -6,15 +6,16 @@ mod theme;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use iced::widget::{Column, Row, button, column, container, image, row, scrollable, text, tooltip};
 use iced::{Alignment, Element, Fill, Length, Task};
 use serde::{Deserialize, Serialize};
 
-use super::{Companion, Display, Message, Page, bottom, controller, focus};
+use super::{Companion, Display, Message, Page, Power, bottom, controller, focus};
 use crate::input_controls::professions::{Action, Intent};
 use crate::input_controls::{Choice, GameMenuAction, Group, PadPress};
-use crate::launch::{LaunchChoice, LaunchPreferences, Settings};
+use crate::launch::{LaunchChoice, LaunchPreferences, Settings, vela};
 use crate::localization::{Choice as LanguageChoice, tr, tr_format};
 use crate::platform::PadButton;
 use crate::skin::{self, ButtonArt};
@@ -275,6 +276,11 @@ impl Preferences {
     }
 }
 
+struct VelaStatus {
+    file: vela::StatusFile,
+    dimensions: Option<vela::Dimensions>,
+}
+
 pub(super) struct State {
     tab: Tab,
     pub(super) cast: Option<top::Draft>,
@@ -287,13 +293,14 @@ pub(super) struct State {
     path: PathBuf,
     addons: addons::State,
     launch_preferences: Option<LaunchPreferences>,
+    vela: Option<VelaStatus>,
     reset_confirmation: Option<(Reset, Option<Intent>)>,
     pub(super) game_exit_confirmation: bool,
     pub(super) feedback: String,
 }
 
 impl State {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(vela_status: Option<vela::StatusFile>) -> Self {
         let path = storage("XDG_CONFIG_HOME", ".config").join("companion-settings.json");
         let (prefs, feedback) = match Preferences::read(&path) {
             Ok(prefs) => (prefs, String::new()),
@@ -318,9 +325,19 @@ impl State {
             path,
             addons: addons::State::new(),
             launch_preferences: None,
+            vela: vela_status.map(|file| VelaStatus {
+                file,
+                dimensions: None,
+            }),
             reset_confirmation: None,
             game_exit_confirmation: false,
             feedback,
+        }
+    }
+
+    pub(super) fn refresh_vela_status(&mut self) {
+        if let Some(vela) = &mut self.vela {
+            vela.dimensions = vela.file.active_dimensions(SystemTime::now());
         }
     }
 
@@ -443,6 +460,20 @@ impl Companion {
             PadPress::Navigate(button) => Some(navigation::navigate(tab, button)),
             _ => None,
         }
+    }
+
+    pub(super) fn vela_status_visible(&self) -> bool {
+        self.page == Page::Settings
+            && self.settings.tab == Tab::Performance
+            && self.settings.vela.is_some()
+            && self.closing_at.is_none()
+            && self.power == Power::Idle
+            && self.context.is_none()
+            && self.wheel.is_none()
+            && self.pause_tool().is_none()
+            && !self.combat_overlay.blocks_page()
+            && (self.display != Display::Single || self.log.world.in_world)
+            && !self.covered()
     }
 
     pub(super) fn update_settings(&mut self, event: Event) -> Task<Message> {
@@ -1133,17 +1164,36 @@ impl Companion {
                 .spacing(7)
             })),
         );
-        column![card_row(
-            open,
-            5,
-            [
-                frame,
-                resources,
-                self.game_group(Picture::Graphics, "Smart Graphics", Group::Graphics)
-            ]
-            .into_iter()
-            .chain(memory),
-        )]
+        Column::new()
+            .push_maybe(self.settings.vela.as_ref().map(|vela| {
+                let status = match &vela.dimensions {
+                    Some(dimensions) => tr_format(
+                        "Vela {mode} · {in_w}×{in_h} → {out_w}×{out_h}",
+                        &[
+                            ("mode", &tr(vela.file.mode.label())),
+                            ("in_w", &dimensions.in_w),
+                            ("in_h", &dimensions.in_h),
+                            ("out_w", &dimensions.out_w),
+                            ("out_h", &dimensions.out_h),
+                        ],
+                    ),
+                    None => tr("Vela requested · Activity unconfirmed").to_owned(),
+                };
+                note(status)
+                    .shaping(text::Shaping::Advanced)
+                    .wrapping(text::Wrapping::None)
+            }))
+            .push(card_row(
+                open,
+                5,
+                [
+                    frame,
+                    resources,
+                    self.game_group(Picture::Graphics, "Smart Graphics", Group::Graphics),
+                ]
+                .into_iter()
+                .chain(memory),
+            ))
     }
 }
 fn game_root(log_path: &Path) -> Option<PathBuf> {
@@ -1282,7 +1332,7 @@ mod tests {
             false,
             None,
             iced::Size::new(740., 470.),
-            State::new(),
+            State::new(None),
         );
         assert!(app.settings_press(PadPress::TriggerRight).is_none());
         app.page = Page::Settings;

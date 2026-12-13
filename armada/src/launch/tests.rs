@@ -252,6 +252,43 @@ fn explicit_override_takes_precedence_even_when_a_saved_version_is_missing() {
 }
 
 #[test]
+fn vela_mode_defaults_off_and_survives_other_graphics_changes() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let path = fixture.path().join("settings.json");
+    let settings = Settings {
+        root: game.root.clone(),
+        region: "us".into(),
+        region_selected: false,
+        enhancements: true,
+        polestar: false,
+        smart_graphics: false,
+    };
+    settings.write(&path).unwrap();
+    let read = || LaunchPreferences::read(&path, &game.root).unwrap();
+    assert!(read().selected(LaunchChoice::Vela(vela::Mode::Off)));
+    let proton = fixture.path().join("Selected Proton");
+    Settings::set_proton_directory(&path, Some(&proton)).unwrap();
+    for mode in [vela::Mode::Enhance, vela::Mode::Cunny, vela::Mode::Off] {
+        LaunchPreferences::update(&path, &game.root, LaunchChoice::Vela(mode)).unwrap();
+        LaunchPreferences::update(&path, &game.root, LaunchChoice::RecommendedGraphics).unwrap();
+        settings.write(&path).unwrap();
+        assert!(read().selected(LaunchChoice::Vela(mode)));
+        assert_eq!(read().frame_limit, Some(30));
+        assert_eq!(
+            Settings::proton_directory(&path).as_deref(),
+            Some(proton.as_path())
+        );
+    }
+    edit_profile(&path, |profile| {
+        profile.insert("vela".into(), "unknown-mode".into());
+        Ok(())
+    })
+    .unwrap();
+    assert!(read().selected(LaunchChoice::Vela(vela::Mode::Off)));
+}
+
+#[test]
 fn runs_the_arm64_game_and_applies_launch_preferences() {
     let fixture = Fixture::new();
     let game = fixture.game();
@@ -524,6 +561,162 @@ fn launch_config_preserves_selected_account_identity_and_restores_managed_textur
     assert!(restored.contains("SET worldBaseMip \"0\"\r\n"));
     assert!(restored.contains("SET RAIDworldBaseMip \"1\""));
     assert!(!journal.exists());
+}
+
+#[test]
+fn game_resolution_is_opt_in_independent_of_vela_and_reversible() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let profile = fixture.path().join("settings.json");
+    fs::write(
+        &profile,
+        serde_json::to_vec(&serde_json::json!({
+            "game_root": game.root,
+            "reticle_tooltip": false,
+            "unrelated_preference": "keep"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let prepare = || prepare_for_launch(&assets, &game, "us", false, &profile, false).unwrap();
+    let select = |resolution| {
+        LaunchPreferences::update(
+            &profile,
+            &game.root,
+            LaunchChoice::GameResolution(resolution),
+        )
+        .unwrap();
+    };
+    let config = game.flavor().join("WTF/Config.wtf");
+    let journal = config.with_file_name(".armada-game-resolution.json");
+    assert!(prepare().selected(LaunchChoice::GameResolution(GameResolution::Default)));
+    assert!(!journal.exists());
+    let defaults = fs::read_to_string(&config).unwrap();
+    assert!(defaults.contains("SET gxMaximize \"1\"\n"));
+    assert!(defaults.contains("SET gxWindowedResolution \"1920x1080\"\n"));
+    let mut original = format!(
+        "\u{feff}\tset GXWINDOW \"0\"  \r\nSET gxWindow \"1\"\r\n{}SET RenderScale \"0.8\"\r\n",
+        defaults.replace('\n', "\r\n"),
+    )
+    .into_bytes();
+    original.extend_from_slice(b"unknown \xff bytes");
+    fs::write(&config, &original).unwrap();
+
+    for (choice, size) in [
+        (GameResolution::P720, "1280x720"),
+        (GameResolution::P540, "960x540"),
+    ] {
+        select(choice);
+        let preferences = prepare();
+        assert!(preferences.selected(LaunchChoice::GameResolution(choice)));
+        assert_eq!(preferences.vela, vela::Mode::Off);
+        let active = fs::read(&config).unwrap();
+        let expected = String::from_utf8_lossy(&original)
+            .replacen(
+                '\u{feff}',
+                &format!("\u{feff}SET gxFullscreenResolution \"{size}\"\r\n"),
+                1,
+            )
+            .replace("GXWINDOW \"0\"", "GXWINDOW \"1\"")
+            .replace("gxMaximize \"1\"", "gxMaximize \"0\"")
+            .replace(
+                "gxWindowedResolution \"1920x1080\"",
+                &format!("gxWindowedResolution \"{size}\""),
+            );
+        assert_eq!(String::from_utf8_lossy(&active), expected);
+        assert!(active.ends_with(b"unknown \xff bytes"));
+        assert!(journal.is_file());
+    }
+
+    select(GameResolution::Default);
+    prepare();
+    assert_eq!(fs::read(&config).unwrap(), original);
+    assert!(!journal.exists());
+    LaunchPreferences::update(&profile, &game.root, LaunchChoice::RecommendedGraphics).unwrap();
+    assert_eq!(
+        LaunchPreferences::read(&profile, &game.root)
+            .unwrap()
+            .game_resolution,
+        Some(GameResolution::Default)
+    );
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+    assert_eq!(saved["game_resolution"], "default");
+    assert_eq!(saved["unrelated_preference"], "keep");
+}
+
+#[test]
+fn game_resolution_restores_owned_settings_after_interrupted_launch() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let config = game.flavor().join("WTF/Config.wtf");
+    let journal = config.with_file_name(".armada-game-resolution.json");
+    let normal = LaunchPreferences {
+        game_resolution: Some(GameResolution::Default),
+        ..LaunchPreferences::default()
+    };
+    let prepare =
+        |preferences| addons::prepare(&assets, &game, "us", false, preferences, true).unwrap();
+    let preset = LaunchPreferences {
+        game_resolution: Some(GameResolution::P720),
+        ..normal
+    };
+    prepare(LaunchPreferences::default());
+    let original = fs::read_to_string(&config)
+        .unwrap()
+        .replace("SET gxMaximize \"1\"\n", "");
+    fs::write(&config, &original).unwrap();
+    prepare(preset);
+
+    let applied = fs::read_to_string(&config).unwrap();
+    let edited = applied
+        .replace(
+            "SET gxWindowedResolution \"1280x720\"",
+            "\tset gxWindowedResolution \"1440x900\"",
+        )
+        .replace("SET gxMaximize \"0\"\n", "")
+        .replace(
+            "SET GamePadCursorCentering \"1\"\n",
+            "SET RenderScale \"0.6\"\nSET GamePadCursorCentering \"1\"\n",
+        );
+    fs::write(&config, &edited).unwrap();
+    prepare(preset);
+    assert_eq!(fs::read_to_string(&config).unwrap(), edited);
+
+    let mut pending: serde_json::Value =
+        serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    pending["applied"] = false.into();
+    fs::write(&journal, pending.to_string()).unwrap();
+    prepare(normal);
+    let restored = original
+        .replace(
+            "SET gxWindowedResolution \"1920x1080\"",
+            "\tset gxWindowedResolution \"1440x900\"",
+        )
+        .replace(
+            "SET GamePadCursorCentering \"1\"\n",
+            "SET RenderScale \"0.6\"\nSET GamePadCursorCentering \"1\"\n",
+        );
+    assert_eq!(fs::read_to_string(&config).unwrap(), restored);
+    assert!(!journal.exists());
+    prepare(normal);
+    assert_eq!(fs::read_to_string(&config).unwrap(), restored);
+
+    prepare(preset);
+    fs::write(&config, &restored).unwrap();
+    let mut pending: serde_json::Value =
+        serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    pending["applied"] = false.into();
+    fs::write(&journal, pending.to_string()).unwrap();
+    prepare(preset);
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("SET gxFullscreenResolution \"1280x720\"\n")
+    );
+    prepare(normal);
+    assert_eq!(fs::read_to_string(&config).unwrap(), restored);
 }
 
 #[test]
@@ -930,7 +1123,7 @@ fn only_single_steam_sessions_share_the_game_display() {
     let proton = fixture.path().join("Selected Proton");
     let scale = OsStr::new("WINIT_X11_SCALE_FACTOR");
     for display in [PlayDisplay::SteamSingle, PlayDisplay::GamescopeSingle] {
-        let command = companion_command(&game, &proton, &display, None).unwrap();
+        let command = companion_command(&game, &proton, &display, None, None).unwrap();
         let args: Vec<_> = command.get_args().collect();
         assert!(args.ends_with(&[
             OsStr::new("--game-controls"),
@@ -948,7 +1141,7 @@ fn only_single_steam_sessions_share_the_game_display() {
         assert_eq!(env.get(scale), Some(&Some(OsStr::new("1"))));
     }
     let lower = PlayDisplay::SteamLower("/run/gamescope-secondary".into());
-    let bottom = companion_command(&game, &proton, &lower, None).unwrap();
+    let bottom = companion_command(&game, &proton, &lower, None, None).unwrap();
     assert_eq!(bottom.get_args().last(), Some(OsStr::new("gaming-mode")));
     assert!(
         bottom
@@ -956,7 +1149,7 @@ fn only_single_steam_sessions_share_the_game_display() {
             .any(|(k, v)| k == "WAYLAND_DISPLAY"
                 && v == Some(OsStr::new("/run/gamescope-secondary")))
     );
-    let desktop = companion_command(&game, &proton, &PlayDisplay::Companion, None).unwrap();
+    let desktop = companion_command(&game, &proton, &PlayDisplay::Companion, None, None).unwrap();
     assert!(!desktop.get_args().any(|arg| arg == "--display"));
     for command in [bottom, desktop] {
         assert!(!command.get_envs().any(|(key, _)| key == scale));
@@ -964,6 +1157,42 @@ fn only_single_steam_sessions_share_the_game_display() {
             command
                 .get_envs()
                 .any(|(key, value)| { key == "DSF_PROTON" && value == Some(proton.as_os_str()) })
+        );
+    }
+}
+
+#[test]
+fn companion_receives_the_status_path_and_mode_only_for_a_managed_vela_request() {
+    use clap::Parser;
+
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let status = vela::StatusFile {
+        path: fixture.path().join("vela session/npusr.status.json"),
+        mode: vela::Mode::Cunny,
+    };
+    let proton = fixture.path().join("Selected Proton");
+    for request in [None, Some(&status)] {
+        let command =
+            companion_command(&game, &proton, &PlayDisplay::Companion, None, request).unwrap();
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| { key == "DSF_PROTON" && value == Some(proton.as_os_str()) })
+        );
+        let options = crate::Options::try_parse_from(
+            std::iter::once(command.get_program()).chain(command.get_args()),
+        )
+        .unwrap();
+        assert_eq!(
+            options.session_vela_status.as_ref(),
+            request.map(|status| &status.path)
+        );
+        assert_eq!(options.session_vela_mode, request.map(|status| status.mode));
+        assert!(
+            !command
+                .get_envs()
+                .any(|(key, _)| key.to_string_lossy().starts_with("VELA_"))
         );
     }
 }
