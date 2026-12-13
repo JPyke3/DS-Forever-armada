@@ -963,7 +963,11 @@ impl Dashboard {
             .style(highlight)
             .padding([9. * scale, 14. * scale])
             .width(Fill),
-            bottom::Event::TapQuest.into(),
+            if self.guide_card() {
+                Message::OpenPolestar
+            } else {
+                bottom::Event::TapQuest.into()
+            },
         );
         container(
             row![]

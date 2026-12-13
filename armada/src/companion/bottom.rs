@@ -496,6 +496,11 @@ impl Companion {
                 if (self.page == Page::Home || self.display == super::Display::Single)
                     && self.log.world.in_world =>
             {
+                if self.display != super::Display::Single {
+                    return self.visit(super::navigation::Destination::Quests(
+                        crate::rooms::quests::Tab::Log,
+                    ));
+                }
                 let scene = self.dashboard.scene();
                 let character = bottom.character.clone();
                 if bottom.layout().docks(scene).card_size != CardSize::Large {
@@ -1087,6 +1092,42 @@ fn stepper(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tapping_the_home_objective_opens_quests_without_changing_legacy_layouts() {
+        use crate::companion::{Display, REFERENCE_LAYOUT_SIZE, navigation::Destination};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bottom-screen.json");
+        let profile = r#"{"default_home":{"bag_dock":"Map","chat_side":"Left","quest":"On map","rest":"Thin row","combat_docks":{"quest":"Above chat"},"party_docks":{"quest":"Under party"}}}"#;
+        std::fs::write(&file, profile).unwrap();
+        let mut settings = settings::State::new();
+        settings.bottom = State::new(&dir.path().join("companion-settings.json"));
+        let (mut app, _) = Companion::new(
+            dir.path().into(),
+            Display::Windowed,
+            Display::Windowed,
+            dir.path().into(),
+            false,
+            None,
+            REFERENCE_LAYOUT_SIZE,
+            settings,
+        );
+        app.log.world.in_world = true;
+        app.log.world.fields = serde_json::json!({
+            "quests": {"focus":23,"list":[{"id":23,"title":"Delivery","watch":1}]}
+        });
+        app.dashboard.update(
+            &app.log.world.fields,
+            &app.log.world.docs,
+            std::time::Instant::now(),
+        );
+        let _ = app.update(Event::TapQuest.into());
+        assert_eq!(
+            app.destination(),
+            Destination::Quests(crate::rooms::quests::Tab::Log)
+        );
+        assert_eq!(std::fs::read_to_string(file).unwrap(), profile);
+    }
 
     #[test]
     fn idle_wing_choices_keep_the_saved_layout_names() {
