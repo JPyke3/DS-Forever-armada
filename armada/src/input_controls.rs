@@ -85,6 +85,7 @@ struct Tap {
 
 enum Request {
     Tap(Tap),
+    TapSequence(Vec<Tap>),
     GameMenuKey {
         pressed: SystemTime,
         expires: SystemTime,
@@ -179,6 +180,21 @@ impl InputControls {
             };
             match request {
                 Request::Tap(tap) => bound.post(tap.aim, tap.published, tap.expires),
+                Request::TapSequence(taps) => {
+                    let Some(first) = taps.first() else {
+                        return Err(io::Error::other("Empty WoW input sequence."));
+                    };
+                    if taps
+                        .iter()
+                        .any(|t| t.published != first.published || t.expires != first.expires)
+                    {
+                        return Err(io::Error::other(
+                            "WoW input timing changed during the sequence.",
+                        ));
+                    }
+                    let cells: Vec<_> = taps.iter().map(|t| t.aim).collect();
+                    bound.post_sequence(&cells, first.published, first.expires)
+                }
                 Request::GameMenuKey { pressed, expires } => {
                     bound.post_key(TouchKey::Escape, pressed, expires)
                 }

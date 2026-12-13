@@ -25,6 +25,7 @@ use std::{
 };
 
 const POST_TIME: Duration = Duration::from_secs(3);
+const MAX_ROW_CELLS: usize = 24;
 const PATH_CHARS: usize = 1024;
 const PATH_OFFSET: usize = 56;
 const PACKET_SIZE: usize = PATH_OFFSET + 2 * PATH_CHARS;
@@ -508,14 +509,57 @@ impl WinePost {
             bytes.copy_from_slice(&coordinate.to_le_bytes());
         }
 
+        self.run_packet(&packet, POST_TIME)
+    }
+
+    pub(crate) fn post_sequence(
+        &self,
+        cells: &[TouchAim],
+        published: SystemTime,
+        expires: SystemTime,
+    ) -> io::Result<()> {
+        self.check_server()?;
+        let Some(first) = cells.first() else {
+            return Err(io::Error::other("Empty WoW input sequence."));
+        };
+        if cells.len() > MAX_ROW_CELLS
+            || cells.iter().any(|cell| {
+                cell.top != first.top
+                    || cell.bottom != first.bottom
+                    || cell.width != first.width
+                    || cell.height != first.height
+            })
+        {
+            return Err(io::Error::other(
+                "WoW input sequence does not fit one TapPad row.",
+            ));
+        }
+        let mut packet = make_packet(published, expires, &self.process.game_path)?.to_vec();
+        packet[16..20].copy_from_slice(b"DSFR");
+        packet[20..24].copy_from_slice(&(cells.len() as u32).to_le_bytes());
+        packet[24..28].copy_from_slice(&first.width.to_le_bytes());
+        packet[28..32].copy_from_slice(&first.height.to_le_bytes());
+        packet[32..40].copy_from_slice(&first.top.to_le_bytes());
+        packet[40..48].copy_from_slice(&first.bottom.to_le_bytes());
+        for cell in cells {
+            packet.extend_from_slice(&cell.left.to_le_bytes());
+            packet.extend_from_slice(&cell.right.to_le_bytes());
+        }
+        let remaining = expires
+            .duration_since(SystemTime::now())
+            .map_err(io::Error::other)?;
+        self.run_packet(&packet, remaining.min(Duration::from_secs(8)) + POST_TIME)
+    }
+
+    fn run_packet(&self, packet: &[u8], timeout: Duration) -> io::Result<()> {
         let directory = tempfile::Builder::new()
             .prefix(".dsf-input-")
             .tempdir_in(self.compatibility_data())?;
         let pipe = directory.path().join("input");
         let mut channel = open_fifo(&pipe)?;
-        write_packet(&mut channel, &packet)?;
+        write_packet(&mut channel, packet)?;
         let mut helper = self.spawn_helper(&pipe)?;
-        let status = wait_with_timeout(&mut helper.0, POST_TIME)?;
+        let status = wait_with_timeout(&mut helper.0, timeout)?;
         match status.code() {
             Some(0) => Ok(()),
             Some(2) => Err(io::Error::other(
@@ -761,7 +805,7 @@ fn make_packet(
     Ok(packet)
 }
 
-fn write_packet(channel: &mut File, packet: &[u8; PACKET_SIZE]) -> io::Result<()> {
+fn write_packet(channel: &mut File, packet: &[u8]) -> io::Result<()> {
     if channel.write(packet)? == packet.len() {
         Ok(())
     } else {

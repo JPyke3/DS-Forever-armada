@@ -208,7 +208,7 @@ impl Fixture {
     fn receive(&mut self) -> Tap {
         match self.receive_request() {
             Request::Tap(tap) => tap,
-            Request::GameMenuKey { .. } => panic!("expected a tap"),
+            _ => panic!("expected a tap"),
         }
     }
 
