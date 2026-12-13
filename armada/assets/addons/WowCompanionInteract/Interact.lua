@@ -2382,6 +2382,18 @@ end
 
 -- Make Space's tiles, with where each one is drawn ({ c, r }: its column and its row, a bag starting a new row)
 function N.msZone(sp)
+    if LOOT.armada() then
+        local z = navZone("msgrid", 5)
+        z.pageSize = z.cols * 5
+        for _, e in ipairs(sp.bags or {}) do
+            for _, it in ipairs(e.items) do
+                if it.id and it.count and it.quality then
+                    navAdd(z, "bag " .. e.bag .. " " .. it.slot .. " " .. it.id)
+                end
+            end
+        end
+        return z
+    end
     local z = navZone("msgrid", N.MS_COLS)
     N.msPos = {}
     local row = 0
@@ -8913,7 +8925,8 @@ function N.sync(open, doc)
         N.stickSync(N.mode and not (doc and doc.loot))
         if N.holding and not G.holder then
             -- the trainer's Settings menu is on SELECT (the user, 2026-10-09: Start opens the pause wheel from every room and pop-up)
-            local want = (doc and doc.trainer) and { PADBACK = true }
+            local want = (N.armadaModal and LOOT.on()) and { PADLTRIGGER = true, PADRTRIGGER = true }
+                or (doc and doc.trainer) and { PADBACK = true }
                 or (doc and doc.bank and doc.bank.account) and { PADLSHOULDER = true, PADRSHOULDER = true }
                 or (doc and doc.mail) and { PADLSHOULDER = true, PADRSHOULDER = true }
                 -- i168: the Sell form's Post is START (the user's pick "Start / Menu"), with the tab row's L / R
@@ -9183,6 +9196,21 @@ function N.move(dir)
         return
     end
     if name == "msgrid" then
+        if LOOT.rare then return end
+        if z.pageSize then
+            local start = ii - (ii - 1) % z.pageSize
+            local col = (ii - 1) % z.cols
+            local index
+            if dir == "prev" then index = ii - z.pageSize
+            elseif dir == "next" and start + z.pageSize <= #z.items then index = math.min(ii + z.pageSize, #z.items)
+            elseif dir == "left" and col > 0 then index = ii - 1
+            elseif dir == "right" and col < z.cols - 1 then index = ii + 1
+            elseif dir == "down" and ii + z.cols < start + z.pageSize then index = ii + z.cols
+            elseif dir == "up" and ii - z.cols >= start then index = ii - z.cols
+            elseif dir == "up" and start == 1 and navZoneNamed("msde") then N.cur = "lootde" end
+            if index and z.items[index] then N.cur = z.items[index].id end
+            return
+        end
         -- Make Space: to the tile drawn that way (never across the end of a row; up / down to the nearest column)
         local me = N.msPos and N.msPos[N.cur]
         if not me then return end
@@ -9775,6 +9803,10 @@ local function padPress(key, down, via)
     end
     N.last, N.via = key, via
     local dir = PAD_DIR[key]
+    if N.armadaModal and LOOT.on() and N.npcExtra[key] then
+        if key == "PADLTRIGGER" then dir = "prev"
+        elseif key == "PADRTRIGGER" then dir = "next" end
+    end
     if dir then
         if not down then return end
         if N.xHold then

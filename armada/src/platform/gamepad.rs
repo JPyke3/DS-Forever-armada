@@ -34,28 +34,46 @@ pub(crate) enum PadButton {
     Right,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TriggerLayer {
+    #[default]
     Base,
     Left,
     Right,
     Both,
 }
 
-pub(crate) fn trigger_layers() -> Subscription<Option<TriggerLayer>> {
-    Subscription::run(trigger_layer_stream)
+impl TriggerLayer {
+    pub(crate) fn from_held(left: bool, right: bool) -> Self {
+        match (left, right) {
+            (false, false) => Self::Base,
+            (true, false) => Self::Left,
+            (false, true) => Self::Right,
+            (true, true) => Self::Both,
+        }
+    }
 }
 
-fn trigger_layer_stream() -> impl Stream<Item = Option<TriggerLayer>> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PadModifiers {
+    pub(crate) triggers: TriggerLayer,
+    pub(crate) shoulders: [bool; 2],
+}
+
+pub(crate) fn pad_modifiers() -> Subscription<Option<PadModifiers>> {
+    Subscription::run(pad_modifier_stream)
+}
+
+fn pad_modifier_stream() -> impl Stream<Item = Option<PadModifiers>> {
     let steam = crate::launch::launched_by_steam();
     stream::unfold(
         (EvdevPads::new(), None),
         move |(mut pads, previous)| async move {
             loop {
                 pads.poll(None);
-                let layer = pads.trigger_layer(steam);
-                if layer != previous {
-                    return Some((layer, (pads, layer)));
+                let modifiers = pads.modifiers(steam);
+                if modifiers != previous {
+                    return Some((modifiers, (pads, modifiers)));
                 }
                 tokio::time::sleep(if pads.devices.is_empty() {
                     pads.scan_at.saturating_duration_since(Instant::now())
@@ -347,7 +365,7 @@ impl PadControls {
 struct EvdevPad {
     device: Device,
     controls: PadControls,
-    triggers: Option<PadTriggers>,
+    modifiers: Option<PadModifierControls>,
 }
 
 const GAMEPAD_KEYS: [KeyCode; 2] = [KeyCode::BTN_SOUTH, KeyCode::BTN_EAST];
@@ -409,11 +427,11 @@ impl EvdevPad {
             controls.axes.insert(axis, range);
             controls.event(evdev::AbsoluteAxisEvent::new(axis, range.value()).into());
         }
-        let triggers = PadTriggers::new(keys, &down, &controls.axes);
+        let modifiers = PadModifierControls::new(keys, &down, &controls.axes);
         Some(Self {
             device,
             controls,
-            triggers,
+            modifiers,
         })
     }
 
@@ -426,8 +444,8 @@ impl EvdevPad {
                     {
                         queue.lock().unwrap().evdev_press(button, event.timestamp());
                     }
-                    if let Some(triggers) = &mut self.triggers {
-                        triggers.observe(event);
+                    if let Some(modifiers) = &mut self.modifiers {
+                        modifiers.observe(event);
                     }
                 }
                 true
@@ -474,7 +492,7 @@ impl EvdevPads {
         self.devices.retain(|_, pad| pad.poll(queue));
     }
 
-    fn trigger_layer(&self, steam: bool) -> Option<TriggerLayer> {
+    fn modifiers(&self, steam: bool) -> Option<PadModifiers> {
         let pad = match self.devices.len() {
             0 => None,
             1 => self.devices.values().next(),
@@ -485,7 +503,7 @@ impl EvdevPads {
                     .values()
                     .find(|pad| pad.device.name() == Some(route::MIRROR_NAME))
                 {
-                    return mirror.triggers.as_ref().map(PadTriggers::layer);
+                    return mirror.modifiers.as_ref().map(PadModifierControls::snapshot);
                 }
                 let mut virtual_pads = self.devices.values().filter(|pad| {
                     let id = pad.device.input_id();
@@ -496,7 +514,7 @@ impl EvdevPads {
             }
             _ => None,
         }?;
-        pad.triggers.as_ref().map(PadTriggers::layer)
+        pad.modifiers.as_ref().map(PadModifierControls::snapshot)
     }
 }
 
@@ -508,12 +526,15 @@ async fn receive_evdev(queue: Arc<Mutex<PadQueue>>) {
     }
 }
 
-struct PadTriggers {
+const SHOULDER_KEYS: [KeyCode; 2] = [KeyCode::BTN_TL, KeyCode::BTN_TR];
+
+struct PadModifierControls {
     left: Trigger,
     right: Trigger,
+    shoulders: [bool; 2],
 }
 
-impl PadTriggers {
+impl PadModifierControls {
     fn new(
         keys: &evdev::AttributeSetRef<KeyCode>,
         down: &evdev::AttributeSetRef<KeyCode>,
@@ -535,6 +556,7 @@ impl PadTriggers {
                 down,
                 axes,
             )?,
+            shoulders: SHOULDER_KEYS.map(|key| down.contains(key)),
         })
     }
 
@@ -542,14 +564,17 @@ impl PadTriggers {
         let event = event.destructure();
         self.left.observe(&event);
         self.right.observe(&event);
+        if let EventSummary::Key(_, key, value @ (0 | 1)) = event
+            && let Some(side) = SHOULDER_KEYS.iter().position(|&shoulder| shoulder == key)
+        {
+            self.shoulders[side] = value == 1;
+        }
     }
 
-    fn layer(&self) -> TriggerLayer {
-        match (self.left.down, self.right.down) {
-            (false, false) => TriggerLayer::Base,
-            (true, false) => TriggerLayer::Left,
-            (false, true) => TriggerLayer::Right,
-            (true, true) => TriggerLayer::Both,
+    fn snapshot(&self) -> PadModifiers {
+        PadModifiers {
+            triggers: TriggerLayer::from_held(self.left.down, self.right.down),
+            shoulders: self.shoulders,
         }
     }
 }
@@ -1041,9 +1066,9 @@ mod tests {
         keys.insert(Key::BTN_TR2);
         let mut down = evdev::AttributeSet::new();
         down.insert(Key::BTN_TR2);
-        let mut triggers = PadTriggers::new(&keys, &down, &HashMap::new()).unwrap();
+        let mut triggers = PadModifierControls::new(&keys, &down, &HashMap::new()).unwrap();
         let mut navigation = PadControls::default();
-        assert_eq!(triggers.layer(), Right);
+        assert_eq!(triggers.snapshot().triggers, Right);
         for (code, value, expected) in [
             (Key::BTN_TL2, 1, Both),
             (Key::BTN_TL2, 2, Both),
@@ -1053,7 +1078,40 @@ mod tests {
         ] {
             let event = evdev::KeyEvent::new(code, value).into();
             triggers.observe(event);
-            assert_eq!(triggers.layer(), expected);
+            assert_eq!(triggers.snapshot().triggers, expected);
+            assert_eq!(navigation.event(event), None);
+        }
+    }
+
+    #[test]
+    fn shoulder_snapshots_follow_digital_edges_without_navigation() {
+        use KeyCode as Key;
+        let mut keys = evdev::AttributeSet::new();
+        for key in [Key::BTN_TL, Key::BTN_TR, Key::BTN_TL2, Key::BTN_TR2] {
+            keys.insert(key);
+        }
+        let mut down = evdev::AttributeSet::new();
+        down.insert(Key::BTN_TL);
+        let mut controls = PadModifierControls::new(&keys, &down, &HashMap::new()).unwrap();
+        let mut navigation = PadControls::default();
+        assert_eq!(controls.snapshot().shoulders, [true, false]);
+        for (key, value, shoulders, triggers) in [
+            (Key::BTN_TR, 1, [true, true], TriggerLayer::Base),
+            (Key::BTN_TR2, 1, [true, true], TriggerLayer::Right),
+            (Key::BTN_TR, 2, [true, true], TriggerLayer::Right),
+            (Key::BTN_TL, 0, [false, true], TriggerLayer::Right),
+            (Key::BTN_TR, 0, [false, false], TriggerLayer::Right),
+            (Key::BTN_TR2, 0, [false, false], TriggerLayer::Base),
+        ] {
+            let event = evdev::KeyEvent::new(key, value).into();
+            controls.observe(event);
+            assert_eq!(
+                controls.snapshot(),
+                PadModifiers {
+                    shoulders,
+                    triggers
+                }
+            );
             assert_eq!(navigation.event(event), None);
         }
     }
@@ -1065,14 +1123,14 @@ mod tests {
         let axes = HashMap::from([(Axis::ABS_Z, centered), (Axis::ABS_RZ, centered)]);
         let mut keys = evdev::AttributeSet::new();
         let down = evdev::AttributeSet::new();
-        assert!(PadTriggers::new(&keys, &down, &axes).is_none());
+        assert!(PadModifierControls::new(&keys, &down, &axes).is_none());
 
         keys.insert(KeyCode::BTN_TL2);
         keys.insert(KeyCode::BTN_TR2);
-        let mut triggers = PadTriggers::new(&keys, &down, &axes).unwrap();
-        assert_eq!(triggers.layer(), TriggerLayer::Base);
+        let mut triggers = PadModifierControls::new(&keys, &down, &axes).unwrap();
+        assert_eq!(triggers.snapshot().triggers, TriggerLayer::Base);
         triggers.observe(evdev::KeyEvent::new(KeyCode::BTN_TL2, 1).into());
-        assert_eq!(triggers.layer(), TriggerLayer::Left);
+        assert_eq!(triggers.snapshot().triggers, TriggerLayer::Left);
     }
 
     #[test]
@@ -1089,7 +1147,7 @@ mod tests {
                 (left, AbsInfo::new(100, 100, 1100, 0, 0, 0)),
                 (right, AbsInfo::new(0, 0, 255, 0, 0, 0)),
             ]);
-            let mut triggers = PadTriggers::new(&keys, &keys, &axes).unwrap();
+            let mut triggers = PadModifierControls::new(&keys, &keys, &axes).unwrap();
             for (code, value, expected) in [
                 (left, 599, Base),
                 (left, 600, Left),
@@ -1100,7 +1158,7 @@ mod tests {
                 (right, 0, Base),
             ] {
                 triggers.observe(evdev::AbsoluteAxisEvent::new(code, value).into());
-                assert_eq!(triggers.layer(), expected);
+                assert_eq!(triggers.snapshot().triggers, expected);
             }
         }
     }

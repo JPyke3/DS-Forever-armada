@@ -6,6 +6,41 @@ use iced::{Degrees, Shadow, color, gradient::Linear};
 
 const CLOSE: Message = Message::BagBrowse(Event::Show(Sheet::Items));
 
+impl RoomState {
+    pub(crate) fn space_bags<'a>(
+        &self,
+        space: &SpaceWindow,
+        fields: &Value,
+        assets: &std::path::Path,
+        glyphs: Glyphs,
+        animate: bool,
+    ) -> Pane<'a> {
+        let spread = Spread::space(space, fields);
+        let Some(entry) = spread.selected() else {
+            return container(note(tr("No items to delete.")))
+                .center(Fill)
+                .into();
+        };
+        let art = self.art(assets);
+        let select = |index| space.look(index).map(Message::SpaceLook);
+        let grid = spread.grid(&art, false, animate, space.current.is_some(), select);
+        let pager = spread.pager(None, glyphs, true, select);
+        let preview = if space.current.is_some() {
+            entry.preview(&art, None)
+        } else {
+            container(note(tr("Select an item"))).center(Fill).into()
+        };
+        overview(grid, preview, pager)
+    }
+}
+
+fn overview<'a>(grid: Pane<'a>, preview: Pane<'a>, pager: Pane<'a>) -> Pane<'a> {
+    let side = column![preview, container(pager).padding([0, 12])]
+        .width(Length::FillPortion(49))
+        .height(Fill);
+    row![grid, side].height(Fill).into()
+}
+
 pub(in crate::rooms) fn page<'a>(
     fields: &'a Value,
     art: &Art,
@@ -15,18 +50,120 @@ pub(in crate::rooms) fn page<'a>(
     animate: bool,
 ) -> Pane<'a> {
     let actions = BagActions::new(fields, controls);
-    if game_owns_view(&actions) {
-        return bags(fields, art, state, controls, display).page();
+    if let Some(bulk) = actions.disenchant(art, display) {
+        return bulk;
+    }
+    if let Some(dialog) = actions.dialog() {
+        let card = column![]
+            .push_maybe(
+                state
+                    .search
+                    .is_open()
+                    .then(|| state.search.field(tr("Search"), false)),
+            )
+            .push(dialog)
+            .push_maybe(actions.status().map(note))
+            .spacing(10);
+        return surface(pane_scroll(card), Surface::Detail).into();
+    }
+    if actions.trash_active() || actions.carrying() {
+        let spread = Spread::slots(&actions);
+        let current = spread
+            .selected()
+            .filter(|e| Some(e.key) == live_key(&actions));
+        let select = |index: usize| {
+            let key = spread.entries[index].key;
+            if Some(key) == live_key(&actions) {
+                actions.slot_action()
+            } else {
+                actions.select(key.0, key.1)
+            }
+        };
+        let grid = spread.grid(art, false, animate, current.is_some(), select);
+        let pager = spread.pager(None, display.glyphs, true, select);
+        let preview = match current {
+            Some(entry) => entry.preview(art, None),
+            None => container(note(tr("Select an item"))).center(Fill).into(),
+        };
+        let bar = if actions.carrying() {
+            row![
+                heading(tr("Move item")).width(Fill),
+                actions.button("Cancel", Action::Drop)
+            ]
+        } else {
+            row![
+                heading(tr("Destroy mode")).width(Fill),
+                actions.button("Suggested", Action::Suggested),
+                actions.trash_button(display)
+            ]
+        };
+        return column![
+            bar.spacing(8).align_y(Alignment::Center),
+            overview(grid, preview, pager)
+        ]
+        .push_maybe(actions.status().map(note))
+        .spacing(6)
+        .height(Fill)
+        .into();
     }
     let browser = &state.browse;
-    if browser.sheet == Sheet::Options {
-        return bags(fields, art, state, controls, display).page();
-    }
     let spread = Spread::new(state, &actions);
     match browser.sheet {
         Sheet::Filter(group) => return filters(&spread, group, state),
-        Sheet::Inspect(key) => {
-            let Some(entry) = spread.entries.iter().find(|e| e.key == key) else {
+        Sheet::Options { item, focus, .. } => {
+            let entry = item.and_then(|s| spread.matching(s));
+            let options = options(browser, &actions, entry);
+            let mut menu = column![
+                row![
+                    heading(tr("Options")).width(Fill),
+                    press(action(text(tr("Back")), false), CLOSE)
+                ]
+                .align_y(Alignment::Center),
+            ]
+            .height(Fill)
+            .spacing(6);
+            for (row_index, pair) in options.chunks(2).enumerate() {
+                let mut line = row![].spacing(5).height(Fill);
+                for (offset, choice) in pair.iter().enumerate() {
+                    let enabled = choice.message.is_some();
+                    let label =
+                        style::title(tr(choice.label), 20., if enabled { INK } else { MUTED });
+                    let face = style::tile(label, row_index * 2 + offset == focus);
+                    let control: Pane<'a> = match choice.message.clone() {
+                        Some(message) => focus::confirm_button(face, message),
+                        None => face.into(),
+                    };
+                    line = line.push(control);
+                }
+                if pair.len() == 1 {
+                    line = line.push(Space::with_width(Fill));
+                }
+                menu = menu.push(line);
+            }
+            let preview = match entry {
+                Some(entry) => entry.preview(art, Some(entry.inspect())),
+                None if item.is_some() => {
+                    container(note(tr("The item is no longer in that slot.")))
+                        .center(Fill)
+                        .into()
+                }
+                None => container(note(tr("No bag items"))).center(Fill).into(),
+            };
+            return column![
+                row![
+                    container(preview).width(Length::FillPortion(44)),
+                    menu.width(Length::FillPortion(56))
+                ]
+                .spacing(12)
+                .height(Fill),
+            ]
+            .push_maybe(actions.status().map(note))
+            .spacing(6)
+            .height(Fill)
+            .into();
+        }
+        Sheet::Inspect(selected) => {
+            let Some(entry) = spread.matching(selected) else {
                 return panel(
                     column![
                         note(tr("The item is no longer in that slot.")),
@@ -63,7 +200,8 @@ pub(in crate::rooms) fn page<'a>(
             results = results.push(note(tr("No items match your search.")));
         }
         for entry in &spread.entries {
-            results = results.push(container(entry.tile(art, true, false)).height(60));
+            results = results
+                .push(container(entry.tile(art, true, false, Some(entry.select()))).height(60));
         }
         return column![bar, pane_scroll(results)]
             .spacing(6)
@@ -71,19 +209,23 @@ pub(in crate::rooms) fn page<'a>(
             .into();
     }
     let pager = spread.pager(
-        browser.filter,
+        Some(browser.filter),
         display.glyphs,
         !browser.details && spread.selected().is_some(),
+        |i| Some(spread.entries[i].select()),
     );
     let content: Pane<'_> = if let Some(entry) = spread.selected() {
-        let grid = spread.grid(art, browser.details, animate);
+        let grid = spread.grid(art, browser.details, animate, true, |i| {
+            Some(if i == spread.index {
+                spread.entries[i].inspect()
+            } else {
+                spread.entries[i].select()
+            })
+        });
         if browser.details {
             column![grid, pager].height(Fill).into()
         } else {
-            let side = column![entry.preview(art), container(pager).padding([0, 12])]
-                .width(Length::FillPortion(49))
-                .height(Fill);
-            row![grid, side].height(Fill).into()
+            overview(grid, entry.preview(art, Some(entry.inspect())), pager)
         }
     } else {
         let label = if !doc["items"].is_array() {
@@ -145,23 +287,37 @@ fn filters<'a>(spread: &Spread<'_>, group: Group, state: &'a BagState) -> Pane<'
 }
 
 impl Spread<'_> {
-    fn pager<'a>(&self, group: Group, glyphs: Glyphs, stacked: bool) -> Pane<'a> {
+    fn pager<'a>(
+        &self,
+        group: Option<Group>,
+        glyphs: Glyphs,
+        stacked: bool,
+        select: impl Fn(usize) -> Option<Message>,
+    ) -> Pane<'a> {
         let turn = |next| {
             self.turn(next)
-                .map(|key| (String::new(), Event::Select(key).into()))
+                .and_then(&select)
+                .map(|message| (String::new(), message))
         };
         style::Pager {
             glyphs,
             turns: [turn(false), turn(true)],
-            filter: group.label(),
-            open: Some(Event::Show(Sheet::Filter(group)).into()),
+            filter: group.unwrap_or_default().label(),
+            open: group.map(|group| Event::Show(Sheet::Filter(group)).into()),
             page: self.page(),
             total: self.entries.len(),
         }
         .view(stacked)
     }
 
-    fn grid<'a>(&self, art: &Art, details: bool, animate: bool) -> Pane<'a> {
+    fn grid<'a>(
+        &self,
+        art: &Art,
+        details: bool,
+        animate: bool,
+        focused: bool,
+        select: impl Fn(usize) -> Option<Message>,
+    ) -> Pane<'a> {
         let page = self.page();
         let gap = if details { 0. } else { 3.5 };
         let mut grid = column![].spacing(gap).height(Fill);
@@ -170,7 +326,12 @@ impl Spread<'_> {
             for col in 0..self.cols {
                 let index = page.start + row_index * self.cols + col;
                 if let Some(entry) = self.entries.get(index) {
-                    line = line.push(entry.tile(art, details, self.index == index));
+                    line = line.push(entry.tile(
+                        art,
+                        details,
+                        focused && self.index == index,
+                        select(index),
+                    ));
                 } else {
                     line = line.push(Space::new(Fill, Fill));
                 }
@@ -214,7 +375,12 @@ enum Icon {
 
 impl Entry<'_> {
     fn name(&self) -> String {
-        or(word(&self.item["name"]), || tr("Unknown item").into())
+        if self.item.is_null() {
+            return tr("Empty slot").into();
+        }
+        or(word(&self.item["name"]), || {
+            or(word(&self.metadata["name"]), || tr("Unknown item").into())
+        })
     }
 
     fn bag_name(&self) -> String {
@@ -239,7 +405,7 @@ impl Entry<'_> {
             Some(3) => color("#6dbaff"),
             Some(4) => color("#cf8fff"),
             Some(q) => color(ITEM_QUALITY[q]),
-            None if is_quest(self.item) => color!(0xffdb60),
+            None if is_quest(self.metadata) => color!(0xffdb60),
             None => INK,
         }
     }
@@ -260,8 +426,11 @@ impl Entry<'_> {
             ),
             _ => tint,
         };
-        let icon: Pane<'a> = if let Some(icon) = art.icon(icon_id(&self.item["icon"])) {
-            container(image(skin::icon::tinted(icon, rim)))
+        let id = icon_id(&self.item["icon"]).or_else(|| icon_id(&self.metadata["icon"]));
+        let icon: Pane<'a> = if self.item.is_null() {
+            Space::new(size, size).into()
+        } else if let Some(icon) = art.bag_icon(id, rim) {
+            container(image(icon))
                 .max_width(size)
                 .max_height(size)
                 .into()
@@ -285,9 +454,9 @@ impl Entry<'_> {
                     .align_bottom(Fill),
             );
         }
-        if is_quest(self.item) {
+        if is_quest(self.metadata) {
             layers = layers.push(container(heading("!").size(18)).padding([0, 3]));
-            if quest_marked(self.item) {
+            if quest_marked(self.metadata) {
                 layers = layers.push(quest_dot());
             }
         }
@@ -308,14 +477,23 @@ impl Entry<'_> {
         .into()
     }
 
-    fn tile<'a>(&self, art: &Art, details: bool, selected: bool) -> Pane<'a> {
-        let event = if selected {
-            Event::Show(Sheet::Inspect(self.key))
-        } else {
-            Event::Select(self.key)
-        };
+    fn inspect(&self) -> Message {
+        Event::Show(Sheet::Inspect(self.selection())).into()
+    }
+
+    fn select(&self) -> Message {
+        Event::Select(self.key).into()
+    }
+
+    fn tile<'a>(
+        &self,
+        art: &Art,
+        details: bool,
+        selected: bool,
+        event: Option<Message>,
+    ) -> Pane<'a> {
         let tile = if details {
-            let subtitle = joined([self.group.label().to_owned(), self.bag_name()]);
+            let subtitle = joined([Group::of(self.metadata).label().to_owned(), self.bag_name()]);
             let words = column![
                 style::title(&self.name(), 20.3, self.tint()),
                 style::shadowed(|| style::label(&subtitle, 13.4), color!(0xeadcc6)),
@@ -351,10 +529,13 @@ impl Entry<'_> {
                     }
                 })
         };
-        press(tile, event.into())
+        match event {
+            Some(message) => focus::confirm_button(tile, message),
+            None => tile.into(),
+        }
     }
 
-    fn preview<'a>(&self, art: &Art) -> Pane<'a> {
+    fn preview<'a>(&self, art: &Art, event: Option<Message>) -> Pane<'a> {
         let quality = self.quality().map_or("", |q| {
             tr([
                 "Poor",
@@ -368,11 +549,15 @@ impl Entry<'_> {
                 "WoW Token",
             ][q])
         });
-        let caption = joined([quality.to_owned(), self.group.label().into()]);
-        let description = or(word(&self.item["desc"]), || {
-            joined([word(&self.item["itype"]), word(&self.item["isub"])])
+        let caption = if self.item.is_null() {
+            String::new()
+        } else {
+            joined([quality.to_owned(), Group::of(self.metadata).label().into()])
+        };
+        let description = or(word(&self.metadata["desc"]), || {
+            joined([word(&self.metadata["itype"]), word(&self.metadata["isub"])])
         });
-        let info = joined([item_level(self.item), stack_size(self.item)]);
+        let info = joined([item_level(self.metadata), stack_size(self.item)]);
         let name = self.name();
         let place = self.place();
         let body = column![
@@ -416,20 +601,21 @@ impl Entry<'_> {
         ))
         .align_x(Alignment::Center)
         .spacing(7);
-        press(
-            button(container(body).center(Fill))
-                .padding(iced::Padding::new(12.).bottom(0.))
-                .width(Fill)
-                .height(Fill)
-                .clip(true)
-                .style(|theme, status| button::Style {
-                    text_color: skin::colors(theme).text,
-                    background: (status == button::Status::Hovered)
-                        .then(|| skin::colors(theme).raised.into()),
-                    ..Default::default()
-                }),
-            Event::Show(Sheet::Inspect(self.key)).into(),
-        )
+        let face = button(container(body).center(Fill))
+            .padding(iced::Padding::new(12.).bottom(0.))
+            .width(Fill)
+            .height(Fill)
+            .clip(true)
+            .style(|theme, status| button::Style {
+                text_color: skin::colors(theme).text,
+                background: (status == button::Status::Hovered)
+                    .then(|| skin::colors(theme).raised.into()),
+                ..Default::default()
+            });
+        match event {
+            Some(message) => focus::confirm_button(face, message),
+            None => face.into(),
+        }
     }
 }
 

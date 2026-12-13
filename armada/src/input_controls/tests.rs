@@ -1736,6 +1736,126 @@ fn bag_ctl(seq: u32, mode: &str) -> Value {
     })
 }
 
+impl InputControls {
+    pub(crate) fn bag_test_session() -> (Self, Value) {
+        let now = SystemTime::now();
+        let mut controls = Self::with_transport(now - seconds(2), |_| Ok(())).unwrap();
+        let line = wire(1, 1, 1, now - seconds(1), "{}");
+        let ctl = bag_ctl(1, "grid");
+        for doc in [bag_test_hub(), json!({"type":"bagsctl","ctl":ctl})] {
+            controls.observe(doc.as_object().unwrap(), line.as_bytes());
+        }
+        (controls, json!({"bags":bag_test_items(), "bagsctl":ctl}))
+    }
+}
+
+#[test]
+fn bag_inspect_accept_uses_the_displayed_action_and_rejects_replacements() {
+    use crate::companion::icons::LiveIcons;
+    use crate::platform::PadButton::Accept;
+    use crate::rooms::{Message, RoomState};
+    use crate::world::World;
+    let (transport, fields) = InputControls::bag_test_session();
+    let mut world = World::default();
+    world.live_bags = true;
+    world.fields = fields;
+    let mut rooms = RoomState::new(
+        std::rc::Rc::new(LiveIcons::new(false)),
+        Default::default(),
+        Default::default(),
+    );
+    let controls = Some(&transport);
+    let inspect = rooms
+        .bag_press(PadPress::Navigate(Accept), &world, controls)
+        .unwrap();
+    let _ = rooms.update(inspect, &world, None);
+    let accept = |world: &World| match rooms.bag_press(PadPress::Navigate(Accept), world, controls)
+    {
+        Some(Message::BagCommand(intent)) => Some(intent),
+        None => None,
+        other => panic!("unexpected item action: {other:?}"),
+    };
+    assert_eq!(rooms.bag_commands(&world, controls).a, Some("Use"));
+    let use_item = accept(&world).unwrap();
+    assert!(transport.can_bag_action(use_item, &world.fields["bags"]));
+    world.fields["bags"]["ctx"] = json!("merchant");
+    assert_eq!(rooms.bag_commands(&world, controls).a, Some("Sell"));
+    assert!(!transport.can_bag_action(use_item, &world.fields["bags"]));
+    assert!(accept(&world).is_some());
+    world.fields["bags"]["items"][0]["noValue"] = json!(true);
+    assert!(accept(&world).is_none());
+    world.fields["bags"]["ctx"] = Value::Null;
+    world.fields["bags"]["items"][0]["id"] = json!(999);
+    assert!(accept(&world).is_none());
+    assert!(rooms.bag_commands(&world, controls).a.is_none());
+}
+
+#[test]
+fn bag_options_wait_for_the_grid_and_sync_only_the_original_item() {
+    use crate::companion::icons::LiveIcons;
+    use crate::platform::PadButton::{Accept, Down, Right};
+    use crate::rooms::{Message, RoomState};
+    use crate::world::World;
+
+    let mut fixture = Fixture::starting(SystemTime::now() - seconds(2));
+    fixture.observe(bag_test_hub());
+    let mut world = World::default();
+    world.live_bags = true;
+    world.fields = json!({"bags":bag_test_items()});
+    let mut rooms = RoomState::new(
+        std::rc::Rc::new(LiveIcons::new(false)),
+        Default::default(),
+        Default::default(),
+    );
+    for press in [PadPress::FaceLeft, PadPress::Navigate(Down)] {
+        let event = rooms
+            .bag_press(press, &world, Some(&fixture.controls))
+            .unwrap();
+        let _ = rooms.update(event, &world, Some(&mut fixture.controls));
+    }
+    assert!(rooms.bag_slot_sync(&world, &fixture.controls).is_none());
+    let mut ctl = bag_ctl(1, "grid");
+    ctl["cur"]["slot"] = json!(3);
+    ctl["cursorItem"] = Value::Null;
+    fixture.observe(json!({"type":"bagsctl","ctl":ctl}));
+    world.fields["bagsctl"] = ctl;
+    assert!(
+        rooms
+            .bag_press(PadPress::Navigate(Accept), &world, Some(&fixture.controls))
+            .is_none()
+    );
+    let Some(Message::BagCommand(sync)) = rooms.bag_slot_sync(&world, &fixture.controls) else {
+        panic!("the reported grid should let Options select the inspected stack");
+    };
+    let taps = fixture
+        .controls
+        .bag_taps(sync, &world.fields["bags"], fixture.now)
+        .unwrap();
+    assert_eq!(
+        taps.iter().map(coordinates).collect::<Vec<_>>(),
+        [(378., 20., 384., 22.), (378., 22., 384., 24.)]
+    );
+    world.fields["bags"]["items"][0]["id"] = json!(102);
+    assert!(rooms.bag_slot_sync(&world, &fixture.controls).is_none());
+    world.fields["bags"] = bag_test_items();
+    let ctl = bag_ctl(2, "grid");
+    fixture.observe(json!({"type":"bagsctl","ctl":ctl}));
+    world.fields["bagsctl"] = ctl;
+    assert!(rooms.bag_slot_sync(&world, &fixture.controls).is_none());
+    assert_eq!(
+        rooms.bag_commands(&world, Some(&fixture.controls)).a,
+        Some("Move")
+    );
+    let next = rooms
+        .bag_press(PadPress::Navigate(Right), &world, Some(&fixture.controls))
+        .unwrap();
+    let _ = rooms.update(next, &world, Some(&mut fixture.controls));
+    assert_eq!(
+        rooms.bag_commands(&world, Some(&fixture.controls)).a,
+        Some("More")
+    );
+}
+
 #[test]
 fn bag_secure_action_targets_the_current_slot_and_checks_the_publish_state() {
     use bags::{Action, Intent, Item, RightClick, Slot};

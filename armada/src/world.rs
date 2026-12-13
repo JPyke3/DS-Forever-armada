@@ -35,6 +35,47 @@ pub(crate) static LOG_TIME: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HudLayer {
+    #[default]
+    Base,
+    LeftTrigger,
+    RightTrigger,
+    BothTriggers,
+    Friendly,
+    Hostile,
+    Shortcuts,
+}
+
+impl HudLayer {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Base => "n",
+            Self::LeftTrigger => "lt",
+            Self::RightTrigger => "rt",
+            Self::BothTriggers => "lr",
+            Self::Friendly => "fr",
+            Self::Hostile => "ho",
+            Self::Shortcuts => "sc",
+        }
+    }
+
+    pub(crate) fn from_report(value: &Value) -> Option<Self> {
+        let key = value.as_str()?;
+        [
+            Self::Base,
+            Self::LeftTrigger,
+            Self::RightTrigger,
+            Self::BothTriggers,
+            Self::Friendly,
+            Self::Hostile,
+            Self::Shortcuts,
+        ]
+        .into_iter()
+        .find(|layer| layer.key() == key)
+    }
+}
+
 #[derive(Default)]
 struct LogRead {
     status: Option<String>,
@@ -403,6 +444,38 @@ impl Default for World {
     }
 }
 
+fn retain_bag_metadata(items: &mut [Value], previous: &[Value]) {
+    const DISPLAY_FIELDS: [&str; 7] = ["name", "icon", "cls", "sub", "itype", "isub", "desc"];
+    let identity = |row: &Value| {
+        row["id"]
+            .as_u64()
+            .filter(|id| (1..=u32::MAX as u64).contains(id))
+    };
+    let missing = |value: &Value| value.is_null() || value == "";
+    let mut known = BTreeMap::new();
+    for row in previous {
+        let Some(id) = identity(row) else { continue };
+        let values = known
+            .entry(id)
+            .or_insert([&Value::Null; DISPLAY_FIELDS.len()]);
+        for (field, value) in DISPLAY_FIELDS.into_iter().zip(values) {
+            if !missing(&row[field]) {
+                *value = &row[field];
+            }
+        }
+    }
+    for item in items {
+        let Some(prior) = identity(item).and_then(|id| known.get(&id)) else {
+            continue;
+        };
+        for (field, &value) in DISPLAY_FIELDS.into_iter().zip(prior) {
+            if missing(&item[field]) && !value.is_null() {
+                item[field] = value.clone();
+            }
+        }
+    }
+}
+
 impl World {
     pub(crate) fn visible_auras(&self) -> Option<(&Auras, Option<f64>)> {
         let current = self.docs.auras.as_ref()?;
@@ -697,7 +770,7 @@ impl World {
         if let Some(mut bar) = take_object(&mut doc, "actionbar") {
             bar.retain(|key, value| match key.as_str() {
                 "hud" | "hudS" => nonempty_object(value),
-                "activeLayer" => matches!(value.as_str(), Some("n" | "lt" | "rt" | "lr")),
+                "activeLayer" => HudLayer::from_report(value).is_some(),
                 _ => true,
             });
             changed |= self.merge("actionbar", bar);
@@ -812,9 +885,14 @@ impl World {
                 bags.remove("total");
             }
         }
-        if bags.get("items").is_some_and(Value::is_array) {
+        if let Some(items) = bags.get_mut("items").and_then(Value::as_array_mut) {
             if let Some(current) = self.fields["bags"].as_object_mut() {
-                for key in ["bags", "htip", "mv"] {
+                if let Some(previous) = current.get("items").and_then(Value::as_array) {
+                    retain_bag_metadata(items, previous);
+                }
+                const OMITTED_WHEN_INACTIVE: [&str; 7] =
+                    ["bags", "htip", "ptips", "mv", "ctx", "de", "gameDoors"];
+                for key in OMITTED_WHEN_INACTIVE {
                     if !bags.contains_key(key) {
                         changed |= current.remove(key).is_some();
                     }
@@ -5311,6 +5389,46 @@ mod tests {
     }
 
     #[test]
+    fn bag_refresh_keeps_display_data_only_for_current_items_and_clears_sale_context() {
+        let mut world = World::default();
+        let mut send = |doc: Value| {
+            world.accept(
+                doc.as_object().unwrap().clone(),
+                Some(std::time::Instant::now()),
+            );
+            world.fields["bags"].clone()
+        };
+        send(
+            json!({"type":"full","bags":{"ctx":"merchant","de":{},"items":[
+                {"bag":0,"slot":1,"id":10,"name":"Potion","count":5,"icon":91,"cls":0,
+                 "use":true,"locked":true,"quality":1,"qstart":true,"equip":"INVTYPE_BAG"},
+                {"bag":0,"slot":2,"id":11,"name":"Cloth","icon":90},
+                {"bag":0,"slot":3,"id":10,"count":1,"pending":true,"sub":1}
+            ]}}),
+        );
+        let partial = send(json!({"type":"pos","bags":{"money":2}}));
+        assert_eq!(partial["ctx"], "merchant");
+        let updated = send(json!({"type":"full","bags":{"items":[
+            {"bag":0,"slot":1,"id":12},{"bag":0,"slot":2,"id":10,"pending":true,"count":2}
+        ]}}));
+        assert_eq!(
+            updated["items"],
+            json!([
+                {"bag":0,"slot":1,"id":12},
+                {"bag":0,"slot":2,"id":10,"pending":true,"count":2,"name":"Potion","icon":91,"cls":0,"sub":1}
+            ])
+        );
+        assert!(updated["ctx"].is_null() && updated["de"].is_null());
+        send(json!({"type":"full","bags":{"items":[]}}));
+        let returned = send(json!({"type":"full","bags":{"items":[{"id":10}]}}));
+        assert!(returned["items"][0]["name"].is_null());
+        send(json!({"type":"full","bags":{"items":[{"id":10,"name":"Changed"}]}}));
+        send(json!({"type":"hello"}));
+        let fresh = send(json!({"type":"full","bags":{"items":[{"id":10}]}}));
+        assert!(fresh["items"][0]["name"].is_null());
+    }
+
+    #[test]
     fn home_bag_tip_expires_with_the_inventory_but_survives_a_money_update() {
         let log = TestLog::new();
         let mut reader = log.reader();
@@ -5775,6 +5893,28 @@ mod tests {
         }
         assert_eq!(fields["actionbar"]["activeLayer"], "lt");
         assert_eq!(fields["actionbar"]["hud"]["ok"], true);
+    }
+
+    #[test]
+    fn shoulder_layer_packets_keep_the_existing_hud_layout() {
+        let log = TestLog::new();
+        let mut reader = log.reader();
+        let hud = json!({"ok": true, "hidden": true, "L": {"sc": [{"p": 7, "k": "fixed"}]}});
+        log.send(
+            1,
+            json!({"type": "full", "actionbar": {"hud": hud, "hudS": {"bu": 1}}}),
+        );
+        for (sequence, layer) in [(2, "fr"), (3, "ho"), (4, "sc"), (5, "n")] {
+            log.send(
+                sequence,
+                json!({"type": "full", "actionbar": {"activeLayer": layer}}),
+            );
+            assert!(reader.poll());
+            let bar = &reader.world.fields["actionbar"];
+            assert_eq!(bar["activeLayer"], layer);
+            assert_eq!(bar["hud"], hud);
+            assert_eq!(bar["hudS"]["bu"], 1);
+        }
     }
 
     #[test]

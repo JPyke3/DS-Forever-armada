@@ -1,5 +1,5 @@
 local now, hud, packet, snapshots, sends = 0, nil, nil, 0, 0
-local timers = {}
+local timers, barsPoll = {}, nil
 local secret = 9049238
 local units = {
     player = { name = "Nettle", level = 7, hp = 320, hpMax = 480, mp = 80, mpMax = 120, powerType = 0 },
@@ -12,7 +12,10 @@ GetTime = function() return now end
 InCombatLockdown = function() return false end
 C_Timer = {
     After = function(delay, callback) timers[#timers + 1] = { at = now + delay, callback = callback } end,
-    NewTicker = function() return { Cancel = noop } end,
+    NewTicker = function(interval, callback)
+        if interval == 0.1 and not barsPoll then barsPoll = callback end
+        return { Cancel = noop }
+    end,
 }
 CreateFrame = function()
     return {
@@ -176,3 +179,173 @@ fire("UNIT_MAXHEALTH", "player")
 advance(0.5)
 expect('"player":{"available":false}', "a wholly unavailable live sample must explicitly clear the player vitals")
 print("Home HUD packets report exact vitals, percentages, and model estimates and clear hidden targets.")
+
+local keys, buttons = {"PADLSHOULDER", "PADRSHOULDER", "PADLTRIGGER", "PADRTRIGGER"}, {}
+C_GamePad = {
+    ButtonBindingToIndex = function(key)
+        for index, value in ipairs(keys) do if value == key then return index - 1 end end
+    end,
+    GetDeviceMappedState = function() return {buttons = buttons} end,
+}
+local usable, swapped = true, false
+GamepadSharedUtility = {InputBindingManager = {IsOnlyCoreBindingSetActive = function() return usable end}}
+C_CVar = {GetCVarBool = function(name) return name == "GamepadSwapTargetModifiers" and swapped end}
+local reported
+wc.emit = function(doc)
+    if doc.actionbar then reported = doc.actionbar.activeLayer end
+end
+wc.hudHidden = true
+for _, step in ipairs({
+    {{true, false, false, false}, false, true, "fr"},
+    {{false, true, false, false}, false, true, "ho"},
+    {{true, true, false, false}, true, true, "sc"},
+    {{true, false, true, false}, true, true, "lt"},
+    {{true, false, false, true}, true, true, "rt"},
+    {{true, true, true, true}, true, true, "lr"},
+    {{true, false, false, false}, true, true, "ho"},
+    {{true, false, false, false}, true, false, "n"},
+}) do
+    buttons, swapped, usable = step[1], step[2], step[3]
+    barsPoll()
+    assert(reported == step[4], "hidden HUD reported the wrong layer")
+end
+
+local function widget()
+    local frame = {}
+    local methods = {
+        Show = function(self) self.shown = true end,
+        Hide = function(self) self.shown = false end,
+        IsShown = function(self) return self.shown == true end,
+        SetText = function(self, word) self.text = word end,
+        SetAlpha = function(self, alpha) self.alpha = alpha end,
+        CreateTexture = widget, CreateMaskTexture = widget, CreateFontString = widget,
+    }
+    for _, name in ipairs({
+        "SetSize", "SetPoint", "ClearAllPoints", "SetAllPoints", "SetFont", "SetTextColor",
+        "SetVertexColor", "SetColorTexture", "SetAtlas", "SetTexture", "SetTexCoord",
+        "SetDesaturated", "SetRotation", "GetFont",
+    }) do methods[name] = noop end
+    return setmetatable(frame, {__index = methods})
+end
+local function action(slot)
+    return {action = slot, IsEnabled = function() return true end}
+end
+local assistEnabled = false
+local function fixed(atlas, enabled)
+    return {
+        IsEnabled = enabled or function() return true end,
+        SpecialActionIcon = {
+            IsShown = function() return true end,
+            GetAtlas = function() return atlas end,
+        },
+    }
+end
+local active = {
+    topBar = {actionButtons = {
+        action(1), action(2), action(3), action(4),
+        fixed("crosshair_interact_32"),
+    }},
+    friendlyTargetingBar = {actionButtons = {
+        fixed("gamepad-targeting-left"),
+        [7] = fixed("test-assist", function() return assistEnabled end),
+    }},
+    hostileTargetingBar = {actionButtons = {fixed("gamepad-targeting-last-hostile")}},
+    shortcutsBar = {actionButtons = {fixed("gamepad-radial-icon-quests")}},
+    leftBar = {actionButtons = {action(5)}},
+}
+GamepadMainActionBarFrame = {
+    IsVisible = function() return true end,
+    PageUnit = {actionBars = active},
+}
+C_ActionBar = {
+    GetActionInfo = function(slot)
+        if slot == 3 or slot == 4 then return "item", slot end
+        return "spell", slot
+    end,
+    GetActionTexture = function(slot) return 100 + slot end,
+    IsUsableAction = function(slot) return slot > 2, slot == 1 end,
+    GetActionLossOfControlCooldownInfo = function(slot) return {isActive = slot == 2, duration = secret} end,
+    IsAutoRepeatAction = function(slot) return slot == 5 end,
+}
+C_Spell = {
+    IsSpellUsable = function() return false, false end,
+    GetSpellLossOfControlCooldownInfo = function(id) return {isActive = id == 32} end,
+}
+C_Item = {GetItemCount = function(id) return id == 31 and 4 or (id == 3 and 0 or nil) end}
+wc.padMapFightSpells = function() return {32}, {31} end
+wc.padMap = {
+    slotAt = function(_, _, p)
+        if p == 5 then return {cf = {id = 32, i = 132}} end
+        if p == 6 then return {cf = {t = "item", key = "i:31", i = 131}} end
+        if p == 8 then return {cf = {t = "macro", mt = 3, i = 133}} end
+    end,
+    holdOn = function() return true end,
+    holdAt = function(_, _, p)
+        if p == 5 then return {t = "item", key = "i:31", i = 131} end
+    end,
+}
+local nb = wc.nbar
+CreateFrame = widget
+nb.f = widget()
+nb.f.layer, nb.f.btn = widget(), {}
+for pos = 1, 8 do nb.f.btn[pos] = nb.button(nb.f, pos) end
+nb.top.shown = true
+buttons, swapped, usable = {}, false, true
+nb.refresh()
+assert(nb.f.btn[1].look == "mana" and nb.f.btn[2].look == "unusable")
+assert(not nb.alertReady(2, {u = 1, cc = 1}), "a blocked spell cannot show a ready alert")
+assert(nb.f.btn[2].top.ccText.text == "CC" and nb.f.btn[2].top.ccText:IsShown())
+assert(nb.f.btn[3].count.text == "0" and nb.f.btn[3].look == "unusable")
+assert(nb.f.btn[4].count.text == "")
+fire("PLAYER_ENTER_COMBAT")
+fire("START_AUTOREPEAT_SPELL")
+nb.refresh()
+local pulse = nb.f.btn[5].top.attackMark
+assert(pulse:IsShown(), "the fixed Interact button pulses during auto attack")
+local alpha = pulse.alpha
+advance(0.2)
+nb.tick(nb.POLL_S)
+assert(pulse.alpha ~= alpha, "the attack highlight changes with time")
+assert(not nb.f.btn[1].top.attackMark, "an unrelated spell must have no attack pulse")
+
+buttons = {true}
+nb.tick(nb.POLL_S)
+assert(nb.shown[1].icon == "atlas:gamepad-targeting-left", "wings must refresh at the shoulder edge")
+assert(nb.shown[7].kind == "empty" and not nb.f.btn[5].top.attackMark:IsShown())
+assert(not nb.f.btn[2].top.ccText:IsShown())
+buttons = {true, true}
+nb.tick(nb.POLL_S)
+assert(nb.shown[1].icon == "atlas:gamepad-radial-icon-quests")
+buttons = {true, true, true}
+nb.tick(nb.POLL_S)
+assert(nb.shown[1].icon == 105 and nb.f.btn[1].top.attackMark:IsShown())
+usable = false
+nb.tick(nb.POLL_S)
+assert(nb.shown[1].icon == 101 and not nb.f.btn[1].top.attackMark:IsShown())
+
+buttons, usable, assistEnabled = {true}, true, true
+nb.tick(nb.POLL_S)
+assert(nb.shown[7].icon == "atlas:test-assist")
+buttons = {}
+InCombatLockdown = function() return true end
+nb.tick(nb.POLL_S)
+assert(nb.shown[5].icon == 132 and nb.f.btn[5].top.ccText:IsShown())
+assert(not nb.f.btn[5].top.attackMark:IsShown(), "an unrelated combat override must replace the Interact pulse")
+assert(nb.f.btn[5].hb:IsShown() and nb.f.btn[5].hb.count.text == "4")
+assert(nb.shown[6].icon == 131 and nb.f.btn[6].count.text == "4")
+assert(nb.shown[8].icon == 133 and nb.f.btn[8].count.text == "0")
+
+fire("LOSS_OF_CONTROL_ADDED")
+advance(0.5)
+expect('"cc":1', "the log sends confirmed loss of control")
+expect('"items":{"31":{"cnt":4}}', "the log sends assigned item counts")
+expect('"cnt":0', "the log keeps empty item counts")
+assert(not packet:find(tostring(secret), 1, true))
+local friendly = active.friendlyTargetingBar
+friendly.faceLeftButton = friendly.actionButtons[1]
+friendly.actionButtons[3] = friendly.actionButtons[7]
+friendly.actionButtons[7] = fixed("test-party")
+local swappedActions = wc.collectActionBar().hud.L.fr
+assert(swappedActions[3].targetPos == 7 and swappedActions[3].i == nil)
+assert(swappedActions[7].targetPos == 3 and swappedActions[7].i == "atlas:test-party")
+print("Wings report and draw shoulder layers, blocked spells, inventory counts, and attack feedback.")

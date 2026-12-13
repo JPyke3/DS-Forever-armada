@@ -21,6 +21,7 @@ pub(super) enum Edge {
 enum Source {
     Game,
     Keyboard,
+    Controller,
     Pointer,
 }
 
@@ -80,6 +81,7 @@ pub(super) struct State {
     commerce_hidden: bool,
     receipt: Option<commerce::Receipt>,
     pub(super) down: Option<Named>,
+    pub(super) controller_down: bool,
     charge: Option<Charge>,
     sent: Option<Charge>,
     acknowledged: bool,
@@ -270,7 +272,52 @@ impl Companion {
         }
     }
 
+    pub(super) fn space_accept(&mut self, down: bool) {
+        self.interact.controller_down = down;
+        if !self.covered() {
+            return;
+        }
+        if down {
+            self.press_space(Source::Controller);
+        } else if let Some(c) = self.interact.charge {
+            self.advance_hold(Source::Controller, Some(Edge::Release(c.target)));
+        }
+    }
+
+    fn press_space(&mut self, source: Source) {
+        let docs = &self.log.world.docs;
+        if let Some(target) = docs.space().and_then(|s| s.current) {
+            self.advance_hold(source, Some(Edge::Press(target)));
+        } else if docs
+            .interact
+            .as_ref()
+            .is_some_and(|i| i.current.as_deref() == Some("lootde"))
+        {
+            self.modal_action(self.interact.revision, Action::Disenchant);
+        }
+    }
+
+    pub(super) fn space_move(&mut self, press: PadPress) {
+        if let Some(target) = self.rooms.space_press(&self.log.world, press) {
+            self.modal_action(self.interact.revision, Action::Look(target));
+        }
+    }
+
     pub(super) fn modal_key(&mut self, key: Named, pressed: bool) {
+        if pressed {
+            let move_key = match key {
+                Named::ArrowUp => Some(PadPress::Navigate(PadButton::Up)),
+                Named::ArrowDown => Some(PadPress::Navigate(PadButton::Down)),
+                Named::ArrowLeft => Some(PadPress::Navigate(PadButton::Left)),
+                Named::ArrowRight => Some(PadPress::Navigate(PadButton::Right)),
+                Named::PageUp => Some(PadPress::TriggerLeft),
+                Named::PageDown => Some(PadPress::TriggerRight),
+                _ => None,
+            };
+            if let Some(press) = move_key {
+                return self.space_move(press);
+            }
+        }
         let key_name = match key {
             Named::Enter | Named::Space => "PAD1",
             Named::Escape | Named::Backspace => "PAD2",
@@ -292,20 +339,11 @@ impl Companion {
         let docs = &self.log.world.docs;
         if let Some(slot) = docs.dialog().and_then(|d| d.answer(key_name)) {
             self.modal_action(self.interact.revision, Action::Answer(slot));
-        } else if let Some(space) = docs.space() {
+        } else if docs.space().is_some() {
             if key_name == "PAD2" {
                 self.modal_action(self.interact.revision, Action::Back);
-            } else if let Some(target) = space.current {
-                self.advance_hold(Source::Keyboard, Some(Edge::Press(target)));
-            } else if self
-                .log
-                .world
-                .docs
-                .interact
-                .as_ref()
-                .is_some_and(|i| i.current.as_deref() == Some("lootde"))
-            {
-                self.modal_action(self.interact.revision, Action::Disenchant);
+            } else {
+                self.press_space(Source::Keyboard);
             }
         } else if key_name == "PAD2" && docs.commerce().is_some() {
             self.toggle_commerce(self.interact.revision);
@@ -378,6 +416,7 @@ impl Companion {
         self.advance_hold(Source::Game, None);
         if changed
             && let Some(space) = self.log.world.docs.space()
+            && space.quest_log
             && let Some(i) = space
                 .entries
                 .iter()
@@ -539,64 +578,68 @@ impl Companion {
                 content = content.push(text("That item changed. Choose No to go back."));
             }
         } else {
-            let mut list = column![].spacing(4);
-            for entry in &space.entries {
-                let target = entry.target;
-                let selected = space.current == Some(target);
-                let pending = self.interact.acknowledged
-                    && self.interact.sent.is_some_and(|c| c.target == target);
-                let detail = if pending {
-                    if space.quest_log {
+            if space.quest_log {
+                let mut list = column![].spacing(4);
+                for entry in &space.entries {
+                    let target = entry.target;
+                    let selected = space.current == Some(target);
+                    let pending = self.interact.acknowledged
+                        && self.interact.sent.is_some_and(|c| c.target == target);
+                    let detail = if pending {
                         "Abandon requested"
                     } else {
-                        "Deletion requested"
-                    }
-                } else {
-                    &entry.detail
-                };
-                let face = button(
-                    column![
-                        text(&entry.name).size(17),
-                        text(detail).size(14).style(skin::muted_text)
-                    ]
-                    .spacing(3),
-                )
-                .padding([7, 12])
-                .width(Fill)
-                .height(58)
-                .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status));
-                let face = focus::highlight(face, selected);
-                let row: Element<_> =
-                    if !space.blocked && entry.cell.is_some() && (space.quest_log || selected) {
+                        &entry.detail
+                    };
+                    let face = button(
+                        column![
+                            text(&entry.name).size(17),
+                            text(detail).size(14).style(skin::muted_text)
+                        ]
+                        .spacing(3),
+                    )
+                    .padding([7, 12])
+                    .width(Fill)
+                    .height(58)
+                    .style(|theme, status| skin::button_style(theme, skin::Button::Bronze, status));
+                    let face = focus::highlight(face, selected);
+                    let row: Element<_> = if !space.blocked && entry.cell.is_some() {
                         focus::guarded_press(
                             face,
                             Message::Hold(rev, Edge::Press(target)),
                             Message::Hold(rev, Edge::Release(target)),
                             Message::Hold(rev, Edge::Cancel),
                         )
-                    } else if !space.quest_log && entry.look.is_some() && self.controls.is_some() {
-                        focus::confirm_button(face, Message::Interact(rev, Action::Look(target)))
                     } else {
                         face.into()
                     };
-                list = list.push(row);
+                    list = list.push(row);
+                }
+                if space.entries.is_empty() {
+                    list = list.push(text("No quests can be abandoned."));
+                }
+                let items = scrollable(list)
+                    .id(scrollable::Id::new("space-list"))
+                    .width(Fill)
+                    .height(Fill);
+                content = content.push(items);
+            } else {
+                let bags = self
+                    .rooms
+                    .space_bags(
+                        space,
+                        &self.log.world.fields,
+                        &self.assets,
+                        display.glyphs,
+                        !self.reduced_motion(),
+                    )
+                    .map(move |message| match message {
+                        rooms::Message::SpaceLook(target) => {
+                            Message::Interact(rev, Action::Look(target))
+                        }
+                        other => Message::Room(other),
+                    });
+                content = content.push(bags);
             }
-            if space.entries.is_empty() {
-                list = list.push(text(if space.quest_log {
-                    "No quests can be abandoned."
-                } else {
-                    "No items to delete."
-                }));
-            }
-            let items = scrollable(list)
-                .id(scrollable::Id::new("space-list"))
-                .width(Fill)
-                .height(Fill);
-            let tip = self
-                .window_tip()
-                .and_then(|t| rooms::item_tip::card(&t.data, rooms::item_tip::WINDOW, 360., false))
-                .map(|body| body.map(Message::Room));
-            content = content.push(row![items].push_maybe(tip).spacing(12).height(Fill));
             let fraction = self
                 .interact
                 .sent
@@ -606,6 +649,9 @@ impl Companion {
                         .charge
                         .map_or(0., |c| c.start.elapsed().as_secs_f32().min(1.))
                 });
+            let target = space
+                .current
+                .filter(|&t| !space.blocked && space.entry(t).is_some_and(|e| e.cell.is_some()));
             let hint = if self.interact.sent.is_some()
                 && !self.interact.acknowledged
                 && self.controls.is_none()
@@ -620,20 +666,40 @@ impl Companion {
             } else if space.quest_log {
                 display.command_label(Face::A, "Hold {button} to abandon")
             } else if fraction >= 1. {
-                "Let go to delete".into()
+                "Release to drop permanently".into()
+            } else if target.is_none() && space.holding.is_none() {
+                "Choose an item to drop".into()
             } else {
-                display.command_label(Face::A, "Hold {button} to delete")
+                display.command_label(Face::A, "Hold {button} to drop permanently")
             };
             let status = self
                 .controls
                 .as_ref()
                 .and_then(InputControls::interact_error)
-                .or(space.status.as_deref())
-                .map(str::to_owned)
-                .unwrap_or(hint);
-            content = content
-                .push(skin::heading(status, 19))
-                .push(progress_bar(0.0..=1., fraction).height(10));
+                .or(space.status.as_deref());
+            if space.quest_log {
+                content =
+                    content.push(skin::heading(status.map(str::to_owned).unwrap_or(hint), 19));
+            } else {
+                content = content.push_maybe(status.map(|line| text(line).size(15)));
+                let face = button(text(hint).size(18).center().width(Fill))
+                    .width(Fill)
+                    .padding([9, 12])
+                    .style(|theme, status| skin::button_style(theme, skin::Button::Red, status));
+                let hold: Element<_> =
+                    if let Some(target) = target.filter(|_| self.interact.sent.is_none()) {
+                        focus::guarded_press(
+                            face,
+                            Message::Hold(rev, Edge::Press(target)),
+                            Message::Hold(rev, Edge::Release(target)),
+                            Message::Hold(rev, Edge::Cancel),
+                        )
+                    } else {
+                        face.into()
+                    };
+                content = content.push(hold);
+            }
+            content = content.push(progress_bar(0.0..=1., fraction).height(10));
         }
         if self.controls.is_none() {
             content = content.push(
@@ -644,9 +710,9 @@ impl Companion {
         }
         container(content)
             .width(Fill)
-            .max_width(620)
-            .max_height(580)
-            .padding(22)
+            .max_width(if space.quest_log { 620 } else { 760 })
+            .max_height(if space.quest_log { 580 } else { 660 })
+            .padding(16)
             .style(skin::panel)
             .into()
     }

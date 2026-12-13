@@ -23,7 +23,7 @@ use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::launch::vela;
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
-use crate::platform::{self, PadButton, PadInput, TriggerLayer, pad_link};
+use crate::platform::{self, PadButton, PadInput, PadModifiers, pad_link};
 use crate::rooms::auras::{Event as AuraEvent, Key as AuraKey};
 use crate::terrain::{MapView, TerrainWorker};
 use crate::terrain_view::{self, TerrainView};
@@ -261,7 +261,7 @@ enum Message {
     Animate,
     Frame,
     Tick,
-    TriggerLayer(Option<TriggerLayer>),
+    PadModifiers(Option<PadModifiers>),
     CheckNavigationArt,
     VelaStatusTick,
     Pick(Page),
@@ -301,7 +301,7 @@ impl Message {
                 | Self::Frame
                 | Self::Tick
                 | Self::Routed(_)
-                | Self::TriggerLayer(_)
+                | Self::PadModifiers(_)
                 | Self::CheckNavigationArt
                 | Self::Close
                 | Self::GameExited
@@ -709,7 +709,7 @@ impl Companion {
             if let Some(link) = &self.pad_link {
                 subscriptions.push(link.events().map(Message::Routed));
             }
-            subscriptions.push(platform::trigger_layers().map(Message::TriggerLayer));
+            subscriptions.push(platform::pad_modifiers().map(Message::PadModifiers));
         }
         if self.pending_navigation_art.is_some() && self.closing_at.is_none() {
             subscriptions.push(
@@ -864,7 +864,7 @@ impl Companion {
         let opened = matches!(message, Message::Opened(id) if self.window == id);
         let vela_tick = matches!(message, Message::VelaStatusTick);
         let presentation =
-            vela_tick || matches!(message, Message::Frame | Message::TriggerLayer(_));
+            vela_tick || matches!(message, Message::Frame | Message::PadModifiers(_));
         let vela_visible = self.vela_status_visible();
         let covered = self.covered();
         let layer = self.dashboard.active_layer;
@@ -1167,9 +1167,9 @@ impl Companion {
             }
             Message::Routed(packet) => self.routed_input(packet),
             Message::Tick => Task::batch([self.refresh(), self.poll_controller()]),
-            Message::TriggerLayer(layer) => {
+            Message::PadModifiers(modifiers) => {
                 if !self.pad_focus.direct() {
-                    self.controller_layer(layer);
+                    self.controller_modifiers(modifiers);
                 }
                 Task::none()
             }
@@ -1440,31 +1440,14 @@ impl Companion {
                             }
                         }
                         rooms::Message::Book(_) if room != SPELLBOOK => {}
-                        message @ rooms::Message::BagBrowse(_) if room == BAGS => {
-                            let task =
-                                self.rooms
-                                    .update(message, &self.log.world, self.controls.as_mut());
-                            // Browse locally until Options actually opens. Only then give
-                            // the game the controller to drive its validated slot actions.
-                            if self.pad_focus.active()
-                                && self.rooms.bag_options_open()
-                                && (!self.pad_focus.direct()
-                                    || (self.controls.is_some() && self.log.world.live_bags))
-                            {
-                                self.release_controller();
-                                if let Some(controls) = &mut self.controls {
-                                    controls.enter_bags();
-                                }
-                            }
-                            return task.map(Message::Room);
-                        }
+                        rooms::Message::BagBrowse(_) if room != BAGS => {}
                         rooms::Message::BagCommand(intent)
                             if room.key == "bags"
                                 && self.log.world.in_world
                                 && self.log.world.live_bags =>
                         {
                             if let Some(controls) = &mut self.controls {
-                                if intent.selects_slot() {
+                                if intent.selects_slot() && !self.rooms.bag_item_open() {
                                     self.rooms.follow_bag_cursor();
                                 }
                                 controls.bag_action(intent, &self.log.world.fields["bags"]);
@@ -1619,9 +1602,19 @@ impl Companion {
 
     fn poll_log(&mut self) -> bool {
         let mut smart_on = None;
+        let mut inventory_changed = false;
         let portrait = &mut self.rooms.portrait;
         let changed = self.log.poll_with(|event| {
             self.interact.observe(&event);
+            inventory_changed |= match &event {
+                LogObservation::Restart | LogObservation::Invalidated => true,
+                LogObservation::Document(doc, _) => {
+                    matches!(
+                        doc.get("type").and_then(Value::as_str),
+                        Some("hello" | "bye")
+                    ) || doc.get("bags").is_some_and(|bags| bags["items"].is_array())
+                }
+            };
             if let LogObservation::Document(doc, _) = &event
                 && let Some(on) = crate::launch::smart_mode_seen(doc)
             {
@@ -1647,6 +1640,10 @@ impl Companion {
         });
         if let Some(on) = smart_on {
             self.settings.note_smart_mode(&self.log_path, on);
+        }
+        if changed && inventory_changed {
+            self.rooms
+                .cache_bag_icons(&self.assets, &self.log.world.fields);
         }
         changed
     }
@@ -1857,6 +1854,7 @@ impl Companion {
         let bags_opened = !bags_were_open && current_bags["on"] == true;
         let bags_closed = bags_were_open && current_bags["note"] == "left-B";
         if !paused
+            && !self.rooms.bag_item_open()
             && (previous_bag_cursor
                 != crate::input_controls::bags::Slot::parse(&current_bags["cur"])
                 || bags_opened
@@ -2061,6 +2059,10 @@ impl Companion {
         }
 
         let secondary = self.secondary_display();
+        let sync_bag_slot = self.page == Page::Room(BAGS)
+            && self.display != Display::Single
+            && !paused
+            && !self.covered();
         if let Some(controls) = &mut self.controls {
             let arranging = controls.arranging_bar();
             controls.tick(in_world);
@@ -2134,6 +2136,12 @@ impl Companion {
                     &self.log.world.fields["bags"],
                     self.log.world.live_bags && self.page == Page::Room(BAGS),
                 );
+                if sync_bag_slot
+                    && let Some(rooms::Message::BagCommand(intent)) =
+                        self.rooms.bag_slot_sync(&self.log.world, controls)
+                {
+                    controls.bag_action(intent, &self.log.world.fields["bags"]);
+                }
             }
             if self.power == Power::Waiting
                 && let Some(error) = controls.quit_error()
@@ -2655,13 +2663,22 @@ impl Companion {
                 _ => {}
             }
         }
-        if self.page == Page::Room(BAGS)
-            && self.display != Display::Single
-            && let Some(message) =
+        if self.page == Page::Room(BAGS) && self.display != Display::Single {
+            if let Some(message) =
                 self.rooms
                     .bag_press(press, &self.log.world, self.controls.as_ref())
-        {
-            return self.update(Message::Room(message));
+            {
+                return self.update(Message::Room(message));
+            }
+            if press == Navigate(PadButton::Accept)
+                && self
+                    .rooms
+                    .bag_commands(&self.log.world, self.controls.as_ref())
+                    .a
+                    .is_none()
+            {
+                return Task::none();
+            }
         }
         if self.page == Page::Room(CHAT) || self.rooms.chat.menu_open() {
             if let Some(event) = self.rooms.chat.navigate(press) {
@@ -2997,7 +3014,7 @@ impl Companion {
             {
                 controls.leave_spellbook();
             } else if room.key == "bags"
-                && !self.pad_focus.active()
+                && self.pad_focus.uses_bag_controls()
                 && let Some(controls) = &mut self.controls
             {
                 if self.log.world.fields["bagsctl"]["note"] != "left-B" {
@@ -3050,7 +3067,7 @@ impl Companion {
             if Mode::parse(&self.log.world.fields["bagsctl"]) == Some(Mode::Search) {
                 self.rooms.bag_search_mode(&self.log.world.fields, true);
             }
-            if !self.pad_focus.active()
+            if self.pad_focus.uses_bag_controls()
                 && let Some(controls) = &mut self.controls
             {
                 controls.enter_bags();
