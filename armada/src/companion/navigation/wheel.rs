@@ -1,3 +1,4 @@
+mod art;
 pub(in crate::companion) mod context;
 
 use std::collections::HashMap;
@@ -5,9 +6,9 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 use std::path::Path;
 
 use iced::widget::{canvas, image};
-use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, touch};
+use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, font, mouse, touch};
 
-use super::{bundled_image, draw_glyph, icon_art, kit_art};
+use super::{Destination, Tab, bundled_image, draw_glyph, icon_art, kit_art};
 use crate::companion::controller::{Badge, Face, Glyphs};
 use crate::companion::{
     BUFFS, CALENDAR, CHAT, COLLECTIONS, LEFT_ROOMS, LEGACY, Message, Page, RIGHT_ROOMS, paint,
@@ -56,16 +57,20 @@ impl WheelEntry {
         Some(Self { key, title })
     }
 
-    fn destination(self) -> Option<Page> {
-        if self.key == "settings" {
-            return Some(Page::Settings);
+    fn destination(self) -> Option<Destination> {
+        match self.key {
+            "settings" => return Some(Destination::Page(Page::Settings)),
+            "polestar" => return Some(Destination::Quests(Tab::Polestar)),
+            "questie" => return Some(Destination::Quests(Tab::Questie)),
+            "quests" => return Some(Destination::Quests(Tab::Log)),
+            _ => {}
         }
         LEFT_ROOMS
             .iter()
             .chain(RIGHT_ROOMS)
             .chain([&CHAT, &CALENDAR, &BUFFS, &LEGACY, &COLLECTIONS])
             .find(|room| room.key == self.key)
-            .map(|room| Page::Room(*room))
+            .map(|room| Destination::Page(Page::Room(*room)))
     }
 }
 
@@ -87,7 +92,7 @@ const WHEEL_PAGES: [[Option<WheelEntry>; 8]; 3] = [
         WheelEntry::new("spellbook", "Spellbook"),
         WheelEntry::new("settings", "Game Menu"),
         WheelEntry::new("chat", "Chat"),
-        WheelEntry::new("map", "Quest &\nMaps"),
+        WheelEntry::new("map", "Quest & Maps"),
         WheelEntry::new("talents", "Talents"),
     ],
     [
@@ -96,9 +101,9 @@ const WHEEL_PAGES: [[Option<WheelEntry>; 8]; 3] = [
         WheelEntry::new("clock", "Clock"),
         WheelEntry::new("calendar", "Calendar"),
         WheelEntry::new("controller", "Controller"),
-        None,
+        WheelEntry::new("polestar", "Polestar"),
         WheelEntry::new("pvp", "PvP"),
-        None,
+        WheelEntry::new("questie", "Questie"),
     ],
 ];
 
@@ -113,12 +118,13 @@ const EMOTES: [Option<WheelEntry>; 8] = [
     WheelEntry::new("kneel", "Kneel"),
 ];
 
-const FOOTER: [(WheelControl, &str, f32, f32); 4] = [
-    (WheelControl::Emotes, "Emotes", 0.0, -41.0),
-    (WheelControl::Trackpad, "Track Pad", -105.0, 0.0),
-    (WheelControl::Keyboard, "Keyboard", 105.0, 0.0),
-    (WheelControl::SitStand, "Sit / Stand", 0.0, 41.0),
+const FOOTER: [(WheelControl, &str, &str); 4] = [
+    (WheelControl::Emotes, "↑", "Emotes"),
+    (WheelControl::SitStand, "↓", "Sit / Stand"),
+    (WheelControl::Trackpad, "←", "Trackpad"),
+    (WheelControl::Keyboard, "→", "Keyboard"),
 ];
+const PAGE_NAMES: [&str; 3] = ["World", "Essentials", "Tools"];
 
 const DEFAULT_PAGE: usize = 1;
 
@@ -137,14 +143,20 @@ enum StickAim {
 }
 
 pub(in crate::companion) struct PauseWheel {
+    pub(in crate::companion) polestar: bool,
+    pub(in crate::companion) questie: bool,
     pub(in crate::companion) legacy_lock: Option<String>,
     pub(in crate::companion) shop_lock: Option<String>,
+    pub(in crate::companion) lift: super::Motion,
     page: WheelPage,
     stick: StickAim,
     pub(in crate::companion) focus: WheelControl,
     screens: Screens,
     art: HashMap<&'static str, image::Handle>,
     stone: image::Handle,
+    sky: image::Handle,
+    swirl: image::Handle,
+    glyphs: Glyphs,
     back: Option<image::Handle>,
     badge: Badge,
 }
@@ -153,12 +165,15 @@ impl PauseWheel {
     pub(in crate::companion) fn new(assets: &Path, glyphs: Glyphs) -> Self {
         let badge = glyphs.badge(Face::B);
         Self {
+            polestar: false,
+            questie: false,
             legacy_lock: None,
             shop_lock: Some("Waiting for WoW.".into()),
             page: WheelPage::Main(DEFAULT_PAGE),
             stick: StickAim::Idle,
             focus: WheelControl::Resume,
             screens: Screens::Unavailable,
+            lift: super::Motion::new(155, 1.),
             art: WHEEL_PAGES
                 .iter()
                 .flatten()
@@ -176,17 +191,25 @@ impl PauseWheel {
                     let handle = disabled
                         .then(|| kit_art(assets, &format!("ricon_{key}_off")))
                         .flatten()
-                        .or_else(|| icon_art(assets, key))?;
+                        .or_else(|| icon_art(assets, key))
+                        .or_else(|| icon_art(assets, entry.key))?;
                     Some((entry.key, handle))
                 })
                 .collect(),
             stone: bundled_image(include_bytes!("../../../art/home_stone_rough_b.png")),
+            sky: bundled_image(include_bytes!("../../../art/polestar-sky.jpg")),
+            swirl: super::lit_swirl(
+                include_bytes!("../../../art/home_live_base.png"),
+                include_bytes!("../../../art/home_live_flare.png"),
+            ),
+            glyphs,
             back: kit_art(assets, badge.art),
             badge,
         }
     }
 
     pub(in crate::companion) fn set_glyphs(&mut self, assets: &Path, glyphs: Glyphs) {
+        self.glyphs = glyphs;
         self.badge = glyphs.badge(Face::B);
         self.back = kit_art(assets, self.badge.art);
     }
@@ -264,12 +287,17 @@ impl PauseWheel {
         }
     }
 
-    pub(in crate::companion) fn destination(&self, index: usize) -> Option<Page> {
+    pub(in crate::companion) fn destination(&self, index: usize) -> Option<Destination> {
         self.entries()
             .get(index)
             .copied()
             .flatten()
-            .filter(|entry| entry.key != "legacy" || self.legacy_lock.is_none())
+            .filter(|entry| match entry.key {
+                "legacy" => self.legacy_lock.is_none(),
+                "polestar" => self.polestar,
+                "questie" => self.questie,
+                _ => true,
+            })
             .and_then(WheelEntry::destination)
     }
 
@@ -338,7 +366,7 @@ impl PauseWheel {
                 .filter(|index| self.selectable(*index))
                 .map(WheelControl::Slice),
         );
-        controls.extend(FOOTER.map(|(control, _, _, _)| control));
+        controls.extend(FOOTER.map(|(control, _, _)| control));
         controls.extend(CORNERS.into_iter().filter(|control| self.enabled(*control)));
         let current = controls
             .iter()
@@ -349,22 +377,12 @@ impl PauseWheel {
     }
 
     fn at(&self, size: Size, cursor: Point) -> Option<WheelControl> {
-        let wheel = WheelLayout::new(size);
+        let wheel = WheelLayout::pause(size);
         if matches!(self.page, WheelPage::Main(_)) {
             for control in [WheelControl::Previous, WheelControl::Next] {
-                if paint::at(wheel.page_control(control), 62.0 * wheel.scale).contains(cursor) {
+                if paint::at(wheel.page_control(control), 150. * wheel.scale).contains(cursor) {
                     return Some(control);
                 }
-            }
-        }
-        for (control, _, x, y) in FOOTER {
-            let position = wheel.footer_control(size, x, y);
-            let region = Rectangle::new(
-                position - Vector::new(66.0, 18.0) * wheel.scale,
-                Size::new(132.0, 36.0) * wheel.scale,
-            );
-            if region.contains(cursor) {
-                return Some(control);
             }
         }
         for control in CORNERS {
@@ -379,10 +397,16 @@ impl PauseWheel {
     }
 }
 
+const PAUSE_REFERENCE_SIZE: Size = Size::new(1000., 616.);
+const OUTER: f32 = 294.;
+const INNER: f32 = 126.;
+const HUB: f32 = 121.2;
+
 struct WheelLayout {
     center: Point,
     scale: f32,
     radius: f32,
+    hub: f32,
     footer: f32,
     width: f32,
 }
@@ -395,44 +419,57 @@ impl WheelLayout {
             center: Point::new(size.width / 2.0, (95.0 * scale + footer) / 2.0),
             scale,
             radius: 352.0 * scale,
+            hub: 120. * scale,
             footer,
             width: size.width,
         }
     }
 
-    fn footer_control(&self, size: Size, x: f32, y: f32) -> Point {
-        Point::new(self.center.x, (self.footer + size.height) / 2.0)
-            + Vector::new(x, y) * self.scale
+    fn pause(size: Size) -> Self {
+        let scale = (size.width / PAUSE_REFERENCE_SIZE.width)
+            .min(size.height / PAUSE_REFERENCE_SIZE.height);
+        Self {
+            center: Point::new(size.width / 2., size.height / 2.),
+            scale,
+            radius: OUTER * scale,
+            hub: HUB * scale,
+            width: size.width,
+            footer: size.height,
+        }
     }
 
     fn page_control(&self, control: WheelControl) -> Point {
-        let offset = if control == WheelControl::Previous {
-            -134.0
+        let side = if control == WheelControl::Previous {
+            -1.
         } else {
-            134.0
+            1.
         };
-        Point::new(self.center.x + offset * self.scale, 35.0 * self.scale)
+        self.center
+            + Vector::new(
+                side * (self.width * 0.5 - 95. * self.scale),
+                -9. * self.scale,
+            )
     }
 
     fn corner(&self, control: WheelControl) -> Rectangle {
-        let inset = 66.0 * self.scale;
+        let inset = 95. * self.scale;
         let x = match control {
             WheelControl::Power => inset,
             WheelControl::EditHome | WheelControl::Screens => self.width - inset,
             _ => unreachable!("corner control"),
         };
         let y = if control == WheelControl::Screens {
-            184.0 * self.scale
+            self.center.y * 2. - 60. * self.scale
         } else {
-            inset
+            60. * self.scale
         };
-        paint::at(Point::new(x, y), 88.0 * self.scale)
+        paint::at(Point::new(x, y), 124. * self.scale)
     }
 
     fn hit(&self, cursor: Point) -> Option<WheelControl> {
         let offset = cursor - self.center;
         let distance = offset.x.hypot(offset.y);
-        if distance <= 120.0 * self.scale {
+        if distance <= self.hub {
             return Some(WheelControl::Resume);
         }
         (distance <= self.radius).then(|| {
@@ -443,17 +480,24 @@ impl WheelLayout {
         })
     }
 
-    fn wedge(&self, angle: f32) -> canvas::Path {
-        let start = angle - FRAC_PI_4 / 2.0 + 0.018;
-        let angles = (0..=20).map(|step| start + step as f32 * (FRAC_PI_4 - 0.036) / 20.0);
-        let radial =
-            |angle: f32, radius: f32| self.center + Vector::new(angle.cos(), angle.sin()) * radius;
-        paint::polygon(
-            angles
-                .clone()
-                .map(|angle| radial(angle, self.radius - 12.0 * self.scale))
-                .chain(angles.rev().map(|angle| radial(angle, 112.0 * self.scale))),
-        )
+    fn wedge(&self, angle: f32, compact: bool) -> impl Iterator<Item = Point> {
+        let (inner, outer, half) = if compact {
+            (
+                112. * self.scale,
+                self.radius - 12. * self.scale,
+                FRAC_PI_4 / 2. - 0.018,
+            )
+        } else {
+            (INNER * self.scale, self.radius, FRAC_PI_4 * 0.488)
+        };
+        let angles = (0..=24).map(move |step| angle + half * (step as f32 / 12. - 1.));
+        let radial = move |angle: f32, radius: f32| {
+            self.center + Vector::new(angle.cos(), angle.sin()) * radius
+        };
+        angles
+            .clone()
+            .map(move |a| radial(a, outer))
+            .chain(angles.rev().map(move |a| radial(a, inner)))
     }
 }
 
@@ -509,6 +553,50 @@ struct RingEntry {
     enabled: bool,
 }
 
+const SEMIBOLD: Font = Font {
+    weight: font::Weight::Semibold,
+    ..Font::DEFAULT
+};
+
+fn label(
+    frame: &mut canvas::Frame,
+    text: &str,
+    center: Point,
+    size: f32,
+    color: Color,
+    font: Font,
+) {
+    paint::label(
+        frame,
+        text,
+        center + Vector::new(0., size * 0.12),
+        size,
+        Color::BLACK.scale_alpha(0.8 * color.a),
+        font,
+    );
+    paint::label(frame, text, center, size, color, font);
+}
+
+fn icon_shadow(frame: &mut canvas::Frame, center: Point, size: f32, selected: bool) {
+    let (color, offset, spread) = if selected {
+        (Color::from_rgb8(255, 189, 57), 0., 0.28)
+    } else {
+        (Color::BLACK, 0.04, 0.14)
+    };
+    for step in 1..=6 {
+        let blur = size * spread * step as f32 / 6.;
+        let rect = paint::at(center + Vector::new(0., size * offset), size + 2. * blur);
+        frame.fill(
+            &canvas::Path::rounded_rectangle(
+                rect.position(),
+                rect.size(),
+                (size * 0.14 + blur).into(),
+            ),
+            color.scale_alpha(0.15 - 0.02 * step as f32),
+        );
+    }
+}
+
 impl PauseWheel {
     fn draw_ring(
         &self,
@@ -519,7 +607,7 @@ impl PauseWheel {
         slices: [Option<RingEntry>; 8],
         compact: bool,
     ) -> (canvas::Frame, canvas::Frame) {
-        use paint::{at, label, outline};
+        use paint::{at, outline};
         let colors = skin::colors(theme);
         let chrome = |classic, themed| {
             if skin::is_classic(theme) {
@@ -528,83 +616,176 @@ impl PauseWheel {
                 themed
             }
         };
-        let layout = WheelLayout::new(bounds.size());
+        let layout = if compact {
+            WheelLayout::new(bounds.size())
+        } else {
+            WheelLayout::pause(bounds.size())
+        };
         let scale = layout.scale;
         let center = layout.center;
         let mut frame = paint::frame(renderer, bounds);
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), colors.ink);
-        let wheel = canvas::Path::circle(center, layout.radius);
-        frame.fill(&wheel, chrome(Color::from_rgb8(21, 16, 12), colors.panel));
-        outline(
-            &mut frame,
-            &wheel,
-            chrome(Color::from_rgb8(100, 87, 65), colors.edge),
-            3.0 * scale,
-        );
+        if compact {
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), colors.ink);
+            let wheel = canvas::Path::circle(center, layout.radius);
+            frame.fill(&wheel, chrome(Color::from_rgb8(21, 16, 12), colors.panel));
+            outline(
+                &mut frame,
+                &wheel,
+                chrome(Color::from_rgb8(100, 87, 65), colors.edge),
+                3.0 * scale,
+            );
+        }
+        let mut caption = None;
         for (index, entry) in slices.iter().enumerate() {
             let angle = index as f32 * FRAC_PI_4 - FRAC_PI_2;
+            let direction = Vector::new(angle.cos(), angle.sin());
             let selected = focused(WheelControl::Slice(index));
             let enabled = entry.as_ref().is_some_and(|e| e.enabled);
-            let wedge = layout.wedge(angle);
-            frame.fill(
-                &wedge,
-                if selected {
-                    chrome(Color::from_rgb8(58, 43, 20), colors.selected)
+            let wedge = paint::polygon(layout.wedge(angle, compact));
+            if compact || !skin::is_classic(theme) {
+                let tint = if selected {
+                    chrome(Color::from_rgb8(151, 87, 32), colors.selected)
                 } else if enabled {
-                    chrome(Color::from_rgb8(10, 8, 6), colors.field)
+                    chrome(Color::from_rgb8(74, 51, 38), colors.field)
                 } else {
-                    chrome(Color::from_rgb8(21, 18, 14), colors.panel)
-                },
-            );
+                    chrome(Color::from_rgb8(32, 27, 24), colors.panel)
+                };
+                frame.fill(
+                    &wedge,
+                    canvas::Gradient::Linear(
+                        canvas::gradient::Linear::new(center, center + direction * layout.radius)
+                            .add_stop(0., colors.ink)
+                            .add_stop(0.69, tint)
+                            .add_stop(1., colors.ink),
+                    ),
+                );
+            } else if selected {
+                frame.fill(&wedge, Color::from_rgb8(115, 53, 31));
+            }
+            let (edge, width) = match (compact, selected) {
+                (true, true) => (colors.accent, 5.),
+                (true, false) => (chrome(Color::from_rgb8(153, 119, 74), colors.edge_dim), 2.),
+                (false, true) => (chrome(Color::from_rgb8(255, 223, 121), colors.accent), 4.2),
+                (false, false) => (
+                    chrome(Color::from_rgb8(177, 138, 80), colors.edge_dim),
+                    1.68,
+                ),
+            };
             outline(
                 &mut frame,
                 &wedge,
-                if selected {
-                    colors.accent
+                if enabled || compact {
+                    edge
                 } else {
-                    chrome(Color::from_rgb8(80, 69, 53), colors.edge_dim)
+                    edge.scale_alpha(0.35)
                 },
-                4.0 * scale,
+                width * scale,
             );
-            if let Some(entry) = entry {
-                let (radius, lift, icon, font, text_y) = if compact {
-                    (233.0, 29.0, 58.0, 23.0, 45.0)
+            let Some(entry) = entry else { continue };
+            if selected {
+                caption = Some(entry.title.as_ref());
+            }
+            let (radius, lift, icon, font, text_y) = if compact {
+                (233., 29., 58., 23., 45.)
+            } else {
+                (211.2, 14.6, 65.5, 22.8, 50.55)
+            };
+            let slot = center + direction * (radius * scale);
+            let position = slot - Vector::new(0., lift * scale);
+            let color = if !enabled {
+                colors.muted
+            } else if compact {
+                chrome(Color::from_rgb8(255, 226, 169), colors.accent)
+            } else {
+                chrome(Color::from_rgb8(255, 235, 169), colors.accent)
+            };
+            let lift = if selected && !compact {
+                self.lift.eased()
+            } else {
+                0.
+            };
+            let icon_center = position - Vector::new(0., 4. * scale * lift);
+            let side = icon * (1. + 0.13 * lift) * scale;
+            if let Some(art) = entry.art.as_ref().or_else(|| self.art.get(entry.key)) {
+                if !compact {
+                    icon_shadow(&mut frame, icon_center, side, selected);
+                }
+                let handle = if compact {
+                    art.clone()
                 } else {
-                    (208.0, 0.0, 77.0, 27.0, 58.0)
+                    skin::icon::framed(art.clone())
                 };
-                let position = center + Vector::new(angle.cos(), angle.sin()) * (radius * scale)
-                    - Vector::new(0.0, lift * scale);
-                let color = if enabled { colors.accent } else { colors.muted };
-                if let Some(art) = entry.art.as_ref().or_else(|| self.art.get(entry.key)) {
-                    frame.draw_image(
-                        at(position, icon * scale),
-                        iced::advanced::image::Image::new(art.clone()).opacity(if enabled {
-                            1.0_f32
-                        } else {
-                            0.54_f32
-                        }),
-                    );
-                } else {
-                    let key = if entry.key == "settings" {
-                        "settings-menu"
+                frame.draw_image(
+                    at(icon_center, side),
+                    iced::advanced::image::Image::new(handle).opacity(if enabled {
+                        1.0_f32
                     } else {
-                        entry.key
-                    };
-                    draw_glyph(&mut frame, key, position, (icon - 15.0) * scale, color);
-                }
-                for (line, word) in entry.title.lines().enumerate() {
-                    label(
-                        &mut frame,
-                        word,
-                        position + Vector::new(0.0, (text_y + line as f32 * 25.0) * scale),
-                        font * scale,
-                        color,
-                        SERIF,
-                    );
-                }
+                        0.54_f32
+                    }),
+                );
+            } else if enabled || compact {
+                let key = if entry.key == "settings" {
+                    "settings-menu"
+                } else {
+                    entry.key
+                };
+                draw_glyph(&mut frame, key, icon_center, side - 15. * scale, color);
+            }
+            let baseline = if !compact && !enabled && !self.art.contains_key(entry.key) {
+                slot
+            } else {
+                position + Vector::new(0., text_y * scale)
+            };
+            let draw_label = if compact { paint::label } else { label };
+            for (line, word) in entry.title.lines().enumerate() {
+                draw_label(
+                    &mut frame,
+                    word,
+                    baseline + Vector::new(0., line as f32 * 25. * scale),
+                    font * scale,
+                    color,
+                    skin::BOOK,
+                );
             }
         }
 
+        if !compact {
+            let circle = canvas::Path::circle(center, layout.hub);
+            if !skin::is_classic(theme) {
+                frame.fill(&circle, colors.panel);
+            }
+            outline(
+                &mut frame,
+                &circle,
+                chrome(Color::from_rgb8(195, 153, 84), colors.edge),
+                1.4 * scale,
+            );
+            let crest = center - Vector::new(0., 33. * scale);
+            frame.fill(&canvas::Path::circle(crest, 48. * scale), Color::BLACK);
+            frame.draw_image(at(crest, 96. * scale), &self.swirl);
+            let page = match self.page {
+                WheelPage::Main(index) => PAGE_NAMES[index],
+                WheelPage::Emotes => "Emotes",
+            };
+            let title = caption.unwrap_or_else(|| tr(page));
+            label(
+                &mut frame,
+                title,
+                center + Vector::new(0., 34. * scale),
+                29.7 * scale,
+                chrome(Color::from_rgb8(255, 218, 131), colors.accent),
+                skin::BOOK,
+            );
+            label(
+                &mut frame,
+                &format!("{} · {}", self.badge.symbol, tr("Back")),
+                center + Vector::new(0., 68. * scale),
+                18.2 * scale,
+                colors.text,
+                Font::DEFAULT,
+            );
+            return (frame, paint::frame(renderer, bounds));
+        }
         frame.draw_image(at(center, 240.0 * scale), &self.stone);
         if let Some(back) = &self.back {
             frame.draw_image(at(center, 84.0 * scale), back);
@@ -614,7 +795,7 @@ impl PauseWheel {
         if self.back.is_none() {
             front.fill(&ring, chrome(Color::from_rgb8(30, 28, 25), colors.raised));
             outline(&mut front, &ring, colors.text, 2.0 * scale);
-            label(
+            paint::label(
                 &mut front,
                 self.badge.symbol,
                 center,
@@ -629,6 +810,60 @@ impl PauseWheel {
         }
 
         (frame, front)
+    }
+}
+
+impl PauseWheel {
+    pub(in crate::companion) fn ring(&self) -> iced::Element<'_, Message> {
+        use iced::Fill;
+        use iced::widget::{canvas, image, stack};
+        stack![
+            image(self.sky.clone())
+                .width(Fill)
+                .height(Fill)
+                .content_fit(iced::ContentFit::Cover),
+            canvas(art::Backdrop(self)).width(Fill).height(Fill),
+            canvas(self).width(Fill).height(Fill)
+        ]
+        .into()
+    }
+
+    pub(in crate::companion) fn shortcuts(&self, scale: f32) -> iced::Element<'_, Message> {
+        use iced::widget::{button, column, container, row, text};
+        use iced::{Alignment, Fill};
+        let shortcut = |(control, arrow, name): (WheelControl, &'static str, &'static str)| {
+            let active = self.focus == control;
+            let mark = container(
+                text(arrow)
+                    .shaping(text::Shaping::Advanced)
+                    .size(22. * scale),
+            )
+            .center_x(45. * scale)
+            .center_y(45. * scale)
+            .style(move |theme| {
+                container::Style::default().border(iced::Border {
+                    radius: (23. * scale).into(),
+                    color: skin::colors(theme).text,
+                    width: 1.,
+                })
+            });
+            let prompt = row![mark, text(tr(name)).size(25. * scale).font(SEMIBOLD)]
+                .spacing(10. * scale)
+                .align_y(Alignment::Center);
+            button(container(prompt).center_x(Fill))
+                .padding([15. * scale, 17. * scale])
+                .width(Fill)
+                .style(if active {
+                    button::primary
+                } else {
+                    button::text
+                })
+                .on_press(Message::Pause(control))
+        };
+        let [up, down, left, right] = FOOTER.map(shortcut);
+        column![row![up, down], row![left, right]]
+            .width(490. * scale)
+            .into()
     }
 }
 
@@ -667,13 +902,13 @@ impl canvas::Program<Message> for PauseWheel {
 
     fn draw(
         &self,
-        _: &Self::State,
+        pressed: &Self::State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        use paint::{bevel, label, outline};
+        use paint::outline;
 
         let colors = skin::colors(theme);
         let chrome = |classic, themed| {
@@ -683,13 +918,18 @@ impl canvas::Program<Message> for PauseWheel {
                 themed
             }
         };
-        let layout = WheelLayout::new(bounds.size());
+        let layout = WheelLayout::pause(bounds.size());
         let scale = layout.scale;
         let center = layout.center;
         let hovered = cursor
             .position_in(bounds)
             .and_then(|point| self.at(bounds.size(), point));
-        let focused = |control| self.focus == control || hovered == Some(control);
+        let target = match (pressed, self.focus) {
+            (Some((_, control)), _) => *control,
+            (None, WheelControl::Resume) => hovered.unwrap_or(self.focus),
+            (None, control) => control,
+        };
+        let focused = |control| target == control;
         let slices = std::array::from_fn(|index| {
             self.entries()[index].map(|entry| RingEntry {
                 key: entry.key,
@@ -700,98 +940,115 @@ impl canvas::Program<Message> for PauseWheel {
         });
         let (mut frame, front) = self.draw_ring(renderer, theme, bounds, focused, slices, false);
 
-        for control in CORNERS {
-            let button = layout.corner(control);
-            let position = button.center();
-            let plate = bevel(button, 11.0 * scale);
-            let active = focused(control) && self.enabled(control);
-            frame.fill(&plate, chrome(Color::from_rgb8(34, 21, 17), colors.raised));
+        let shoulders = self.glyphs.shoulders().0;
+        let mut key = |control, position: Point, glyph: &str, name: &str| {
+            let turn = matches!(control, WheelControl::Previous | WheelControl::Next);
+            let active = focused(control);
+            let ink = |classic| {
+                if !self.enabled(control) {
+                    colors.muted
+                } else if active {
+                    colors.accent
+                } else {
+                    chrome(classic, colors.text)
+                }
+            };
+            let (cap_y, name_y, font, size, text_color) = if turn {
+                let side = if control == WheelControl::Next {
+                    -1.
+                } else {
+                    1.
+                };
+                (
+                    -22. * side,
+                    22. * side,
+                    skin::BOOK,
+                    28.5,
+                    Color::from_rgb8(255, 224, 159),
+                )
+            } else {
+                (-15., 24., SEMIBOLD, 19.4, Color::from_rgb8(225, 212, 188))
+            };
+            let cap = position + Vector::new(0., cap_y * scale);
+            let width = (glyph.chars().count() as f32 * 10. + 15.).max(42.);
+            let plate = canvas::Path::rounded_rectangle(
+                cap - Vector::new(width * 0.5, 18.) * scale,
+                Size::new(width, 36.) * scale,
+                (8. * scale).into(),
+            );
+            frame.fill(
+                &plate,
+                chrome(Color::from_rgba8(24, 20, 18, 0.73), colors.ink),
+            );
             outline(
                 &mut frame,
                 &plate,
                 if active {
                     colors.accent
                 } else {
-                    chrome(Color::from_rgb8(74, 64, 52), colors.edge)
+                    chrome(Color::from_rgb8(151, 125, 80), colors.edge)
                 },
-                4.0 * scale,
+                1.4 * scale,
             );
-            let icon = match control {
-                WheelControl::Power => "power",
-                WheelControl::EditHome => "edit",
-                WheelControl::Screens => "screens",
-                _ => unreachable!("corner control"),
+            label(
+                &mut frame,
+                glyph,
+                cap,
+                18.3 * scale,
+                ink(Color::from_rgb8(254, 230, 180)),
+                Font {
+                    weight: font::Weight::Bold,
+                    ..Font::DEFAULT
+                },
+            );
+            label(
+                &mut frame,
+                name,
+                position + Vector::new(0., name_y * scale),
+                size * scale,
+                ink(text_color),
+                font,
+            );
+        };
+        for control in CORNERS {
+            let (glyph, name) = match control {
+                WheelControl::Power => (tr("Select"), "Power"),
+                WheelControl::EditHome => (self.glyphs.badge(Face::X).symbol, "Edit Home"),
+                WheelControl::Screens => (self.glyphs.badge(Face::Y).symbol, "Screen"),
+                _ => unreachable!(),
             };
-            let color = if active { colors.accent } else { colors.muted };
-            if control == WheelControl::Screens && self.screens == Screens::ToLower {
-                frame.with_save(|frame| {
-                    frame.translate(Vector::new(position.x, position.y));
-                    frame.rotate(std::f32::consts::PI);
-                    draw_glyph(frame, icon, Point::ORIGIN, 32.0 * scale, color);
-                });
-            } else {
-                draw_glyph(&mut frame, icon, position, 32.0 * scale, color);
-            }
-            if control == WheelControl::Screens && !self.enabled(control) {
-                label(
-                    &mut frame,
-                    tr("Display switch\nunavailable"),
-                    position + Vector::new(-15.0, 70.0) * scale,
-                    19.0 * scale,
-                    colors.muted,
-                    SERIF,
+            key(control, layout.corner(control).center(), glyph, tr(name));
+        }
+        if let WheelPage::Main(page) = self.page {
+            for (i, control) in [WheelControl::Previous, WheelControl::Next]
+                .into_iter()
+                .enumerate()
+            {
+                let title = tr(PAGE_NAMES[(page + 2 - i) % 3]);
+                let caption = if i == 0 {
+                    format!("‹ {title}")
+                } else {
+                    format!("{title} ›")
+                };
+                key(
+                    control,
+                    layout.page_control(control),
+                    shoulders[i],
+                    &caption,
                 );
             }
         }
-
-        let start = Point::new(0.0, layout.footer);
-        let height = bounds.height - layout.footer;
-        frame.fill_rectangle(
-            start,
-            Size::new(bounds.width, height),
-            canvas::Gradient::Linear(
-                canvas::gradient::Linear::new(start, Point::new(0.0, bounds.height))
-                    .add_stop(0.0, Color::from_rgb8(32, 25, 18))
-                    .add_stop(1.0, Color::from_rgb8(11, 9, 7)),
-            ),
-        );
-        frame.fill_rectangle(
-            start,
-            Size::new(bounds.width, 2.0 * scale),
-            Color::from_rgb8(200, 170, 110),
-        );
-        for (control, word, x, y) in FOOTER {
-            label(
-                &mut frame,
-                tr(word),
-                layout.footer_control(bounds.size(), x, y),
-                26.0 * scale,
-                if focused(control) {
-                    colors.accent
-                } else {
-                    colors.text
-                },
-                SERIF,
-            );
-        }
-        draw_glyph(
-            &mut frame,
-            "dpad",
-            layout.footer_control(bounds.size(), 0.0, 0.0),
-            38.0 * scale,
-            colors.muted,
-        );
-        let title = match self.page {
-            WheelPage::Main(_) => "Main Menu",
-            WheelPage::Emotes => "Emotes",
+        let pager = match self.page {
+            WheelPage::Main(page) => format!("{} / 3", page + 1),
+            WheelPage::Emotes => tr("Emotes").to_owned(),
         };
         label(
             &mut frame,
-            tr(title),
-            Point::new(center.x, 30.0 * scale),
-            29.0 * scale,
-            colors.text,
-            SERIF,
+            &pager,
+            Point::new(95. * scale, bounds.height - 60. * scale),
+            21.5 * scale,
+            chrome(Color::from_rgb8(217, 193, 151), colors.text),
+            SEMIBOLD,
         );
         if self.shop_page() {
             for (index, line) in [self.legacy_lock.as_ref(), self.shop_lock.as_ref()]
@@ -802,50 +1059,11 @@ impl canvas::Program<Message> for PauseWheel {
                 label(
                     &mut frame,
                     line,
-                    Point::new(center.x, (89.0 + index as f32 * 23.0) * scale),
-                    22.0 * scale,
-                    colors.muted,
-                    SERIF,
-                );
-            }
-        }
-        if let WheelPage::Main(page) = self.page {
-            for (control, arrow) in [(WheelControl::Previous, "‹"), (WheelControl::Next, "›")] {
-                let position = layout.page_control(control);
-                let circle = canvas::Path::circle(position, 13.0 * scale);
-                frame.fill(&circle, Color::from_rgb8(33, 26, 17));
-                outline(
-                    &mut frame,
-                    &circle,
-                    if focused(control) {
-                        colors.accent
-                    } else {
-                        colors.muted
-                    },
-                    1.5 * scale,
-                );
-                label(
-                    &mut frame,
-                    arrow,
-                    position,
-                    23.0 * scale,
+                    Point::new(center.x, (24. + index as f32 * 22.) * scale),
+                    19. * scale,
                     colors.text,
                     SERIF,
                 );
-            }
-            for index in 0..WHEEL_PAGES.len() {
-                let position =
-                    Point::new(center.x + (index as f32 - 1.0) * 16.0 * scale, 54.0 * scale);
-                let dot = canvas::Path::circle(position, 4.0 * scale);
-                frame.fill(
-                    &dot,
-                    if index == page {
-                        colors.accent
-                    } else {
-                        colors.ink
-                    },
-                );
-                outline(&mut frame, &dot, colors.muted, scale);
             }
         }
         vec![frame.into_geometry(), front.into_geometry()]
@@ -855,6 +1073,26 @@ impl canvas::Program<Message> for PauseWheel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_only_opens_guides_reported_by_the_client() {
+        let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
+        wheel.turn(1);
+        assert_eq!(wheel.destination(0), Some(Destination::Quests(Tab::Log)));
+        assert!(!wheel.selectable(5));
+        assert!(!wheel.selectable(7));
+        wheel.polestar = true;
+        assert_eq!(
+            wheel.destination(5),
+            Some(Destination::Quests(Tab::Polestar))
+        );
+        assert!(!wheel.selectable(7));
+        wheel.questie = true;
+        assert_eq!(
+            wheel.destination(7),
+            Some(Destination::Quests(Tab::Questie))
+        );
+    }
 
     #[test]
     fn shop_wheel_follows_the_game_lock() {
@@ -871,8 +1109,14 @@ mod tests {
     fn legacy_wheel_follows_the_game_lock() {
         let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
         wheel.turn(-1);
-        assert_eq!(wheel.destination(1), Some(Page::Room(LEGACY)));
-        assert_eq!(wheel.destination(3), Some(Page::Room(COLLECTIONS)));
+        assert_eq!(
+            wheel.destination(1),
+            Some(Destination::Page(Page::Room(LEGACY)))
+        );
+        assert_eq!(
+            wheel.destination(3),
+            Some(Destination::Page(Page::Room(COLLECTIONS)))
+        );
         wheel.legacy_lock = Some("Locked".into());
         assert_eq!(wheel.destination(1), None);
     }
@@ -881,7 +1125,10 @@ mod tests {
     fn view_buffs_opens_the_aura_sheet() {
         let mut wheel = PauseWheel::new(Path::new(""), Glyphs::Auto);
         wheel.turn(-1);
-        assert_eq!(wheel.destination(5), Some(Page::Room(BUFFS)));
+        assert_eq!(
+            wheel.destination(5),
+            Some(Destination::Page(Page::Room(BUFFS)))
+        );
     }
 
     #[test]
@@ -906,7 +1153,9 @@ mod tests {
         );
         assert!(wheel.back_from_emotes());
         assert!(!wheel.back_from_emotes());
-        assert!(matches!(wheel.destination(0), Some(Page::Room(room)) if room.key == "character"));
+        assert!(
+            matches!(wheel.destination(0), Some(Destination::Page(Page::Room(room))) if room.key == "character")
+        );
     }
 
     #[test]
@@ -931,13 +1180,38 @@ mod tests {
     }
 
     #[test]
+    fn start_hit_targets_follow_the_ring_on_tall_and_wide_displays() {
+        let wheel = PauseWheel::new(Path::new(""), Glyphs::Xbox);
+        for (size, radius) in [
+            (Size::new(712., 443.), 150.),
+            (Size::new(1920., 890.), 305.),
+        ] {
+            let center = Point::new(size.width / 2., size.height / 2.);
+            assert_eq!(wheel.at(size, center), Some(WheelControl::Resume));
+            for (index, (x, y)) in [(0, (0., -1.)), (2, (1., 0.)), (4, (0., 1.)), (6, (-1., 0.))] {
+                let icon = center + Vector::new(x, y) * radius;
+                assert_eq!(wheel.at(size, icon), Some(WheelControl::Slice(index)));
+            }
+        }
+        let size = Size::new(712., 443.);
+        assert_eq!(
+            wheel.at(size, Point::new(68., 198.)),
+            Some(WheelControl::Previous)
+        );
+        assert_eq!(
+            wheel.at(size, Point::new(644., 228.)),
+            Some(WheelControl::Next)
+        );
+    }
+
+    #[test]
     fn pause_corners_dispatch_pointer_and_touch_only_on_matching_release() {
         let mut wheel = PauseWheel::new(Path::new(""), Glyphs::default());
         wheel.set_screens(Screens::ToUpper);
         let bounds = Rectangle::new(Point::new(10.0, 20.0), Size::new(640.0, 480.0));
-        let power = Point::new(43.0, 53.0);
-        let pencil = Point::new(617.0, 53.0);
-        let arrow = Point::new(617.0, 112.0);
+        let power = Point::new(60.0, 70.0);
+        let pencil = Point::new(600.0, 70.0);
+        let arrow = Point::new(600.0, 450.0);
         let mouse = |down| {
             canvas::Event::Mouse(if down {
                 mouse::Event::ButtonPressed(mouse::Button::Left)

@@ -390,6 +390,7 @@ impl Companion {
         let can_open = self.log.world.in_world
             && !self.keyboard.is_open()
             && (self.page == Page::Home
+                || kind == Kind::Pause && self.can_browse()
                 || kind != Kind::Pause
                     && matches!(self.page, Page::Room(room) if room.key == "controller"));
         if !can_open || self.wheel.is_some() {
@@ -408,12 +409,16 @@ impl Companion {
     pub(in crate::companion) fn close_wheel(&mut self) -> Task<Message> {
         match self.wheel.take() {
             Some(active) if active.input.kind == Kind::Pause => {
+                let previous = self.navigation.before_menu;
+                if self.relayed_pad && previous != Page::Home {
+                    return self.show(previous);
+                }
                 if self.relayed_pad {
                     self.release_relayed_pad();
                 } else if let Some(controls) = &mut self.controls {
                     controls.close_armada_pad();
                 }
-                self.show(Page::Home)
+                self.show(previous)
             }
             Some(_) => self.focus_page(),
             None => Task::none(),
@@ -558,10 +563,34 @@ impl Companion {
         let buffs = self.page == Page::Room(crate::companion::BUFFS);
         let collections = self.page == Page::Room(crate::companion::COLLECTIONS);
         let social = self.page == Page::Room(crate::companion::SOCIAL);
-        let bags = self.dashboard.bags.active();
+        let bags = self.dashboard.bags.active() || self.page == Page::Room(crate::companion::BAGS);
+        if key == Named::Tab
+            && modifiers.is_empty()
+            && self.can_browse()
+            && !buffs
+            && !self.dashboard.bags.active()
+        {
+            return self.navigate_pad(crate::input_controls::PadPress::Select);
+        }
+        if modifiers.is_empty()
+            && matches!(key, Named::PageUp | Named::PageDown)
+            && (self.page == Page::Settings
+                || self.page == Page::Room(crate::companion::BAGS)
+                || social
+                || (spellbook && !self.binding())
+                || self.page == Page::Room(crate::companion::QUESTS))
+        {
+            use crate::input_controls::PadPress;
+            return self.navigate_pad(if key == Named::PageUp {
+                PadPress::TriggerLeft
+            } else {
+                PadPress::TriggerRight
+            });
+        }
         if (buffs && (modifiers.is_empty() || key == Named::Tab))
             || ((quest_room
                 || spellbook
+                || self.page == Page::Settings
                 || collections
                 || social
                 || bags
@@ -662,6 +691,7 @@ impl Companion {
                 if let Some(preview) = &mut active.preview {
                     preview.turn(direction);
                 } else {
+                    self.navigation.turn(direction > 0, !self.reduced_motion());
                     self.pause.turn(direction);
                 }
             }

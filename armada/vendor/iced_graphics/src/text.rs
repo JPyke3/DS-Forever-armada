@@ -77,13 +77,9 @@ impl Text {
             Text::Paragraph {
                 position,
                 paragraph,
-                clip_bounds,
-                transformation,
                 ..
             } => (
-                Rectangle::new(*position, paragraph.min_bounds)
-                    .intersection(clip_bounds)
-                    .map(|bounds| bounds * *transformation),
+                Some(Rectangle::new(*position, paragraph.min_bounds)),
                 Some(paragraph.horizontal_alignment),
                 Some(paragraph.vertical_alignment),
             ),
@@ -140,6 +136,18 @@ impl Text {
             }
         }
 
+        // Paragraph positions are alignment anchors. Clip only after moving the
+        // origin, otherwise a sliding centered label leaves stale pixels.
+        if let Text::Paragraph {
+            clip_bounds,
+            transformation,
+            ..
+        } = self
+        {
+            return bounds
+                .intersection(clip_bounds)
+                .map(|rect| rect * *transformation);
+        }
         Some(bounds)
     }
 }

@@ -378,8 +378,12 @@ impl Companion {
                     .height(44)
                     .style(button::text)
                     .on_press(Event::Sheet(Sheet::Map).into());
-                    let map = mouse_area(self.dashboard_map.view(0.85).map(Message::DashboardMap))
-                        .on_press(Event::Sheet(Sheet::Map).into());
+                    let map = mouse_area(
+                        self.dashboard_map
+                            .view(0.85, None)
+                            .map(Message::DashboardMap),
+                    )
+                    .on_press(Event::Sheet(Sheet::Map).into());
                     glass(column![button, map], alpha)
                 }
                 Dock::Quest => {
@@ -469,8 +473,10 @@ impl Companion {
                     self.controller.display(),
                     self.ui_scale.max(1.),
                     frame.size(),
+                    true,
                     self.controls.as_ref(),
                     self.settings.prefs.typing,
+                    !self.reduced_motion(),
                 )
                 .map(Message::Room);
                 (body, None)

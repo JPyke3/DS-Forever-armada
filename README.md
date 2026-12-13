@@ -65,7 +65,13 @@ In Thor Gaming Mode, the upper display shows setup, Battle.net entry, and the la
 
 On a single Steam display with X11 or XWayland, the companion appears over the game when you enter the world. Tap **Chat**, **Quests**, the map or **Bags** to open a room. In Chat, **Type** opens the companion keyboard. On the map, **Y** switches between the compact view and the larger map with buffs, debuffs and mail. Press **B** to close a detail or return to the game. Hold a party row to set focus. Starting Armada outside Steam on one display keeps the companion windowed.
 
-In Desktop Mode or Gaming Mode, press **Start** while WoW has focus and you're out of combat to open the companion's pause wheel. Aim at a room and let the stick return to center to open the highlighted room. Use the bumpers to change wheel pages and the D-pad to use the shortcuts along the bottom of the wheel. To select with **A**, open the **Pause menu** card under **Settings → Controller** and set **Pick** to **A**. Use the D-pad and **A** to navigate room controls. Press **B** or **Start** to give the controller back to WoW. Entering combat returns it automatically.
+In Desktop Mode or Gaming Mode, press **Start** while WoW has focus and you're out of combat to open the companion's ring. Aim at a room and let the stick return to center. Use the bumpers to change ring pages and the D-pad for the four shortcuts below the ring. To confirm with **A**, set **Settings → Controller → Pause menu → Pick** to **A**.
+
+On two screens, tap **Browse** on Home or press **Select** to return to the last main room. The shortcut uses the default UI-focus key when it's available. Party mode and pending invitations keep priority. Tap the room title or press **Start** to reopen the ring. **B** closes a detail or returns Home. Combat returns the controller to WoW.
+
+- **Bumpers** follow the room names in the header. In Polestar, **X** opens all steps and **Y** opens the actions. The header then shows the neighboring action groups.
+- **Triggers** or a horizontal swipe turn pages in Bags, Spellbook and Friends. Use the D-pad within the grid and **A** to inspect. Press **Y** for filters, then **Y** again to switch between Overview and Details. **X** opens item options, spell binding or social actions.
+- **Settings → Bottom screen** controls idle wing layout, wing size and the Home target. **Settings → General → Motion** reduces room transitions. Home displays health and power bars only when the game supplies current values.
 
 Home and **Chat** share the selected tab. Drafts stay with their destinations. On **All**, use **Send to** to choose a destination. Check the recipient before pressing **Send**. Standalone mode offers **Copy draft**. Whispers opened from a player menu stay copy-only until you explicitly choose a destination.
 

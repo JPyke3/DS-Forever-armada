@@ -1,3 +1,5 @@
+pub(super) mod browse;
+
 use crate::input_controls::{
     InputControls,
     bags::{Action, Item},
@@ -19,6 +21,14 @@ use std::collections::BTreeSet;
 const MAX_SLOTS: u64 = 240;
 const BAG_COLUMNS: usize = 6;
 const MAX_ITEM_QUESTS: usize = 64;
+
+fn is_quest(item: &Value) -> bool {
+    flag(&item["quest"])
+        || item["cls"] == 12
+        || item["itype"] == "Quest"
+        || item["qs"].is_array()
+        || item["qst"].is_string()
+}
 
 fn quest_marked(item: &Value) -> bool {
     match item["qst"].as_str() {
@@ -183,6 +193,7 @@ pub(super) fn item_names(fields: &Value) -> Vec<String> {
 
 #[derive(Default)]
 pub(super) struct BagState {
+    browse: browse::Browser,
     pub search: super::search::Search,
     pub closed: BTreeSet<u64>,
     pub item: Option<(u64, usize)>,
@@ -190,11 +201,25 @@ pub(super) struct BagState {
     pub hide_cursor: bool,
 }
 
+fn bag_name(id: u64, info: &Value) -> String {
+    or(word(&info["name"]), || {
+        if id == 0 {
+            tr("Backpack").into()
+        } else {
+            tr_format("Bag {id}", &[("id", &id)])
+        }
+    })
+}
+
+fn live_key(actions: &BagActions) -> Option<(u64, usize)> {
+    actions
+        .cursor()
+        .map(|slot| (u64::from(slot.bag), slot.slot as usize))
+}
+
 impl BagState {
     fn selected(&self, actions: &BagActions) -> Option<(u64, usize)> {
-        let live = actions
-            .cursor()
-            .map(|slot| (u64::from(slot.bag), slot.slot as usize));
+        let live = live_key(actions);
         if actions.modal() {
             live
         } else {
@@ -270,9 +295,7 @@ pub(super) fn bags<'a>(
     let doc = actions.doc;
     let trash = actions.trash_active();
     let grouped_view = state.grouped && !trash;
-    let live_cursor = actions
-        .cursor()
-        .map(|slot| (u64::from(slot.bag), slot.slot as usize));
+    let live_cursor = live_key(&actions);
     let selected = state.selected(&actions);
     let mut header = row![heading(tr(if trash { "Destroy mode" } else { "Bags" }))]
         .spacing(12)
@@ -328,13 +351,7 @@ pub(super) fn bags<'a>(
     let mut inspection = None;
     for (id, bag) in inventory {
         let info = bag.info.unwrap_or(&Value::Null);
-        let name = or(word(&info["name"]), || {
-            if id == 0 {
-                tr("Backpack").into()
-            } else {
-                tr_format("Bag {id}", &[("id", &id)])
-            }
-        });
+        let name = bag_name(id, info);
         let caption = number(&info["free"], 0, bag.slots as u64)
             .map(|n| tr_format("{name}, {n} free", &[("name", &name), ("n", &n)]))
             .unwrap_or_else(|| name.clone());
@@ -379,11 +396,7 @@ pub(super) fn bags<'a>(
                     let quality_edge = quality
                         .filter(|quality| *quality > 1)
                         .map(|quality| color(ITEM_QUALITY[quality as usize]));
-                    let is_quest = flag(&item["quest"])
-                        || item["cls"] == 12
-                        || item["itype"] == "Quest"
-                        || item["qs"].is_array()
-                        || item["qst"].is_string();
+                    let is_quest = is_quest(item);
                     let face: Pane<'a> = if let Some(icon) = art.icon(icon_id(&item["icon"])) {
                         container(image(icon).width(Fill).height(Fill))
                             .center_x(Fill)
@@ -412,30 +425,7 @@ pub(super) fn bags<'a>(
                     }
                     let selected = selected == Some((id, slot));
                     if selected && !grouped_view && !actions.modal() {
-                        let details = [
-                            if item["cls"] == 12 || item["itype"] == "Quest" {
-                                String::new()
-                            } else {
-                                joined([word(&item["itype"]), word(&item["isub"])])
-                            },
-                            if is_quest {
-                                tr("Quest item").into()
-                            } else {
-                                String::new()
-                            },
-                            number(&item["ilvl"], 1, 10_000)
-                                .map(|n| tr_format("Item level {n}", &[("n", &n)]))
-                                .unwrap_or_default(),
-                            quantity
-                                .map(|n| tr_format("Stack of {n}", &[("n", &n)]))
-                                .unwrap_or_default(),
-                        ];
-                        let mut card =
-                            inspect(name.clone(), details, quality, Message::BagItem(None));
-                        for (line, tint) in quest_lines(item, doc) {
-                            add_text(&mut card, line, tint);
-                        }
-                        inspection = Some(actions.inspect(card, item));
+                        inspection = Some(item_card(&actions, item, Message::BagItem(None)));
                     }
                     hint(
                         press(
@@ -590,6 +580,46 @@ fn grouped<'a>(doc: &Value, art: &Art, state: &BagState, query: &str) -> Column<
         );
     }
     list
+}
+
+fn item_level(item: &Value) -> String {
+    number(&item["ilvl"], 1, 10_000)
+        .map(|n| tr_format("Item level {n}", &[("n", &n)]))
+        .unwrap_or_default()
+}
+
+fn stack_size(item: &Value) -> String {
+    count(&item["count"])
+        .filter(|n| *n > 1)
+        .map(|n| tr_format("Stack of {n}", &[("n", &n)]))
+        .unwrap_or_default()
+}
+
+fn item_card<'a>(actions: &BagActions<'a>, item: &'a Value, close: Message) -> Column<'a, Message> {
+    let details = [
+        if item["cls"] == 12 || item["itype"] == "Quest" {
+            String::new()
+        } else {
+            joined([word(&item["itype"]), word(&item["isub"])])
+        },
+        if is_quest(item) {
+            tr("Quest item").into()
+        } else {
+            String::new()
+        },
+        item_level(item),
+        stack_size(item),
+    ];
+    let mut card = inspect(
+        or(word(&item["name"]), || tr("Unknown item").into()),
+        details,
+        number(&item["quality"], 0, 8),
+        close,
+    );
+    for (line, tint) in quest_lines(item, actions.doc) {
+        add_text(&mut card, line, tint);
+    }
+    actions.inspect(card, item)
 }
 
 fn inspect<'a>(

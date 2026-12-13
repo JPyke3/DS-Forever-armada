@@ -24,6 +24,7 @@ mod bag_actions;
 pub(crate) use bag_actions::follow_disenchant;
 mod calendar;
 pub(crate) mod chat;
+mod collection_style;
 pub(crate) mod collections;
 mod finder;
 mod inventory;
@@ -63,6 +64,7 @@ pub enum Message {
     Journal(journal::Message),
     JournalPortraitsLoaded(journal::PortraitResult),
     Search(search::Event),
+    BagBrowse(inventory::browse::Event),
     BagToggle(u64),
     BagItem(Option<(u64, usize)>),
     BagGrouped,
@@ -156,6 +158,9 @@ impl RoomState {
             }
             Message::JournalPortraitsLoaded(result) => self.journal.finish_portraits(result),
             Message::Search(_) => {}
+            Message::BagBrowse(event) => {
+                return self.bags.update_browse(event, world, controls.as_deref());
+            }
             Message::BagToggle(bag) => {
                 if !self.bags.closed.remove(&bag) {
                     self.bags.closed.insert(bag);
@@ -280,6 +285,10 @@ impl RoomState {
         self.journal.close();
         self.quests.leave();
         self.bags.search.dismiss();
+        if room == "bags" {
+            self.bags.leave();
+            return;
+        }
         if room == "macros" {
             self.macros = Default::default();
         }
@@ -309,7 +318,7 @@ impl RoomState {
                     .search
                     .update(event, options, || inventory::item_names(&world.fields))
                 {
-                    self.bags.item = None;
+                    self.bags.reset_selection();
                 }
             }
             "professions" => self.professions.update_search(event, world, options),
@@ -346,13 +355,13 @@ impl RoomState {
     }
 
     pub(crate) fn follow_bag_cursor(&mut self) {
-        self.bags.item = None;
+        self.bags.reset_selection();
         self.bags.hide_cursor = false;
     }
 
     pub fn dismiss_detail(&mut self, room: &str) -> bool {
         match room {
-            "bags" => self.bags.search.dismiss() || self.bags.item.take().is_some(),
+            "bags" => self.bags.dismiss(),
             "professions" => self.professions.search.dismiss(),
             "character" => self.equipment.take().is_some(),
             "calendar" => self.calendar.dismiss_detail(),
@@ -410,8 +419,10 @@ pub fn view<'a>(
     controller: controller::Display,
     ui_scale: f32,
     viewport: iced::Size,
+    standalone: bool,
     controls: Option<&'a crate::input_controls::InputControls>,
     typing: typing::Options,
+    animate: bool,
 ) -> Pane<'a> {
     let art = state.art(assets);
     let fields = &world.fields;
@@ -435,20 +446,27 @@ pub fn view<'a>(
         ),
         "npc" => npc::view(world, &state.npc, controls, &art, typing),
         "character" => inventory::character(fields, &art, state),
-        "bags" => inventory::bags(
+        "bags" => inventory::browse::page(
             fields,
             &art,
             &state.bags,
             controls.filter(|_| world.live_bags),
-        )
-        .page(),
+            controller.glyphs,
+            animate,
+        ),
         "quests" => column![]
             .push_maybe(state.professions.tracker.list())
-            .push(state.quests.view(world, &art, controller.glyphs, map))
+            .push(
+                state
+                    .quests
+                    .view(world, &art, controller.glyphs, map, standalone),
+            )
             .spacing(5)
             .into(),
         "professions" => state.professions.view(world, &art, controls, typing),
-        "social" => state.social.view(&fields["social"], &art, controls),
+        "social" => state
+            .social
+            .view(&fields["social"], &art, controls, animate),
         "collections" => {
             collections::view(&world.docs.collections, &state.collections, &art, controls)
         }
@@ -468,9 +486,11 @@ pub fn view<'a>(
             typing,
             chat::Layout::Room,
         ),
-        "spellbook" | "spells" => state
-            .book
-            .view(fields, &art, controller, &state.spell_status),
+        "spellbook" | "spells" => {
+            state
+                .book
+                .view(fields, &art, controller, &state.spell_status, animate)
+        }
         "controller" => records::controller(world, &art, state, controller, controls),
         name => records::view(name, fields, &art, &state.records, controls),
     };
@@ -484,8 +504,9 @@ pub fn view<'a>(
     } else {
         contents
     };
+    let flush = room == "quests" && state.quests.active_tab() == quests::Tab::Polestar;
     container(contents)
-        .padding([0, 4])
+        .padding([0, if flush { 0 } else { 4 }])
         .width(Fill)
         .height(Fill)
         .into()

@@ -13,6 +13,8 @@ use super::{Companion, Message, settings};
 use crate::launch::Settings;
 use crate::skin::ButtonArt;
 
+mod glyph;
+pub(crate) use glyph::ButtonGlyph;
 pub(crate) mod skills;
 pub(super) mod wheel;
 
@@ -666,6 +668,27 @@ mod tests {
         state.steam_swap = Some(true);
         assert_eq!(state.display().at_position(7), 6);
         assert_eq!(letters(state.display()), ["Y", "X", "A", "B"]);
+    }
+
+    #[test]
+    fn spell_chords_use_the_same_position_and_glyph_as_the_wings() {
+        let display = Display {
+            nintendo: false,
+            steam_swapped: true,
+            glyphs: Glyphs::PlayStation,
+            hold: Duration::ZERO,
+            cooldown_numbers: false,
+        };
+        let binding = |slot| display.button_at(display.position_of(slot));
+        for i in 0..4 {
+            assert!(matches!(binding(i), Some(ButtonGlyph::Direction(d)) if d == i));
+        }
+        for (slot, symbol) in [(4, "△"), (5, "□"), (6, "×"), (7, "○")] {
+            assert!(matches!(binding(slot), Some(ButtonGlyph::Face(b)) if b.symbol == symbol));
+        }
+        assert!(matches!(binding(8), Some(ButtonGlyph::Key("L3"))));
+        assert!(matches!(binding(9), Some(ButtonGlyph::Key("R3"))));
+        assert!(binding(10).is_none());
     }
 
     #[test]

@@ -2,17 +2,19 @@ mod pictures;
 
 use std::sync::LazyLock;
 
-use iced::widget::{Column, Row, Space, button, column, container, image, row, stack, text};
+use iced::widget::{Column, button, column, container, image, row, stack, text};
 use iced::{Alignment, ContentFit, Element, Fill, Length, Theme};
 
-use super::{Event, Message, focus, skin, tr};
+use super::{Event, Message, Tab, focus, skin, tr};
 pub(in crate::companion) use pictures::Picture;
+
+pub(super) const OPEN_CARD: &str = "settings-open-card";
 
 pub(in crate::companion) struct Card<'a> {
     picture: Picture,
     title: &'static str,
     value: String,
-    width: u16,
+    preview_width: u16,
     body: Body<'a>,
 }
 
@@ -32,7 +34,7 @@ impl<'a> Card<'a> {
             picture,
             title,
             value: value.into(),
-            width: 1,
+            preview_width: 48,
             body: Body::Expand(controls),
         }
     }
@@ -48,118 +50,99 @@ impl<'a> Card<'a> {
             picture,
             title,
             value: value.into(),
-            width: 1,
+            preview_width: 48,
             body: Body::Open(action, id),
         }
     }
 
     pub(in crate::companion) fn wide(mut self) -> Self {
-        self.width = 2;
+        self.preview_width = 72;
         self
     }
 }
 
 pub(in crate::companion) fn card_row<'a>(
     open: Option<Picture>,
-    columns: u16,
+    _columns: u16,
     cards: impl IntoIterator<Item = Card<'a>>,
 ) -> Column<'a, Message> {
-    let mut strip = Row::new().spacing(10).width(Fill);
-    let mut detail = None;
-    let mut used = 0;
-    for card in cards {
-        let selected = open == Some(card.picture.key()) && matches!(&card.body, Body::Expand(_));
-        let (action, id) = match card.body {
-            Body::Open(action, id) => (action, Some(id)),
+    Column::with_children(cards.into_iter().map(|card| {
+        let (action, id, detail) = match card.body {
+            Body::Open(action, id) => (action, Some(id), None),
             Body::Expand(controls) => {
-                if selected {
-                    detail = Some(
-                        container(
-                            row![
-                                card.picture.view(Length::FillPortion(1), 140.into()),
-                                container(controls.spacing(8)).width(Length::FillPortion(2)),
-                            ]
-                            .align_y(Alignment::Center)
-                            .spacing(14),
-                        )
-                        .padding(12)
-                        .width(Fill)
-                        .style(skin::panel),
-                    );
-                }
+                let key = card.picture.key();
                 (
-                    Message::Settings(Event::ToggleCard(card.picture.key())),
+                    Message::Settings(Event::ToggleCard(key)),
                     None,
+                    (open == Some(key)).then_some(controls),
                 )
             }
         };
-        let label = column![
-            container(card.picture.view(Fill, Fill))
-                .height(Fill)
-                .max_height(108),
+        let selected = detail.is_some();
+        let label = row![
+            container(card.picture.view(card.preview_width.into(), 38.into())).center_x(72),
             text(tr(card.title))
                 .font(skin::body_font())
-                .size(20)
-                .line_height(1.0),
-            text(tr(&card.value).to_owned())
-                .font(skin::body_font())
                 .size(17)
-                .line_height(1.0)
+                .width(Fill),
+            container(
+                text(tr(&card.value).to_owned())
+                    .size(14)
+                    .style(skin::accent_text)
+            )
+            .max_width(170),
+            text(if selected { "−" } else { "›" })
+                .size(20)
                 .style(skin::accent_text),
         ]
-        .spacing(3)
-        .height(Fill);
-        strip = strip.push(focus::button_with_id(
+        .align_y(Alignment::Center)
+        .spacing(9);
+        let button = focus::button_with_id(
             button(label)
-                .padding(7)
-                .width(Length::FillPortion(card.width))
-                .height(184)
+                .padding([5, 10])
+                .width(Fill)
                 .style(move |theme, status| {
-                    let colors = skin::colors(theme);
-                    let mut style = skin::button_style(theme, skin::Button::Bronze, status);
-                    style.background = Some(
-                        if selected {
-                            colors.selected
-                        } else {
-                            colors.raised
-                        }
-                        .into(),
-                    );
-                    if selected {
-                        style.border.color = colors.accent;
-                        style.border.width = 2.0;
-                    }
-                    style
+                    let kind = if selected {
+                        skin::Button::Selected
+                    } else {
+                        skin::Button::Bronze
+                    };
+                    skin::button_style(theme, kind, status)
                 }),
             action,
-            id,
-        ));
-        used += card.width;
-    }
-    if used < columns {
-        strip = strip.push(Space::with_width(Length::FillPortion(columns - used)));
-    }
-    column![strip].push_maybe(detail).spacing(9)
+            id.or(selected.then_some(OPEN_CARD)),
+        );
+        column![button]
+            .push_maybe(detail.map(|controls| {
+                container(controls.spacing(8))
+                    .width(Fill)
+                    .padding(10)
+                    .style(skin::panel)
+            }))
+            .spacing(4)
+            .into()
+    }))
+    .spacing(6)
 }
 
 pub(in crate::companion) fn section(title: &'static str) -> text::Text<'static> {
-    skin::heading(tr(title), 29)
+    skin::heading(tr(title), 21)
 }
 
 pub(super) fn line<'a>(title: &'static str, content: Column<'a, Message>) -> Element<'a, Message> {
     container(
         row![
             text(tr(title))
-                .size(22)
+                .size(17)
                 .font(skin::body_font())
                 .width(Length::FillPortion(2)),
-            container(content.spacing(6)).width(Length::FillPortion(3)),
+            container(content.spacing(6)).width(Length::FillPortion(4)),
         ]
         .align_y(Alignment::Center)
-        .spacing(12),
+        .spacing(8),
     )
     .width(Fill)
-    .padding([10, 18])
+    .padding([6, 10])
     .style(|theme| {
         let colors = skin::colors(theme);
         container::Style::default().background(iced::Color {
@@ -195,17 +178,45 @@ pub(super) fn ground<'a>(
     .into()
 }
 
-pub(super) fn tab_style(theme: &Theme, status: button::Status, active: bool) -> button::Style {
+pub(super) fn tab(tab: Tab, selected: bool) -> Element<'static, Message> {
+    let label = row![
+        container(tab.picture().view(40.into(), 36.into()))
+            .padding(2)
+            .style(skin::panel),
+        text(tr(tab.label()))
+            .font(skin::title_font())
+            .size(17)
+            .width(Fill),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(8);
+    focus::button_with_id(
+        button(container(label).center_y(Fill))
+            .width(Fill)
+            .height(Fill)
+            .padding([3, 8])
+            .style(move |theme, status| tab_style(theme, status, selected)),
+        Message::Settings(Event::Tab(tab)),
+        Some(tab.id()),
+    )
+}
+
+fn tab_style(theme: &Theme, status: button::Status, active: bool) -> button::Style {
     let colors = skin::colors(theme);
-    let kind = if active {
-        skin::Button::Selected
-    } else {
-        skin::Button::Bronze
-    };
-    let mut style = skin::button_style(theme, kind, status);
-    style.border.radius = iced::border::top(5);
-    if !active {
-        style.text_color = colors.accent;
+    let highlighted = active || matches!(status, button::Status::Hovered | button::Status::Pressed);
+    let background = highlighted.then(|| {
+        iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
+            .add_stop(0., colors.selected)
+            .add_stop(1., colors.ink)
+            .into()
+    });
+    button::Style {
+        background,
+        text_color: if highlighted {
+            colors.accent
+        } else {
+            colors.text
+        },
+        ..button::Style::default()
     }
-    style
 }

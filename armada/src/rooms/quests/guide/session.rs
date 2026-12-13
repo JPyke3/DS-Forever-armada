@@ -79,7 +79,7 @@ impl Session {
     fn due(
         &mut self,
         visible: bool,
-        cursor: Cursor,
+        cursor: &Cursor,
         ps: &Polestar,
         now: Instant,
     ) -> Option<Command> {
@@ -113,7 +113,7 @@ impl State {
             return;
         }
         self.tab = Tab::Polestar;
-        self.on_tabs = false;
+        self.log_detail = false;
         self.guide = Cursor::default();
         self.guide.sync(ps);
     }
@@ -173,7 +173,7 @@ impl State {
         let enabled = self.options.enabled;
         let Some(command) = session.companion(enabled, ps, now).or_else(|| {
             if enabled {
-                session.due(visible, self.guide, ps, now)
+                session.due(visible, &self.guide, ps, now)
             } else {
                 None
             }
@@ -203,14 +203,14 @@ mod tests {
         let ps = Polestar::default();
         let mut session = Session::default();
         let cursor = Cursor::default();
-        assert_eq!(session.due(false, cursor, &ps, now), None);
-        assert_eq!(session.due(true, cursor, &ps, now), Some(Command::Open));
+        assert_eq!(session.due(false, &cursor, &ps, now), None);
+        assert_eq!(session.due(true, &cursor, &ps, now), Some(Command::Open));
         session.renew = Some(now + Duration::from_secs(20));
-        assert_eq!(session.due(true, cursor, &ps, now), None);
+        assert_eq!(session.due(true, &cursor, &ps, now), None);
         assert_eq!(
-            session.due(true, cursor, &ps, now + Duration::from_secs(20)),
+            session.due(true, &cursor, &ps, now + Duration::from_secs(20)),
             Some(Command::Renew)
         );
-        assert_eq!(session.due(false, cursor, &ps, now), Some(Command::Close));
+        assert_eq!(session.due(false, &cursor, &ps, now), Some(Command::Close));
     }
 }

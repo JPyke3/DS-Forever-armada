@@ -51,7 +51,7 @@ impl Tab {
 pub(crate) struct State {
     tab: Tab,
     options: crate::terrain_view::GuideOptions,
-    on_tabs: bool,
+    log_detail: bool,
     selected: Option<QuestKey>,
     guide: guide::Cursor,
     session: guide::Session,
@@ -64,7 +64,9 @@ pub(crate) struct State {
 #[derive(Clone, Debug)]
 pub enum Action {
     OpenTab(Tab),
-    FocusTabs(Tab),
+    Inspect(QuestKey),
+    CloseDetail,
+    ScrollDetail(bool),
     Select(QuestKey),
     Move(isize),
     Book(book::Cursor),
@@ -80,7 +82,7 @@ impl Action {
     pub(crate) fn takes_focus(&self) -> bool {
         matches!(
             self,
-            Self::Select(_) | Self::Command(Command::Navigate { .. })
+            Self::Select(_) | Self::Inspect(_) | Self::Command(Command::Navigate { .. })
         )
     }
 }
@@ -103,8 +105,104 @@ fn confirm<'a>(badge: controller::Badge, label: &str, action_msg: Message) -> Pa
     )
 }
 
+fn shortcut<'a>(badge: controller::Badge, label: &str, action: Action) -> Pane<'a> {
+    let symbol = container(
+        text(badge.symbol)
+            .size(14)
+            .color(badge.ink)
+            .shaping(text::Shaping::Advanced),
+    )
+    .center_x(23)
+    .center_y(23)
+    .style(move |_| {
+        container::Style::default().border(
+            iced::Border::default()
+                .rounded(12)
+                .width(1)
+                .color(badge.ink),
+        )
+    });
+    press(
+        button(
+            row![symbol, text(tr(label).to_owned()).size(15).color(INK)]
+                .spacing(7)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([6, 8])
+        .style(button::text),
+        msg(action),
+    )
+}
+
+fn choice_row<'a>(content: impl Into<Pane<'a>>, selected: bool) -> Button<'a, Message> {
+    button(content)
+        .width(Fill)
+        .padding([9, 12])
+        .style(move |_, status| {
+            let background = if selected {
+                Some(
+                    iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
+                        .add_stop(0.009, color("#ffe092"))
+                        .add_stop(0.01, color("#ad6b22").scale_alpha(0.4))
+                        .add_stop(0.72, color("#b27d2b").scale_alpha(0.33))
+                        .add_stop(1., color("#b27d2b").scale_alpha(0.))
+                        .into(),
+                )
+            } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+                Some(GOLD.scale_alpha(0.09).into())
+            } else {
+                None
+            };
+            button::Style {
+                background,
+                text_color: INK,
+                ..Default::default()
+            }
+        })
+}
+
+fn section_tab<'a>(label: &str, selected: bool, target: Action) -> Pane<'a> {
+    let title = text(label.to_owned())
+        .font(SERIF)
+        .size(17)
+        .color(if selected { GOLD } else { MUTED });
+    press(
+        button(container(title).center_x(Fill))
+            .padding([8, 4])
+            .width(Fill)
+            .style(move |_, status| {
+                let highlighted =
+                    selected || matches!(status, button::Status::Hovered | button::Status::Pressed);
+                button::Style {
+                    background: highlighted.then_some(GOLD.scale_alpha(0.1).into()),
+                    border: iced::Border::default()
+                        .rounded(5)
+                        .width(if selected { 1. } else { 0. })
+                        .color(GOLD.scale_alpha(0.7)),
+                    ..Default::default()
+                }
+            }),
+        msg(target),
+    )
+}
+
 fn list_scroll<'a>(content: impl Into<Pane<'a>>) -> Scrollable<'a, Message> {
-    pane_scroll(content).id(Id::new("quests-list"))
+    scrollable(container(content).width(Fill))
+        .id(Id::new("quests-list"))
+        .width(Fill)
+        .height(Fill)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(3)
+                .scroller_width(3)
+                .margin(4),
+        ))
+        .style(|theme, status| {
+            let mut style = scrollable::default(theme, status);
+            style.vertical_rail.background = Some(color("#c0a475").scale_alpha(0.19).into());
+            style.vertical_rail.scroller.color = color("#e4b65a");
+            style
+        })
 }
 
 fn details<'a>(content: impl Into<Pane<'a>>) -> Scrollable<'a, Message> {
@@ -131,6 +229,56 @@ fn moved(index: usize, delta: isize, len: usize) -> usize {
 }
 
 impl State {
+    pub(crate) fn panel(&self) -> impl PartialEq + use<> {
+        (self.tab, self.log_detail, self.guide.panel())
+    }
+
+    pub(crate) fn active_tab(&self) -> Tab {
+        self.tab
+    }
+
+    pub(crate) fn groups(&self) -> Option<[&'static str; 3]> {
+        if self.tab == Tab::Polestar {
+            self.guide.groups()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn commands(&self, world: &World) -> crate::companion::Commands {
+        use crate::companion::Commands;
+        let tabs = Tab::available(&world.docs, self.options.enabled);
+        let guide = if tabs.contains(&Tab::Polestar) {
+            "Polestar"
+        } else {
+            ""
+        };
+        match self.tab {
+            Tab::Polestar => self.guide.commands(&world.docs.polestar),
+            Tab::Log => Commands::new(
+                if self.log_detail { "" } else { "Details" },
+                if self.log_detail { "Back" } else { "Home" },
+                if tabs.contains(&Tab::Questie) {
+                    "Questie"
+                } else {
+                    ""
+                },
+                guide,
+            ),
+            Tab::Questie => Commands::new("Open", "Back", "Quests", guide),
+        }
+    }
+
+    pub(crate) fn owns_bumpers(&self) -> bool {
+        self.full_map()
+            || self.map.detail
+            || match self.tab {
+                Tab::Log => self.log_detail,
+                Tab::Polestar => self.guide.owns_bumpers(),
+                Tab::Questie => self.book.back().is_some(),
+            }
+    }
+
     pub(super) fn take_error(&mut self) -> Option<String> {
         self.error.take()
     }
@@ -154,7 +302,7 @@ impl State {
         }
         if !Tab::available(&world.docs, self.options.enabled).contains(&self.tab) {
             self.tab = Tab::Log;
-            self.on_tabs = false;
+            self.log_detail = false;
             self.error = None;
         }
         if self.options.enabled {
@@ -167,6 +315,14 @@ impl State {
         {
             self.map = map::Cursor::default();
             self.selected = None;
+            self.log_detail = false;
+        } else if self.log_detail {
+            let entries = log(&world.fields["quests"], self.selected.as_ref());
+            self.log_detail = entries.quests.get(entries.index).is_some_and(|q| {
+                self.selected
+                    .as_ref()
+                    .is_some_and(|key| key.matches(&q.key))
+            });
         }
     }
 
@@ -174,7 +330,7 @@ impl State {
         self.guide.leave();
         self.map = map::Cursor::default();
         self.renew_route = None;
-        self.on_tabs = false;
+        self.log_detail = false;
         self.error = None;
     }
 
@@ -188,13 +344,15 @@ impl State {
             let mut cursor = self.map;
             cursor.detail = false;
             self.map.detail.then_some(Action::Map(cursor))
-        } else if self.on_tabs {
-            Some(Action::OpenTab(self.tab))
         } else {
             match self.tab {
-                Tab::Log => None,
+                Tab::Log => self.log_detail.then_some(Action::CloseDetail),
                 Tab::Polestar => self.guide.back().map(Action::Guide),
-                Tab::Questie => self.book.back().map(Action::Book),
+                Tab::Questie => Some(
+                    self.book
+                        .back()
+                        .map_or(Action::OpenTab(Tab::Log), Action::Book),
+                ),
             }
         };
         action.map(msg)
@@ -209,46 +367,37 @@ impl State {
             }
             return self.map_press(world, press);
         }
-        let along_tabs = self.on_tabs && matches!(press, Navigate(Left | Right));
-        if matches!(press, PageLeft | PageRight) || along_tabs {
-            let tabs = Tab::available(&world.docs, self.options.enabled);
-            let index = tabs.iter().position(|tab| *tab == self.tab).unwrap_or(0);
-            let next = if matches!(press, PageLeft | Navigate(Left)) {
-                index.checked_sub(1)
-            } else {
-                Some(index + 1)
-            };
-            return Some(match next.and_then(|n| tabs.get(n)) {
-                Some(tab) if along_tabs => msg(Action::FocusTabs(*tab)),
-                Some(tab) => msg(Action::OpenTab(*tab)),
-                None => Message::Journal(journal::Message::Open),
-            });
-        }
-        let Navigate(button) = press else {
-            return (self.tab == Tab::Polestar && !self.on_tabs)
-                .then(|| msg(self.guide.press(&world.docs.polestar, press)));
-        };
-        if button == Back {
+        if press == Navigate(Back) {
             return self.back_action(room);
         }
-        if self.on_tabs {
-            return Some(msg(match button {
-                Down | Accept => Action::OpenTab(self.tab),
-                _ => Action::Idle,
-            }));
+        if matches!(press, PageLeft | PageRight) && !self.owns_bumpers() {
+            return None;
         }
-        Some(msg(match self.tab {
-            Tab::Log => match button {
-                Up if log(&world.fields["quests"], self.selected.as_ref()).index == 0 => {
-                    Action::FocusTabs(Tab::Log)
-                }
-                Up => Action::Move(-1),
-                Down => Action::Move(1),
-                _ => Action::Idle,
-            },
-            Tab::Polestar => self.guide.press(&world.docs.polestar, press),
-            Tab::Questie => self.book.press(&world.docs.questie, button),
-        }))
+        let action = match (self.tab, press) {
+            (Tab::Polestar, _) => self.guide.press(&world.docs.polestar, press),
+            (Tab::Log, FaceLeft) => Action::OpenTab(Tab::Questie),
+            (Tab::Questie, FaceLeft) => Action::OpenTab(Tab::Log),
+            (_, FaceTop) => Action::OpenTab(Tab::Polestar),
+            (_, TriggerLeft | TriggerRight) => Action::ScrollDetail(press == TriggerRight),
+            (Tab::Log, Navigate(Up | Down) | PageLeft | PageRight) if self.log_detail => {
+                Action::ScrollDetail(matches!(press, Navigate(Down) | PageRight))
+            }
+            (Tab::Log, Navigate(Left)) if self.log_detail => Action::CloseDetail,
+            (Tab::Log, Navigate(Right)) => return Some(Message::Journal(journal::Message::Open)),
+            (Tab::Log, Navigate(Accept)) if !self.log_detail => {
+                let log = log(&world.fields["quests"], self.selected.as_ref());
+                log.quests
+                    .get(log.index)
+                    .map_or(Action::Idle, |q| Action::Inspect(q.key.clone()))
+            }
+            (Tab::Log, Navigate(Up | Down)) => {
+                Action::Move(if press == Navigate(Up) { -1 } else { 1 })
+            }
+            (Tab::Questie, Navigate(button)) => self.book.press(&world.docs.questie, button),
+            (Tab::Questie, PageLeft | PageRight) => Action::ScrollDetail(press == PageRight),
+            _ => Action::Idle,
+        };
+        Some(msg(action))
     }
 
     pub(crate) fn update(
@@ -268,16 +417,32 @@ impl State {
             return Task::none();
         }
         self.error = None;
-        self.on_tabs = matches!(action, Action::FocusTabs(_));
+        let inspect = matches!(action, Action::Inspect(_));
         let doc = &world.fields["quests"];
         match action {
-            Action::OpenTab(tab) | Action::FocusTabs(tab) => {
+            Action::OpenTab(tab) => {
                 if !Tab::available(&world.docs, self.options.enabled).contains(&tab) {
                     return Task::none();
                 }
-                self.tab = tab;
+                if tab == Tab::Polestar {
+                    self.open_polestar(&world.docs.polestar);
+                } else {
+                    self.tab = tab;
+                    self.log_detail = false;
+                    self.book.sync(&world.docs.questie);
+                }
             }
-            Action::Select(key) => {
+            Action::CloseDetail => self.log_detail = false,
+            Action::ScrollDetail(down) => {
+                return scrollable::scroll_by(
+                    Id::new("quests-detail"),
+                    scrollable::AbsoluteOffset {
+                        x: 0.,
+                        y: if down { 110. } else { -110. },
+                    },
+                );
+            }
+            Action::Select(key) | Action::Inspect(key) => {
                 let log = log(doc, Some(&key));
                 let Some(quest) = log.quests.get(log.index).filter(|q| key.matches(&q.key)) else {
                     return Task::none();
@@ -287,6 +452,7 @@ impl State {
                     self.map.open();
                     return reveal(log.index, log.quests.len());
                 }
+                self.log_detail = inspect;
                 return scrollable::snap_to(Id::new("quests-detail"), RelativeOffset::START);
             }
             Action::Move(delta) => {
@@ -295,7 +461,10 @@ impl State {
                 self.selected = log.quests.get(index).map(|q| q.key.clone());
             }
             Action::Book(cursor) => self.book = cursor,
-            Action::Guide(cursor) => self.guide = cursor,
+            Action::Guide(mut cursor) => {
+                cursor.sync(&world.docs.polestar);
+                self.guide = cursor;
+            }
             Action::Opacity(Some(value)) => {
                 self.guide.opacity = Some(value);
                 return Task::none();
@@ -349,48 +518,111 @@ impl State {
         art: &Art,
         glyphs: controller::Glyphs,
         map: &'a TerrainView,
+        standalone: bool,
     ) -> Pane<'a> {
         let doc = &world.fields["quests"];
-        let mut controls = row![].spacing(5).align_y(iced::Alignment::Center);
-        for item in Tab::available(&world.docs, self.options.enabled) {
-            let caption = match item {
-                Tab::Log => count(&doc["maxQ"]).filter(|n| *n > 0).map_or_else(
-                    || tr("Quests").into(),
-                    |max| format!("{} {}/{max}", tr("Quests"), rows(&doc["list"], 100).count()),
-                ),
-                Tab::Polestar => "Polestar".into(),
-                Tab::Questie => "Questie".into(),
-            };
-            controls = controls.push(tab(caption, self.tab == item, msg(Action::OpenTab(item))));
-        }
-        let body = match self.tab {
-            Tab::Log => log_view(doc, art, log(doc, self.selected.as_ref())),
-            Tab::Polestar => {
-                self.guide
-                    .view(&world.docs.polestar, glyphs, map, self.options.inline)
+        use controller::Face;
+        let tabs = Tab::available(&world.docs, self.options.enabled);
+        let shortcuts = |inspect: Option<QuestKey>| {
+            let mut bar = row![].align_y(iced::Alignment::Center).spacing(12);
+            if self.tab == Tab::Log {
+                if let Some(max) = count(&doc["maxQ"]).filter(|n| *n > 0) {
+                    bar = bar.push(note(format!("{} / {max}", rows(&doc["list"], 100).count())));
+                }
+                bar = bar.push(journal::door("Dungeon Journal"));
+                if !standalone {
+                    return bar;
+                }
+                bar =
+                    bar.push_maybe(inspect.map(|key| {
+                        shortcut(glyphs.badge(Face::A), "Details", Action::Inspect(key))
+                    }));
             }
-            Tab::Questie => self.book.view(
+            bar = bar.push(iced::widget::horizontal_space());
+            let other = if self.tab == Tab::Log {
+                Tab::Questie
+            } else {
+                Tab::Log
+            };
+            if tabs.contains(&other) {
+                bar = bar.push(shortcut(
+                    glyphs.badge(Face::X),
+                    if other == Tab::Log {
+                        "Quests"
+                    } else {
+                        "Questie"
+                    },
+                    Action::OpenTab(other),
+                ));
+            }
+            if tabs.contains(&Tab::Polestar) {
+                bar = bar.push(shortcut(
+                    glyphs.badge(Face::Y),
+                    "Polestar",
+                    Action::OpenTab(Tab::Polestar),
+                ));
+            }
+            bar
+        };
+        let body: Pane<'a> = match self.active_tab() {
+            Tab::Log => {
+                let entries = log(doc, self.selected.as_ref());
+                let inspect = entries
+                    .quests
+                    .get(entries.index)
+                    .filter(|_| !self.log_detail)
+                    .map(|q| q.key.clone());
+                let body = if let Some(quest) = entries
+                    .quests
+                    .get(entries.index)
+                    .filter(|_| self.log_detail)
+                {
+                    let detail = column![]
+                        .push_maybe(standalone.then(|| {
+                            shortcut(glyphs.badge(Face::B), "Quests", Action::CloseDetail)
+                        }))
+                        .push(details(quest_detail(quest, doc, art)))
+                        .spacing(6);
+                    surface(detail, Surface::Detail).into()
+                } else {
+                    log_view(doc, art, entries)
+                };
+                column![body, shortcuts(inspect)]
+                    .spacing(4)
+                    .height(Fill)
+                    .into()
+            }
+            Tab::Polestar => self.guide.view(
+                &world.docs.polestar,
+                art,
+                standalone.then_some(glyphs),
+                map,
+                self.options.inline,
+            ),
+            Tab::Questie => column![self.book.view(
                 &world.docs.questie,
                 count(&world.fields["map"]["mapID"]),
-                glyphs.badge(controller::Face::A),
-            ),
+                glyphs.badge(Face::A),
+            )]
+            .push_maybe(standalone.then(|| shortcuts(None)))
+            .spacing(4)
+            .height(Fill)
+            .into(),
         };
-        column![
-            controls
-                .push(journal::door("Dungeon Journal"))
-                .push(iced::widget::horizontal_space())
-                .push(if self.on_tabs {
-                    note(tr("◀ ▶  Tabs    ▼  Open"))
-                        .shaping(text::Shaping::Advanced)
-                        .color(GOLD)
-                } else {
-                    note(tr("▲  Tabs    LB / RB")).shaping(text::Shaping::Advanced)
-                }),
-            body,
-        ]
-        .push_maybe(self.error.clone().map(note))
-        .spacing(6)
+        container(
+            column![body]
+                .push_maybe(self.error.clone().map(note))
+                .height(Fill),
+        )
+        .width(Fill)
         .height(Fill)
+        .style(|_| {
+            container::Style::default().color(INK).background(
+                iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                    .add_stop(0., color("#302931").scale_alpha(0.72))
+                    .add_stop(1., color("#141417").scale_alpha(0.96)),
+            )
+        })
         .into()
     }
 }
@@ -525,7 +757,7 @@ pub(super) fn linked_log<'a>(doc: &Value, art: &Art, key: &QuestKey) -> Pane<'a>
         return note(tr("This quest is no longer in your log.")).into();
     }
     log_view(doc, art, entries).map(|message| match message {
-        Message::Quest(Action::Select(next)) => {
+        Message::Quest(Action::Select(next) | Action::Inspect(next)) => {
             Message::Journal(journal::Message::Section(journal::Section::Log(next)))
         }
         other => other,
@@ -558,7 +790,8 @@ fn log_view<'a>(doc: &Value, art: &Art, log: Log<'_>) -> Pane<'a> {
         previous_zone = &quest.zone;
         let mut face = column![
             heading(quest.title())
-                .size(21)
+                .font(skin::BOOK)
+                .size(20)
                 .color(color(quest_color(quest.source, doc)))
         ]
         .spacing(4)
@@ -595,28 +828,36 @@ fn log_view<'a>(doc: &Value, art: &Art, log: Log<'_>) -> Pane<'a> {
                     .height(4)
                     .style(|_| progress_bar::Style {
                         background: skin::INK.into(),
-                        bar: GOLD.into(),
+                        bar: color("#e4b65a").into(),
                         border: iced::Border::default(),
                     }),
             );
         }
+        let icon = art
+            .icon(icon_id(&quest.source["ic"]))
+            .or_else(|| art.kit("icon_quests"));
+        let picture: Pane<'a> = match icon {
+            Some(handle) => image_at(skin::icon::framed(handle), 42).into(),
+            None => heading("!").size(24).into(),
+        };
         list = list.push(press(
-            action(
-                row![heading("!").size(24), face]
+            choice_row(
+                row![picture, face]
                     .spacing(10)
                     .align_y(iced::Alignment::Center),
                 index == selected_index,
-            )
-            .width(Fill),
-            msg(Action::Select(quest.key.clone())),
+            ),
+            msg(if index == selected_index {
+                Action::Inspect(quest.key.clone())
+            } else {
+                Action::Select(quest.key.clone())
+            }),
         ));
     }
     let detail = quest_detail(selected, doc, art);
     row![
-        surface_art(list_scroll(list), Surface::List, art.kit("pane_left"))
-            .width(Length::FillPortion(7)),
-        surface_art(details(detail), Surface::Detail, art.kit("pane_right"))
-            .width(Length::FillPortion(5))
+        list_scroll(list),
+        details(container(detail).padding([10, 8]))
     ]
     .spacing(8)
     .height(Fill)
@@ -624,8 +865,12 @@ fn log_view<'a>(doc: &Value, art: &Art, log: Log<'_>) -> Pane<'a> {
 }
 
 fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Message> {
-    let mut detail =
-        column![heading(quest.title()).color(color(quest_color(quest.source, doc)))].spacing(9);
+    let mut detail = column![
+        heading(quest.title())
+            .font(skin::BOOK)
+            .color(color(quest_color(quest.source, doc)))
+    ]
+    .spacing(9);
     add_text(
         &mut detail,
         joined([
@@ -728,7 +973,7 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
             };
             let mut reward_row = row![].spacing(7).align_y(iced::Alignment::Center);
             if let Some(icon) = art.icon(icon_id(&reward["ic"])) {
-                reward_row = reward_row.push(image_at(icon, 32));
+                reward_row = reward_row.push(image_at(skin::icon::framed(icon), 32));
             }
             reward_row = reward_row.push(text(title).color(tint));
             if let Some(quantity) = count(&reward["c"]).filter(|n| *n > 1) {
@@ -779,12 +1024,16 @@ mod tests {
         log.world
     }
 
+    fn press(state: &mut State, world: &World, room: &str, key: PadPress) {
+        let Some(Message::Quest(action)) = state.press(room, world, key) else {
+            panic!("unexpected room exit on {key:?}");
+        };
+        let _ = state.update(room, action, world, None);
+    }
+
     fn drive(state: &mut State, world: &World, room: &str, keys: &[PadButton]) {
         for &key in keys {
-            let Some(Message::Quest(action)) = state.press(room, world, Navigate(key)) else {
-                panic!("unexpected room exit on {key:?}");
-            };
-            let _ = state.update(room, action, world, None);
+            press(state, world, room, Navigate(key));
         }
     }
 
@@ -908,7 +1157,7 @@ mod tests {
         let _ = state.update("quests", Action::OpenTab(Tab::Polestar), &world, None);
         assert_eq!(state.tab, Tab::Log);
         state.configure(Default::default(), &world);
-        drive(&mut state, &world, "quests", &[Up, Right, Down]);
+        press(&mut state, &world, "quests", PadPress::FaceTop);
         assert_eq!(state.tab, Tab::Polestar);
     }
 
@@ -920,7 +1169,7 @@ mod tests {
         ]);
         let mut state = State::default();
         state.sync(&world);
-        drive(&mut state, &world, "quests", &[Up, Right, Down]);
+        press(&mut state, &world, "quests", PadPress::FaceTop);
         assert_eq!(state.tab, Tab::Polestar);
         assert!(matches!(
             state.press("quests", &world, PadPress::TriggerLeft),
@@ -944,21 +1193,29 @@ mod tests {
                 step: 11
             })))
         ));
-        drive(&mut state, &world, "quests", &[Back]);
+        press(&mut state, &world, "quests", PadPress::FaceTop);
+        assert!(matches!(
+            state.press("quests", &world, Navigate(Accept)),
+            Some(Message::Quest(Action::Command(Command::Step {
+                stamp: 489,
+                step: 11
+            })))
+        ));
+        drive(&mut state, &world, "quests", &[Back, Back]);
         assert!(state.back_action("quests").is_none());
         state.leave();
         state.sync(&world);
         assert_eq!(state.tab, Tab::Polestar);
+        assert!(!state.owns_bumpers());
+        assert!(state.press("quests", &world, PadPress::PageRight).is_none());
+        let _ = state.update("quests", Action::OpenTab(Tab::Log), &world, None);
         assert!(matches!(
-            state.press("quests", &world, PadPress::PageRight),
-            Some(Message::Quest(Action::OpenTab(Tab::Questie)))
-        ));
-        drive(&mut state, &world, "quests", &[Up, Right, Down]);
-        assert_eq!(state.tab, Tab::Questie);
-        assert!(matches!(
-            state.press("quests", &world, PadPress::PageRight),
+            state.press("quests", &world, Navigate(Right)),
             Some(Message::Journal(journal::Message::Open))
         ));
+        press(&mut state, &world, "quests", PadPress::FaceLeft);
+        assert_eq!(state.active_tab(), Tab::Questie);
+        assert!(!state.owns_bumpers());
         world.docs.questie.header = None;
         state.sync(&world);
         assert_eq!(state.tab, Tab::Log);
@@ -967,6 +1224,114 @@ mod tests {
             Tab::available(&world.docs, state.options.enabled),
             [Tab::Log]
         );
+    }
+
+    #[test]
+    fn actions_start_on_step_and_restore_each_groups_selection_after_back() {
+        use PadPress::*;
+        let world = replay(&[
+            json!({"type":"pguide","have":true,"gs":489,"n":20,"s":9,"sk":true,"tools":[
+                {"k":"pause","s":621},{"k":"service","s":656,"t":"Repair"},
+                {"k":"lookup","s":710},{"k":"opacity","s":612,"v":12}]}),
+            json!({"type":"pgstep","gs":489,"i":9,"nt":"Follow the road."}),
+        ]);
+        let mut state = State::default();
+        state.open_polestar(&world.docs.polestar);
+        let tap = |state: &mut State, key| press(state, &world, "quests", key);
+        let accept = |state: &State| state.press("quests", &world, Navigate(Accept));
+        tap(&mut state, FaceTop);
+        assert!(state.owns_bumpers());
+        assert!(matches!(
+            accept(&state),
+            Some(Message::Quest(Action::Command(Command::Tool {
+                stamp: 621,
+                slot: 1,
+                value: 0
+            })))
+        ));
+        tap(&mut state, Navigate(Down));
+        tap(&mut state, PageRight);
+        assert!(matches!(
+            accept(&state),
+            Some(Message::Quest(Action::GuideMap(MapAction::Open(
+                Origin::Guide,
+                false
+            ))))
+        ));
+        tap(&mut state, Navigate(Down));
+        assert!(matches!(
+            accept(&state),
+            Some(Message::Quest(Action::GuideMap(MapAction::Open(
+                Origin::Guide,
+                true
+            ))))
+        ));
+        drive(&mut state, &world, "quests", &[Down, Accept]);
+        assert!(matches!(
+            accept(&state),
+            Some(Message::Quest(Action::Command(Command::Tool {
+                stamp: 656,
+                slot: 2,
+                value: 0
+            })))
+        ));
+        tap(&mut state, Navigate(Back));
+        tap(&mut state, PageRight);
+        tap(&mut state, Navigate(Accept));
+        assert!(matches!(
+            state.press("quests", &world, Navigate(Right)),
+            Some(Message::Quest(Action::Command(Command::Tool {
+                stamp: 612,
+                slot: 4,
+                value: 13
+            })))
+        ));
+        tap(&mut state, Navigate(Back));
+        tap(&mut state, PageRight);
+        tap(&mut state, Navigate(Down));
+        assert!(matches!(
+            accept(&state),
+            Some(Message::Quest(Action::Command(Command::Tool {
+                stamp: 710,
+                slot: 3,
+                value: 0
+            })))
+        ));
+        tap(&mut state, PageRight);
+        assert!(matches!(
+            accept(&state),
+            Some(Message::Quest(Action::Guide(_)))
+        ));
+        tap(&mut state, Navigate(Accept));
+        assert!(matches!(
+            accept(&state),
+            Some(Message::Quest(Action::Command(Command::Skip {
+                stamp: 489,
+                step: 9
+            })))
+        ));
+        tap(&mut state, Navigate(Back));
+        assert!(state.owns_bumpers());
+        tap(&mut state, FaceTop);
+        assert!(!state.owns_bumpers());
+        assert!(state.inline_map());
+    }
+
+    #[test]
+    fn quest_detail_backs_out_when_the_selected_quest_leaves_the_log() {
+        let mut world = replay(&[]);
+        world.fields["quests"] = json!({"list":[{"id":1},{"id":2}]});
+        let mut state = State::default();
+        drive(&mut state, &world, "quests", &[Down, Accept]);
+        assert!(state.owns_bumpers());
+        assert!(matches!(
+            state.press("quests", &world, Navigate(Down)),
+            Some(Message::Quest(Action::ScrollDetail(true)))
+        ));
+        world.fields["quests"] = json!({"list":[{"id":1}]});
+        state.sync(&world);
+        assert!(!state.owns_bumpers());
+        assert!(state.back_action("quests").is_none());
     }
 
     #[test]

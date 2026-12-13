@@ -1,5 +1,6 @@
 use super::*;
 use crate::world::{Goal, Guide, GuideTool, StepDetail, ToolKind as Tool};
+use std::sync::Arc;
 
 mod maps;
 mod mark;
@@ -7,6 +8,32 @@ pub(crate) use mark::mark;
 mod session;
 mod view;
 pub(super) use session::Session;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Group {
+    Guides,
+    Step,
+    Map,
+    Tools,
+}
+
+impl Group {
+    const ALL: [Self; 4] = [Self::Guides, Self::Step, Self::Map, Self::Tools];
+
+    fn label(self) -> &'static str {
+        tr(match self {
+            Self::Guides => "Guides",
+            Self::Step => "Step",
+            Self::Map => "Map",
+            Self::Tools => "Tools",
+        })
+    }
+
+    fn turn(self, next: bool) -> Self {
+        let n = Self::ALL.len();
+        Self::ALL[(self as usize + if next { 1 } else { n - 1 }) % n]
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Mode {
@@ -21,7 +48,7 @@ enum Mode {
         origin: Origin,
         layers: bool,
     },
-    Actions,
+    Actions(Group),
     More,
     Settings,
     Pins,
@@ -34,10 +61,11 @@ enum Mode {
     Confirm(Command),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Cursor {
     mode: Mode,
-    previous: Option<(Mode, usize)>,
+    previous: Option<Arc<Self>>,
+    positions: [usize; Group::ALL.len()],
     stamp: Option<i64>,
     selected: usize,
     expanded: bool,
@@ -50,6 +78,30 @@ impl Guide {
         self.shown
             .or(self.live)
             .filter(|i| (1..=self.steps).contains(i))
+    }
+
+    fn step_label(&self, step: i64) -> String {
+        format!("{} {step} {} {}", tr("Step"), tr("of"), self.steps)
+    }
+
+    fn go_to(&self, step: i64) -> Option<Item> {
+        if !(1..=self.steps.min(1295)).contains(&step)
+            || self
+                .status
+                .as_ref()
+                .and_then(|s| s.as_bytes().get(step as usize - 1))
+                == Some(&b'n')
+        {
+            return None;
+        }
+        Some(Item::new(
+            "arrow",
+            format!("{} {step}", tr("Go to step")),
+            Action::Command(Command::Step {
+                stamp: self.stamp,
+                step,
+            }),
+        ))
     }
 
     fn tool(&self, kind: Tool) -> Option<&GuideTool> {
@@ -87,6 +139,16 @@ fn title(ps: &Polestar, g: &Guide, step: i64) -> String {
         .and_then(|v| v.get(step.saturating_sub(1) as usize))
         .and_then(Clone::clone)
         .or_else(|| ps.details.get(&(g.stamp, step))?.title.clone())
+        .or_else(|| {
+            let summary = ps
+                .step
+                .as_ref()
+                .filter(|_| g.current() == Some(step) && !g.complete && !g.none)?;
+            summary
+                .quest_title
+                .clone()
+                .or_else(|| summary.title.clone())
+        })
         .unwrap_or_else(|| format!("{} {step}", tr("Step")))
 }
 
@@ -104,6 +166,7 @@ struct Item {
     icon: &'static str,
     label: String,
     end: End,
+    description: String,
     action: Action,
 }
 
@@ -114,8 +177,14 @@ impl Item {
             label: label.into(),
             action,
             section: String::new(),
+            description: String::new(),
             end: End::None,
         }
+    }
+
+    fn describe(mut self, text: impl Into<String>) -> Self {
+        self.description = text.into();
+        self
     }
 
     fn section(mut self, section: impl Into<String>) -> Self {
@@ -136,23 +205,24 @@ impl Cursor {
         Some(tool.command(i64::from(v)))
     }
 
-    fn at(self, mode: Mode) -> Self {
-        let previous = (!matches!(mode, Mode::Current) && self.mode != mode)
-            .then_some((self.mode, self.selected));
+    fn at(&self, mode: Mode) -> Self {
+        let previous =
+            (!matches!(mode, Mode::Current | Mode::Map { .. })).then(|| Arc::new(self.clone()));
         Self {
             mode,
             previous,
+            positions: Default::default(),
             selected: 0,
             expanded: false,
-            ..self
+            ..self.clone()
         }
     }
 
-    fn open(self, mode: Mode) -> Action {
+    fn open(&self, mode: Mode) -> Action {
         Action::Guide(self.at(mode))
     }
 
-    fn browse(self, step: i64) -> Action {
+    fn browse(&self, step: i64) -> Action {
         Action::Guide(Self {
             mode: Mode::Steps {
                 step,
@@ -161,35 +231,100 @@ impl Cursor {
             previous: None,
             selected: 0,
             expanded: false,
-            ..self
+            ..self.clone()
         })
     }
 
-    pub(super) fn back(self) -> Option<Self> {
-        let (mode, selected) = match self.mode {
-            Mode::Current => return None,
-            Mode::Steps { step, detail: true } => (
-                Mode::Steps {
-                    step,
-                    detail: false,
-                },
-                0,
+    pub(super) fn back(&self) -> Option<Self> {
+        match self.mode {
+            Mode::Current => None,
+            Mode::Steps { detail: false, .. } => Some(self.at(Mode::Current)),
+            _ => self.previous.as_deref().cloned(),
+        }
+    }
+
+    pub(super) fn owns_bumpers(&self) -> bool {
+        !matches!(self.mode, Mode::Current)
+    }
+
+    pub(super) fn panel(&self) -> impl PartialEq + use<> {
+        (
+            std::mem::discriminant(&self.mode),
+            self.groups(),
+            self.shown,
+            matches!(
+                self.mode,
+                Mode::Steps { detail: true, .. } | Mode::Map { layers: true, .. }
             ),
-            Mode::Steps { .. } => (Mode::Current, 0),
-            _ => self.previous.unwrap_or((Mode::Current, 0)),
+        )
+    }
+
+    pub(super) fn groups(&self) -> Option<[&'static str; 3]> {
+        let Mode::Actions(group) = self.mode else {
+            return None;
         };
-        Some(Self {
-            mode,
-            selected,
-            previous: None,
-            expanded: false,
-            ..self
+        Some([
+            group.turn(false).label(),
+            group.label(),
+            group.turn(true).label(),
+        ])
+    }
+
+    pub(super) fn commands(&self, ps: &Polestar) -> crate::companion::Commands {
+        use crate::companion::Commands;
+        let back = if self.back().is_some() {
+            "Back"
+        } else {
+            "Home"
+        };
+        let Some(guide) = &ps.guide else {
+            return Commands::new("", back, "", "");
+        };
+        let steps = if guide.steps > 0 { "All steps" } else { "" };
+        match self.mode {
+            Mode::Actions(_) => Commands::new("Open", back, steps, "Guide"),
+            Mode::Current => Commands::new("Open", back, steps, "Actions"),
+            Mode::Steps {
+                step,
+                detail: false,
+            } => Commands::new(
+                if self.shown == Some(step) {
+                    "Guide"
+                } else {
+                    "Go to step"
+                },
+                back,
+                "",
+                "Actions",
+            ),
+            Mode::Steps { .. } => Commands::new("Open", back, steps, "Actions"),
+            Mode::Confirm(_) => Commands::new("Select", back, "", ""),
+            Mode::Note(_) => Commands::new("", back, steps, ""),
+            _ => Commands::new("Open", back, steps, ""),
+        }
+    }
+
+    fn group(&self, group: Group) -> Action {
+        let Mode::Actions(old) = self.mode else {
+            return self.open(Mode::Actions(group));
+        };
+        let mut positions = self.positions;
+        positions[old as usize] = self.selected;
+        Action::Guide(Self {
+            mode: Mode::Actions(group),
+            selected: positions[group as usize],
+            positions,
+            ..self.clone()
         })
     }
 
-    fn step(self) -> Option<i64> {
+    fn step(&self) -> Option<i64> {
         match self.mode {
             Mode::Current => self.shown,
+            Mode::Actions(_) => match self.previous.as_deref().map(|cursor| cursor.mode) {
+                Some(Mode::Steps { step, .. }) => Some(step),
+                _ => self.shown,
+            },
             Mode::Steps { step, .. } | Mode::Note(step) => Some(step),
             _ => None,
         }
@@ -223,14 +358,15 @@ impl Cursor {
         {
             *self = self.at(Mode::Current);
         }
-        if let Mode::Steps { step, .. } | Mode::Note(step) = self.mode
-            && !(1..=g.steps).contains(&step)
+        if self
+            .step()
+            .is_some_and(|step| !(1..=g.steps).contains(&step))
         {
             *self = self.at(Mode::Current);
         }
     }
 
-    fn missing(self, ps: &Polestar) -> Option<Command> {
+    fn missing(&self, ps: &Polestar) -> Option<Command> {
         let g = ps.guide.as_ref()?;
         let stamp = g.stamp;
         if self.mode == Mode::Paths && g.route && ps.route.is_none() {
@@ -241,7 +377,7 @@ impl Cursor {
             .then_some(Command::Detail { stamp, step })
     }
 
-    pub(super) fn reveal(self, ps: &Polestar) -> Task<Message> {
+    pub(super) fn reveal(&self, ps: &Polestar) -> Task<Message> {
         let Some(g) = &ps.guide else {
             return Task::none();
         };
@@ -259,14 +395,10 @@ impl Cursor {
             );
         }
         let len = self.items(ps, g).len();
-        if self.mode == Mode::Actions {
-            reveal(self.selected / 2, len.div_ceil(2))
-        } else {
-            reveal(self.selected, len)
-        }
+        reveal(self.selected.min(len.saturating_sub(1)), len)
     }
 
-    fn navigate(self, g: &Guide, next: bool) -> Action {
+    fn navigate(&self, g: &Guide, next: bool) -> Action {
         let Some(i) = self.shown else {
             return Action::Idle;
         };
@@ -278,15 +410,24 @@ impl Cursor {
         }
     }
 
-    pub(super) fn press(self, ps: &Polestar, key: PadPress) -> Action {
+    pub(super) fn press(&self, ps: &Polestar, key: PadPress) -> Action {
         use PadButton::*;
         use PadPress::*;
         let Some(g) = &ps.guide else {
             return Action::Idle;
         };
+        if let Mode::Actions(group) = self.mode
+            && matches!(key, PageLeft | PageRight | Navigate(Left | Right))
+        {
+            return self.group(group.turn(matches!(key, PageRight | Navigate(Right))));
+        }
         match key {
-            FaceLeft if g.steps > 0 => return self.browse(self.shown.unwrap_or(1)),
-            FaceTop => return self.open(Mode::Actions),
+            FaceLeft | FaceTop if matches!(self.mode, Mode::Confirm(_)) => return Action::Idle,
+            FaceLeft if g.steps > 0 => return self.browse(self.step().or(self.shown).unwrap_or(1)),
+            FaceTop if matches!(self.mode, Mode::Actions(_)) => return self.open(Mode::Current),
+            FaceTop if matches!(self.mode, Mode::Current | Mode::Steps { .. }) => {
+                return self.group(Group::Step);
+            }
             TriggerLeft | TriggerRight => {
                 let next = key == TriggerRight;
                 if let Mode::Steps { step, .. } = self.mode {
@@ -298,41 +439,44 @@ impl Cursor {
             }
             _ => {}
         }
-        let Navigate(button) = key else {
-            return Action::Idle;
+        let button = match key {
+            Navigate(button) => button,
+            PageLeft | PageRight
+                if self.owns_bumpers() && !matches!(self.mode, Mode::Confirm(_)) =>
+            {
+                if key == PageLeft { Up } else { Down }
+            }
+            _ => return Action::Idle,
+        };
+        if matches!(self.mode, Mode::Note(_)) && matches!(button, Up | Down) {
+            return Action::ScrollDetail(button == Down);
+        }
+        let jump = if matches!(key, PageLeft | PageRight) {
+            5
+        } else {
+            1
         };
         if let Mode::Steps { step, detail } = self.mode {
             match button {
                 Left if detail => return self.browse(step),
                 Up | Down if !detail => {
-                    return self
-                        .browse((step + if button == Up { -1 } else { 1 }).clamp(1, g.steps));
+                    return self.browse(
+                        (step + if button == Up { -jump } else { jump }).clamp(1, g.steps),
+                    );
                 }
                 Right if !detail => return self.open(Mode::Steps { step, detail: true }),
                 Accept if !detail && Some(step) == self.shown => return self.open(Mode::Current),
-                Accept
-                    if !detail
-                        && (step >= 1296
-                            || g.status
-                                .as_ref()
-                                .and_then(|s| s.as_bytes().get(step as usize - 1))
-                                == Some(&b'n')) =>
-                {
-                    return Action::Idle;
-                }
+                Accept if !detail => return g.go_to(step).map_or(Action::Idle, |item| item.action),
                 _ => {}
             }
         }
         let items = self.items(ps, g);
         let index = self.selected.min(items.len().saturating_sub(1));
         let item = items.get(index);
-        let grid = self.mode == Mode::Actions;
-        let stride = if grid { 2 } else { 1 };
         let delta = match button {
             Accept => return item.map_or(Action::Idle, |it| it.action.clone()),
-            Up if index < stride => return Action::FocusTabs(Tab::Polestar),
-            Up => -(stride as isize),
-            Down => stride as isize,
+            Up => -(jump as isize),
+            Down => jump as isize,
             Left | Right if self.mode == Mode::Current => return self.navigate(g, button == Right),
             Left | Right if item.is_some_and(|it| matches!(it.end, End::Opacity(_))) => {
                 let Some(tool) = g.tool(Tool::Opacity) else {
@@ -341,17 +485,15 @@ impl Cursor {
                 let value = tool.value.unwrap_or(20) + if button == Left { -1 } else { 1 };
                 return Action::Command(tool.command(value.clamp(6, 20)));
             }
-            Left if grid && index % 2 == 1 => -1,
-            Right if grid && index % 2 == 0 => 1,
             _ => return Action::Idle,
         };
         Action::Guide(Self {
             selected: moved(index, delta, items.len()),
-            ..self
+            ..self.clone()
         })
     }
 
-    fn items(self, ps: &Polestar, g: &Guide) -> Vec<Item> {
+    fn items(&self, ps: &Polestar, g: &Guide) -> Vec<Item> {
         use Tool::*;
         let mut items = Vec::new();
         let stamp = g.stamp;
@@ -403,6 +545,7 @@ impl Cursor {
                     return items;
                 };
                 if self.mode == Mode::Current {
+                    items.extend(tool(EndTrip, "back", "Back to the guide"));
                     if g.live.is_some_and(|live| live != step)
                         || ps.details.get(&(stamp, step)).is_some_and(|sd| sd.skipped)
                     {
@@ -423,94 +566,169 @@ impl Cursor {
                     if g.outlevelled && !g.out_choice {
                         items.extend(handoff(g.out_index, &g.out_title));
                     }
-                } else if self.shown != Some(step)
-                    && step < 1296
-                    && g.status
-                        .as_ref()
-                        .and_then(|st| st.as_bytes().get(step as usize - 1))
-                        != Some(&b'n')
-                {
-                    items.push(Item::new(
-                        "arrow",
-                        format!("{} {step}", tr("Go to step")),
-                        Action::Command(Command::Step { stamp, step }),
-                    ));
+                } else if self.shown != Some(step) {
+                    items.extend(g.go_to(step));
                 }
                 if let Some(sd) = ps.details.get(&(stamp, step)) {
                     self.objectives(sd, &mut items);
                 }
             }
-            Mode::Actions => {
-                if let Some(t) = g.tool(Pause) {
-                    items.push(if t.value == Some(1) {
-                        command("play", "Resume guide", t.command(0))
-                    } else {
-                        command("pause", "Pause guide", t.command(0))
-                    });
-                }
-                if g.skip
-                    && let Some(step) = self.shown.filter(|step| *step < 1296)
-                {
-                    items.push(link(
-                        "skip",
-                        "Skip this step",
-                        Mode::Confirm(Command::Skip { stamp, step }),
-                    ));
-                }
-                items.extend(tool(Lookup, "search", "Lookup"));
-                if g.tool(Service).is_some() || g.tool(EndTrip).is_some() {
-                    items.push(link("pin", "Nearby services", Mode::Services));
-                }
-                if g.tool(Pin).is_some() {
-                    items.push(link("pin", "Pin along the way", Mode::Pins));
+            Mode::Actions(Group::Guides) => {
+                items.push(
+                    link("book", "Open tabs", Mode::Guides)
+                        .hint(g.title.clone().unwrap_or_default())
+                        .describe(tr("Switch guides, reopen a tab or browse all guides.")),
+                );
+                if g.route {
+                    items.push(
+                        paths().describe(tr("Review the available routes before choosing a path.")),
+                    );
                 }
                 if let Some(t) = g.tool(Free) {
-                    items.push(command(
-                        "route",
-                        if t.value == Some(1) {
-                            "Turn off Free mode"
-                        } else {
-                            "Free mode"
-                        },
-                        t.command(0),
-                    ));
+                    items.push(
+                        command("route", "Free mode", t.command(0))
+                            .hint(tr(if t.value == Some(1) { "On" } else { "Off" }))
+                            .describe(tr("Toggle free exploration in the guide.")),
+                    );
                 }
-                items.extend(tool(Handins, "check", "Hand in finished quests"));
-                items.extend(tool(Cleanup, "list", "Clean up quest log"));
-                if g.current().is_some() {
-                    items.push(Item::new(
-                        "map",
-                        tr("Full map"),
-                        Action::GuideMap(MapAction::Open(Origin::Guide, false)),
-                    ));
-                    items.push(Item::new(
-                        "layers",
-                        tr("Map layers"),
-                        Action::GuideMap(MapAction::Open(Origin::Guide, true)),
-                    ));
-                    items.push(Item::new(
-                        "map",
-                        tr("Toggle guide map"),
-                        Action::GuideMap(MapAction::Inline),
-                    ));
+                items.extend(
+                    tool(Lookup, "search", "Lookup")
+                        .map(|item| item.describe(tr("Open Polestar lookup in WoW."))),
+                );
+                items.push(
+                    Item::new("list", tr("Quest log"), Action::OpenTab(Tab::Log))
+                        .describe(tr("View quests, objectives and rewards.")),
+                );
+            }
+            Mode::Actions(Group::Step) => {
+                if let Some(t) = g.tool(Pause) {
+                    let paused = t.value == Some(1);
+                    let item = if paused {
+                        command("play", "Resume guide", t.command(0))
+                            .describe(tr("Resume automatic progress from the current step."))
+                    } else {
+                        command("pause", "Pause guide", t.command(0)).describe(tr(
+                            "Keep the current step while automatic progress is paused.",
+                        ))
+                    };
+                    items.push(item.hint(g.title.clone().unwrap_or_default()));
                 }
-                items.push(link("book", "Open tabs", Mode::Guides));
-                items.push(link("sliders", "Quick settings", Mode::Settings));
-                items.extend(tool(Options, "gear", "All settings"));
-                items.push(link("more", "More actions", Mode::More));
+                let detail = self.step().and_then(|step| ps.details.get(&(stamp, step)));
+                if let Some(step) = self.step().filter(|step| *step < 1296) {
+                    let hint = g.step_label(step);
+                    if Some(step) != self.shown {
+                        items.extend(
+                            g.go_to(step)
+                                .map(|item| item.hint(tr("Preview")).describe(title(ps, g, step))),
+                        );
+                    } else if detail.is_some_and(|sd| sd.skipped) {
+                        items.push(
+                            command("back", "Unskip this step", Command::Back { stamp })
+                                .hint(hint)
+                                .describe(title(ps, g, step)),
+                        );
+                    } else if g.skip {
+                        items.push(
+                            link(
+                                "skip",
+                                "Skip this step",
+                                Mode::Confirm(Command::Skip { stamp, step }),
+                            )
+                            .hint(hint)
+                            .describe(title(ps, g, step)),
+                        );
+                    }
+                }
                 if g.undo > 0 {
-                    items.push(command("back", "Undo last skip", Command::Undo { stamp }));
+                    items.push(
+                        command("back", "Undo last skip", Command::Undo { stamp })
+                            .describe(tr("Restore the last step you skipped.")),
+                    );
                 }
-                if g.route {
-                    items.push(paths());
+                if let Some(live) = g
+                    .live
+                    .filter(|i| Some(*i) != self.shown && self.shown.is_some())
+                {
+                    items.push(
+                        command("back", "Back to live step", Command::Back { stamp })
+                            .hint(format!("{} {live}", tr("Step")))
+                            .describe(title(ps, g, live)),
+                    );
                 }
-                if g.shown != g.live && g.shown.is_some() && g.live.is_some() {
-                    items.push(command(
-                        "back",
-                        "Back to live step",
-                        Command::Back { stamp },
-                    ));
+                if let Some(sd) = detail
+                    && let Some(note) = &sd.note
+                {
+                    items.push(
+                        link("note", "Read guide note", Mode::Note(sd.index))
+                            .hint(g.step_label(sd.index))
+                            .describe(note.clone()),
+                    );
                 }
+            }
+            Mode::Actions(Group::Map) => {
+                if g.current().is_some() && !g.none {
+                    items.push(
+                        Item::new(
+                            "map",
+                            tr("Full map"),
+                            Action::GuideMap(MapAction::Open(Origin::Guide, false)),
+                        )
+                        .hint(tr("Pan · Zoom · Layers"))
+                        .describe(tr("Inspect the current route and objectives.")),
+                    );
+                    items.push(
+                        Item::new(
+                            "layers",
+                            tr("Map layers"),
+                            Action::GuideMap(MapAction::Open(Origin::Guide, true)),
+                        )
+                        .describe(tr(
+                            "Choose which markers appear on Home and both guide maps.",
+                        )),
+                    );
+                }
+                if g.tool(Service).is_some() || g.tool(EndTrip).is_some() {
+                    items.push(
+                        link("pin", "Nearby services", Mode::Services)
+                            .describe(tr("Visit a service without losing your current step.")),
+                    );
+                }
+                if g.tool(Pin).is_some() {
+                    items.push(
+                        link("pin", "Pin along the way", Mode::Pins)
+                            .describe(tr("Show services along your route.")),
+                    );
+                }
+                items.push(
+                    Item::new(
+                        "gear",
+                        tr("Inline guide map"),
+                        Action::GuideMap(MapAction::Inline),
+                    )
+                    .describe(tr("Show the map beside your objectives.")),
+                );
+            }
+            Mode::Actions(Group::Tools) => {
+                items.push(
+                    link("sliders", "Quick settings", Mode::Settings)
+                        .describe(tr("Adjust navigation, window and automation settings.")),
+                );
+                items.extend(
+                    tool(Handins, "check", "Hand in finished quests")
+                        .map(|item| item.describe(tr("Open the guide’s hand-in tool in WoW."))),
+                );
+                items.extend(
+                    tool(Cleanup, "list", "Clean up quest log").map(|item| {
+                        item.describe(tr("Review quests in WoW before removing them."))
+                    }),
+                );
+                items.extend(
+                    tool(Options, "gear", "All settings")
+                        .map(|item| item.describe(tr("Open Polestar options in WoW."))),
+                );
+                items.push(link("more", "More actions", Mode::More).describe(tr(
+                    "Review window controls, guide progress and other tools.",
+                )));
             }
             Mode::Settings | Mode::More => {
                 for t in &g.tools {
@@ -711,7 +929,7 @@ impl Cursor {
         items
     }
 
-    fn objectives(self, step: &StepDetail, items: &mut Vec<Item>) {
+    fn objectives(&self, step: &StepDetail, items: &mut Vec<Item>) {
         let done = step.goals.iter().filter(|g| g.done()).count();
         if done > 0 && done < step.goals.len() {
             items.push(Item::new(
@@ -719,7 +937,7 @@ impl Cursor {
                 format!("{done} {}", tr("done")),
                 Action::Guide(Self {
                     expanded: !self.expanded,
-                    ..self
+                    ..self.clone()
                 }),
             ));
         }
@@ -775,13 +993,12 @@ impl Cursor {
             }
             items.push(item);
         }
-        if let Some(note) = &step.note {
-            let line = if self.mode == Mode::Current {
-                note.clone()
-            } else {
-                tr("Read guide note").to_owned()
-            };
-            items.push(Item::new("note", line, self.open(Mode::Note(step.index))));
+        if step.note.is_some() {
+            items.push(Item::new(
+                "note",
+                tr("Read guide note"),
+                self.open(Mode::Note(step.index)),
+            ));
         }
     }
 }

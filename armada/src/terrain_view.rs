@@ -13,7 +13,8 @@ use serde_json::Value;
 use crate::localization::tr;
 use crate::skin;
 use crate::terrain::{
-    MapFrame, MapProjection, MapRequest, MapView, MinimapZoom, TerrainWorker, map_dimensions,
+    MapFrame, MapProjection, MapRequest, MapView, MinimapLayout, MinimapZoom, TerrainWorker,
+    map_dimensions,
 };
 
 mod guide;
@@ -90,16 +91,21 @@ pub(crate) enum Navigation<'a> {
     },
 }
 
+pub(crate) struct MinimapOverlay {
+    pub shade: iced::Background,
+    pub bottom: f32,
+}
+
 struct MapCanvas<'a> {
     view: &'a TerrainView,
     navigation: Option<Navigation<'a>>,
     frame: Option<&'a MapFrame>,
-    range: f64,
+    minimap: MinimapLayout,
 }
 
 struct MinimapRaster<'a> {
     frame: &'a MapFrame,
-    range: f64,
+    minimap: MinimapLayout,
 }
 
 #[derive(Clone, Copy)]
@@ -323,18 +329,19 @@ impl TerrainView {
                 .is_some()
     }
 
-    pub(crate) fn view(&self, scale: f32) -> Element<'_, Message> {
-        self.render(scale, None)
+    pub(crate) fn view(&self, scale: f32, overlay: Option<MinimapOverlay>) -> Element<'_, Message> {
+        self.render(scale, None, overlay)
     }
 
     pub(crate) fn room_view<'a>(&'a self, navigation: Navigation<'a>) -> Element<'a, Message> {
-        self.render(1.0, Some(navigation))
+        self.render(1.0, Some(navigation), None)
     }
 
     fn render<'a>(
         &'a self,
         scale: f32,
         navigation: Option<Navigation<'a>>,
+        overlay: Option<MinimapOverlay>,
     ) -> Element<'a, Message> {
         let room = self.mode == Some(MapView::Room);
         let guide_map = matches!(navigation, Some(Navigation::Room { expanded: true, .. }));
@@ -351,6 +358,10 @@ impl TerrainView {
             .map_or(f64::from(MinimapZoom::OUTDOORS.yards()), |scale| {
                 scale.range(Instant::now())
             });
+        let minimap = MinimapLayout {
+            range,
+            bottom: overlay.as_ref().map_or(0., |o| o.bottom),
+        };
         let frame = self.frame(range);
         let image: Element<'_, Message> = match frame.filter(|_| room) {
             Some(frame) => image(frame.image.handle())
@@ -371,18 +382,22 @@ impl TerrainView {
         // Iced draws a canvas's images over its paths, so the raster has its own layer.
         if !room && let Some(frame) = frame {
             map = map.push(
-                canvas(MinimapRaster { frame, range })
+                canvas(MinimapRaster { frame, minimap })
                     .width(Fill)
                     .height(Fill),
             );
         }
-        let mut map = map
+        let terrain = map.push_maybe(overlay.map(|overlay| {
+            container(Space::new(Fill, Fill)).style(move |_| container::background(overlay.shade))
+        }));
+        let mut map = Stack::new()
+            .push(Space::new(Fill, Fill))
             .push(
                 canvas(MapCanvas {
                     view: self,
                     navigation,
                     frame,
-                    range,
+                    minimap,
                 })
                 .width(Fill)
                 .height(Fill),
@@ -489,55 +504,41 @@ impl TerrainView {
                 }),
                 Message::ExpandGuide,
             );
-            let goal = column![
-                text(label)
-                    .size((16. * scale).max(13.))
+            let info = format!(
+                "{label}  ·  {}  {}",
+                self.guide_coords(),
+                self.guide_distance().unwrap_or_default()
+            );
+            let control = iced::widget::tooltip(
+                expand,
+                text(info).size(14),
+                iced::widget::tooltip::Position::Left,
+            )
+            .style(|_| {
+                container::Style::default()
                     .color(Color::WHITE)
-                    .width(Fill)
-                    .wrapping(text::Wrapping::None),
-                iced::widget::row![
-                    text(self.guide_coords())
-                        .size((12. * scale).max(11.))
-                        .width(Fill),
-                    text(self.guide_distance().unwrap_or_default())
-                        .size((15. * scale).max(12.))
-                        .color(Color::from_rgb8(249, 202, 112))
-                ]
-            ]
-            .spacing(2);
-            map = map
-                .push(
-                    container(expand)
-                        .align_right(Fill)
-                        .align_bottom(Fill)
-                        .padding(
-                            iced::Padding::default()
-                                .bottom(126. * scale)
-                                .right(10. * scale),
-                        ),
-                )
-                .push(
-                    container(
-                        container(goal)
-                            .padding([6. * scale, 10. * scale])
-                            .width(Fill)
-                            .style(|_| {
-                                container::Style::default()
-                                    .background(Color::from_rgba(0.03, 0.06, 0.07, 0.88))
-                                    .color(Color::WHITE)
-                            }),
-                    )
+                    .background(Color::from_rgba8(13, 12, 13, 0.91))
+            });
+            map = map.push(
+                container(control)
+                    .align_right(Fill)
                     .align_bottom(Fill)
-                    .padding(iced::Padding::default().right(56. * scale)),
-                );
+                    .padding(
+                        iced::Padding::default()
+                            .bottom(126. * scale)
+                            .right(10. * scale),
+                    ),
+            );
         }
-        column![map]
+        let foreground = column![map]
             .push_maybe(
                 frame
                     .is_none()
                     .then(|| text(tr("Terrain unavailable")).size(12)),
             )
-            .spacing(4)
+            .spacing(4);
+        terrain
+            .push(container(foreground).padding(iced::padding::bottom(minimap.bottom)))
             .into()
     }
 
@@ -737,7 +738,9 @@ impl canvas::Program<Message> for MapCanvas<'_> {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         // Canvas events omit window resizes. The next refresh uses the last drawn size.
-        self.view.canvas_size.set(bounds.size());
+        self.view
+            .canvas_size
+            .set(self.minimap.coverage(bounds.size()));
         // Tiny Skia reads the frame clip in window coordinates even after Canvas
         // translates its paths. Let the surrounding Stack clip to the map.
         let mut layer = canvas::Frame::new(
@@ -752,7 +755,7 @@ impl canvas::Program<Message> for MapCanvas<'_> {
             bounds.size(),
             self.navigation,
             self.frame,
-            self.range,
+            self.minimap,
         );
         vec![layer.into_geometry()]
     }
@@ -770,10 +773,11 @@ impl canvas::Program<Message> for MinimapRaster<'_> {
         _: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut layer = crate::companion::paint::frame(renderer, bounds);
-        let size = bounds.size() * (self.frame.projection.width() / self.range) as f32;
+        let viewport = Size::new(bounds.width, (bounds.height - self.minimap.bottom).max(1.));
+        let (_, size) = self.frame.projection.fit_minimap(viewport, self.minimap);
         let position = Point::new(
-            (bounds.width - size.width) / 2.0,
-            (bounds.height - size.height) / 2.0,
+            (viewport.width - size.width) / 2.0,
+            (viewport.height - size.height) / 2.0,
         );
         layer.draw_image(Rectangle::new(position, size), &self.frame.image.handle());
         vec![layer.into_geometry()]
@@ -814,8 +818,9 @@ impl TerrainView {
         size: Size,
         navigation: Option<Navigation<'_>>,
         frame: Option<&MapFrame>,
-        range: f64,
+        minimap: MinimapLayout,
     ) {
+        let range = minimap.range;
         let room = self.mode == Some(MapView::Room);
         let center = Point::new(size.width / 2.0, size.height / 2.0);
         let radius = size.width.min(size.height) * 0.35;
@@ -824,7 +829,7 @@ impl TerrainView {
             if room {
                 projection
             } else {
-                projection.with_width(range)
+                projection.fit_minimap(size, minimap).0
             }
         });
         let pixel = |(x, y): (f64, f64)| Point::new(size.width * x as f32, size.height * y as f32);
@@ -1047,7 +1052,7 @@ impl TerrainView {
                 (
                     -12.0,
                     8.0,
-                    Color::from_rgb(0.84, 0.87, 0.89),
+                    Color::from_rgb8(119, 224, 249),
                     Color::from_rgb(0.05, 0.06, 0.08),
                     2.5,
                 )

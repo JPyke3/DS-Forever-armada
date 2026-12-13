@@ -41,25 +41,30 @@ fn sheet<'a>(content: impl Into<Pane<'a>>) -> iced::widget::Container<'a, Messag
 fn button_row<'a>(icon: &'static str, label: &'static str, action: Action) -> Pane<'a> {
     press(
         button(
-            row![mark(icon, GOLD, 17.), text(tr(label)).size(15)]
+            row![mark(icon, color("#ffe4a3"), 17.), text(tr(label)).size(15)]
                 .spacing(7)
                 .align_y(Center),
         )
-        .padding([7, 11])
+        .padding([7, 10])
         .style(|_, status| button::Style {
             background: Some(
                 if status == button::Status::Hovered {
                     color("#373225")
                 } else {
-                    color("#101919")
+                    color("#19100a").scale_alpha(0.86)
                 }
                 .into(),
             ),
-            text_color: color("#ffebc1"),
+            text_color: color("#ffe4a3"),
             border: Border::default()
-                .rounded(6)
-                .color(color("#99784a"))
+                .rounded(5)
+                .color(color("#c9a765"))
                 .width(1.),
+            shadow: iced::Shadow {
+                color: Color::BLACK.scale_alpha(0.5),
+                offset: iced::Vector::new(0., 2.),
+                blur_radius: 4.,
+            },
             ..Default::default()
         }),
         msg(action),
@@ -73,7 +78,7 @@ impl Cursor {
         }
     }
 
-    pub(in crate::rooms::quests) fn close_map(self) -> Option<Action> {
+    pub(in crate::rooms::quests) fn close_map(&self) -> Option<Action> {
         match self.mode {
             Mode::Map {
                 origin,
@@ -90,7 +95,7 @@ impl Cursor {
         }
     }
 
-    pub(in crate::rooms::quests) fn map_press(self, key: PadPress) -> Option<Message> {
+    pub(in crate::rooms::quests) fn map_press(&self, key: PadPress) -> Option<Message> {
         use PadButton::*;
         use PadPress::*;
         let Mode::Map { origin, layers } = self.mode else {
@@ -104,7 +109,7 @@ impl Cursor {
                     if key == Navigate(Up) { -1 } else { 1 },
                     GuideLayer::ALL.len(),
                 ),
-                ..self
+                ..self.clone()
             }),
             Navigate(Accept | Left | Right) if layers => {
                 Action::GuideMap(MapAction::Layer(GuideLayer::ALL[self.selected].0))
@@ -122,32 +127,50 @@ impl Cursor {
         Some(msg(action))
     }
 
-    pub(in crate::rooms::quests) fn reveal_map(self) -> Task<Message> {
+    pub(in crate::rooms::quests) fn reveal_map(&self) -> Task<Message> {
         reveal(self.selected, GuideLayer::ALL.len())
     }
 
-    pub(super) fn inline<'a>(self, map: &'a TerrainView) -> Pane<'a> {
-        let terrain = map.view(1.).map(|event| match event {
-            terrain_view::Message::ExpandGuide => {
-                msg(Action::GuideMap(MapAction::Open(Origin::Guide, false)))
-            }
+    pub(super) fn inline<'a>(&self, map: &'a TerrainView) -> Pane<'a> {
+        let open = || msg(Action::GuideMap(MapAction::Open(Origin::Guide, false)));
+        let terrain = map.view(1., None).map(move |event| match event {
+            terrain_view::Message::ExpandGuide => open(),
             e => Message::Map(e),
         });
+        let terrain = press(
+            button(terrain)
+                .padding(0)
+                .width(Fill)
+                .height(Fill)
+                .style(|_, _| button::Style {
+                    text_color: INK,
+                    ..Default::default()
+                }),
+            open(),
+        );
         let layers = button_row(
             "layers",
             "Layers",
             Action::GuideMap(MapAction::Open(Origin::Guide, true)),
         );
-        sheet(stack![terrain, container(layers).padding(7)])
-            .padding(2)
+        let shade = container(iced::widget::Space::new(Fill, Fill)).style(|_| {
+            container::Style::default().background(
+                iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                    .add_stop(0., color("#201501").scale_alpha(0.13))
+                    .add_stop(0.35, Color::TRANSPARENT)
+                    .add_stop(1., color("#1d1102").scale_alpha(0.2)),
+            )
+        });
+        container(stack![terrain, shade, container(layers).padding(10)])
             .width(Fill)
             .height(Fill)
+            .style(|_| container::Style::default().background(color("#211a17")))
             .clip(true)
             .into()
     }
 
     pub(in crate::rooms::quests) fn map_view<'a>(
-        self,
+        &self,
         world: &'a World,
         map: &'a TerrainView,
         options: GuideOptions,

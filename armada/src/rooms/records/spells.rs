@@ -1,5 +1,5 @@
 use super::*;
-use crate::companion::controller::{Display, Face};
+use crate::companion::controller::{ButtonGlyph, Display, Face};
 use crate::input_controls::{
     PadPress,
     spellbook::{BindingOp, Side},
@@ -10,17 +10,14 @@ use iced::widget::column;
 use iced::{Alignment, Border, Color};
 use std::time::Instant;
 
+mod browse;
 mod wings;
 
-const PAGE: usize = 6;
+use browse::Browser;
+pub(crate) use browse::Cursor;
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Cursor {
-    tab: usize,
-    tabs: bool,
-    index: usize,
-    rank: Option<u32>,
-}
+// Book.lua still reports a two-column, three-row page within one skill line.
+const WIRE_PAGE: usize = 6;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Event {
@@ -56,21 +53,6 @@ fn intent(ctl: &Value, spell: Spell, op: BindingOp) -> Option<Msg> {
         revision: ctl["wings"]["rev"].as_u64()?,
         op,
     }))
-}
-
-fn selected(room: &Room, id: u32) -> Option<Cursor> {
-    room.sections.iter().enumerate().find_map(|(tab, section)| {
-        let index = section
-            .entries
-            .iter()
-            .position(|e| e.spell.is_some_and(|s| s.id == id))?;
-        Some(Cursor {
-            tab,
-            tabs: false,
-            index,
-            rank: Some(id),
-        })
-    })
 }
 
 // The add-on owns the captured spell, including any hidden lower rank.
@@ -140,7 +122,7 @@ impl State {
             rank: icon_id(&ctl["sel"]),
             line: count(&ctl["line"]),
             page: count(&ctl["page"]).unwrap_or(1).clamp(1, 400) as usize - 1,
-            index: count(&ctl["idx"]).unwrap_or(1).clamp(1, PAGE as u64) as usize - 1,
+            index: count(&ctl["idx"]).unwrap_or(1).clamp(1, WIRE_PAGE as u64) as usize - 1,
             tabs: ctl["tabs"] == true,
             binding: ctl["mode"] == "bind",
         });
@@ -156,24 +138,7 @@ impl State {
         };
         let book = &fields["spellbook"];
         let room = spellbook(book, selection.rank);
-        if let Some(mut cursor) = selection.rank.and_then(|id| selected(&room, id)) {
-            cursor.tabs = selection.tabs;
-            self.cursor = cursor;
-        } else if let Some(line) = selection.line {
-            // Passive entries and empty tabs have no bindable spell.
-            let tab = rows(&book["lines"], 25)
-                .filter(|l| !flag(&l["hide"]))
-                .chain(std::iter::once(&book["pet"]))
-                .position(|l| l["k"] == line);
-            if let Some(tab) = tab.filter(|&t| t < room.sections.len()) {
-                self.cursor = Cursor {
-                    tab,
-                    tabs: selection.tabs,
-                    index: selection.page * PAGE + selection.index,
-                    rank: None,
-                };
-            }
-        }
+        self.cursor.follow(&room, book, selection);
     }
 
     pub(crate) fn press(&self, fields: &Value, key: PadPress) -> Option<Msg> {
@@ -224,60 +189,7 @@ impl State {
             );
         }
         let room = spellbook(book, self.cursor.rank);
-        let mut c = self.cursor;
-        c.tab = c.tab.min(room.sections.len().saturating_sub(1));
-        let section = room.sections.get(c.tab)?;
-        let len = section.entries.len();
-        c.index = c.index.min(len.saturating_sub(1));
-        match key {
-            Navigate(Up) if c.index < 2 => c.tabs = true,
-            Navigate(Down) if c.tabs => c.tabs = false,
-            Navigate(Left) if c.tabs => {
-                c.tab = c.tab.saturating_sub(1);
-                c.index = 0;
-            }
-            Navigate(Right) if c.tabs => {
-                c.tab = (c.tab + 1).min(room.sections.len() - 1);
-                c.index = 0;
-            }
-            Navigate(Accept) | Select if !c.tabs => {
-                return Some(Msg::Spell(SpellAction::Start(
-                    section.entries.get(c.index)?.spell?,
-                )));
-            }
-            PageLeft | PageRight => {
-                c.tab = if key == PageLeft {
-                    c.tab.saturating_sub(1)
-                } else {
-                    (c.tab + 1).min(room.sections.len() - 1)
-                };
-                c.index = 0;
-            }
-            Navigate(Left) => c.index = c.index.saturating_sub(1),
-            Navigate(Right) if c.index + 1 < len => c.index += 1,
-            Navigate(Down) if c.index + 2 < len => c.index += 2,
-            Navigate(Up) => c.index = c.index.saturating_sub(2),
-            FaceLeft | FaceTop if !c.tabs => {
-                let spell = section.entries.get(c.index)?.spell?;
-                let items = rows(&book["items"], 400);
-                let entry = rows(&book["items"], 400)
-                    .find(|e| Spell::from_entry(e, false) == Some(spell))?;
-                let mut ranks: Vec<_> = items
-                    .filter(|e| e["ln"] == entry["ln"] && e["n"] == entry["n"])
-                    .filter_map(|e| Some((count(&e["sl"])?, Spell::from_entry(e, false)?)))
-                    .collect();
-                ranks.sort_by_key(|r| r.0);
-                let i = ranks.iter().position(|r| r.1 == spell)?;
-                let id = ranks
-                    .get(i.checked_add_signed(if key == FaceLeft { -1 } else { 1 })?)?
-                    .1
-                    .id;
-                return Some(select(selected(&spellbook(book, Some(id)), id)?));
-            }
-            _ => return None,
-        }
-        c.rank = None;
-        Some(select(c))
+        Browser::new(&room, fields, self.cursor)?.press(key)
     }
 
     pub(in crate::rooms) fn view<'a>(
@@ -286,198 +198,34 @@ impl State {
         art: &Art,
         display: Display,
         status: &str,
+        animate: bool,
     ) -> Pane<'a> {
-        let ctl = &fields["spellsctl"];
         if let Some(binding) = target(fields) {
             return self.dialog(binding, fields, art, display, status);
         }
         let room = spellbook(&fields["spellbook"], self.cursor.rank);
-        let tab = self.cursor.tab.min(room.sections.len().saturating_sub(1));
-        let Some(section) = room.sections.get(tab) else {
-            return column![
-                heading(tr("Spellbook")),
-                note(or(room.message, || tr(WAITING).into()))
-            ]
-            .into();
+        let Some(browser) = Browser::new(&room, fields, self.cursor) else {
+            let message = if !status.is_empty() {
+                tr(status).to_owned()
+            } else if !room.message.is_empty() {
+                room.message
+            } else if room.sections.is_empty() {
+                tr(WAITING).into()
+            } else {
+                tr("No visible spells.").into()
+            };
+            return container(note(message))
+                .center_x(Fill)
+                .center_y(Fill)
+                .into();
         };
-        let bar = row(room.sections.iter().enumerate().map(|(i, s)| {
-            press(
-                action(
-                    text(s.title.clone()).font(SERIF).size(16).center(),
-                    i == tab,
-                )
-                .width(Fill),
-                select(Cursor {
-                    tab: i,
-                    ..Default::default()
-                }),
-            )
-        }))
-        .spacing(5)
-        .width(Fill);
-        let index = self
-            .cursor
-            .index
-            .min(section.entries.len().saturating_sub(1));
-        let page = index / PAGE;
-        let pages = section.entries.len().div_ceil(PAGE).max(1);
-        let mut header = row![heading(section.title.clone()).color(PAPER_INK).width(Fill)]
-            .align_y(Alignment::Center)
-            .spacing(8);
-        if pages > 1 {
-            for (label, p) in [
-                ("‹", page.checked_sub(1)),
-                ("›", (page + 1 < pages).then_some(page + 1)),
-            ] {
-                if label == "›" {
-                    header = header.push(text(format!("{}  /  {pages}", page + 1)).size(15));
-                }
-                header = header.push(
-                    action(
-                        text(label)
-                            .shaping(text::Shaping::Advanced)
-                            .size(18)
-                            .center(),
-                        false,
-                    )
-                    .width(45)
-                    .on_press_maybe(p.map(|page| {
-                        select(Cursor {
-                            tab,
-                            tabs: false,
-                            index: page * PAGE,
-                            rank: None,
-                        })
-                    })),
-                );
-            }
-        }
-        let mut list = column![header, iced::widget::horizontal_rule(1)]
-            .spacing(5)
-            .height(Fill);
-        if !section.message.is_empty() {
-            list = list.push(text(section.message.clone()));
-        }
-        for line in 0..3 {
-            let mut band = row![].spacing(7).height(Fill);
-            for col in 0..2 {
-                let i = page * PAGE + line * 2 + col;
-                let Some(entry) = section.entries.get(i) else {
-                    band = band.push(Space::new(Fill, Fill));
-                    continue;
-                };
-                let active = i == index && !self.cursor.tabs;
-                let bound = &ctl["bound"];
-                let label = entry
-                    .spell
-                    .filter(|spell| bound["id"] == spell.id)
-                    .and_then(|_| binding_name(&bound["pad"], display));
-                let mut caption =
-                    column![text(entry.title.clone()).font(SERIF).size(18)].spacing(4);
-                if let Some(label) = label {
-                    caption = caption.push(text(label).size(15).color(if active {
-                        color("#9df6cf")
-                    } else {
-                        color("#005844")
-                    }));
-                } else {
-                    caption = caption.push(text(entry.subtitle.clone()).size(14));
-                }
-                let content = row![
-                    picture(art, entry.icon, &entry.title, 48),
-                    caption.width(Fill)
-                ]
-                .spacing(9)
-                .align_y(Alignment::Center);
-                let choose = select(Cursor {
-                    tab,
-                    index: i,
-                    tabs: false,
-                    rank: entry.spell.map(|s| s.id),
-                });
-                let info = iced::widget::button(content)
-                    .style(move |_, _| iced::widget::button::Style {
-                        text_color: if active { INK } else { PAPER_INK },
-                        ..Default::default()
-                    })
-                    .width(Fill)
-                    .padding(3);
-                let mut card = row![hint(
-                    press(info, choose),
-                    entry
-                        .details
-                        .iter()
-                        .filter(|d| !d.is_empty())
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                )]
-                .spacing(4)
-                .align_y(Alignment::Center);
-                if let Some(spell) = entry.spell {
-                    card = card.push(focus::confirm_button(
-                        red(tr("Bind")).width(74),
-                        Msg::Spell(SpellAction::Start(spell)),
-                    ));
-                }
-                band = band.push(
-                    container(card)
-                        .padding(7)
-                        .width(Fill)
-                        .center_y(Fill)
-                        .clip(true)
-                        .style(move |_| container::Style {
-                            background: active.then(|| color("#513117").into()),
-                            border: Border {
-                                width: f32::from(active),
-                                color: GOLD,
-                                radius: 5.0.into(),
-                            },
-                            ..Default::default()
-                        }),
-                );
-            }
-            list = list.push(band);
-        }
-        let mut page = column![
-            heading(tr("Spellbook")).center().width(Fill),
-            bar,
-            surface_art(list, Surface::Paper, art.kit("book_page_left"))
-        ]
-        .height(Fill)
-        .spacing(6);
-        let message = if !status.is_empty() {
-            status
-        } else if ctl["note"] == "castbar-placed" {
-            "Tap-to-cast slot updated."
-        } else {
-            &room.message
-        };
-        let footer = if message.is_empty() && self.cursor.tabs {
-            tr("Left / Right   Switch tab       Down   Choose spell").to_owned()
-        } else if message.is_empty() {
-            format!(
-                "{}   {}       {}   {}                        {}   {}       {}   {}",
-                display.glyphs.badge(Face::A).name,
-                tr("Bind"),
-                display.glyphs.badge(Face::B).name,
-                tr("Back"),
-                display.glyphs.badge(Face::X).name,
-                tr("Lower rank"),
-                display.glyphs.badge(Face::Y).name,
-                tr("Higher rank")
-            )
-        } else {
-            tr(message).into()
-        };
-        page = page.push(container(text(footer).size(15).color(GOLD)).center_x(Fill));
-        page.into()
+        browser.view(art, display, status, animate)
     }
 }
 
 fn picture<'a>(art: &Art, icon: Option<u32>, name: &str, size: u16) -> Pane<'a> {
     let face: Pane<'a> = match art.icon(icon) {
-        Some(handle) => image_at(handle, size).into(),
+        Some(handle) => image_at(skin::icon::framed(handle), size).into(),
         None => text(initials(name))
             .font(SERIF)
             .color(GOLD)
@@ -487,7 +235,7 @@ fn picture<'a>(art: &Art, icon: Option<u32>, name: &str, size: u16) -> Pane<'a> 
     container(face)
         .center_x(size)
         .center_y(size)
-        .style(skin::panel)
+        .style(crate::rooms::collection_style::token)
         .into()
 }
 
@@ -496,12 +244,6 @@ fn initials(name: &str) -> String {
         .filter_map(|s| s.chars().next())
         .take(2)
         .collect()
-}
-
-fn red<'a>(caption: &str) -> iced::widget::Button<'a, Msg> {
-    action(text(caption.to_owned()).size(16).center(), false)
-        .padding([9, 10])
-        .style(|t, s| skin::button_style(t, skin::Button::Red, s))
 }
 
 fn layer(set: u8, display: Display) -> String {
@@ -514,36 +256,18 @@ fn layer(set: u8, display: Display) -> String {
     }
 }
 
-fn chord(set: u8, pos: u8, display: Display) -> String {
-    let key = match pos {
-        1..=4 => ["Left", "Up", "Right", "Down"][usize::from(pos) - 1],
-        5..=8 => button_name(usize::from(pos) - 1, display),
-        9 => "L3",
-        _ => "R3",
-    };
-    if set == 1 {
-        tr(key).into()
-    } else {
-        format!("{} + {}", layer(set, display), tr(key))
+fn chord<'a>(set: u8, pos: u8, display: Display, size: f32) -> iced::widget::Row<'a, Msg> {
+    let mut chord = row![].align_y(Alignment::Center).spacing(1);
+    let [left, right] = display.glyphs.shoulders().1;
+    for (layer, trigger) in [(2, left), (3, right)] {
+        if set == layer || set == 4 {
+            chord = chord
+                .push(ButtonGlyph::Key(trigger).view(size))
+                .push(text("+").size(size * 0.55).color(INK));
+        }
     }
-}
-
-fn binding_name(pad: &Value, display: Display) -> Option<String> {
-    let set = count(&pad["b"]).filter(|i| (1..=4).contains(i))? as u8;
-    let pos = count(&pad["p"]).filter(|i| (1..=10).contains(i))? as u8;
-    let mut label = chord(set, pos, display);
-    if pad["hold"] == true {
-        label.push_str(if pad["double"] == 1 {
-            " · 2×"
-        } else {
-            " · H"
-        });
-    }
-    Some(joined([
-        label,
-        visible(pad["fight"] == true, "In combat"),
-        word(&pad["formName"]),
-    ]))
+    let position = display.position_of(usize::from(pos - 1));
+    chord.push_maybe(display.button_at(position).map(|glyph| glyph.view(size)))
 }
 
 impl State {
@@ -591,18 +315,19 @@ impl State {
         let mut header = row![picture(art, icon, &name, 45), title.width(Fill)]
             .spacing(12)
             .align_y(Alignment::Center);
+        let command = |face, caption| {
+            row![
+                ButtonGlyph::Face(display.glyphs.badge(face)).view(23.),
+                text(tr(caption)).size(16),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8)
+        };
         if let Some(back) = intent(ctl, spell, BindingOp::Back) {
             header = header.push(
-                action(
-                    text(format!(
-                        "{}   {}",
-                        display.glyphs.badge(Face::B).name,
-                        tr("Cancel")
-                    )),
-                    false,
-                )
-                .padding([10, 16])
-                .on_press_maybe(w["review"].is_null().then_some(back)),
+                action(command(Face::B, "Cancel"), false)
+                    .padding([8, 16])
+                    .on_press_maybe(w["review"].is_null().then_some(back)),
             );
         }
         let tab = |caption: &str, value| {
@@ -757,12 +482,12 @@ impl State {
         } else {
             (tr("Press"), alternate)
         };
-        let label = format!(
-            "{}  /  {}  /  {}",
-            chord(set as u8, pos as u8, display),
-            side,
-            context
-        );
+        let target = row![
+            chord(set as u8, pos as u8, display, 25.),
+            text(format!("/  {side}  /  {context}")).size(16),
+        ]
+        .spacing(9)
+        .align_y(Alignment::Center);
         let skill = |icon, name: &str, rank: &Value| {
             column![
                 picture(art, icon, name, 60),
@@ -781,7 +506,7 @@ impl State {
             heading(tr_format("Replace {name}?", &[("name", &old_name)]))
                 .center()
                 .size(26),
-            text(label).center().size(16),
+            target,
             row![
                 skill(icon_id(&old["i"]), &old_name, &review["rank"]),
                 text("→")
@@ -806,23 +531,13 @@ impl State {
         if !info.is_empty() {
             modal = modal.push(note(tr(info).to_owned()));
         }
-        let back = action(
-            text(format!(
-                "{}   {}",
-                display.glyphs.badge(Face::B).name,
-                tr("Back")
-            ))
-            .center(),
-            true,
-        )
-        .width(Fill)
-        .padding(10);
-        let replace = red(&format!(
-            "{}   {}",
-            display.glyphs.badge(Face::A).name,
-            tr("Replace")
-        ))
-        .width(Fill);
+        let back = action(container(command(Face::B, "Back")).center_x(Fill), true)
+            .width(Fill)
+            .padding(9);
+        let replace = action(container(command(Face::A, "Replace")).center_x(Fill), false)
+            .padding(9)
+            .style(|t, s| skin::button_style(t, skin::Button::Red, s))
+            .width(Fill);
         modal = modal.push(
             row![
                 focus::confirm_button(back, intent(ctl, spell, BindingOp::Back).unwrap()),
@@ -869,23 +584,41 @@ mod tests {
         ]}})
     }
 
+    fn browse(state: &mut State, fields: &Value, keys: &[PadPress]) {
+        for &key in keys {
+            let Some(Msg::Book(event)) = state.press(fields, key) else {
+                panic!("expected local navigation for {key:?}");
+            };
+            state.update(event);
+        }
+    }
+
+    fn bind_id(state: &State, fields: &Value) -> Option<u32> {
+        match state.press(fields, FaceLeft) {
+            Some(Msg::Spell(SpellAction::Start(spell))) => Some(spell.id),
+            None => None,
+            _ => panic!("unexpected binding action"),
+        }
+    }
+
     #[test]
     fn spellbook_only_opens_eligible_ranks_and_returns_to_the_chosen_spell() {
         let mut state = State::default();
         let mut fields = fields();
-        assert!(state.press(&fields, Navigate(Accept)).is_none());
-        for key in [Navigate(Up), Navigate(Right), Navigate(Down), FaceLeft] {
-            let Some(Msg::Book(event)) = state.press(&fields, key) else {
-                panic!("{key:?}")
-            };
-            state.update(event);
-        }
-        for key in [Select, Navigate(Accept)] {
-            let Some(Msg::Spell(SpellAction::Start(spell))) = state.press(&fields, key) else {
-                panic!("{key:?}")
-            };
-            assert_eq!(spell.id, 2);
-        }
+        assert_eq!(bind_id(&state, &fields), None);
+        browse(&mut state, &fields, &[Navigate(Accept)]);
+        assert_eq!(bind_id(&state, &fields), None);
+        browse(
+            &mut state,
+            &fields,
+            &[Navigate(Back), Navigate(Right), Navigate(Accept)],
+        );
+        assert_eq!(bind_id(&state, &fields), Some(3));
+        browse(&mut state, &fields, &[Navigate(Left)]);
+        assert_eq!(bind_id(&state, &fields), Some(2));
+        assert!(state.press(&fields, Navigate(Left)).is_none());
+        browse(&mut state, &fields, &[Navigate(Right), Navigate(Back)]);
+        assert_eq!(bind_id(&state, &fields), Some(3));
         fields["spellsctl"] = json!({"pg":"book","via":"touch","on":true,"sel":2,"line":2,
             "mode":"bind","bind":2,"wings":{"rev":6}});
         state.follow(&fields);
@@ -894,10 +627,123 @@ mod tests {
             "mode":"book","note":"bound","bound":{"id":2,"pad":{"b":2,"p":3}}});
         state.follow(&fields);
         assert!(!state.binding(&fields));
-        assert_eq!(
-            (state.cursor.tab, state.cursor.index, state.cursor.rank),
-            (1, 0, Some(2))
+        assert_eq!(bind_id(&state, &fields), Some(2));
+        assert!(state.press(&fields, Navigate(Back)).is_none());
+    }
+
+    fn many_spells() -> Value {
+        let items = (1..=14)
+            .map(|i| json!({"ln":1,"t":1,"sl":i,"id":i,"n":format!("Spell {i}"),"pv":i}))
+            .collect::<Vec<_>>();
+        json!({"spellbook":{"lines":[{"k":1,"n":"General"}],"items":items}})
+    }
+
+    #[test]
+    fn spellbook_dpad_stays_in_the_grid_and_triggers_keep_the_offset_or_clamp() {
+        let mut state = State::default();
+        let fields = many_spells();
+        for key in [
+            Navigate(Left),
+            Navigate(Up),
+            PageLeft,
+            PageRight,
+            TriggerLeft,
+        ] {
+            assert!(state.press(&fields, key).is_none());
+        }
+        browse(&mut state, &fields, &[Navigate(Right), Navigate(Right)]);
+        assert!(state.press(&fields, Navigate(Right)).is_none());
+        browse(&mut state, &fields, &[Navigate(Down); 3]);
+        assert_eq!(bind_id(&state, &fields), Some(12));
+        assert!(state.press(&fields, Navigate(Down)).is_none());
+        browse(&mut state, &fields, &[TriggerRight]);
+        assert_eq!(bind_id(&state, &fields), Some(14));
+        assert!(state.press(&fields, TriggerRight).is_none());
+        browse(&mut state, &fields, &[TriggerLeft]);
+        assert_eq!(bind_id(&state, &fields), Some(2));
+        browse(&mut state, &fields, &[FaceTop, FaceTop, TriggerRight]);
+        assert_eq!(bind_id(&state, &fields), Some(10));
+        assert!(state.press(&fields, Navigate(Right)).is_none());
+        browse(&mut state, &fields, &[Navigate(Down)]);
+        assert_eq!(bind_id(&state, &fields), Some(12));
+    }
+
+    #[test]
+    fn spellbook_wire_pages_are_six_per_school_even_in_details() {
+        let mut state = State::default();
+        let mut fields = many_spells();
+        fields["spellbook"]["items"][7]["pas"] = json!(true);
+        fields["spellsctl"] =
+            json!({"pg":"book","via":"touch","on":true,"mode":"book","line":1,"page":2,"idx":2});
+        for _ in 0..2 {
+            state.follow(&fields);
+            assert_eq!(bind_id(&state, &fields), None);
+            browse(&mut state, &fields, &[Navigate(Left)]);
+            assert_eq!(bind_id(&state, &fields), Some(7));
+            state.follow(&fields);
+            assert_eq!(bind_id(&state, &fields), Some(7));
+            browse(&mut state, &fields, &[FaceTop, FaceTop]);
+            state.follow(&Value::Null);
+        }
+    }
+
+    #[test]
+    fn spellbook_filter_preserves_the_spell_and_back_clears_before_leaving() {
+        let mut state = State::default();
+        let mut fields = fields();
+        fields["spellbook"]["pet"] = json!({"book":true,"k":101,"n":"Pet","items":[
+            {"n":"Bite","id":5,"bind":true,"pv":8,"pad":[{"b":2,"p":8}]},
+            {"n":"Follow","id":6,"cmd":true}
+        ]});
+        // All, General, Frost, Pet, Bound, Unbound.
+        browse(
+            &mut state,
+            &fields,
+            &[FaceTop, Navigate(Down), Navigate(Accept)],
         );
+        assert_eq!(bind_id(&state, &fields), Some(3));
+        assert!(state.press(&fields, Navigate(Right)).is_none());
+        browse(
+            &mut state,
+            &fields,
+            &[FaceTop, Navigate(Down), Navigate(Accept)],
+        );
+        assert_eq!(bind_id(&state, &fields), Some(5));
+        browse(&mut state, &fields, &[Navigate(Back)]);
+        assert_eq!(bind_id(&state, &fields), Some(5));
+        assert!(state.press(&fields, Navigate(Back)).is_none());
+        assert!(state.press(&fields, Navigate(Right)).is_none());
+        browse(
+            &mut state,
+            &fields,
+            &[Navigate(Left), Navigate(Left), Navigate(Down)],
+        );
+        assert_eq!(bind_id(&state, &fields), None);
+    }
+
+    #[test]
+    fn spellbook_bound_filter_uses_spell_slots_and_confirmed_changes() {
+        let mut state = State::default();
+        let mut fields = many_spells();
+        fields["padmap"] = json!({"sets":[{"set":2,"slots":[
+            {"pos":1,"kind":"item","id":1},
+            {"pos":2,"kind":"combat","c":{"id":3},"o":{"id":2,"item":true}},
+            {"pos":3,"kind":"fixed","hc":{"id":5,"dt":1}},
+            {"pos":4,"kind":"spell","id":6},
+            {"pos":11,"kind":"spell","id":7}
+        ]}]});
+        fields["spellsctl"] = json!({"bound":{"id":9,"pad":{"b":3,"p":4}}});
+        browse(
+            &mut state,
+            &fields,
+            &[FaceTop, Navigate(Down), Navigate(Accept)],
+        );
+        assert_eq!(bind_id(&state, &fields), Some(3));
+        for (key, expected) in [(Right, 5), (Right, 6), (Left, 5), (Left, 3), (Down, 9)] {
+            browse(&mut state, &fields, &[Navigate(key)]);
+            assert_eq!(bind_id(&state, &fields), Some(expected));
+        }
+        assert!(state.press(&fields, Navigate(Right)).is_none());
     }
 
     #[test]
