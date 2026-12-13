@@ -175,6 +175,11 @@ receipt(b.rev, 23, true)
 assert(wc.castBar.at(8, "f").id == 331 and not wc.castBar.at(8))
 
 b, number = binding()
+tap(frame(b.rev, 29, number, 1775))
+receipt(b.rev, 29, true)
+assert(not wc.castBar.at(8, "f"), "Saving the same spell must remove the reviewed tap-to-cast assignment")
+
+b, number = binding()
 assert(wc.castBar.put(8, "spell", 332))
 tap(frame(b.rev, 24, number, 1767))
 receipt(b.rev, 24, false, "bar")
