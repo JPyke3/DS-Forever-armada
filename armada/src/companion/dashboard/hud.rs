@@ -63,39 +63,104 @@ pub(super) fn band_height(thin: bool, compact: f32) -> f32 {
 impl<'a> ControllerBand<'a> {
     pub(super) fn view(self, height: f32) -> iced::Element<'a, Message> {
         use iced::Fill;
-        use iced::widget::{canvas, stack};
-        // Keep the physical button identifiers above the spell art on both renderers.
-        use iced::widget::{container, image};
+        use iced::advanced::image::{Handle, Image};
+        use iced::widget::{Space, canvas, container, stack};
         use std::sync::LazyLock;
-        static GRAIN: LazyLock<image::Handle> = LazyLock::new(|| {
-            image::Handle::from_bytes(include_bytes!("../../../art/room_grain.png").as_slice())
+
+        const GRAIN: &[u8] = include_bytes!("../../../art/room_grain.png");
+        static TEXTURE: LazyLock<Image> = LazyLock::new(|| {
+            Image::new(Handle::from_bytes(GRAIN))
+                .opacity(0.14_f32)
+                .snap(true)
         });
-        let base = container(
-            image(GRAIN.clone())
-                .width(Fill)
-                .height(height)
-                .content_fit(iced::ContentFit::Cover)
-                .opacity(0.14_f32),
-        )
-        .style(|theme| {
+        static BRONZE: LazyLock<Handle> = LazyLock::new(|| {
+            let grain = image::load_from_memory(GRAIN)
+                .expect("bundled room grain")
+                .into_luma8();
+            let (width, height) = (grain.width() * 2, grain.height() / 2);
+            let pixels = image::RgbaImage::from_fn(width, height, |x, y| {
+                let dx = 2. * x as f32 / width as f32 - 1.;
+                let dy = y as f32 / height as f32;
+                let radius = ((dx * dx + dy * dy) / 2.).sqrt();
+                let (from, to, t) = if radius < 0.52 {
+                    ([61., 46., 26.], [23., 20., 20.], radius / 0.52)
+                } else {
+                    ([23., 20., 20.], [9., 9., 11.], (radius - 0.52) / 0.48)
+                };
+                let fleck = grain.get_pixel(x % grain.width(), y)[0] as f32;
+                let mut pixel = image::Rgba([0, 0, 0, 255]);
+                for i in 0..3 {
+                    let color = from[i] + t * (to[i] - from[i]);
+                    pixel[i] = (color + (fleck - color) * 0.035).round() as u8;
+                }
+                pixel
+            });
+            Handle::from_rgba(width, height, pixels.into_raw())
+        });
+
+        struct Backdrop {
+            compact: f32,
+        }
+
+        impl canvas::Program<Message> for Backdrop {
+            type State = ();
+
+            fn draw(
+                &self,
+                _: &(),
+                renderer: &Renderer,
+                theme: &Theme,
+                bounds: Rectangle,
+                _: mouse::Cursor,
+            ) -> Vec<canvas::Geometry> {
+                let mut frame = paint::frame(renderer, bounds);
+                let area = Rectangle::with_size(bounds.size());
+                if skin::is_classic(theme) {
+                    let compact_crop = iced::padding::top(area.height * 2. * self.compact);
+                    frame.draw_image(area.expand(compact_crop), &*BRONZE);
+                } else {
+                    let cover = at(area.center(), area.width.max(area.height));
+                    frame.draw_image(cover, TEXTURE.clone());
+                }
+                vec![frame.into_geometry()]
+            }
+        }
+
+        let base = container(Space::new(Fill, height)).style(|theme| {
+            if skin::is_classic(theme) {
+                return container::Style::default();
+            }
             let colors = skin::colors(theme);
-            let top = if skin::is_classic(theme) {
-                Color::from_rgb8(31, 25, 23)
-            } else {
-                colors.panel
-            };
             container::Style::default().background(
                 iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-                    .add_stop(0., top)
+                    .add_stop(0., colors.panel)
                     .add_stop(1., colors.ink),
             )
         });
-        stack![base, canvas(self).width(Fill).height(height)]
-            .push_maybe(
-                (self.grow < 0.8 && self.slide < 1.)
-                    .then(|| canvas(Identifiers(self)).width(Fill).height(height)),
-            )
-            .into()
+        let material = canvas(Backdrop {
+            compact: self.compact,
+        })
+        .width(Fill)
+        .height(height);
+        let divider = container(Space::new(Fill, 1.)).style(|theme| {
+            if skin::is_classic(theme) {
+                container::Style::default().background(Color::from_rgb8(82, 66, 42))
+            } else {
+                container::Style::default()
+            }
+        });
+        // Keep the physical button identifiers above the spell art on both renderers.
+        stack![
+            base,
+            material,
+            divider,
+            canvas(self).width(Fill).height(height)
+        ]
+        .push_maybe(
+            (self.grow < 0.8 && self.slide < 1.)
+                .then(|| canvas(Identifiers(self)).width(Fill).height(height)),
+        )
+        .into()
     }
 
     fn slot_bounds(&self, index: usize, width: f32) -> Rectangle {
