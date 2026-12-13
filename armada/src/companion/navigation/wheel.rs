@@ -8,7 +8,7 @@ use std::path::Path;
 use iced::widget::{canvas, image};
 use iced::{Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, font, mouse, touch};
 
-use super::{Destination, Tab, bundled_image, draw_glyph, icon_art, kit_art};
+use super::{Destination, SKY, Tab, bundled_image, draw_glyph, icon_art, kit_art};
 use crate::companion::controller::{Badge, Display, Face};
 use crate::companion::{
     BUFFS, CALENDAR, CHAT, COLLECTIONS, LEFT_ROOMS, LEGACY, Message, Page, RIGHT_ROOMS, paint,
@@ -154,7 +154,6 @@ pub(in crate::companion) struct PauseWheel {
     screens: Screens,
     art: HashMap<&'static str, image::Handle>,
     stone: image::Handle,
-    sky: image::Handle,
     swirl: image::Handle,
     display: Display,
     back: Option<image::Handle>,
@@ -163,6 +162,7 @@ pub(in crate::companion) struct PauseWheel {
 
 impl PauseWheel {
     pub(in crate::companion) fn new(assets: &Path, display: Display) -> Self {
+        art::prepare();
         let badge = display.command_badge(Face::B);
         Self {
             polestar: false,
@@ -197,7 +197,6 @@ impl PauseWheel {
                 })
                 .collect(),
             stone: bundled_image(include_bytes!("../../../art/home_stone_rough_b.png")),
-            sky: bundled_image(include_bytes!("../../../art/polestar-sky.jpg")),
             swirl: super::lit_swirl(
                 include_bytes!("../../../art/home_live_base.png"),
                 include_bytes!("../../../art/home_live_flare.png"),
@@ -818,7 +817,7 @@ impl PauseWheel {
         use iced::Fill;
         use iced::widget::{canvas, image, stack};
         stack![
-            image(self.sky.clone())
+            image(SKY.clone())
                 .width(Fill)
                 .height(Fill)
                 .content_fit(iced::ContentFit::Cover),
