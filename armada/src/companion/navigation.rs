@@ -697,13 +697,8 @@ impl Companion {
         };
         let command = |face, label: &'static str, press| {
             let badge = self.controller.display().glyphs.badge(face);
-            let ink = match face {
-                A => Color::from_rgb8(148, 224, 116),
-                B => Color::from_rgb8(255, 138, 115),
-                X => Color::from_rgb8(134, 199, 255),
-                Y => Color::from_rgb8(255, 210, 85),
-            };
-            let mark = super::controller::button_glyph(badge.symbol, ink, 45. * scale, 25. * scale);
+            let mark =
+                super::controller::button_glyph(badge.symbol, badge.ink, 45. * scale, 25. * scale);
             button(
                 row![
                     mark,
