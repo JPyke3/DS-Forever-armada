@@ -3442,6 +3442,7 @@ impl Companion {
                     .map(|widget| widget.map(Message::Room)),
                 self.start(scale),
                 DashboardMode::Play {
+                    record_map_size: self.reduced_motion() || !self.navigation.compact.moving(),
                     reveal: if self.reduced_motion() {
                         1.
                     } else {

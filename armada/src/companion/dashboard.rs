@@ -187,6 +187,7 @@ struct Quest {
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
     Play {
+        record_map_size: bool,
         reveal: f32,
         compact: f32,
         menus: bool,
@@ -1042,9 +1043,16 @@ impl Dashboard {
                 bottom,
             }
         };
-        let map = stack![Space::new(Fill, Fill)]
-            .push_maybe(map_hold())
-            .push(map.view(scale, Some(overlay)).map(Message::DashboardMap));
+        let record_map_size = match mode {
+            Mode::Play {
+                record_map_size, ..
+            } => record_map_size,
+            _ => true,
+        };
+        let map = stack![Space::new(Fill, Fill)].push_maybe(map_hold()).push(
+            map.dashboard_view(scale, Some(overlay), record_map_size)
+                .map(Message::DashboardMap),
+        );
         let actions = container(map_header)
             .center_y(MAP_HEADER_HEIGHT * scale)
             .padding([0., 25. * scale])
