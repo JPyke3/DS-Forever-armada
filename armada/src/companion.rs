@@ -1134,10 +1134,7 @@ impl Companion {
                 Task::none()
             }
             Message::Routed(packet) => self.routed_input(packet),
-            Message::Tick => {
-                let task = self.refresh();
-                task.chain(self.poll_controller())
-            }
+            Message::Tick => Task::batch([self.refresh(), self.poll_controller()]),
             Message::TriggerLayer(layer) => {
                 if !self.pad_focus.direct() {
                     self.controller_layer(layer);
