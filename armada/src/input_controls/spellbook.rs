@@ -1,12 +1,18 @@
 use super::*;
+use std::sync::atomic::AtomicU32;
 
 const GESTURE: Duration = Duration::from_millis(1750);
+const SAVE_TIME: Duration = Duration::from_secs(6);
+const SAVE_REV_MAX: u32 = 0x0fff_ffff;
+const SAVE_NONCE_MASK: u32 = 0x00ff_ffff;
+static NEXT_SAVE: AtomicU32 = AtomicU32::new(1);
 const DIALOG_CHANGED: &str = "The Spellbook changed. Select the spell again.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Spell {
     pub id: u32,
     number: u32,
+    pet: bool,
 }
 
 impl Spell {
@@ -24,6 +30,7 @@ impl Spell {
         Some(Self {
             id: integer(item.get("id").unwrap_or(&item["a"]), 1, u32::MAX)?,
             number: integer(&item["pv"], 0, 168)?,
+            pet,
         })
     }
 }
@@ -101,6 +108,11 @@ const BAR_CHANGED: &str = "The cast bar changed. Select the slot again.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SpellAction {
+    Save {
+        spell: Spell,
+        revision: u64,
+        target: SaveTarget,
+    },
     Start(Spell),
     Binding {
         spell: Spell,
@@ -125,12 +137,28 @@ impl SpellAction {
     fn spell(self) -> Option<Spell> {
         match self {
             Self::Start(s)
+            | Self::Save { spell: s, .. }
             | Self::Binding { spell: s, .. }
             | Self::Tab(s, _)
             | Self::Slot(s, ..) => Some(s),
             Self::Close(_) | Self::EditButton { .. } | Self::Arrange { .. } => None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveTarget {
+    Controller {
+        combat: bool,
+        form: u8,
+        set: u8,
+        pos: u8,
+        side: Side,
+    },
+    Bar {
+        combat: bool,
+        slot: BarSlot,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,6 +362,8 @@ pub(super) struct SpellFeed {
     visit: Visit,
     add: Option<HomeAdd>,
     request: Option<Request>,
+    save: Option<SaveRequest>,
+    save_result: Option<Result<(), String>>,
     release: Option<(Release, SystemTime)>,
     pub(super) status: String,
 }
@@ -345,6 +375,21 @@ struct Request {
     expires: SystemTime,
     ticket: Option<u64>,
     accepted: Option<bool>,
+}
+
+enum SaveRequest {
+    Queued {
+        spell: Spell,
+        revision: u64,
+        target: SaveTarget,
+        until: SystemTime,
+    },
+    Sent {
+        revision: u64,
+        nonce: u32,
+        sent: SystemTime,
+        until: SystemTime,
+    },
 }
 
 impl SpellFeed {
@@ -380,6 +425,33 @@ impl SpellFeed {
                 }
                 return;
             }
+            Some("spellsaveack") => {
+                if let Some(SaveRequest::Sent {
+                    revision,
+                    nonce,
+                    sent,
+                    until,
+                }) = self.save
+                    && (sent..until).contains(&stamp)
+                    && doc["rev"] == revision
+                    && doc["nonce"] == nonce
+                    && let Some(ok) = doc["ok"].as_bool()
+                {
+                    let result = if ok {
+                        Ok(())
+                    } else {
+                        Err(match doc["why"].as_str() {
+                            Some("stale" | "slot" | "spell") => DIALOG_CHANGED,
+                            Some("bar") => BAR_CHANGED,
+                            Some("combat") => "WoW is in combat.",
+                            Some("busy") => "WoW is busy. Try saving again.",
+                            _ => "WoW could not save this binding.",
+                        })
+                    };
+                    self.finish_save(result.map_err(str::to_owned));
+                }
+                return;
+            }
             Some("spells") => (&mut self.book, doc.get("s").cloned().unwrap_or_default()),
             Some("castbar") => (&mut self.bar, Value::Object(doc.clone())),
             Some("spellsctl") => (&mut self.ctl, doc.get("ctl").cloned().unwrap_or_default()),
@@ -396,6 +468,7 @@ impl SpellFeed {
             }
             if doc["type"] == "spellsctl" {
                 if self.request.is_none()
+                    && self.save.is_none()
                     && matches!(value["note"].as_str(), Some("bound" | "bind-cancel"))
                 {
                     self.status.clear();
@@ -446,6 +519,71 @@ impl SpellFeed {
                 }
             }
             *target = Some((stamp, value));
+        }
+    }
+
+    fn finish_save(&mut self, result: Result<(), String>) {
+        self.save = None;
+        self.status = result.as_ref().err().cloned().unwrap_or_default();
+        self.save_result = Some(result);
+    }
+
+    fn save_cell_code(
+        &self,
+        spell: Spell,
+        revision: u64,
+        target: SaveTarget,
+        now: Clock,
+    ) -> Result<u32, &'static str> {
+        let book = self.book(Some(spell), now)?;
+        let binding = &book["binding"];
+        if book["win"]["save"] != "s1"
+            || integer(&binding["rev"], 1, SAVE_REV_MAX).map(u64::from) != Some(revision)
+        {
+            return Err(DIALOG_CHANGED);
+        }
+        if book["combat"] == true {
+            return Err("WoW is in combat.");
+        }
+        match target {
+            SaveTarget::Controller {
+                combat,
+                form: form @ 0..=10,
+                set: set @ 1..=4,
+                pos: pos @ 1..=10,
+                side,
+            } => {
+                let layer = if combat { "combat" } else { "normal" };
+                let wings = &binding[layer][usize::from(form)];
+                let slot = &wings["sets"][usize::from(set - 1)][usize::from(pos - 1)];
+                if !slot.is_object()
+                    || match side {
+                        Side::Press => slot["locked"] != false,
+                        Side::Alternate => slot["canHold"] != true,
+                    }
+                {
+                    return Err(DIALOG_CHANGED);
+                }
+                Ok(u32::from(form) * 160
+                    + u32::from(combat) * 80
+                    + u32::from(set - 1) * 20
+                    + u32::from(pos - 1) * 2
+                    + side as u32)
+            }
+            SaveTarget::Bar { combat, slot } => {
+                let bar = Self::current(&self.bar, now).ok_or(BAR_CHANGED)?;
+                if binding["cboff"] != false
+                    || !binding["barRev"].as_u64().is_some_and(|rev| rev != 0)
+                    || bar["armadaRev"] != binding["barRev"]
+                    || bar["fight"] == true
+                    || bar["any"] != 1
+                    || !bar_available(bar, combat)
+                {
+                    return Err(BAR_CHANGED);
+                }
+                Ok(1760 + u32::from(combat) * 8 + u32::from(slot.number() - 1))
+            }
+            _ => Err(DIALOG_CHANGED),
         }
     }
 
@@ -624,12 +762,28 @@ fn spell_tap(
     now: Clock,
 ) -> Result<Tap, &'static str> {
     let pad = &hub.data["pad"];
-    if pad["rows"]["spells"] != 3 || pad["sizes"]["spells"] != 40 {
+    if pad["rows"]["spells"] != 3 || !matches!(pad["sizes"]["spells"].as_u64(), Some(40 | 60)) {
         return Err(BAD_CELL);
     }
     let mut tap = hub.tap(TapRow::parse(pad, "spells")?.aim(col)?, now);
     tap.expires = tap.expires.min(expires);
     Ok(tap)
+}
+
+fn save_frame(revision: u64, nonce: u32, number: u32, target: u32) -> impl Iterator<Item = u32> {
+    let mut payload = format!("{revision:07x}{nonce:06x}{number:02x}{target:03x}");
+    let checksum = payload
+        .bytes()
+        .fold(0, |sum, byte| (sum * 257 + u32::from(byte)) % 65521);
+    use std::fmt::Write;
+    write!(payload, "{checksum:04x}").expect("writing to String");
+
+    let data = payload.into_bytes().into_iter().scan(0, |previous, byte| {
+        let digit = (byte as char).to_digit(16).expect("hex digit");
+        *previous = (*previous + digit + 1) % 17;
+        Some(40 + *previous)
+    });
+    std::iter::once(57).chain(data).chain(std::iter::once(58))
 }
 
 impl InputControls {
@@ -727,9 +881,32 @@ impl InputControls {
 
     pub(super) fn spell_action_at(&mut self, action: SpellAction, now: Clock) -> io::Result<()> {
         self.collect_reply();
+        if let SpellAction::Save {
+            spell,
+            revision,
+            target,
+        } = action
+        {
+            let feed = &mut self.state.spells;
+            if feed.save.is_some() || feed.request.is_some() || feed.release.is_some() {
+                return Err(io::Error::other(
+                    "Waiting for the previous Spellbook request.",
+                ));
+            }
+            feed.save_result = None;
+            feed.save = Some(SaveRequest::Queued {
+                spell,
+                revision,
+                target,
+                until: now.wall + POST_TIME,
+            });
+            feed.status = "Saving in WoW…".into();
+            self.advance_spell_save(now);
+            return Ok(());
+        }
         if self.pending.is_some()
             || self.state.setting.is_some()
-            || self.state.spells.request.is_some()
+            || self.spell_request_pending()
             || (action.spell().is_none() && self.state.next.is_some_and(|at| now.steady < at))
         {
             return Err(io::Error::other("Waiting for the previous game request."));
@@ -782,13 +959,26 @@ impl InputControls {
     }
 
     pub(crate) fn spell_request_pending(&self) -> bool {
-        self.state.spells.request.is_some()
+        self.state.spells.request.is_some() || self.state.spells.save.is_some()
+    }
+
+    pub(crate) fn take_spell_save_result(&mut self) -> Option<Result<(), String>> {
+        self.state.spells.save_result.take()
+    }
+
+    pub(super) fn spell_save_transport_failed(&mut self, error: io::Error) {
+        if matches!(self.state.spells.save, Some(SaveRequest::Sent { .. })) {
+            self.state.spells.finish_save(Err(error.to_string()));
+        }
     }
 
     pub(crate) fn cancel_spell_request(&mut self) {
         self.state.spells.add = None;
         if let Some(request) = self.state.spells.request.take() {
             request.cancelled.store(true, Ordering::Release);
+        }
+        if self.state.spells.save.take().is_some() {
+            self.state.spells.save_result = Some(Err("The Spellbook save was interrupted.".into()));
         }
         self.state.spells.status.clear();
     }
@@ -823,7 +1013,7 @@ impl InputControls {
     pub(crate) fn finish_spellbook(&mut self) -> bool {
         self.collect_reply();
         self.advance_spell(Clock::now());
-        self.state.spells.release.is_none() && self.state.spells.request.is_none()
+        self.state.spells.release.is_none() && !self.spell_request_pending()
     }
 
     pub(crate) fn enter_spellbook(&mut self) {
@@ -834,6 +1024,10 @@ impl InputControls {
     }
 
     pub(super) fn advance_spell(&mut self, now: Clock) {
+        self.advance_spell_save(now);
+        if self.state.spells.save.is_some() {
+            return;
+        }
         if let Some((target, until)) = self.state.spells.release {
             let capture = match target {
                 Release::Opening(_) => None,
@@ -926,6 +1120,77 @@ impl InputControls {
                 self.state.spells.status = reason.into()
             }
         }
+    }
+
+    fn advance_spell_save(&mut self, now: Clock) {
+        let result = match self.state.spells.save {
+            Some(SaveRequest::Queued { until, .. }) if now.wall >= until => {
+                Err("WoW was busy when you tried to save.".into())
+            }
+            Some(SaveRequest::Sent { until, .. }) if now.wall >= until => {
+                Err("WoW did not confirm the Spellbook save.".into())
+            }
+            Some(SaveRequest::Queued {
+                spell,
+                revision,
+                target,
+                ..
+            }) if self.pending.is_none()
+                && self.state.setting.is_none()
+                && self.state.next.is_none_or(|at| at <= now.steady) =>
+            {
+                self.send_spell_save(spell, revision, target, now)
+            }
+            _ => return,
+        };
+        if let Err(error) = result {
+            self.state.spells.finish_save(Err(error));
+        }
+    }
+
+    fn send_spell_save(
+        &mut self,
+        spell: Spell,
+        revision: u64,
+        target: SaveTarget,
+        now: Clock,
+    ) -> Result<(), String> {
+        let hub = self.state.fresh_hub(now)?;
+        self.state.settings_ready(hub, now)?;
+        let code = self
+            .state
+            .spells
+            .save_cell_code(spell, revision, target, now)?;
+        let pad = &hub.data["pad"];
+        if pad["rows"]["spells"] != 3 || pad["sizes"]["spells"] != 60 {
+            return Err("Update the packaged Spellbook add-on to save bindings.".into());
+        }
+        let row = TapRow::parse(pad, "spells")?;
+        let expires =
+            (now.wall + SAVE_TIME.min(hub.expires - now.steady)).min(hub.published + FRESH_TIME);
+        let nonce = NEXT_SAVE.fetch_add(1, Ordering::Relaxed) & SAVE_NONCE_MASK;
+        let taps = save_frame(revision, nonce, spell.number, code)
+            .map(|column| {
+                Ok(Tap {
+                    aim: row.aim(column)?,
+                    published: hub.published,
+                    expires,
+                })
+            })
+            .collect::<Result<Vec<_>, &'static str>>()?;
+        self.send(
+            Dispatch::One(super::Request::TapSequence(taps)),
+            PostOrigin::SpellSave,
+            now.steady,
+        )
+        .map_err(|error| error.to_string())?;
+        self.state.spells.save = Some(SaveRequest::Sent {
+            revision,
+            nonce,
+            sent: now.wall,
+            until: expires + POST_TIME,
+        });
+        Ok(())
     }
 
     fn advance_spell_request(&mut self, r: &mut Request, now: Clock) -> Result<bool, &'static str> {

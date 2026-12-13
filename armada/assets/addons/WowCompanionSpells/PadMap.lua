@@ -595,6 +595,7 @@ local function emit(force)
 end
 
 local function ack(op, ok, why, s)
+    if ok and WC.spellsBindingChanged then WC.spellsBindingChanged(true) end
     WC.send(WC.encode({ type = "padack", v = PV, op = op, ok = ok and true or false, why = why, s = s }))
     WC.push()
     -- capture v8: a refusal because of the fight pulses Home's red flash (Book.lua's helper; a no-op when Spells does not hold)

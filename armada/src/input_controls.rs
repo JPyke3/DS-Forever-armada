@@ -130,6 +130,7 @@ enum PostOrigin {
     Portrait(SystemTime),
     Pad(PadTap, u32),
     Spell,
+    SpellSave,
     Bag,
     Aura,
     Profession,
@@ -769,6 +770,7 @@ impl InputControls {
                     self.cancel_spell_request();
                     self.state.spells.status = error.to_string();
                 }
+                PostOrigin::SpellSave => self.spell_save_transport_failed(error),
                 PostOrigin::Book => self.state.book.failed(error.to_string()),
                 PostOrigin::Social => self.state.social.finish(&error.to_string()),
                 PostOrigin::Profession => self.state.professions.fail(&error.to_string()),

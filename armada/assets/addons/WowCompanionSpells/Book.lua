@@ -27,7 +27,7 @@ local WC = _G.WowCompanion
 if type(WC) ~= "table" or type(WC.S) ~= "function" or type(WC.send) ~= "function" then return end
 local S, SN, CALL = WC.S, WC.SN, WC.CALL
 
-local BV = "b111"              -- bump on every change; b109 Armada's armada-ready guard, map revision and capture ack on the spellsctl doc. b108 THE SKILL ALERT (feat/ctl-skill-gear; PadMap m230): code 37 then 20 / 21 (the In combat press / its hold) then the op; b107 THE TOOLTIP'S STICK HOLD (feat/tooltip-scroll; the user, 2026-12-08: "contextual, hold the camera if the tooltip calls for it"): fourth-page code 39, the NEXT padtab column 1 = hold the right stick / 0 = let go (Interact i190's WC.tipStickHold, a lease). b106 TEST 1610 WITHOUT THE DUNGEON ATLAS (the user's pick, 2026-12-08: "Build 1610 without the atlas"): feat/dungeon-atlas's Encounter Journal probe (code 39) is gone with the atlas; Legacy keeps code 6, Collections 7-10, 39 is free again. b105 THE 1610 TEST BUILD MERGE: 1.0.48's b101 (the bind's placements through the gate) next to test 1609's b101-b103 and two b104s (feat/collections-room's door on page-4 codes 7 / 8, feat/legacy-room's page on code 6); all kept, their notes below
+local BV = "b112"              -- bump on every change; b109 Armada's armada-ready guard, map revision and capture ack on the spellsctl doc. b108 THE SKILL ALERT (feat/ctl-skill-gear; PadMap m230): code 37 then 20 / 21 (the In combat press / its hold) then the op; b107 THE TOOLTIP'S STICK HOLD (feat/tooltip-scroll; the user, 2026-12-08: "contextual, hold the camera if the tooltip calls for it"): fourth-page code 39, the NEXT padtab column 1 = hold the right stick / 0 = let go (Interact i190's WC.tipStickHold, a lease). b106 TEST 1610 WITHOUT THE DUNGEON ATLAS (the user's pick, 2026-12-08: "Build 1610 without the atlas"): feat/dungeon-atlas's Encounter Journal probe (code 39) is gone with the atlas; Legacy keeps code 6, Collections 7-10, 39 is free again. b105 THE 1610 TEST BUILD MERGE: 1.0.48's b101 (the bind's placements through the gate) next to test 1609's b101-b103 and two b104s (feat/collections-room's door on page-4 codes 7 / 8, feat/legacy-room's page on code 6); all kept, their notes below
 --   b104 THE COLLECTIONS ROOM'S DOOR (feat/collections-room; the user, 2026-12-08: "We need to develope the collection and legacy talent pages."; the codes, the user: "Legacy gives back 4"): fourth-page codes 7 / 8 = the Collections room shows / was left (WowCompanionCharacter's WC.collections.open / close: it takes / gives back the controller, no game action); 9-10 kept for that room (older notes as above)
 --   b104 THE LEGACY PAGE (Talents t9 / TalentsCtl c5, feat/legacy-room; the user, 2026-12-08: "We need to develope the collection and legacy talent pages", picks "Own room" and "All 3 pages, in steps"): pg "legacy" is a third page of the room (WC.legacyCtl gets the presses first, as the Talents page's WC.talentsCtl); fourth-page code 6, the NEXT padtab column (fresh 2 s) = the Legacy room's op (WC.legacy.op: 0 open by touch, 1 close, 2-13 its actions and picks, 14 the test build's first-run probe); codes 7-10 stay free (the user's pick "Legacy gives back 4": the Collections room's); no local added (older notes as above)
 --   b103 GENERAL'S SECTIONS BY TOUCH (PadTabCtl p70; the user, 2026-12-07: "combine the general, professions and mounts into one tab similar to the other menu"): fourth-page codes 3-5 = a finger on General's section k (General, Professions, Mounts) folds / opens it (pt.touchGenFold), the room held only, no game action; b102 A FINGER'S BIND (PadTabCtl p69; the user, 2026-12-07: "selecting bind, the D pad seems to not move over to the side of the window"): fourth-page code 2 = the Controller room's chooser on the cursor's button, as A there (WC.padTabCtl.chooseOpen; the room held only; no game action); b101 BUTTON MODES (PadMap m226, PadTabCtl p68; the user, 2026-12-06: "Each of these settings should be on the button menu on the right in the controller menu for each button"): fourth-page code 37, the NEXT padtab column (fresh 2 s) is the value for the room's chosen button (WC.padTabCtl.holdMode: 1 / 2 the main On release / On press, 3 / 4 Hold / Double tap, 5-9 the hold's looks 2-6, 10-19 the double tap's window); no local added; b100 THE CAST BAR'S OWN EDITS FROM HOME (the app's CastBarArrange; the user, 2026-12-06: "The tap + add skill and hold to move a skill"): fourth-page code 15, then the slot (1-8), then 20 = off the bar or 20 + the slot it goes to (21-28): WC.castBar.clear / move on the out-of-combat bar; b99 THE APP DRAWS THE TOP WINGS (PadMap m224, ActionBar nbar45; the user's pick 2026-12-05 "App draws both"): fourth-page code 33, the NEXT padtab column (fresh 2 s) 1 = the app draws the top screen's Wings itself (a lease: WC.padMap.appWings, in memory only, display only; ActionBar hides its own Wings' look), 0 = the add-on draws them as before; no local added; b98 COOLDOWN NUMBERS (PadMap m221, ActionBar nbar42; the user, 2026-12-05: "We need to add a setting to show cooldown numbers on both the tap to cast bar and action bar"): fourth-page codes 35 / 36 = the app's "Cooldown numbers" off / on (WC.padMap.cdNumbers, in memory only, display only); no local added; b97 THE FIGHT'S EDGES LIGHTER (the stutter work, 2026-12-04): storageFor keeps each place's slot (the game's constants never move); a fight's start / end sets the secure "spells" row again only when the close cell would move or a refresh was refused in the fight; b96 THE CHOOSER'S SIXTH TAB BY TOUCH (b95 is feat/fsg-presets' on int/1557; this one sits above it) (feat/wheel-game-windows, PadTabCtl p67: Mounts is a chooser tab of its own): fourth-page code 34 = touchChooserTab(6); b95 THE OPEN WORLD / CITY PRESETS (Hub hub91, feat/fsg-presets; the user, 2026-12-02: "I want smart graphics to just have 2 options. Open world / City"): fourth-page codes 30 / 31 now carry the Open world / City preset - the next FOUR padtab columns (the target fps, then the lowest render %, each in two base-16 digits, the first of each pair on 0-15, the second on 16-31) to WC.fsg.cmd "ow" / "city" as target * 256 + floor; 32 = Measure this spot (the next column 0 stop / 1 start / 2 start with frame generation on); 33 (b94's save) maps nothing; no local added; b94 SMART GRAPHICS' MENU (Hub hub90; the user, 2026-12-02: "we need to build menus for this into our addon"): fourth-page codes 29-33 hand the app's Settings > Performance commands for Forever Smart Graphics to WC.fsg.cmd - 29 smart mode (the NEXT padtab column, fresh 2 s: 0 off / 1 on), 30 / 31 the FPS target / the lowest render % (the next TWO columns: a value in two base-16 digits, the first on 0-15, the second on 16-31), 32 Find my best settings (the next column: 0 start / 1 finish / 2 stop), 33 save this place's data as a city profile (test builds); no local added; b93 THE WINGS' FADE (PadMap m215; the user, 2026-12-01: "When a menu opens the Wings fade out, not lift"): fourth-page code 28, then the NEXT padtab column (fresh 2 s) = 1 a menu is up over the game / 0 none - WC.padMap.menuFade, in memory only, display only; no room, no controller needed; nothing else changed; b92 THE int/1549 MERGE (test build 1549): fix/radial-icons' b91 (page-4 codes 16-21, a radial's chosen icon) and feat/single-layout-editor's b91 (the Wings' six values, page-4 codes 22-27 here - 20-25 on its branch, which overlapped 20 / 21) both kept, one tag above every branch's; nothing else changed; b91 SINGLE SCREEN MODE'S LAYOUT EDITOR (PadMap m210; the user, 2026-11-30: "give me a home layout and combat layout to configure by hand"): the fourth page's codes 22-27 (int/1549: were 20-25, over fix/radial-icons' 16-21) pick one of the Wings' six values for single screen mode and the NEXT padtab column (fresh 2 s) is the value 0-39 (WC.padMap.wingsSet: in memory only, display only; no room, no controller); nothing else changed; b91 A RADIAL'S CHOSEN ICON BY TOUCH (Radial q10): page-4 codes 16-21 = radial 1-6's icon, its file id in the six taps that follow (base 16, digit k on columns 0-15 for k odd, 16-31 for k even: never the same column twice in a row), each within 2 s (WC.spellRadial.setIcon; display only, no room needed); b90 THE 1535 MERGE (test build 1535, 2026-11-26; PadMap m205): fix/druid-combat-forms and fix/hold-tweaks both took b89, both kept, their notes below as each wrote them, the Druid's first: the Bind box's In combat tab with a form chosen edits only that form's set on every layer, and Select (bsel) now moves between the controller and the tap-to-cast bar, so the form row is a finger's pick only; nothing else changed; b89 A FORM'S OWN IN-COMBAT SET ON EVERY LAYER (PadMap m204; a Druid's field report, 2026-11-26): the Bind box's In combat tab with a form chosen puts the spell / item / macro on THAT form's own set for ZL / ZR / ZL + ZR too (PadMap putCombatForm / formFight / putFight / clearCombatForm with the set), never on the caster's fight spell every form shares; B's undo puts it back on the same set; the bare set as before (B never: the game's Back); b89 THE BIND BOX'S SELECT AND THE HOLD'S CONFIRMATION (fix/hold-tweaks, 1535; the user on test 1533, 2026-11-26: "The L and R in the bind menu is really confusing when it cycles to the tap to cast bar. Instead I want select to cycle to the tap to cast and l and r to keep swapping tabs. I also cant see the current hold spells in each menu and it doesn't have a confirmation on the hold spell"): Select in the box is counted (`bsel`: the app moves the box between the situation's controller and its bar; LB / RB only step the situations now, the app's own reader) - b43's form cycling on Select is gone from the box (a finger on the form row still picks), the Controller room keeps its own; a hold placed by a long press asks Keep / Undo as a tap bind does (UNDO.holdPlace keeps what the place held: PadMap m204 holdRestore puts it back, or clearHold); and THE RING AND THE CAST AGREE (fix/hold-tweaks, 1535; PadMap m204): the Bind box's hold time is PadMap's holdSecs, now the ring's full point R (Normal 0.37 s at 60 fps, was F 0.68), and its fallback when PadMap cannot say it 0.37 s (was 0.65); nothing else changed; b88 THE int/1533 REVIEW, ROUND 2 (PadMap m203, test build 1533, 2026-11-26): the app's session bump moves from the fourth page's codes 2-5 to 11-14 - a swallowed fourth-page pick (TapPad's 0.25 s repeat guard: a column-0 tab touch just before the batch's 0) left 39, 38, 2 + k for the SECOND page, whose 2 / 3 turn (and save) Bar in Party mode; the second page's 11-14 are the Spellbook room's tab touches, which act only with that room on its book (never in the Controller room, where column 0 is touched); nothing else changed; b87 THE int/1533 REVIEW (PadMap m202): the fourth page's codes 2-5 = the app's session bump after a SHORT hold fire, 0-3 steps of 34 ms (WC.padMap.holdBump: in memory only, display only - the ring fills when the hold casts); nothing else changed; b86 SINGLE SCREEN MODE (PadMap m199; the user, 2026-11-25: "a single screen mode where the game shifts to the top screen when a button is pushed. We need to rebuild all of our menus and features to work on the top screen when single screen mode is selected"): a FOURTH page of one-shot codes - padtab 39, 38, 0, then N (the second page's 0 is its pick; the third page's 0-39 are all taken): 0 / 1 = the app's single screen mode off / on (WC.padMap.singleSet: in memory only, display only - ActionBar nbar25 shows our top cast bar for every cast, the Wings and the bar in fights, the saved flags untouched); no room, no controller; b85 EDIT HOME'S TOP-SCREEN PREVIEW (PadMap m198; the user on test 1530, 2026-11-25: "When choosing the top screen options in combat it should also display the top screen ui so that its easy to visualize"): the third page's codes 32-39 = Edit Home's preview none / In combat (the Wings; + our top cast bar; + its swing) / Party mode (a full party; + the Wings; + the cast bar; + the swing) - WC.padMap.editPreview; no room, no controller; nothing saved; the page's last free codes (0-39 all taken now); b84 THE 1531 MERGE OF feat/hold-cast's REBUILD (the user on test 1529, 2026-11-24: "When I use ours it feels baggy because of how its delayed for the normal spell buttons", then "Yes, rebuild it that way"; test 1531 = the 1530 build (int/1529) with feat/hold-cast's rebuild merged in): both sides kept - b82 (the Bind box times its own held press, the hold time on page-3 codes 29 / 30 / 31) and b83 (the 1530 merge), each note below as written; the page-3 codes stay apart: 26 / 27 the swing, 28 the hold chooser, 29-31 the hold time; nothing else changed; b82 HOLD TO CAST IN THE GAME (PadMap m194; the user on test 1529, 2026-11-24: "When I use ours it feels baggy because of how its delayed for the normal spell buttons"; after 1529's b80 / b81): (1) the Bind box times its own held press (no marker any more): a watch, only while the box waits, notes when each of its buttons went down (add-on code's read of the controller, padButtons); a face button comes to the box on its release, so its hold is known then; the D-pad comes on its press, so the box waits for its release or the hold time before it decides; held for the hold time (WC.padMap.holdSecs) on a button that has something = its hold spell (UNDO.holdPlace), shorter = the press binds as always; (2) the third page's codes 29 / 30 / 31 = the hold time Short / Normal / Long (PadMap holdTicks: 2 / 3 / 4 looks of the hold clock); no room, no controller; b83 THE 1530 MERGE OF TEST 1529 (b82 is feat/hold-cast's rebuild of hold to cast, made meanwhile on its branch, so this merge sits above it; the user on test 1529, 2026-11-24: "Where's my edit mode tabs?"; test 1529 = int/1528b, the 1530 build = int/1529 (Edit Home tabs, performance, the sign-in Menu) with it merged in): both sides took b80 for the same move (the hold chooser off the swing's 26 to the third page's code 28), and test 1529's b81 (per-tab holds, never on B) came on top; no code clash (both have P3[28] = holdOpen, the swing keeps 26 / 27); all notes kept below as each wrote them (1529's b80 after 1528b's); nothing else changed; b81 THE 1528b MERGE OF feat/hold-cast's PER-TAB HOLDS (the user on test 1528: "Wait the hold buttons are showing on my out of combat bar? It should be seperate"; and "I want to remove the hold option on B it conflicts too hard and does weird shit"): a hold is the tab's own (Out of combat / In combat; Party mode has none for now), never on B (PadMap m193, PadTabCtl p61, ActionBar nbar20); the branch moved its hold button to code 28 too, so b80's 28 stands; nothing else changed here; b80 THE 1528b TEST BUILD MERGE (feat/hold-cast's Controller room follow-ups): its b79 took the third page's code 26 for the hold chooser, but 1528's feat/top-castbar has 26 / 27 = the swing with our top cast bar off / on, so the hold chooser is code 28 (PadMapModel.P3_HOLD; PadTabCtl p60 holdOpen); a held press on an empty button no longer places a hold (PadMap m192 holdOk); both b79s kept, their notes below as each wrote them (the hold button's 26 is now 28); b80 THE 1529 TEST BUILD MERGE: feat/hold-cast's b79 (the hold spell button by touch) and the 1528 merge's b79 both took b79; the hold chooser's third-page code moves off 26 (feat/top-castbar's swing line off, b78) to 28, unused (PadMapModel.P3_HOLD); nothing else changed; b79 THE HOLD SPELL BUTTON BY TOUCH (PadMap m190; the user's follow-up 2026-11-24: "Y on a hold to cast button by the bind button"): the third page's code 26 = the Controller room's hold chooser for the button the cursor is on (PadTabCtl p60 holdOpen; the room open, out of combat; no game action); b79 THE 1528 TEST BUILD MERGE: feat/top-castbar's b78 (the third page's codes 26 / 27, the swing with our top cast bar) and feat/hold-cast's b78 (hold to cast in the Bind box) both took b78; both kept, their notes below as each wrote them; no code clash (hold-cast adds no third-page code); nothing else changed; b78 THE SWING WITH OUR TOP CAST BAR (the user, 2026-11-24, PadMap m190): the third page's codes 26 / 27 = this character's swing line with our top cast bar off / on (PadMap combatCastSwing: the app's Settings > Home "Swing timer", sent out of combat with "Cast bar in fights: Top screen"); no room, no controller needed; b78 HOLD TO CAST IN THE BIND BOX (PadMap m190; the study's "Place as hold"): in this box the pressed button IS the place, so HOLDING it for the hold time places the spell as that button's hold spell (UNDO.holdPlace; the app's gate sends the held press with its marker); b77 THE CAST BAR IN A TOP-SCREEN FIGHT (the user's ruling 2026-11-23, PadMap m187): the third page's codes 24 / 25 = this character's "Cast bar in fights" Bottom screen / Top screen (PadMap combatCastTop; the app sends them out of combat with In fights = Top screen, re-sent until `cc` says it); no room, no controller; b76 THE 1515 MERGE INTO MOVABLE HOME (test build 1515's sticky realm question keeps the third page's 9 = "a new character" and 10-19 = the saved settings 1-10, WC.charKeyPick; movable Home's codes move off them: 20 / 21 = the DS toolbar's mirror bit off / on (PadMap dpadMirror), 22 / 23 = the top-screen combat bar's flag off / on (PadMap combatTop); both histories kept, Home's b75 / b74 and 1515's b74); Home's: b75 THE COMBAT BAR ON THE TOP SCREEN (movable Home phase 3, SPEC.txt sections 11 / 12, the user's D1: opt-in): the third page's codes 11 / 12 = this character's top-screen combat bar flag off / on (PadMap m179 combatTop; the app sends them out of combat for "In fights: Top screen", re-sent until `ct` says it); b74 MOVABLE HOME'S SWAP (the user's rulings 2026-11-20, SPEC.txt section 6 / 12): the third page's codes 9 / 10 = the DS toolbar's mirror bit off / on for this character (PadMap m178 dpadMirror; the app sends them out of combat, re-sent until `d` says it); 1515's: b74 THE STICKY REALM'S QUESTION (Safety k10, the user 2026-11-20: a name is one character, the realm only where its settings live; ambiguous = "the bottom screen asks ONCE"): the THIRD PAGE's 9 = "a new character", 10-19 = the saved settings 1-10 the padmap's who.pk lists (WC.charKeyPick: this GUID's record; logged in, out of combat; no game action, no room needed); b73 THE CHOOSER AS A GRID (the user, 2026-11-20: "maybe a grid similar to the AH ... we also need to add macros here as an option"; PadTabCtl p58, PadMap m177): a THIRD PAGE of one-shot codes - padtab 39, 38, 37, then N (the second page's 37 is its pick; 6-36 are b72's tab touches): 0-3 = the MACRO page pick (the "extra" row's column that follows is the player's macro from 0 / 40 / 80 / 120: PadTabCtl touchMacroPage), 4-8 = Extra's category 1-5 folded / opened (Commands, DS Forever, Controller, Mounts, Items: touchFold); no game action, the room open; b72 A FINGER ON A TAB MOVES THE CURSOR'S TAB TOO (the user, 2026-11-20: "when touching a tab in the controller menu and pressing down after it goes back to the last tab that was open and goes down"): a finger's tab was the app's alone, so the controller's next press went on in the tab the cursor still held. The SECOND PAGE (padtab 39, 38 then N) gets the tabs: 6-10 = the Controller room's chooser tab Spells / General / Professions / Extra / DS (PadTabCtl p57 touchChooserTab: the chooser open), 11-34 = the Spellbook room's tab of skill line 1-24, 35 = its Professions tab (line 100), 36 = its Pet tab (line 101): ctl.tab on that tab, its first page and entry, the cursor ON THE TAB ROW (Down = its first entry, as the controller's own Left / Right there), only while the room holds the controller on the book (no Bind box up); b71 SITUATIONS FIRST (the user, 2026-11-20, Option C; PadTabCtl p56, ActionBar cb15): a SECOND PAGE of one-shot codes, padtab 39 then 38 then N (39 alone had none left): 1 = the Controller room's Party mode bar (the room open), 2 / 3 = the app's "Bar in Party mode" on / off (WC.castBarPartyShow; any time), 4 = the Bind box's Party mode situation on its controller (ctl.bind.party: A / X / Y, with ZL / ZR held, put the box's SPELL on Party mode's slot - WC.padMap.party.put; the D-pad, B with a trigger and ZL + ZR locked: one red pulse, "bind-party-locked"; an item or a macro: "bind-party-spells"), 5 = its Party mode bar (the box's thing on the bar's PARTY layer, cb15 "p"; refused "bind-cb-phidden" with one red pulse while Bar in Party mode is off). The report says `bpm` / `bcp`. bf-on / bf-off and 39 then 26 / 4 leave the Party situation; b70 CONTROLLER | TAP TO CAST (the user, 2026-11-19, the approved proposal; PadTabCtl p55, ActionBar cb14): padtab 39 then 1 = the Controller room's In combat > Tap to cast (the room open), 2 / 3 = the app's "Show in combat" on / off (WC.castBarShow; any time, no room needed), 4 = the Bind box's fourth tab, In combat + Tap to cast (ctl.bind.cb with cbf: the D-pad / A / padtab 39 then 20-25, 27-28 put the box's thing on the bar's IN-COMBAT layer; refused "cb-hidden" with one red pulse while Show in combat is off); 26 stays Out of combat + Tap to cast (cbf off). D8: a BAG ITEM's box gets the Tap to cast tabs too (b59's "spells only" is gone: the bar has taken items since cb9): the item goes on the slot as ActionBar CB.put "item" (its own slot again = off it, as a spell's). The bar Off in the app (castBarTab nil): A on a Tap to cast tab counts `cbon` (the app turns the bar on), nothing is put. spellsctl says `bcf` = 1 on the fight tab and `cbon`. (0 stays b68's pet recall: the retired Smart Range codes 1-4 are the four new ones); b69 A MACRO ONTO THE CAST BAR (GitHub #553, a player: "I cannot assign macros to the bottom screen cast bar"): the Macros room's Bind box (b63) gets the Cast bar tab too (padtab 39 then 26; its D-pad / A and padtab 39 then 20-25 / 27-28 as a spell's), and the pick puts the player's macro BY NAME on that slot (its own slot again = off it, as a spell's; UNDO.macCastBar: the b63 checks "missing" / "taken" first, then ActionBar cb13 WC.castBarMacro); only while ActionBar takes macros (WC.castBarMacro); a bag item's box stays spells-only (b59); nothing of the player's written; b68 PET RECALL ONLY (the user, 2026-11-18: "I like the pet recall but I think we need to remove the pet smart attack, its obnoxious"): padtab 39 then 36 = B: pet recall off, 37 = on with Home free, 0 = on with Home busy (only the fight's give-back B recalls; never the pet's attack any more) - WC.padMap.petRecall(on, bfree), PadMap m174; b67 SMART PET (the user, 2026-11-17: "to be clear I think this should just be a smart pet feature that includes both of those settings in one"): padtab 39 then 36 = Smart pet off, 37 = on with Home free (B's pet follow + the pet's attack), 0 = on with Home busy (the pet's attack only) - WC.padMap.smartPet(on, bfree), PadMap m172; b66 B: PET FOLLOW (the user, 2026-11-16: "I want a pet class specific option where pressing B in the out of combat home menu basically stops the pet attacking"): padtab 39 then 36 / 37 = the app's word off / on (WC.padMap.petFollowB, PadMap m165; no room, no controller); nothing else changed; b65 THE SHARED ROW (the 1.0.32 test build, code 1472; TapPad pad21, Spells s12: the Macros room's row "mac" is the guest of the Calendar room's row "cal"): padtab 39 then 35 = the Calendar's row back on its place (WC.pad.lease("cal"); out of combat, in a fight at its end; no room, no controller), asked by the Calendar room when it shows and finds its row missing; 39 then 34 stays the Macros room's ask; b64 THE 1.0.32 TEST BUILD MERGE (code 1472): feat/macro-room and feat/pet-spell-binding both tagged b63, both kept (A macro in the Bind box = b63, Pet spells = b63p, its review = b63a; the pet branch's Spells s10 / PadMap m163 are s10p / m163p in its notes); b63 A MACRO IN THE BIND BOX (the Macros room, Spells s10; the user, 2026-11-13: "Lets scrap the smart ranged attack and start building a macro room. ... Use the room slot for macros."; the picks D3 "X puts it on a button" and D5 "the game's own action bar only when the player picks that slot in the Bind box, B undoes it"); b63 REVIEW (same branch, same tag; the user's "start building a macro room"): the box's macro is the room's own INDEX while it holds the name (two macros may share one), and a press whose name finds another macro first is refused "taken" (the bar's read back, a stick and the fight layer go by name);WC.spellsBindMacro(name, host) opens THIS box for one of the player's macros, HOSTED by the Macros room exactly as Bags hosts a bag item (b59: the host keeps the controller and hands every press on, WC.spellsBindHosted); the same tabs (Normal | In combat; no Cast bar tab: spells only), the same keep / undo, the same refusals and "missing" when no macro has that name now; Normal = the game's own PickupMacro + PlaceAction on the slot the press names, read back (UNDO.macPlace), L3 / R3 = WC.padMap.putMacro (PadMap m163: the stick's own button, the macro's text by name), In combat = WC.padMap.putFight(..., "macro", name, form); pressing the button the macro is on already CLEARS it (issue #213's rule); spellsctl carries bitem { id = the macro's index, n, i, mac = true } and via "macros"; padtab 39 then 34 = the Macros room's lazy pad row (WC.macroRoom.ensure: no room, no controller); b63a (review of feat/pet-spell-binding, #234, the user: "build it"): the Bind box's IN COMBAT tab checks a pet spell is still at its place in the pet's book before the put, as Normal and L3 / R3 do - another pet or demon out since the box opened answers "unknown" and never puts that pet's spell on the button; b63p PET SPELLS (#234, the user: "build it"): the Spellbook room gets the game's own PET TAB (SpellBookPetCategoryMixin: shown while HasPetSpells() and PetHasSpellbook(), bank Pet; a hunter's pet and a warlock's demon alike), k = Spells' SPELLS_PET_LINE (101), after the Professions tab, its entries the feed's own reading (WC.spellsPetBook): the D-pad reaches it, A binds its SPELLS (never a passive, never a command: Attack / Follow / Stay have their homes); the same Bind box: Normal = the game's own way (its gamepad edit frame's BindSpellBookItem: C_SpellBook.PickupSpellBookItem(slot, Pet) + PlaceAction), In combat / L3 / R3 = PadMap's puts with the pet slot as it travels (5000 + k), Cast bar = the spell's id (ActionBar casts it by name); the spell's two taps (its `pv`) open the box by touch; B's undo puts a pet spell back from the pet's book; the Controller room's chooser lists the pet's spells at the end of its Spells tab (spellsBindableList, `pet`); b62 THE 1.0.32 TEST BUILD MERGE (code 1471): fix/pause-radial-dup and chore/remove-smart-range both tagged b61, both kept (Pause menu over game windows = b61, Smart Range gone = b61b); b61 (the user's pick, 2026-11-13: "Make it a setting toggle defaulted to our wheel"): padtab 39 then 32 / 33 = the app's "Pause menu: over game windows" Our wheel / Game's wheel (PadMap m161 WC.padMap.startOver; no room, no controller); b61b SMART RANGE IS GONE (the user, 2026-11-13: "Lets scrap the smart ranged attack"): b52's Smart Range refusal words on the Bind box's In combat put are gone, and padtab 39's codes 0-4 (PadTabCtl touchSr) are no longer routed - those numbers stay unused (after the pick they are spent like any other tap); 39 stays the one-shot pick for the radial ops (5-18) and the cast bar (19-31); b60 THE CONTROLLER ROOM'S CAST BAR TAB (the user, 2026-11-13: "in the controller menu we need a Tab for the cast bar if its enabled, where people can assign anything from the 5 tabs"): padtab 39 then 29 opens the room's Cast bar tab (the room open), 30 / 31 = the app's Tap-to-cast bar setting on / off (the tab shown or not; any time, no room needed: PadTabCtl p53); b59 b59 AN ITEM IN THE BIND BOX (the user, 2026-11-13: "when doing bind to a button from bags it should open the normal spell binding menu"): WC.spellsBindItem(itemID, host) opens THIS box for a bag item, HOSTED by the room that holds the controller (Bags keeps its capture and hands every press on: WC.spellsBindHosted.press; the extra keys Select / L3 / R3 are asked under the host's name, host.extra); same tabs (Normal | In combat; no Cast bar tab: spells only), same keep / undo, same refusals; Normal = the game's own PickupItem + PlaceAction on the slot the press names (forms / stances as for a spell), L3 / R3 = WC.padMap.putItem (PadMap m157's stick entry, "/use item:<id>"), In combat = WC.padMap.putFight(..., "item", id, form); pressing the button the item is already on CLEARS it (issue #213's rule, the answer's clr = true), keep / undo as for a bind; the box ending (kept, cancelled, its answer closed) hands back to the host (host.done) and the room is where it was; spellsctl carries bitem { id, n, i } and via "bags"; b58 THE 1.0.30 TEST BUILD MERGE (code 1463): feat/castbar-8 and feat/sticks-bind-any both tagged b57, both kept (cast bar = b57, sticks = b57b); b57 EIGHT CAST BAR SLOTS (the user, 2026-11-13: "only see 6 slots instead of 8 when using both, I think that you misunderstood and kept 6 total slots on both side even with the slide for more."; the pick: "8 total, 4 per side"; ActionBar cb6): padtab 39 then 27-28 = slot 7-8 (20-25 stay slot 1-6, 26 the box's tab: no code moved), the Bind box's Cast bar tab walks all 8 with the D-pad left / right; b57b L3 / R3 IN THE BIND BOX (the user, 2026-11-13: "looking good, except people also want to be able to bind any of their spells and stuff to these, so any of those 5 controller tabs should be able to bind here"): while the box is up the capture also hands us L3 / R3 (its extra keys); on the Normal tab L3 / R3 (bare or ZL) take the spell (PadMap m157: the stick's own button, WC.padMap.putSpell on position 9 / 10), the answer's pad names the stick (p = 9 / 10, no bar slot), B's undo puts back what the stick held (stickSaved / stickRestore); ZR / ZL + ZR + a stick: "layer", the box waits; the In combat tab: "stick-normal" (the sticks are no fight layer), the box waits; b56b (review): the Cast bar tab hands the bar the book item's action id (`a`, as the spell's two taps do), not its spell id; b56 THE BIND BOX'S CAST BAR TAB (the user, 2026-11-13: "to assign to the bar, in the bind menu, where there is the L and R tabs, we will add a third tab if this setting is turned on, showing the 6 slots on that bar"; ActionBar cb3): padtab 39 then 26 = the box's third tab (ctl.bind.cb: the D-pad left / right walks the 6 slots, A puts the spell there, B backs out, no button is bound meanwhile); 39 then 20-25 = slot 1-6 (WC.castBarPick(slot)): with the box waiting, its spell goes there at once and the box closes; bf-on / bf-off leave the tab; the box's `bcb` = the slot the cursor is on; b55 THE LAZY CAST BAR ROW (1.0.30 code 1454, ActionBar cb2): padtab 39 then 19 = the cast bar's pick (WC.castBarPick), so the Spellbook's "Cast bar" works before the castbar row exists; b54 THE 1.0.30 TEST BUILD MERGE (code 1453): feat/multi-radial-v2's b53b next to b53, both kept; b53b SEVERAL SPELL RADIALS back (feat/multi-radial-v2; b49 of 1.0.18): the radial ops ride Smart Range's pick: padtab 39 then code 5-18 = radial op 0-13 (PadTabCtl p49 touchRadial; 38 is rank up now, so b49's prefix 38 is gone); b52 SMART RANGE (the user, 2026-11-12: "when enabled I want two selectable buttons, one for melee and one for range, and after selecting that button then the bind and move (if applicable) appear ... this should be per button/ button modifier combo"): padtab column 39 is the one-shot Smart Range pick (PadTabCtl p46 srPick, fresh 2 s) and the padtab column right after it is its code (0 the box, 1 Melee, 2 Range, 3 the box on, 4 off), in the room or the restore's quiet enter; b51 RANK UP (the user, 2026-11-12: "I know we have something in place to rank up abilities on login, but maybe for skills that are already on a bar a prompt to allow them to be ranked up when a new rank is learned is available?"): padtab column 38 is the rank-up pick (PadMap m143 WC.rankUpPick), the spell's two taps after it upgrade that spell's lower copies (WC.rankUpSpell); a Bind that places a rank below the top remembers it as picked on purpose (WC.rankPicked: never upgraded); b50 b50: THE BARE D-PAD IS THE DS WoW TOOLBAR'S IN THE BIND BOX TOO (issues #18 / #20, 1.0.15: "Trying to bind an attack, doesnt show up on bottom screen and or the button display for attacks on the buton layout"; a second player on #20: "When I disabled the DS shortcuts (dpad) it allowed me to bind abilities to the Dpad. But only there. Any modifier key binding doesn't work."; #31, 1.0.16: "i cant bind new spells to anything"): with the toolbar on (PadMap dpadWant), a bare D-pad press placed the spell on the plain D-pad slot the router's toolbar keys cover, so it never cast and Home drew the toolbar there; now it answers "dpad bar" (nothing placed, the box keeps waiting) as the Controller room does (PadTabCtl p34 toolbarHas); the In combat tab's bare D-pad still takes a fight spell (p36); b49 (review): the default is the active form only while the game SHOWS its stance bar (WC.padMap.stanceShown); a form with no bar (Ghost Wolf, Travel Form, an aura) keeps the caster path; b49: A STANCE-COVERED BUTTON BINDS TO THE ACTIVE STANCE'S BAR BY DEFAULT (issue #179, 1.0.25: "buttons do not stay mapped on ZR +FACE buttons"; the user's "Build it"): a Warrior in Battle Stance bound Charge on ZR + B page 1, the game lays the stance bar over RT there, the box's form defaulted to the caster and the plain RT slot (199) took it while the game, the router and Home read the stance bar's; now the box's form is "not chosen" (nil) until the player picks one, and then the active form's bar is the default (bform reports it, so the app's form row lights it); 0 = the caster picked on purpose (the old path); the ack's probe.slotSrc says where the slot came from (stance / form / game / button / formula); b48: fly-out groups not listed, their members are (Aspect of the Monkey ...); b47: padtab 26-37, the Controller room's Party mode tab by touch (PARTY_BUILD.md 2.3); b46: a spell picked for Smart buffs (PadMap m62) goes there; b45: a finger picks the Bind box's form (a lone "vo<k>" while the box waits); b53 THE TAP-TO-CAST BAR (GitHub #43; ActionBar cb1): the castbar row's pick (cell 12, fresh 2 s) just before a spell's two taps puts that spell on the character's cast bar or takes it off (WC.castBarSpell), first of every pick, in a fight too (ActionBar queues it); b52 SMART RANGE (the user, 2026-11-12: "when enabled I want two selectable buttons, one for melee and one for range, and after selecting that button then the bind and move (if applicable) appear ... this should be per button/ button modifier combo"): padtab column 39 is the one-shot Smart Range pick (PadTabCtl p46 srPick, fresh 2 s) and the padtab column right after it is its code (0 the box, 1 Melee, 2 Range, 3 the box on, 4 off), in the room or the restore's quiet enter; b51 RANK UP (the user, 2026-11-12: "I know we have something in place to rank up abilities on login, but maybe for skills that are already on a bar a prompt to allow them to be ranked up when a new rank is learned is available?"): padtab column 38 is the rank-up pick (PadMap m143 WC.rankUpPick), the spell's two taps after it upgrade that spell's lower copies (WC.rankUpSpell); a Bind that places a rank below the top remembers it as picked on purpose (WC.rankPicked: never upgraded); b50 b50: THE BARE D-PAD IS THE DS WoW TOOLBAR'S IN THE BIND BOX TOO (issues #18 / #20, 1.0.15: "Trying to bind an attack, doesnt show up on bottom screen and or the button display for attacks on the buton layout"; a second player on #20: "When I disabled the DS shortcuts (dpad) it allowed me to bind abilities to the Dpad. But only there. Any modifier key binding doesn't work."; #31, 1.0.16: "i cant bind new spells to anything"): with the toolbar on (PadMap dpadWant), a bare D-pad press placed the spell on the plain D-pad slot the router's toolbar keys cover, so it never cast and Home drew the toolbar there; now it answers "dpad bar" (nothing placed, the box keeps waiting) as the Controller room does (PadTabCtl p34 toolbarHas); the In combat tab's bare D-pad still takes a fight spell (p36); b49 (review): the default is the active form only while the game SHOWS its stance bar (WC.padMap.stanceShown); a form with no bar (Ghost Wolf, Travel Form, an aura) keeps the caster path; b49: A STANCE-COVERED BUTTON BINDS TO THE ACTIVE STANCE'S BAR BY DEFAULT (issue #179, 1.0.25: "buttons do not stay mapped on ZR +FACE buttons"; the user's "Build it"): a Warrior in Battle Stance bound Charge on ZR + B page 1, the game lays the stance bar over RT there, the box's form defaulted to the caster and the plain RT slot (199) took it while the game, the router and Home read the stance bar's; now the box's form is "not chosen" (nil) until the player picks one, and then the active form's bar is the default (bform reports it, so the app's form row lights it); 0 = the caster picked on purpose (the old path); the ack's probe.slotSrc says where the slot came from (stance / form / game / button / formula); b48: fly-out groups not listed, their members are (Aspect of the Monkey ...); b47: padtab 26-37, the Controller room's Party mode tab by touch (PARTY_BUILD.md 2.3); b46: a spell picked for Smart buffs (PadMap m62) goes there; b45: a finger picks the Bind box's form (a lone "vo<k>" while the box waits)
@@ -1124,12 +1124,12 @@ local function assignment(v)
              i = v.i or v.gi, pet = v.pet, dt = v.dt }
 end
 
-function Wings.slot(w, set, pos, toolbar)
+function Wings.slot(w, set, pos, toolbar, base)
     local pm = WC.padMap
     if set == 1 and pos <= 4 and not w.fight and toolbar and toolbar.want then
         return { locked = true, press = { n = toolbar.d and toolbar.d[tostring(pos)] or "Toolbar" } }
     end
-    local v = pm.slotAt(w.page, set, pos, w.fight and 0 or w.form)
+    local v = base or pm.slotAt(w.page, set, pos, w.fight and 0 or w.form)
     if not v then return { locked = true } end
     local press = v
     local locked = set == 1 and (pos == 7 or (pos >= 5 and pos <= 8 and not w.fight))
@@ -2069,7 +2069,7 @@ end
 -- keeps what it was at its start). Every other cell has no secure action and runs on the PRESS (pad6b's onPress; an older pad: the release).
 -- A tap is a mouse click: the game runs a secure action on the RELEASE, then the cell's post-click (onCell) runs.
 local MICRO_BOOK, MICRO_TALENTS = "SpellbookMicroButton", "TalentMicroButton"
-local CELLS = 40
+local CELLS = 60
 local pad = WC.pad
 local colKey = {}               -- column -> key: the fixed keys, then each spell's column (pad.slotFor in the namespace "spell")
 local fixedCols = {}
@@ -2097,6 +2097,204 @@ function VIDX.ready(g)
             or (g.room and ctl.croom and ctl.on and ctl.via == "touch" and ctl.armadaCapture == g.room))
         and ctl.pg == "book" and (not holder or holder == GUEST) and (not ctl.on or holder == GUEST)
 end
+-- Columns 40-56 carry 22 hex digits, with each column relative to the previous one.
+-- Column 57 starts a frame, 58 commits it, and 59 abandons it. Only a whole frame can write.
+do
+    local START, FINISH, DIGITS, TTL = 57, 58, 22, 6
+    local LIMIT = 0x10000000
+    local revision = (math.floor(GetTime() * 1000) + math.random(0, LIMIT - 1)) % LIMIT
+    local snapshot, frame, loaded = nil, nil, false
+
+    local function owner()
+        local cap = capture()
+        if not cap then return nil end
+        local holder = cap.state().holder
+        if not holder or holder == "pad:armada" or holder == GUEST then return holder or false end
+    end
+
+    local function views(pm, page)
+        local toolbar = pm.dpadState and pm.dpadState()
+        local forms, active = {}, 0
+        for i, form in ipairs(pm.forms and pm.forms() or {}) do
+            if i > 10 then break end
+            forms[i] = { id = form.id, n = form.n }
+            if form.on then active = i end
+        end
+        local normal, combat, bases = {}, {}, {}
+        for set = 1, 4 do
+            local row = {}
+            for pos = 1, set <= 2 and 10 or 8 do row[pos] = pm.slotAt(page, set, pos, 0) end
+            bases[set] = row
+        end
+        for i = 1, #forms + 1 do
+            local form = i == 1 and 0 or forms[i - 1].id
+            local n = { page = page, form = form, fight = false, sets = {} }
+            local c = { page = page, form = form, fight = true, sets = {} }
+            for set = 1, 4 do
+                local ns, cs = {}, {}
+                for pos = 1, set <= 2 and 10 or 8 do
+                    local base = bases[set][pos]
+                    ns[pos] = Wings.slot(n, set, pos, toolbar, form == 0 and base or nil)
+                    if pos <= 8 then cs[pos] = Wings.slot(c, set, pos, toolbar, base) end
+                end
+                n.sets[set], c.sets[set] = ns, cs
+            end
+            normal[i], combat[i] = n, c
+        end
+        return { forms = forms, active = active, normal = normal, combat = combat }
+    end
+
+    function WC.spellsBinding(doc, refresh)
+        local pm, win = WC.padMap, WC.spellsWinCols
+        local key = WC.charKey and WC.charKey()
+        if not (loaded and key and win and win.save == "s1" and pm and pm.slotAt) or doc.combat then return end
+        local page = gamePage()
+        local old = snapshot
+        local wings = old and old.key == key and old.page == page and not refresh and old.wings or views(pm, page)
+        local wingKey = old and wings == old.wings and old.wingKey or WC.encode(wings)
+        if #wingKey > 128 * 1024 then return end
+        local candidates = {}
+        local function add(items, pet)
+            for _, it in ipairs(items) do
+                local id, number = it.id or it.a, it.pv
+                if number and id and (pet and it.bind or not pet and it.t == T_SPELL and not it.pas)
+                    and VIDX.byIdx[number] == (pet and id or it.a) then
+                    local slot = pet and WC.SPELLS_PET_SLOT0 + it.sl or it.sl
+                    local k = tostring(number)
+                    if candidates[k] ~= nil then
+                        candidates[k] = false
+                    else
+                        candidates[k] = { id = id, a = pet and id or it.a, slot = slot, pet = pet or nil }
+                    end
+                end
+            end
+        end
+        add(doc.items, false)
+        add(doc.pet and doc.pet.book == true and doc.pet.items or {}, true)
+        local barRev = WC.castBar and WC.castBar.armadaRev or 0
+        local cboff = cbBarOff()
+        local spellKey = WC.encode(candidates)
+        if old and old.key == key and old.map == win.mapRev and old.wingKey == wingKey
+            and old.spellKey == spellKey and old.view.barRev == barRev and old.view.cboff == cboff then
+            return old.view, old.encoded
+        end
+
+        revision = revision % (LIMIT - 1) + 1
+        local view = {
+            rev = revision, active = wings.active, forms = wings.forms, normal = wings.normal, combat = wings.combat,
+            barRev = barRev, cboff = cboff,
+        }
+        local encoded = WC.encode(view)
+        snapshot = {
+            key = key, page = page, map = win.mapRev, spells = candidates, spellKey = spellKey,
+            wings = wings, wingKey = wingKey, view = view, encoded = encoded,
+        }
+        return view, encoded
+    end
+
+    local function liveSpell(spell)
+        if spell.pet then return UNDO.idAt(spell) == spell.id end
+        local ok, info = CALL(function() return C_SpellBook.GetSpellBookItemInfo(spell.slot, BOOK_BANK) end)
+        if not ok or type(info) ~= "table" then return false end
+        local id = TN(function() return info.spellID end)
+        local action = TN(function() return info.actionID end)
+        return (id or action) == spell.id and action == spell.a
+            and TN(function() return info.itemType end) == T_SPELL
+            and TB(function() return info.isPassive end) ~= true
+            and TB(function() return C_SpellBook.IsSpellBookItemPassive(spell.slot, BOOK_BANK) end) ~= true
+    end
+
+    local function commit(rev, number, target, start)
+        local saved, holder = snapshot, owner()
+        if not (saved and loaded and saved.view.rev == rev and saved.key == WC.charKey()
+                and saved.map == WC.spellsWinCols.mapRev and gamePage() == saved.page) then
+            return false, "stale"
+        end
+        if fightNow or TB(InCombatLockdown) ~= false then return false, "combat" end
+        if holder == nil or holder ~= start.holder or ctl.revision ~= start.ctl
+            or (ctl.on and holder ~= GUEST) or ctl.mode ~= "book" or ctl.host or ctl.ctrlTab or ctl.croom
+            or ctl.pg ~= "book" or (GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus())
+            or (GetCursorInfo and GetCursorInfo()) then return false, "busy" end
+
+        local spell = saved.spells[tostring(number)]
+        if not spell or VIDX.byIdx[number] ~= spell.a or not liveSpell(spell) then return false, "spell" end
+
+        if target >= 1760 then
+            local cb = WC.castBar
+            if target > 1775 or saved.view.cboff or cbBarOff() or not (cb and cb.saveSpell) then return false, "bar" end
+            return cb.saveSpell((target - 1760) % 8 + 1, spell.a, target >= 1768, saved.view.barRev)
+        end
+
+        local alt = target % 2 == 1
+        local pos = math.floor(target / 2) % 10 + 1
+        local set = math.floor(target / 20) % 4 + 1
+        local fight = math.floor(target / 80) % 2 == 1
+        local form = math.floor(target / 160)
+        local w = (fight and saved.view.combat or saved.view.normal)[form + 1]
+        local slot = w and w.sets[set][pos]
+        if not slot or (alt and not slot.canHold) or (not alt and slot.locked) then return false, "slot" end
+
+        local pm = WC.padMap
+        local forms = pm.forms and pm.forms() or {}
+        local active = 0
+        for i, v in ipairs(forms) do if v.on then active = i end end
+        if active ~= saved.view.active or (form ~= 0 and (not forms[form] or forms[form].id ~= w.form)) then
+            return false, "stale"
+        end
+        local live = Wings.slot(w, set, pos, pm.dpadState and pm.dpadState())
+        if live.s ~= slot.s or live.locked ~= slot.locked or live.canHold ~= slot.canHold
+            or not sameAssignment(live.press, slot.press) or not sameAssignment(live.alt, slot.alt) then
+            return false, "slot"
+        end
+        local existing = live[alt and "alt" or "press"]
+        if existing and existing.kind == "spell" and existing.id == spell.id and existing.pet == spell.pet then return true end
+        return Wings.write(spell, w, { set = set, pos = pos, alt = alt })
+    end
+
+    function Wings.saveCell(col)
+        if col == START then
+            frame = { at = GetTime(), digits = {}, previous = 0, holder = owner(), ctl = ctl.revision }
+            return
+        end
+        local start = frame
+        if not start or GetTime() - start.at >= TTL then frame = nil; return end
+        local digits = start.digits
+        if col >= 40 and col <= 56 then
+            local current = col - 40
+            local digit = (current - start.previous - 1) % 17
+            if #digits == DIGITS or digit == 16 then frame = nil; return end
+            digits[#digits + 1], start.previous = string.format("%x", digit), current
+            return
+        end
+        frame = nil
+        if col ~= FINISH or #digits ~= DIGITS then return end
+
+        local payload = table.concat(digits)
+        local checksum = 0
+        for i = 1, 18 do checksum = (checksum * 257 + payload:byte(i)) % 65521 end
+        if tonumber(payload:sub(19), 16) ~= checksum then return end
+        local rev = tonumber(payload:sub(1, 7), 16)
+        local nonce = tonumber(payload:sub(8, 13), 16)
+        local number = tonumber(payload:sub(14, 15), 16)
+        local target = tonumber(payload:sub(16, 18), 16)
+        local ran, ok, why = pcall(commit, rev, number, target, start)
+        if ran and ok then snapshot = nil end
+        if WC.spellsBindingChanged then WC.spellsBindingChanged(true) end
+        WC.send(WC.encode({ type = "spellsaveack", rev = rev, nonce = nonce, ok = ran and ok == true,
+                            why = not ran and "failed" or (not ok and why or nil) }))
+        WC.push()
+    end
+
+    local events = CreateFrame("Frame")
+    for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD", "PLAYER_REGEN_DISABLED" }) do
+        pcall(events.RegisterEvent, events, event)
+    end
+    events:SetScript("OnEvent", function(_, event)
+        if event ~= "PLAYER_REGEN_DISABLED" then loaded = event == "PLAYER_ENTERING_WORLD" end
+        snapshot, frame = nil, nil
+    end)
+end
+
 local secureRowOk = type(pad) == "table" and type(pad.secureRow) == "function"
 local onCell
 local function cellInit(btn, col)
@@ -2115,7 +2313,10 @@ local function cellInit(btn, col)
     btn:SetAttribute("clickbutton", cb)
 end
 refreshCells = function()
-    if secureRowOk then pcall(pad.secureRow, "spells", CELLS, cellInit, function(col) onCell(col) end, { onPress = true }) end
+    if secureRowOk then
+        local ok, row = pcall(pad.secureRow, "spells", CELLS, cellInit, function(col) onCell(col) end, { onPress = true })
+        if WC.spellsWinCols then WC.spellsWinCols.save = ok and type(row) == "number" and "s1" or nil end
+    end
 end
 if type(pad) == "table" and type(pad.slotFor) == "function" and (secureRowOk or type(pad.op) == "function") then
     for _, k in ipairs(FIXED_KEYS) do
@@ -2321,7 +2522,10 @@ if type(pad) == "table" and type(pad.slotFor) == "function" and (secureRowOk or 
         report(refused and "armada-refused" or nil)
         ctl.armadaAck = nil
     end
-    onCell = function(col) dispatch(colKey[col]) end
+    onCell = function(col)
+        Wings.saveCell(col)
+        if col < 40 then dispatch(colKey[col]) end
+    end
     WC._spellsBookKey = dispatch
     if secureRowOk then
         refreshCells()

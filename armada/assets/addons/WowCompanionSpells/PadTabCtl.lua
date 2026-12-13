@@ -1698,6 +1698,7 @@ WC.padTabCtl = {
     -- the cursor's slot, the try prompt's slot 1). p55 (D2): Off no longer hides the page: it shows dimmed with "Turn on"
     touchCbTab = function(on)
         db().castBarTab = on and true or false     -- p55: false = told Off (nil = never told: not Off)
+        if WC.spellsBindingChanged then WC.spellsBindingChanged() end
         if tc.on then report("cb-tab") end
     end,
     touchCbOpen = function(slot)

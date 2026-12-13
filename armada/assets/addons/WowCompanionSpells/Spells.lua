@@ -797,13 +797,18 @@ end
 local lastKey = nil
 -- fb1: the last document sent, as sent; dirty = an event of the book's came since it was built (the heartbeat / a zone resends the
 -- string when nothing came: no book walk); FB.fightStart = the one build a fight allows (its start: the combat flag)
-local FB = { sent = nil, dirty = true, beats = 0, fightStart = false, held = false }
+local FB = { sent = nil, dirty = true, beats = 0, fightStart = false, held = false, bindingDirty = true }
 
 -- Collect, and send if changed (or forced). Returns true when something was written.
 -- Does NOT push: callers decide, so a heartbeat ride-along costs no flush of its own.
 local function emitSpells(force)
     local doc = WC.collectSpells()
-    local key = WC.encode(doc)
+    local binding
+    if WC.spellsBinding and not doc.combat then
+        local ok, view, encoded = pcall(WC.spellsBinding, doc, FB.bindingDirty or force)
+        if ok then doc.binding, binding, FB.bindingDirty = view, encoded, false end
+    end
+    local key = binding and WC.encodeWith and WC.encodeWith(doc, { binding = binding }) or WC.encode(doc)
     FB.dirty = false
     if key == lastKey and not force then return false end
     lastKey = key
@@ -830,6 +835,18 @@ local function soon()
     end)
 end
 
+function WC.spellsBindingChanged(wings)
+    FB.dirty = true
+    if wings then FB.bindingDirty = true end
+    soon()
+end
+
+local BINDING_EVENTS = {
+    PLAYER_ENTERING_WORLD = true, PLAYER_REGEN_ENABLED = true, ACTIONBAR_SLOT_CHANGED = true, ACTIONBAR_PAGE_CHANGED = true,
+    SPELLS_CHANGED = true, UPDATE_SHAPESHIFT_FORM = true, UPDATE_SHAPESHIFT_FORMS = true,
+    UPDATE_BONUS_ACTIONBAR = true, UPDATE_MACROS = true, CVAR_UPDATE = true,
+}
+
 local function remember(list, entry)
     nid = nid + 1
     entry.nid = nid
@@ -842,6 +859,7 @@ f:SetScript("OnEvent", function(_, event, a1, a2, a3)
     -- fb1: what this event changes of the kept facts (SPC) and of the last document (FB)
     if event == "UNIT_PET" and a1 ~= "player" then return end
     FB.dirty = true
+    if BINDING_EVENTS[event] then FB.bindingDirty = true end
     if event == "BAG_UPDATE_DELAYED" then WC.spellsFactsForget(true)
     elseif event == "SPELLS_CHANGED" or event == "SPELL_TEXT_UPDATE" or event == "PLAYER_LEVEL_UP" or event == "UPDATE_SHAPESHIFT_FORM"
         or event == "LEARNED_SPELL_IN_SKILL_LINE" then WC.spellsFactsForget(false)
@@ -870,7 +888,7 @@ end)
 local WANT = {
     "PLAYER_ENTERING_WORLD", "SPELLS_CHANGED", "LEARNED_SPELL_IN_SKILL_LINE", "SPELL_PUSHED_TO_ACTIONBAR",
     "SPELL_TEXT_UPDATE", "ACTIONBAR_SLOT_CHANGED", "PLAYER_LEVEL_UP", "UNIT_PET", "PET_BAR_UPDATE",
-    "CVAR_UPDATE",
+    "CVAR_UPDATE", "ACTIONBAR_PAGE_CHANGED", "UPDATE_SHAPESHIFT_FORMS", "UPDATE_MACROS",
     -- a form or stance changes icons, costs (a druid's energy / rage / mana) and the bars (the stance bar)
     "UPDATE_SHAPESHIFT_FORM", "SPELL_UPDATE_ICON", "UPDATE_BONUS_ACTIONBAR",
     -- a reagent used up or looted: the "Reagents:" line turns red or back

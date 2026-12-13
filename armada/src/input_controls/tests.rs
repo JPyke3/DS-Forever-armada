@@ -1276,6 +1276,128 @@ fn guarded_request(fixture: &mut Fixture, action: spellbook::SpellAction, ctl: V
 }
 
 #[test]
+fn spellbook_save_sends_one_sequence_and_accepts_only_the_matching_receipt() {
+    use spellbook::{SaveTarget, Side, SpellAction};
+    let (mut fixture, spell) = spell_fixture();
+    let mut report = hub();
+    let pad = &mut report["hub"]["pad"];
+    pad["rows"]["spells"] = json!(3);
+    pad["sizes"]["spells"] = json!(60);
+    fixture.observe(report);
+    fixture.observe(json!({
+        "type": "spells",
+        "s": {
+            "items": [{"id":331,"a":332,"pv":168,"t":1}],
+            "win": {"save": "s1"},
+            "binding": {
+                "rev": 123,
+                "normal": [{"sets": [[{"locked": false}]]}]
+            }
+        }
+    }));
+
+    let action = SpellAction::Save {
+        spell,
+        revision: 123,
+        target: SaveTarget::Controller {
+            combat: false,
+            form: 0,
+            set: 1,
+            pos: 1,
+            side: Side::Press,
+        },
+    };
+    let background_tap = {
+        let hub = fixture.controls.state.fresh_hub(fixture.now).unwrap();
+        let row = TapRow::parse(&hub.data["pad"], "uisw").unwrap();
+        hub.tap(row.aim(0).unwrap(), fixture.now)
+    };
+    fixture
+        .controls
+        .post(background_tap, PostOrigin::Hud, fixture.now.steady)
+        .unwrap();
+    fixture
+        .controls
+        .spell_action_at(action, fixture.now)
+        .unwrap();
+    fixture.receive();
+    assert!(fixture.controls.spell_request_pending());
+    assert!(fixture.taps.try_recv().is_err());
+    fixture.advance(COOLDOWN);
+    fixture.controls.tick_at(true, fixture.now);
+    let Request::TapSequence(taps) = fixture.receive_request() else {
+        panic!("Save must post one tap sequence");
+    };
+    assert_eq!(taps.len(), 24);
+    let columns: Vec<_> = taps
+        .iter()
+        .map(|tap| {
+            let (left, top, right, bottom) = coordinates(tap);
+            assert_eq!((top, right - left, bottom), (18., 6., 20.));
+            assert_eq!(tap.expires, taps[0].expires);
+            ((left - 360.) / 6.) as u32
+        })
+        .collect();
+    assert_eq!((columns[0], columns[23]), (57, 58));
+    let mut previous = 0;
+    let payload: String = columns[1..23]
+        .iter()
+        .map(|col| {
+            let raw = col - 40;
+            let digit = (raw + 16 - previous) % 17;
+            previous = raw;
+            char::from_digit(digit, 16).unwrap()
+        })
+        .collect();
+    assert_eq!(&payload[..7], "000007b");
+    assert_eq!(&payload[13..18], "a8000");
+    let nonce = u32::from_str_radix(&payload[7..13], 16).unwrap();
+    let checksum = payload.as_bytes()[..18]
+        .iter()
+        .fold(0, |sum, byte| (sum * 257 + u32::from(*byte)) % 65521);
+    assert_eq!(&payload[18..], format!("{checksum:04x}"));
+
+    fixture.advance(Duration::from_millis(300));
+    fixture.observe_at(
+        json!({"type":"spellsaveack", "rev":123, "nonce":nonce + 1, "ok":true}),
+        fixture.now.wall,
+    );
+    assert!(fixture.controls.take_spell_save_result().is_none());
+    assert!(fixture.controls.spell_request_pending());
+    fixture.controls.tick_at(true, fixture.now);
+    assert!(fixture.taps.try_recv().is_err());
+
+    fixture.observe_at(
+        json!({"type":"spellsaveack", "rev":123, "nonce":nonce, "ok":true}),
+        fixture.now.wall,
+    );
+    assert_eq!(fixture.controls.take_spell_save_result(), Some(Ok(())));
+    assert!(fixture.controls.take_spell_save_result().is_none());
+    assert!(fixture.controls.spell_status().is_empty());
+    assert!(!fixture.controls.spell_request_pending());
+
+    let SpellAction::Save { spell, target, .. } = action else {
+        unreachable!();
+    };
+    fixture
+        .controls
+        .spell_action_at(
+            SpellAction::Save {
+                spell,
+                revision: 122,
+                target,
+            },
+            fixture.now,
+        )
+        .unwrap();
+    assert!(matches!(
+        fixture.controls.take_spell_save_result(),
+        Some(Err(_))
+    ));
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
 fn spellbook_routes_advertised_cells_and_all_eight_bar_slots() {
     use spellbook::{Destination::*, SpellAction::*};
     let (mut fixture, spell) = spell_fixture();
