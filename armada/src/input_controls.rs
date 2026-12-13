@@ -924,7 +924,7 @@ impl ControlState {
 
     fn invalidate_log(&mut self) {
         self.hub = None;
-        self.spells = Default::default();
+        self.spells.invalidate();
         self.bags.reset_reports();
         self.portrait_cell = None;
         self.live_cast_hud = false;
@@ -1018,7 +1018,7 @@ impl ControlState {
                 if let Some(on) = doc.get("on").and_then(Value::as_bool) {
                     self.hub = None;
                     self.live_cast_hud = false;
-                    self.spells = Default::default();
+                    self.spells.invalidate();
                     self.bags.reset_reports();
                     self.portrait_cell = None;
                     self.feed.clear_loading();
@@ -1059,7 +1059,7 @@ impl ControlState {
                     if self.boot.is_some() {
                         self.interrupt_quit();
                         self.single = Default::default();
-                        self.spells = Default::default();
+                        self.spells.invalidate();
                         self.bags.reset_reports();
                         self.portrait_cell = None;
                         self.feed = Feed::default();

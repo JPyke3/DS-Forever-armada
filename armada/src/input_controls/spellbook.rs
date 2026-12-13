@@ -520,6 +520,22 @@ impl SpellFeed {
         }
     }
 
+    pub(super) fn invalidate(&mut self) {
+        self.interrupt_save();
+        *self = Self {
+            save_result: self.save_result.take(),
+            ..Self::default()
+        };
+    }
+
+    fn interrupt_save(&mut self) {
+        if self.save.take().is_some() {
+            self.save_result = Some(Err(
+                "Save interrupted. Check the slot in WoW to confirm the binding.".into(),
+            ));
+        }
+    }
+
     fn finish_save(&mut self, result: Result<(), String>) {
         self.save = None;
         self.status = result.as_ref().err().cloned().unwrap_or_default();
@@ -966,9 +982,7 @@ impl InputControls {
         if let Some(request) = self.state.spells.request.take() {
             request.cancelled.store(true, Ordering::Release);
         }
-        if self.state.spells.save.take().is_some() {
-            self.state.spells.save_result = Some(Err("The Spellbook save was interrupted.".into()));
-        }
+        self.state.spells.interrupt_save();
         self.state.spells.status.clear();
     }
 
