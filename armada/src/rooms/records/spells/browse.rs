@@ -317,9 +317,7 @@ impl<'a> Browser<'a> {
                 c.screen = Screen::Filters(Layout::Details.step(i, self.choices.len(), key)?);
             }
             (_, FaceLeft | Select) => {
-                return Some(Msg::Spell(SpellAction::Start(
-                    self.cards[c.index].entry.spell?,
-                )));
+                return Some(Msg::Book(Event::Begin(self.cards[c.index].entry.spell?, c)));
             }
             (Screen::Inspect, Navigate(Left)) => return self.rank(-1),
             (Screen::Inspect, Navigate(Right)) => return self.rank(1),

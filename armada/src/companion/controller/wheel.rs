@@ -525,7 +525,7 @@ impl Companion {
                 Named::Enter | Named::Space | Named::Escape | Named::Backspace
             )
         {
-            let revision = self.log.world.fields["spellsctl"]["wings"]["rev"].as_u64();
+            let revision = self.rooms.book.gesture(&self.log.world.fields);
             if pressed {
                 self.spellbook_keys.entry(key).or_insert(revision);
                 return Task::none();
@@ -563,6 +563,19 @@ impl Companion {
         let collections = self.page == Page::Room(crate::companion::COLLECTIONS);
         let social = self.page == Page::Room(crate::companion::SOCIAL);
         let bags = self.page == Page::Room(crate::companion::BAGS);
+        if spellbook && self.rooms.book.local_binding() {
+            use crate::input_controls::PadPress;
+            if key == Named::Tab {
+                return self.navigate_pad(if modifiers.shift() {
+                    PadPress::CancelAim
+                } else {
+                    PadPress::Start
+                });
+            }
+            if matches!(key, Named::Escape | Named::Backspace) && modifiers.is_empty() {
+                return self.back();
+            }
+        }
         if key == Named::Tab && modifiers.is_empty() && self.can_browse() && !buffs {
             return self.navigate_pad(crate::input_controls::PadPress::Select);
         }

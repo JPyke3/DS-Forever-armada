@@ -148,7 +148,17 @@ impl PadInput {
     }
 
     pub(crate) fn take(&self) -> Option<PadButton> {
-        self.queue.lock().unwrap().buttons.pop_front()
+        self.take_edge(false).map(|(button, _, _)| button)
+    }
+
+    pub(crate) fn take_edge(&self, release: bool) -> Option<(PadButton, bool, Instant)> {
+        let mut queue = self.queue.lock().unwrap();
+        while let Some(edge @ (_, down, _)) = queue.buttons.pop_front() {
+            if down || release {
+                return Some(edge);
+            }
+        }
+        None
     }
 }
 
@@ -185,7 +195,7 @@ const MAX_PENDING_BUTTONS: usize = 32;
 #[derive(Default)]
 struct PadQueue {
     active: bool,
-    buttons: VecDeque<PadButton>,
+    buttons: VecDeque<(PadButton, bool, Instant)>,
     held: Option<(PadButton, Instant)>,
     focused_since: Option<SystemTime>,
     last_press: [Option<(PadSource, Instant)>; 6],
@@ -216,7 +226,7 @@ impl PadQueue {
             return;
         }
         *last = Some((source, now));
-        self.push(button);
+        self.push(button, true, now);
     }
 
     fn evdev_press(&mut self, button: PadButton, event_time: SystemTime) {
@@ -229,9 +239,14 @@ impl PadQueue {
         if down && self.active {
             self.held = matches!(button, PadButton::Up | PadButton::Down)
                 .then_some((button, now + Duration::from_millis(400)));
-            self.push(button);
-        } else if self.held.is_some_and(|(key, _)| key == button) {
-            self.held = None;
+            self.push(button, true, now);
+        } else if !down {
+            if self.held.is_some_and(|(key, _)| key == button) {
+                self.held = None;
+            }
+            if matches!(button, PadButton::Accept | PadButton::Back) {
+                self.push(button, false, now);
+            }
         }
     }
 
@@ -244,9 +259,9 @@ impl PadQueue {
         Some(*button)
     }
 
-    fn push(&mut self, button: PadButton) {
+    fn push(&mut self, button: PadButton, down: bool, now: Instant) {
         if self.active && self.buttons.len() < MAX_PENDING_BUTTONS {
-            self.buttons.push_back(button);
+            self.buttons.push_back((button, down, now));
         }
     }
 }
@@ -907,19 +922,23 @@ mod tests {
     #[test]
     fn pad_input_discards_unfocused_and_excess_presses() {
         let mut queue = PadQueue::default();
-        queue.push(PadButton::Back);
+        let now = Instant::now();
+        queue.push(PadButton::Back, true, now);
         assert!(queue.buttons.is_empty());
 
         queue.set_active(true);
-        queue.push(PadButton::Accept);
+        queue.push(PadButton::Accept, true, now);
         for _ in 0..MAX_PENDING_BUTTONS {
-            queue.push(PadButton::Down);
+            queue.push(PadButton::Down, true, now);
         }
         assert_eq!(queue.buttons.len(), MAX_PENDING_BUTTONS);
-        assert_eq!(queue.buttons.pop_front(), Some(PadButton::Accept));
+        assert_eq!(
+            queue.buttons.pop_front(),
+            Some((PadButton::Accept, true, now))
+        );
 
         queue.set_active(false);
-        queue.push(PadButton::Back);
+        queue.push(PadButton::Back, true, now);
         queue.set_active(true);
         assert!(queue.buttons.is_empty());
     }
@@ -983,7 +1002,11 @@ mod tests {
         queue.launcher_press(PadButton::Back, PadSource::InputPlumber, now);
         queue.launcher_press(PadButton::Back, PadSource::Evdev, now);
         assert_eq!(
-            queue.buttons.drain(..).collect::<Vec<_>>(),
+            queue
+                .buttons
+                .drain(..)
+                .map(|(button, _, _)| button)
+                .collect::<Vec<_>>(),
             [PadButton::Down, PadButton::Down, PadButton::Back]
         );
 
@@ -992,12 +1015,19 @@ mod tests {
             PadSource::Evdev,
             now + Duration::from_millis(120),
         );
-        assert_eq!(queue.buttons.front(), Some(&PadButton::Back));
+        assert_eq!(
+            queue.buttons.front().map(|&(button, _, _)| button),
+            Some(PadButton::Back)
+        );
         queue.set_active(false);
         queue.set_active(true);
         queue.evdev_press(PadButton::Accept, SystemTime::now());
         assert_eq!(
-            queue.buttons.drain(..).collect::<Vec<_>>(),
+            queue
+                .buttons
+                .drain(..)
+                .map(|(button, _, _)| button)
+                .collect::<Vec<_>>(),
             [PadButton::Accept]
         );
     }

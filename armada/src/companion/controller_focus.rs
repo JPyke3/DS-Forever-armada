@@ -1,8 +1,10 @@
 use super::{
-    Companion, Message, PadButton, PadEvent, PadPhase, PadPress, Page, Power, TriggerLayer,
+    Companion, Message, PadButton, PadEvent, PadPhase, PadPress, Page, Power, SPELLBOOK,
+    TriggerLayer,
 };
 use crate::input_controls::NativePad;
 use crate::platform::pad_link::Packet;
+use evdev::{EventSummary, KeyCode};
 use iced::{Task, keyboard::key::Named};
 use std::time::Instant;
 
@@ -28,6 +30,36 @@ impl PadFocus {
 }
 
 impl Companion {
+    pub(super) fn clear_spellbook_input(&mut self) {
+        self.spellbook_keys.clear();
+        self.spellbook_pad.fill(None);
+    }
+
+    pub(super) fn spellbook_pad_input(&self) -> bool {
+        self.page == Page::Room(SPELLBOOK)
+            && self.wheel.is_none()
+            && self.pause_tool().is_none()
+            && !self.covered()
+            && !self.combat_overlay.blocks_page()
+            && self.power == Power::Idle
+    }
+
+    pub(super) fn spellbook_pad_edge(&mut self, button: PadButton, down: bool) -> Task<Message> {
+        let index = match button {
+            PadButton::Accept => 0,
+            PadButton::Back => 1,
+            _ => return Task::none(),
+        };
+        let stamp = self.rooms.book.gesture(&self.log.world.fields);
+        let held = &mut self.spellbook_pad[index];
+        if down {
+            held.get_or_insert(stamp);
+        } else if held.take() == Some(stamp) {
+            return self.navigate_pad(PadPress::Navigate(button));
+        }
+        Task::none()
+    }
+
     pub(super) fn controller_layer(&mut self, layer: Option<TriggerLayer>) {
         self.rooms.book.trigger(layer);
         self.dashboard
@@ -35,6 +67,7 @@ impl Companion {
     }
 
     pub(super) fn release_controller(&mut self) {
+        self.spellbook_pad.fill(None);
         match std::mem::take(&mut self.pad_focus) {
             PadFocus::Game => return,
             PadFocus::Addon => {
@@ -102,6 +135,7 @@ impl Companion {
             PadPhase::Room
         };
         let now = Instant::now();
+        let spellbook = self.spellbook_pad_input();
         if let PadFocus::Direct { turn, pad } = &mut self.pad_focus {
             if *turn != packet.turn {
                 return Task::none();
@@ -111,6 +145,36 @@ impl Companion {
             let next = pad.trigger_layer();
             if next != layer {
                 self.controller_layer(Some(next));
+            }
+            if spellbook
+                && self.rooms.book.local_binding()
+                && matches!(
+                    packet.event.destructure(),
+                    EventSummary::Key(_, KeyCode::BTN_THUMBR, 1)
+                )
+            {
+                return self.navigate_pad(PadPress::CancelAim);
+            }
+            if spellbook
+                && let EventSummary::Key(
+                    _,
+                    key @ (KeyCode::BTN_SOUTH | KeyCode::BTN_EAST),
+                    edge @ (0 | 1),
+                ) = packet.event.destructure()
+            {
+                let button = if key == KeyCode::BTN_SOUTH {
+                    PadButton::Accept
+                } else {
+                    PadButton::Back
+                };
+                let task = self.spellbook_pad_edge(button, edge == 1);
+                return match event {
+                    Some(PadEvent::Press(PadPress::Navigate(
+                        PadButton::Accept | PadButton::Back,
+                    )))
+                    | None => task,
+                    Some(event) => task.chain(self.direct_event(event)),
+                };
             }
             return event.map_or_else(Task::none, |event| self.direct_event(event));
         }
@@ -156,6 +220,11 @@ impl Companion {
                 };
                 self.modal_key(key, true);
                 self.modal_key(key, false);
+                Task::none()
+            }
+            PadEvent::Press(PadPress::Navigate(PadButton::Accept | PadButton::Back))
+                if self.spellbook_pad_input() =>
+            {
                 Task::none()
             }
             event => self.handle_pad(event),
@@ -233,6 +302,57 @@ mod tests {
             }
             panic!("The idle controller tick did not check the HUD window.");
         });
+    }
+
+    #[test]
+    fn spellbook_save_requires_a_fresh_native_pad_and_keyboard_press() {
+        use iced::keyboard::Modifiers;
+        use serde_json::json;
+
+        let (mut app, _host, _dir) = app();
+        let wings = |fight| json!({"page":1,"form":0,"fight":fight,"sets":[[{}],[],[],[]]});
+        app.log.world.fields = json!({
+            "spellbook":{"lines":[{"k":1,"n":"General"}],
+                "items":[{"t":1,"ln":1,"sl":1,"id":3,"n":"Nova","pv":4}],
+                "binding":{"rev":8,"active":0,"forms":[],"cboff":false,
+                    "normal":[wings(false)],"combat":[wings(true)]}}
+        });
+        let _ = app.show(Page::Room(SPELLBOOK));
+        tap(&mut app, 1, Key::BTN_SELECT);
+        tap(&mut app, 1, Key::BTN_NORTH);
+        assert!(app.rooms.book.local_binding());
+        tap(&mut app, 1, Key::BTN_THUMBR);
+        tap(&mut app, 1, Key::BTN_DPAD_LEFT);
+        assert!(!app.rooms.book.local_reviewing());
+        tap(&mut app, 1, Key::BTN_THUMBR);
+        let pad = |app: &mut Companion, value| {
+            let _ = app.update(Message::Routed(Packet {
+                turn: 1,
+                event: KeyEvent::new(Key::BTN_SOUTH, value).into(),
+            }));
+        };
+        let key = |app: &mut Companion, pressed| {
+            let _ = app.update(Message::Key(Named::Enter, Modifiers::empty(), pressed));
+        };
+        pad(&mut app, 1);
+        key(&mut app, true);
+        tap(&mut app, 1, Key::BTN_DPAD_LEFT);
+        assert!(app.rooms.book.local_reviewing());
+        pad(&mut app, 0);
+        key(&mut app, false);
+        assert!(app.rooms.book.local_reviewing());
+
+        tap(&mut app, 1, Key::BTN_SOUTH);
+        assert!(app.rooms.book.local_binding());
+        assert!(!app.rooms.book.local_reviewing());
+        tap(&mut app, 1, Key::BTN_DPAD_LEFT);
+        assert!(app.rooms.book.local_reviewing());
+        key(&mut app, true);
+        key(&mut app, false);
+        assert!(!app.rooms.book.local_reviewing());
+
+        let _ = app.show(Page::Room(BAGS));
+        assert!(!app.rooms.book.local_binding());
     }
 
     #[test]

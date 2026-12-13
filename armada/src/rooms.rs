@@ -38,6 +38,7 @@ pub(crate) mod professions;
 pub(crate) mod quests;
 pub(crate) use quests::polestar_mark;
 mod records;
+pub(crate) use records::spells::Gesture as SpellbookGesture;
 mod search;
 pub(crate) mod social;
 pub(crate) mod typing;
@@ -181,7 +182,23 @@ impl RoomState {
             Message::CharacterSection(section) => self.character_section = section,
             Message::Equipment(slot) => self.equipment = slot,
             Message::Calendar(message) => self.calendar.update(message),
-            Message::Book(event) => self.book.update(event),
+            Message::Book(event) => {
+                if let Some(save) = self.book.update(event, &world.fields) {
+                    let result = if world.in_world
+                        && let Some(controls) = controls
+                    {
+                        let _ = controls.take_spell_save_result();
+                        controls
+                            .spell_action(save)
+                            .map_err(|error| error.to_string())
+                    } else {
+                        Err("Connect to WoW with Armada to save this binding.".into())
+                    };
+                    if let Err(error) = result {
+                        self.book.finish_save(Err(error), &world.fields);
+                    }
+                }
+            }
             Message::Record(message) => self.records.update(message),
             Message::Profession(_)
             | Message::OpenTracked(..)
@@ -282,6 +299,9 @@ impl RoomState {
         self.journal.close();
         self.quests.leave();
         self.bags.search.dismiss();
+        if room == "spellbook" {
+            self.book.leave();
+        }
         if room == "bags" {
             self.bags.leave();
             return;

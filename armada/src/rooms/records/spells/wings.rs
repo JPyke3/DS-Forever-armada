@@ -1,5 +1,6 @@
 use super::*;
 use crate::companion::paint::{at, frame, label, outline, polygon};
+use crate::input_controls::spellbook::SaveTarget;
 use iced::widget::image::Handle;
 use iced::{Font, Size, Vector, mouse, touch};
 
@@ -95,13 +96,26 @@ struct Slot {
 }
 
 pub(super) struct Diagram {
-    spell: Spell,
-    revision: u64,
+    input: Input,
     layout: Layout,
     pub(super) active: u8,
     display: Display,
     slots: [Vec<Slot>; 4],
     backdrop: Option<canvas::Cache>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Input {
+    Captured {
+        spell: Spell,
+        revision: u64,
+    },
+    Local {
+        stamp: Stamp,
+        combat: bool,
+        form: u8,
+        side: Side,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,26 +127,33 @@ enum Hit {
 pub(super) struct Press {
     finger: Option<touch::Finger>,
     hit: Hit,
-    revision: u64,
+    input: Input,
     start: Instant,
 }
 
 impl Diagram {
     pub(super) fn new(
         preview: &Preview,
-        spell: Spell,
-        revision: u64,
+        input: Input,
         w: &Value,
+        pinned: Option<u8>,
         display: Display,
         art: &Art,
     ) -> Self {
         let slots = std::array::from_fn(|i| {
             list(&w["sets"][i], 10)
                 .map(|slot| {
-                    let press = &slot["press"];
+                    let alternate = matches!(
+                        input,
+                        Input::Local {
+                            side: Side::Alternate,
+                            ..
+                        }
+                    );
+                    let assignment = &slot[if alternate { "alt" } else { "press" }];
                     Slot {
-                        icon: art.icon(icon_id(&press["i"])),
-                        name: assignment_name(press),
+                        icon: art.icon(icon_id(&assignment["i"])),
+                        name: assignment_name(assignment),
                         marker: if slot["alt"]["dt"] == 1 {
                             "2×"
                         } else if slot["alt"].is_object() {
@@ -140,21 +161,26 @@ impl Diagram {
                         } else {
                             ""
                         },
-                        locked: !slot.is_object() || slot["locked"] == true,
+                        locked: !slot.is_object()
+                            || if alternate {
+                                slot["canHold"] != true
+                            } else {
+                                slot["locked"] == true
+                            },
                         hold: slot["canHold"] == true,
                     }
                 })
                 .collect()
         });
-        let pinned = count(&w["review"]["set"]).filter(|i| (1..=4).contains(i));
         Self {
-            spell,
-            revision,
-            layout: pinned.map_or(preview.layout, |i| LAYOUTS[i as usize - 1]),
-            active: pinned.map_or(preview.active, |i| i as u8),
+            input,
+            layout: pinned.map_or(preview.layout, |i| LAYOUTS[usize::from(i - 1)]),
+            active: pinned.unwrap_or(preview.active),
             display,
             slots,
-            backdrop: (!w["review"].is_null()).then(canvas::Cache::new),
+            backdrop: (pinned.is_some()
+                || (matches!(input, Input::Captured { .. }) && !w["review"].is_null()))
+            .then(canvas::Cache::new),
         }
     }
 
@@ -202,24 +228,51 @@ impl Diagram {
     }
 
     fn release(&self, press: Press) -> Option<Msg> {
-        match press.hit {
-            Hit::Layer(set) => Some(Msg::Book(Event::Preview(set))),
-            Hit::Slot { set, pos } => {
+        Some(match (self.input, press.hit) {
+            (Input::Captured { .. }, Hit::Layer(set)) => Msg::Book(Event::Preview(set)),
+            (Input::Local { stamp, .. }, Hit::Layer(set)) => {
+                Msg::Book(Event::Edit(stamp, Edit::Preview(set)))
+            }
+            (input, Hit::Slot { set, pos }) => {
                 let slot = &self.slots[usize::from(set - 1)][usize::from(pos - 1)];
                 let side = if slot.hold && press.start.elapsed() >= self.display.hold {
+                    Side::Alternate
+                } else if let Input::Local {
+                    side: Side::Alternate,
+                    ..
+                } = input
+                    && slot.hold
+                {
                     Side::Alternate
                 } else if !slot.locked {
                     Side::Press
                 } else {
                     return None;
                 };
-                Some(Msg::Spell(SpellAction::Binding {
-                    spell: self.spell,
-                    revision: self.revision,
-                    op: BindingOp::Pick { set, pos, side },
-                }))
+                match input {
+                    Input::Captured { spell, revision } => Msg::Spell(SpellAction::Binding {
+                        spell,
+                        revision,
+                        op: BindingOp::Pick { set, pos, side },
+                    }),
+                    Input::Local {
+                        stamp,
+                        combat,
+                        form,
+                        ..
+                    } => Msg::Book(Event::Edit(
+                        stamp,
+                        Edit::Pick(SaveTarget::Controller {
+                            combat,
+                            form,
+                            set,
+                            pos,
+                            side,
+                        }),
+                    )),
+                }
             }
-        }
+        })
     }
 }
 
@@ -444,7 +497,7 @@ impl canvas::Program<Msg> for Diagram {
             *pressed = Some(Press {
                 finger,
                 hit,
-                revision: self.revision,
+                input: self.input,
                 start: Instant::now(),
             });
             return (Captured, None);
@@ -452,7 +505,7 @@ impl canvas::Program<Msg> for Diagram {
         if !down && pressed.as_ref().is_some_and(|p| p.finger == finger) {
             let msg = pressed
                 .take()
-                .filter(|p| p.revision == self.revision && Some(p.hit) == hit)
+                .filter(|p| p.input == self.input && Some(p.hit) == hit)
                 .and_then(|p| self.release(p));
             return (Captured, msg);
         }
