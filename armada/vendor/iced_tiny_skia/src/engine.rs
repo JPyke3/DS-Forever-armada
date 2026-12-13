@@ -16,6 +16,12 @@ pub struct Engine {
     pub(crate) vector_pipeline: crate::vector::Pipeline,
 }
 
+pub(crate) fn shadow_bounds(quad: &Quad) -> Option<Rectangle> {
+    let shadow = quad.shadow;
+    (shadow.color.a > 0.0)
+        .then(|| (quad.bounds + shadow.offset).expand(shadow.blur_radius))
+}
+
 impl Engine {
     pub fn new() -> Self {
         Self {
@@ -47,12 +53,12 @@ impl Engine {
 
         let physical_bounds = quad.bounds * transformation;
 
-        if !clip_bounds.intersects(&physical_bounds) {
+        let shadow_clip = shadow_bounds(quad)
+            .and_then(|r| clip_bounds.intersection(&(r * transformation)));
+        let body_visible = clip_bounds.intersects(&physical_bounds);
+        if !body_visible && shadow_clip.is_none() {
             return;
         }
-
-        let clip_mask = (!physical_bounds.is_within(&clip_bounds))
-            .then_some(clip_mask as &_);
 
         let transform = into_transform(transformation);
 
@@ -75,24 +81,15 @@ impl Engine {
 
         let shadow = quad.shadow;
 
-        if shadow.color.a > 0.0 {
-            let shadow_bounds = Rectangle {
-                x: quad.bounds.x + shadow.offset.x - shadow.blur_radius,
-                y: quad.bounds.y + shadow.offset.y - shadow.blur_radius,
-                width: quad.bounds.width + shadow.blur_radius * 2.0,
-                height: quad.bounds.height + shadow.blur_radius * 2.0,
-            } * transformation;
-
+        if let Some(bounds) = shadow_clip {
             let radii = fill_border_radius
                 .into_iter()
                 .map(|radius| radius * transformation.scale_factor())
                 .collect::<Vec<_>>();
-            let (x, y, width, height) = (
-                shadow_bounds.x as u32,
-                shadow_bounds.y as u32,
-                shadow_bounds.width as u32,
-                shadow_bounds.height as u32,
-            );
+            let x = bounds.x as u32;
+            let y = bounds.y as u32;
+            let width = (bounds.x + bounds.width).ceil() as u32 - x;
+            let height = (bounds.y + bounds.height).ceil() as u32 - y;
             let half_width = physical_bounds.width / 2.0;
             let half_height = physical_bounds.height / 2.0;
 
@@ -148,11 +145,16 @@ impl Engine {
                     pixmap.as_ref(),
                     &tiny_skia::PixmapPaint::default(),
                     tiny_skia::Transform::default(),
-                    None,
+                    Some(clip_mask),
                 );
             }
         }
 
+        if !body_visible {
+            return;
+        }
+        let clip_mask = (!physical_bounds.is_within(&clip_bounds))
+            .then_some(clip_mask as &_);
         pixels.fill_path(
             &path,
             &tiny_skia::Paint {
@@ -845,4 +847,50 @@ pub fn adjust_clip_mask(clip_mask: &mut tiny_skia::Mask, bounds: Rectangle) {
         false,
         tiny_skia::Transform::default(),
     );
+}
+
+#[test]
+fn shadow_repaint_matches_a_full_frame_and_leaves_its_neighbors_alone() {
+    let mut engine = Engine::new();
+    let mut mask = tiny_skia::Mask::new(64, 64).unwrap();
+    let quad = Quad {
+        bounds: Rectangle {
+            x: 14.,
+            y: 23.,
+            width: 36.,
+            height: 24.,
+        },
+        shadow: crate::core::Shadow {
+            color: Color::BLACK,
+            offset: Vector::new(0., -5.),
+            blur_radius: 9.,
+        },
+        ..Default::default()
+    };
+    let mut paint = |target: &mut tiny_skia::Pixmap, x: f32, width: f32| {
+        let clip = Rectangle {
+            x,
+            y: 0.,
+            width,
+            height: 64.,
+        };
+        adjust_clip_mask(&mut mask, clip);
+        engine.draw_quad(
+            &quad,
+            &Background::Color(Color::WHITE),
+            Transformation::IDENTITY,
+            &mut target.as_mut(),
+            &mut mask,
+            clip,
+        );
+    };
+    let mut whole = tiny_skia::Pixmap::new(64, 64).unwrap();
+    let mut tiled = whole.clone();
+    paint(&mut whole, 0., 64.);
+    paint(&mut tiled, 12., 26.);
+    assert_eq!(tiled.pixel(39, 21).unwrap().alpha(), 0);
+    paint(&mut tiled, 0., 12.);
+    paint(&mut tiled, 38., 26.);
+    assert!(whole.pixel(11, 27).unwrap().alpha() > 0);
+    assert!(whole.data() == tiled.data());
 }

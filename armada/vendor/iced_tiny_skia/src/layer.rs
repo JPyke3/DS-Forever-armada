@@ -183,7 +183,8 @@ impl Layer {
             &previous.quads,
             &current.quads,
             |(quad, _)| {
-                quad.bounds
+                crate::engine::shadow_bounds(quad)
+                    .map_or(quad.bounds, |shadow| quad.bounds.union(&shadow))
                     .expand(1.0)
                     .intersection(&current.bounds)
                     .into_iter()
@@ -371,4 +372,30 @@ fn label_replacing_a_translated_canvas_redraws_at_its_own_position() {
     }));
     assert_eq!(Layer::damage(&before, &after), vec![bounds]);
     assert_eq!(Layer::damage(&after, &before), vec![bounds]);
+}
+
+#[test]
+fn removing_a_quad_repaints_its_offset_shadow() {
+    let mut previous = Layer::default();
+    previous.quads.push((
+        Quad {
+            bounds: Rectangle {
+                x: 24.,
+                y: 30.,
+                width: 32.,
+                height: 15.,
+            },
+            shadow: crate::core::Shadow {
+                color: Color::BLACK,
+                offset: crate::core::Vector::new(0., -5.),
+                blur_radius: 10.,
+            },
+            ..Default::default()
+        },
+        Background::Color(Color::WHITE),
+    ));
+    let damage = Layer::damage(&previous, &Layer::default());
+    assert!(damage
+        .iter()
+        .any(|bounds| bounds.contains(Point::new(16., 16.))));
 }
