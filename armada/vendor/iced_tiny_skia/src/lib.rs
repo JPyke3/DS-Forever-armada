@@ -106,6 +106,7 @@ impl Renderer {
 
         self.layers.flush();
 
+        let mut mask_bounds = None;
         for &region in damage {
             let region = region * scale_factor;
 
@@ -141,7 +142,10 @@ impl Renderer {
                     continue;
                 };
 
-                engine::adjust_clip_mask(clip_mask, clip_bounds);
+                if mask_bounds != Some(clip_bounds) {
+                    engine::adjust_clip_mask(clip_mask, clip_bounds);
+                    mask_bounds = Some(clip_bounds);
+                }
 
                 for (quad, background) in &layer.quads {
                     self.engine.draw_quad(
@@ -162,7 +166,9 @@ impl Renderer {
                         continue;
                     };
 
-                    engine::adjust_clip_mask(clip_mask, new_clip_bounds);
+                    if new_clip_bounds != clip_bounds {
+                        engine::adjust_clip_mask(clip_mask, new_clip_bounds);
+                    }
 
                     for primitive in group.as_slice() {
                         self.engine.draw_primitive(
@@ -175,7 +181,9 @@ impl Renderer {
                         );
                     }
 
-                    engine::adjust_clip_mask(clip_mask, clip_bounds);
+                    if new_clip_bounds != clip_bounds {
+                        engine::adjust_clip_mask(clip_mask, clip_bounds);
+                    }
                 }
 
                 for image in &layer.images {

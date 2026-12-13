@@ -181,15 +181,14 @@ pub fn present<T: AsRef<str>>(
         })
         .unwrap_or_else(|| vec![Rectangle::with_size(viewport.logical_size())]);
 
-    if damage.is_empty() {
+    let Some(region) =
+        repaint_bounds(damage, Rectangle::with_size(viewport.logical_size()))
+    else {
         return Ok(());
-    }
+    };
 
     surface.layer_stack.push_front(renderer.layers().to_vec());
     surface.background_color = background_color;
-
-    let damage =
-        damage::group(damage, Rectangle::with_size(viewport.logical_size()));
 
     let mut pixels = tiny_skia::PixmapMut::from_bytes(
         bytemuck::cast_slice_mut(&mut buffer),
@@ -202,12 +201,22 @@ pub fn present<T: AsRef<str>>(
         &mut pixels,
         &mut surface.clip_mask,
         viewport,
-        &damage,
+        &[region],
         background_color,
         overlay,
     );
 
     buffer.present().map_err(|_| compositor::SurfaceError::Lost)
+}
+
+fn repaint_bounds(
+    damage: Vec<Rectangle>,
+    viewport: Rectangle,
+) -> Option<Rectangle> {
+    damage
+        .into_iter()
+        .filter_map(|rect| rect.intersection(&viewport))
+        .reduce(|a, b| a.union(&b))
 }
 
 pub fn screenshot<T: AsRef<str>>(
@@ -256,4 +265,28 @@ pub fn screenshot<T: AsRef<str>>(
             acc
         },
     )
+}
+
+#[test]
+fn scrolling_tiles_share_one_visible_repaint() {
+    let rect = |x, y, width, height| Rectangle {
+        x,
+        y,
+        width,
+        height,
+    };
+    let viewport = rect(0., 0., 720., 550.);
+    let offscreen = rect(740., 40., 90., 50.);
+    assert_eq!(repaint_bounds(vec![offscreen], viewport), None);
+    assert_eq!(
+        repaint_bounds(
+            vec![
+                rect(-30., 30., 80., 50.),
+                rect(530., 280., 60., 70.),
+                offscreen
+            ],
+            viewport
+        ),
+        Some(rect(0., 30., 590., 320.))
+    );
 }
