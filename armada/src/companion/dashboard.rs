@@ -45,6 +45,7 @@ use hud::{ControllerBand, DockTrack, active_cast};
 use tracking::TrackingBars;
 
 const BELT_HEIGHT: f32 = 132.;
+const MAP_HEADER_HEIGHT: f32 = 110.;
 const OVERVIEW_GOAL_HEIGHT: f32 = 112.;
 const FRAME_EDGE: Color = Color::from_rgb(0.46, 0.39, 0.29);
 const QUEST_BLUE: Color = Color::from_rgb(0.52, 0.81, 1.0);
@@ -1036,6 +1037,7 @@ impl Dashboard {
                 (shade, 0.)
             };
             MinimapOverlay {
+                header: MAP_HEADER_HEIGHT * scale,
                 shade: shade.into(),
                 bottom,
             }
@@ -1044,7 +1046,8 @@ impl Dashboard {
             .push_maybe(map_hold())
             .push(map.view(scale, Some(overlay)).map(Message::DashboardMap));
         let actions = container(map_header)
-            .padding([6. * scale, 25. * scale])
+            .center_y(MAP_HEADER_HEIGHT * scale)
+            .padding([0., 25. * scale])
             .width(Fill);
         let header = surface(
             actions.into(),
@@ -1059,7 +1062,8 @@ impl Dashboard {
             .map(|members| {
                 let available = height
                     - controller_height
-                    - 122.
+                    - MAP_HEADER_HEIGHT
+                    - 12.
                     - if belt.is_some() { BELT_HEIGHT } else { 0. }
                     - if goal.is_some() {
                         OVERVIEW_GOAL_HEIGHT

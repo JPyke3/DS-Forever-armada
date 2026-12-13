@@ -92,6 +92,7 @@ pub(crate) enum Navigation<'a> {
 }
 
 pub(crate) struct MinimapOverlay {
+    pub header: f32,
     pub shade: iced::Background,
     pub bottom: f32,
 }
@@ -359,6 +360,7 @@ impl TerrainView {
                 scale.range(Instant::now())
             });
         let minimap = MinimapLayout {
+            header: overlay.as_ref().map_or(0., |o| o.header),
             range,
             bottom: overlay.as_ref().map_or(0., |o| o.bottom),
         };
@@ -1036,7 +1038,7 @@ impl TerrainView {
         if self.guide_options.enabled
             && let Some(projection) = projection
         {
-            self.draw_guide(layer, size, projection, room);
+            self.draw_guide(layer, size, projection, room, minimap.header);
         }
         if let Some(player) = player {
             let facing = self.place["facing"].as_f64().unwrap_or_default() as f32;

@@ -164,6 +164,7 @@ impl TerrainView {
         size: Size,
         projection: MapProjection,
         expanded: bool,
+        header: f32,
     ) {
         use GuideLayer::*;
         let opts = self.guide_options;
@@ -260,16 +261,16 @@ impl TerrainView {
                 }
             }
         }
+        let r = if expanded {
+            15.
+        } else {
+            (size.height * 0.061).clamp(11., 21.)
+        };
         if let Some(pt) = self
             .target(projection)
             .map(pixel)
-            .and_then(|pt| edge(pt, size, if expanded { 19. } else { 14. }))
+            .and_then(|pt| edge(pt, size, r + 4., header))
         {
-            let r = if expanded {
-                15.
-            } else {
-                (size.height * 0.061).clamp(11., 21.)
-            };
             let pulse = (t * 3.).sin() * 0.5 + 0.5;
             let orbit = r * (1.86 + pulse * 0.21);
             for n in 0..20 {
@@ -318,7 +319,7 @@ impl TerrainView {
                 let player = pixel(projection.player());
                 let overlaps = (pt.x - player.x).abs() < w * 0.5 + 12.
                     && (above + h * 0.5 - player.y).abs() < h * 0.5 + 12.;
-                let y = if above < 2. || (overlaps && below + h < size.height) {
+                let y = if above < header + 2. || (overlaps && below + h < size.height) {
                     below
                 } else if overlaps {
                     (player.y - 20. - h).max(3.)
@@ -408,15 +409,20 @@ fn marker(
 }
 
 // Preserve bearing while clamping an off-map target to the inset rectangle.
-fn edge(p: Point, size: Size, inset: f32) -> Option<Point> {
+fn edge(p: Point, size: Size, inset: f32, header: f32) -> Option<Point> {
     if !p.x.is_finite() || !p.y.is_finite() || size.width <= 2. * inset || size.height <= 2. * inset
     {
         return None;
     }
     let center = Point::new(size.width / 2., size.height / 2.);
     let v = p - center;
+    let vertical = if v.y < 0. {
+        (center.y - inset - header).max((center.y - inset) * 0.5)
+    } else {
+        center.y - inset
+    };
     let scale = (v.x.abs() / (center.x - inset))
-        .max(v.y.abs() / (center.y - inset))
+        .max(v.y.abs() / vertical)
         .max(1.);
     Some(center + v * (1. / scale))
 }
@@ -442,11 +448,20 @@ fn clip(a: Point, b: Point, size: Size) -> Option<(f32, f32)> {
 mod tests {
     use super::*;
     #[test]
+    fn northbound_guide_keeps_its_bearing_below_the_home_header() {
+        let size = Size::new(760., 396.);
+        let pin = edge(Point::new(180., -202.), size, 25., 67.).unwrap();
+        assert!(pin.distance(Point::new(327., 92.)) < 0.001);
+        let local = Point::new(390., 145.);
+        assert_eq!(edge(local, size, 25., 67.), Some(local));
+    }
+
+    #[test]
     fn edge_preserves_bearing_and_legs_are_clipped_to_visible_bounds() {
         let size = Size::new(240., 120.);
         let p = Point::new;
-        assert_eq!(edge(p(320., 160.), size, 10.), Some(p(220., 110.)));
-        assert_eq!(edge(p(62., 88.), size, 10.), Some(p(62., 88.)));
+        assert_eq!(edge(p(320., 160.), size, 10., 0.), Some(p(220., 110.)));
+        assert_eq!(edge(p(62., 88.), size, 10., 0.), Some(p(62., 88.)));
         assert_eq!(clip(p(-120., 60.), p(360., 60.), size), Some((0.25, 0.75)));
         assert_eq!(clip(p(270., 20.), p(270., 75.), size), None);
         assert_eq!(clip(p(200., 160.), p(200., -40.), size), Some((0.2, 0.8)));
