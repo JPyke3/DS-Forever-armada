@@ -114,10 +114,8 @@ impl TerrainView {
     }
 
     pub(crate) fn guide_animating(&self) -> bool {
-        self.guide_pins().is_some_and(|p| {
-            (p.path.is_some() && self.guide_options.shows(GuideLayer::Route))
-                || p.markers.iter().any(|p| p.kind == PinKind::Target)
-        })
+        self.guide_options.shows(GuideLayer::Route)
+            && self.guide_pins().is_some_and(|p| p.path.is_some())
     }
 
     pub(crate) fn guide_label(&self) -> Option<&str> {
@@ -164,7 +162,7 @@ impl TerrainView {
         size: Size,
         projection: MapProjection,
         expanded: bool,
-        header: f32,
+        bounds: GuideBounds,
     ) {
         use GuideLayer::*;
         let opts = self.guide_options;
@@ -176,8 +174,6 @@ impl TerrainView {
                 .filter(|p| p.x.is_finite() && p.y.is_finite())
         };
         let inside = |p: Point| p.x >= 0. && p.y >= 0. && p.x <= size.width && p.y <= size.height;
-        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-        let t = START.elapsed().as_secs_f32();
         if let Some(pins) = self.guide_pins() {
             for pin in &pins.markers {
                 let Some(pt) = world(pin.continent, pin.north, pin.west) else {
@@ -220,6 +216,8 @@ impl TerrainView {
             if opts.shows(Route)
                 && let Some(path) = &pins.path
             {
+                static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+                let t = START.elapsed().as_secs_f32();
                 let mut budget = 360;
                 for leg in &path.legs {
                     let mut offset = (t * 22.) % 17.;
@@ -230,7 +228,7 @@ impl TerrainView {
                         if !len.is_finite() || len < 0.1 {
                             continue;
                         }
-                        if let Some((first, last)) = clip(a, b, size) {
+                        if let Some((first, last)) = clip(a, b, Rectangle::with_size(size)) {
                             let delta = b - a;
                             let line = canvas::Path::line(a + delta * first, a + delta * last);
                             for (ink, width) in [
@@ -266,28 +264,18 @@ impl TerrainView {
         } else {
             (size.height * 0.061).clamp(11., 21.)
         };
-        if let Some(pt) = self
+        if let Some(target) = self
             .target(projection)
             .map(pixel)
-            .and_then(|pt| edge(pt, size, r + 4., header))
+            .and_then(|pt| edge(pt, size, r + 4., bounds))
         {
-            let pulse = (t * 3.).sin() * 0.5 + 0.5;
-            let orbit = r * (1.86 + pulse * 0.21);
-            for n in 0..20 {
-                let angle = n as f32 * TAU / 20. + t * 0.19;
-                let tip = |a: f32| pt + Vector::new(a.cos(), a.sin()) * orbit;
-                let dash = canvas::Path::line(tip(angle), tip(angle + 0.20));
-                layer.stroke(
-                    &dash,
-                    canvas::Stroke::default()
-                        .with_width(2.8)
-                        .with_color(INK.scale_alpha(0.45)),
-                );
-                layer.stroke(
-                    &dash,
-                    canvas::Stroke::default().with_width(1.6).with_color(GOLD),
-                );
-            }
+            let pt = match target {
+                Target::Visible(pt) => pt,
+                Target::Clipped { point, direction } => {
+                    arrow(layer, point, direction, r);
+                    return;
+                }
+            };
             layer.fill(&canvas::Path::circle(pt, r + 3.), INK.scale_alpha(0.56));
             layer.fill(&canvas::Path::circle(pt, r), Color::from_rgb8(78, 19, 10));
             ring(layer, pt, r, GOLD, 1.7);
@@ -304,7 +292,7 @@ impl TerrainView {
             layer.fill_text(label("?".into(), pt, 1.55 * r));
             if let Some(name) = self.guide.title.as_deref().or_else(|| self.guide_label())
                 && size.width > 160.
-                && size.height > 124.
+                && size.height - bounds.header - bounds.footer > 124.
             {
                 let font = (r * 0.99).max(14.);
                 let limit = ((size.width - 24.) / (0.6 * font)).min(26.) as usize;
@@ -314,22 +302,33 @@ impl TerrainView {
                 }
                 let w = (caption.chars().count() as f32 * font * 0.54 + 22.).min(size.width - 12.);
                 let h = font * 1.78;
-                let above = pt.y - orbit - h - 4.;
-                let below = pt.y + orbit + 4.;
+                let above = pt.y - r - h - 8.;
+                let below = pt.y + r + 8.;
                 let player = pixel(projection.player());
                 let overlaps = (pt.x - player.x).abs() < w * 0.5 + 12.
                     && (above + h * 0.5 - player.y).abs() < h * 0.5 + 12.;
-                let y = if above < header + 2. || (overlaps && below + h < size.height) {
+                let bottom = size.height - bounds.footer;
+                let y = if above < bounds.header + 2. || (overlaps && below + h < bottom) {
                     below
                 } else if overlaps {
-                    (player.y - 20. - h).max(3.)
+                    (player.y - 20. - h).max(bounds.header + 3.)
                 } else {
                     above
                 };
-                let start = Point::new(
+                let mut start = Point::new(
                     (pt.x - w * 0.5).clamp(6., size.width - w - 6.),
-                    y.min(size.height - h - 4.),
+                    y.min(bottom - h - 4.),
                 );
+                if Rectangle::new(start, Size::new(w, h)).intersects(&bounds.controls) {
+                    start.x = if bounds.controls.x == 0. {
+                        bounds.controls.width + 6.
+                    } else {
+                        bounds.controls.x - w - 6.
+                    };
+                    if start.x < 0. || start.x + w > size.width {
+                        return;
+                    }
+                }
                 let plaque = canvas::Path::rounded_rectangle(start, Size::new(w, h), 5.0.into());
                 layer.fill(&plaque, Color::from_rgba8(22, 13, 9, 0.91));
                 layer.stroke(
@@ -342,6 +341,41 @@ impl TerrainView {
             }
         }
     }
+}
+
+fn arrow(frame: &mut canvas::Frame, point: Point, direction: Vector, r: f32) {
+    let forward = direction * r;
+    let side = Vector::new(-forward.y, forward.x);
+    let tip = point + forward;
+    let shoulder = point - forward * 0.17;
+    let tail = point - forward * 0.88;
+    let arrow = canvas::Path::new(|path| {
+        path.move_to(tip);
+        path.line_to(shoulder + side * 0.94);
+        path.line_to(shoulder + side * 0.36);
+        path.line_to(tail + side * 0.36);
+        path.line_to(tail - side * 0.36);
+        path.line_to(shoulder - side * 0.36);
+        path.line_to(shoulder - side * 0.94);
+        path.close();
+    });
+    frame.stroke(
+        &arrow,
+        canvas::Stroke::default()
+            .with_color(INK)
+            .with_line_join(canvas::LineJoin::Round)
+            .with_width(6.),
+    );
+    frame.fill(&arrow, Color::from_rgb8(255, 185, 45));
+    let highlight = canvas::Path::new(|path| {
+        path.move_to(tip);
+        path.line_to(tail);
+        path.line_to(tail - side * 0.36);
+        path.line_to(shoulder - side * 0.36);
+        path.line_to(shoulder - side * 0.94);
+        path.close();
+    });
+    frame.fill(&highlight, Color::from_rgb8(255, 228, 126));
 }
 
 fn ring(frame: &mut canvas::Frame, pt: Point, r: f32, ink: Color, width: f32) {
@@ -408,29 +442,45 @@ fn marker(
     }
 }
 
-// Preserve bearing while clamping an off-map target to the inset rectangle.
-fn edge(p: Point, size: Size, inset: f32, header: f32) -> Option<Point> {
-    if !p.x.is_finite() || !p.y.is_finite() || size.width <= 2. * inset || size.height <= 2. * inset
-    {
-        return None;
-    }
-    let center = Point::new(size.width / 2., size.height / 2.);
-    let v = p - center;
-    let vertical = if v.y < 0. {
-        (center.y - inset - header).max((center.y - inset) * 0.5)
-    } else {
-        center.y - inset
-    };
-    let scale = (v.x.abs() / (center.x - inset))
-        .max(v.y.abs() / vertical)
-        .max(1.);
-    Some(center + v * (1. / scale))
+#[derive(Debug, PartialEq)]
+enum Target {
+    Visible(Point),
+    Clipped { point: Point, direction: Vector },
 }
 
-// Parametric clipping bounds both the stroke and breadcrumb work for long travel legs.
-fn clip(a: Point, b: Point, size: Size) -> Option<(f32, f32)> {
+fn edge(p: Point, size: Size, inset: f32, bounds: GuideBounds) -> Option<Target> {
+    let viewport = Rectangle::with_size(size);
+    let visible = viewport
+        .shrink(iced::padding::top(bounds.header).bottom(bounds.footer))
+        .shrink(inset);
+    if !p.x.is_finite() || !p.y.is_finite() || visible.width <= 0. || visible.height <= 0. {
+        return None;
+    }
+    let center = viewport.center();
+    let v = p - center;
+    let (enter, mut fraction) = clip(center, p, visible)?;
+    let controls = bounds.controls.expand(inset);
+    if controls.contains(center + v * fraction) {
+        fraction = clip(center, p, controls)?.0;
+        if fraction <= enter {
+            return None;
+        }
+    }
+    if fraction == 1. {
+        return Some(Target::Visible(p));
+    }
+    Some(Target::Clipped {
+        point: center + v * fraction,
+        direction: v * v.x.hypot(v.y).recip(),
+    })
+}
+
+fn clip(a: Point, b: Point, bounds: Rectangle) -> Option<(f32, f32)> {
     let (mut enter, mut exit) = (0f32, 1f32);
-    for (v, d, limit) in [(a.x, b.x - a.x, size.width), (a.y, b.y - a.y, size.height)] {
+    for (v, d, limit) in [
+        (a.x - bounds.x, b.x - a.x, bounds.width),
+        (a.y - bounds.y, b.y - a.y, bounds.height),
+    ] {
         if d == 0. {
             if !(0.0..=limit).contains(&v) {
                 return None;
@@ -447,23 +497,125 @@ fn clip(a: Point, b: Point, size: Size) -> Option<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn northbound_guide_keeps_its_bearing_below_the_home_header() {
-        let size = Size::new(760., 396.);
-        let pin = edge(Point::new(180., -202.), size, 25., 67.).unwrap();
-        assert!(pin.distance(Point::new(327., 92.)) < 0.001);
-        let local = Point::new(390., 145.);
-        assert_eq!(edge(local, size, 25., 67.), Some(local));
+    fn only_a_shown_route_needs_frames() {
+        use serde_json::json;
+        use std::io::Write;
+
+        let mut log = tempfile::NamedTempFile::new().unwrap();
+        let mut replay = crate::world::WorldLog::new(log.path().into());
+        let mut view = TerrainView::new(1.);
+        view.place = json!({"mapID":47});
+        let mut pins = json!({"type":"pgpins","m":47,"gs":600,"i":2,
+            "pins":[{"k":"target","c":0,"x":10,"y":20}]});
+        for (i, doc) in [
+            json!({"type":"full","map":view.place}),
+            json!({"type":"pguide","have":true,"gs":600,"s":2,"n":4}),
+            pins.clone(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            writeln!(log, "[N][Lua] WCB1|{}|1/1|{}", i + 1, doc).unwrap();
+        }
+        assert!(replay.poll());
+        let mut options = GuideOptions::default();
+        view.sync_guide(options, &replay.world.docs);
+        assert!(!view.guide_animating());
+
+        pins["legs"] = json!([{"c":0,"p":[0,0,10,20]}]);
+        writeln!(log, "[N][Lua] WCB1|4|1/1|{pins}").unwrap();
+        assert!(replay.poll());
+        view.sync_guide(options, &replay.world.docs);
+        assert!(view.guide_animating());
+        options.set(GuideLayer::Route, false);
+        view.sync_guide(options, &replay.world.docs);
+        assert!(!view.guide_animating());
     }
 
     #[test]
-    fn edge_preserves_bearing_and_legs_are_clipped_to_visible_bounds() {
-        let size = Size::new(240., 120.);
+    fn northbound_guide_keeps_its_bearing_below_the_home_header() {
+        let size = Size::new(760., 396.);
+        let bounds = GuideBounds {
+            header: 67.,
+            ..Default::default()
+        };
+        let Some(Target::Clipped { point, direction }) =
+            edge(Point::new(180., -202.), size, 25., bounds)
+        else {
+            panic!("expected an arrow below the header");
+        };
+        assert!(point.distance(Point::new(327., 92.)) < 0.001);
+        assert!((point + direction * 5f32.sqrt()).distance(Point::new(326., 90.)) < 0.001);
+        for p in [
+            Point::new(380., 198.),
+            Point::new(390., 145.),
+            Point::new(327., 92.),
+        ] {
+            assert_eq!(edge(p, size, 25., bounds), Some(Target::Visible(p)));
+        }
+    }
+
+    #[test]
+    fn corner_arrow_points_along_the_target_bearing_and_stops_before_controls() {
+        let size = Size::new(760., 396.);
+        let bounds = GuideBounds {
+            controls: Rectangle::new(Point::new(720., 290.), Size::new(40., 106.)),
+            ..Default::default()
+        };
+        let Some(Target::Clipped { point, direction }) =
+            edge(Point::new(1180., 598.), size, 25., bounds)
+        else {
+            panic!("expected an arrow beside the zoom controls");
+        };
+        assert!(point.distance(Point::new(695., 355.5)) < 0.001);
+        assert!((point + direction * 5f32.sqrt()).distance(Point::new(697., 356.5)) < 0.001);
+        let local = Point::new(735., 198.);
+        assert_eq!(edge(local, size, 25., bounds), Some(Target::Visible(local)));
+    }
+
+    #[test]
+    fn compact_map_never_places_an_arrow_in_the_header() {
+        let bounds = GuideBounds {
+            header: 67.,
+            ..Default::default()
+        };
+        let north = Point::new(380., -10.);
+        assert_eq!(
+            edge(north, Size::new(760., 260.), 20., bounds),
+            Some(Target::Clipped {
+                point: Point::new(380., 87.),
+                direction: Vector::new(0., -1.)
+            })
+        );
+        assert_eq!(edge(north, Size::new(760., 105.), 20., bounds), None);
+    }
+
+    #[test]
+    fn southbound_arrow_clears_expanded_guide_summary() {
+        let bounds = GuideBounds {
+            footer: 82.,
+            ..Default::default()
+        };
+        assert_eq!(
+            edge(Point::new(380., 1200.), Size::new(760., 600.), 19., bounds),
+            Some(Target::Clipped {
+                point: Point::new(380., 499.),
+                direction: Vector::new(0., 1.),
+            })
+        );
+    }
+
+    #[test]
+    fn legs_are_clipped_to_visible_bounds() {
+        let bounds = Rectangle::with_size(Size::new(240., 120.));
         let p = Point::new;
-        assert_eq!(edge(p(320., 160.), size, 10., 0.), Some(p(220., 110.)));
-        assert_eq!(edge(p(62., 88.), size, 10., 0.), Some(p(62., 88.)));
-        assert_eq!(clip(p(-120., 60.), p(360., 60.), size), Some((0.25, 0.75)));
-        assert_eq!(clip(p(270., 20.), p(270., 75.), size), None);
-        assert_eq!(clip(p(200., 160.), p(200., -40.), size), Some((0.2, 0.8)));
+        assert_eq!(
+            clip(p(-120., 60.), p(360., 60.), bounds),
+            Some((0.25, 0.75))
+        );
+        assert_eq!(clip(p(270., 20.), p(270., 75.), bounds), None);
+        assert_eq!(clip(p(200., 160.), p(200., -40.), bounds), Some((0.2, 0.8)));
     }
 }

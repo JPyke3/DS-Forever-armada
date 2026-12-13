@@ -1,11 +1,9 @@
 use std::cell::Cell;
-use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
 use iced::widget::{Space, Stack, button, canvas, column, container, image, text};
 use iced::{
-    Color, ContentFit, Element, Font, Length::Fill, Point, Radians, Rectangle, Renderer, Size,
-    Theme, Vector,
+    Color, ContentFit, Element, Font, Length::Fill, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
 use iced::{mouse, touch};
 use serde_json::Value;
@@ -21,6 +19,9 @@ mod guide;
 pub(crate) use guide::GuideLayer;
 
 const GRID_YARDS: f64 = 50.0;
+const MINIMAP_BUTTON: f32 = 52.;
+const MINIMAP_PADDING: f32 = 8.;
+const EXPAND_BOTTOM: f32 = 126.;
 const MINIMAP_ZOOM_DURATION: Duration = Duration::from_millis(180);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -102,6 +103,7 @@ struct MapCanvas<'a> {
     navigation: Option<Navigation<'a>>,
     frame: Option<&'a MapFrame>,
     minimap: MinimapLayout,
+    scale: f32,
 }
 
 struct MinimapRaster<'a> {
@@ -400,6 +402,7 @@ impl TerrainView {
                     navigation,
                     frame,
                     minimap,
+                    scale,
                 })
                 .width(Fill)
                 .height(Fill),
@@ -481,7 +484,7 @@ impl TerrainView {
                     container(controls)
                         .align_right(Fill)
                         .align_bottom(Fill)
-                        .padding(8.0 * scale),
+                        .padding(MINIMAP_PADDING * scale),
                 )
             };
         }
@@ -527,7 +530,7 @@ impl TerrainView {
                     .align_bottom(Fill)
                     .padding(
                         iced::Padding::default()
-                            .bottom(126. * scale)
+                            .bottom(EXPAND_BOTTOM * scale)
                             .right(10. * scale),
                     ),
             );
@@ -573,7 +576,7 @@ fn minimap_zoom_button(
     press: Option<Message>,
     scale: f32,
 ) -> button::Button<'static, Message> {
-    let size = 52.0 * scale;
+    let size = MINIMAP_BUTTON * scale;
     button(
         text(label)
             .font(Font {
@@ -611,6 +614,46 @@ pub(crate) struct Drag {
     start: Point,
     marker: Option<u64>,
     offset: (f64, f64),
+}
+
+#[derive(Clone, Copy, Default)]
+struct GuideBounds {
+    header: f32,
+    footer: f32,
+    controls: Rectangle,
+}
+
+impl MapCanvas<'_> {
+    fn guide_bounds(&self, size: Size) -> GuideBounds {
+        match self.navigation {
+            Some(Navigation::Room { expanded: true, .. }) => GuideBounds {
+                header: 53.,
+                footer: 82.,
+                controls: Rectangle::new(Point::new(0., size.height - 215.), Size::new(54., 128.)),
+            },
+            Some(_) => GuideBounds {
+                controls: Rectangle::new(
+                    Point::new(size.width - 88., size.height / 2. - 56.),
+                    Size::new(88., 112.),
+                ),
+                ..Default::default()
+            },
+            None => {
+                let controls = Size::new(
+                    MINIMAP_BUTTON + 2. * MINIMAP_PADDING,
+                    EXPAND_BOTTOM + MINIMAP_BUTTON,
+                ) * self.scale;
+                GuideBounds {
+                    header: self.minimap.header,
+                    controls: Rectangle::new(
+                        Point::new(size.width - controls.width, size.height - controls.height),
+                        controls,
+                    ),
+                    ..Default::default()
+                }
+            }
+        }
+    }
 }
 
 impl canvas::Program<Message> for MapCanvas<'_> {
@@ -758,6 +801,7 @@ impl canvas::Program<Message> for MapCanvas<'_> {
             self.navigation,
             self.frame,
             self.minimap,
+            self.guide_bounds(bounds.size()),
         );
         vec![layer.into_geometry()]
     }
@@ -821,6 +865,7 @@ impl TerrainView {
         navigation: Option<Navigation<'_>>,
         frame: Option<&MapFrame>,
         minimap: MinimapLayout,
+        guide_bounds: GuideBounds,
     ) {
         let range = minimap.range;
         let room = self.mode == Some(MapView::Room);
@@ -882,13 +927,6 @@ impl TerrainView {
                     projection.scale(GRID_YARDS),
                     grid_color,
                 );
-            }
-            if let Some(yards) = self.place["viewRadius"]
-                .as_f64()
-                .filter(|&yards| yards > 0.0)
-            {
-                let (x, y) = projection.scale(yards);
-                draw_range(layer, pixel(projection.player()), pixel((x, y)), size);
             }
         } else if room {
             let step = self.viewport.zoom / 4.0;
@@ -1038,7 +1076,7 @@ impl TerrainView {
         if self.guide_options.enabled
             && let Some(projection) = projection
         {
-            self.draw_guide(layer, size, projection, room, minimap.header);
+            self.draw_guide(layer, size, projection, room, guide_bounds);
         }
         if let Some(player) = player {
             let facing = self.place["facing"].as_f64().unwrap_or_default() as f32;
@@ -1125,36 +1163,6 @@ fn draw_grid(
         }
     });
     layer.stroke(&grid, canvas::Stroke::default().with_color(color));
-}
-
-fn draw_range(layer: &mut canvas::Frame, center: Point, radii: Point, size: Size) {
-    for (fraction, opacity) in [(0.5, 0.45), (1.0, 0.78)] {
-        let radii = Vector::new(radii.x * fraction, radii.y * fraction);
-        if !radii.x.is_finite() || !radii.y.is_finite() {
-            continue;
-        }
-        // Skip an ellipse whose interior encloses the entire viewport.
-        let x = center.x.abs().max((size.width - center.x).abs());
-        let y = center.y.abs().max((size.height - center.y).abs());
-        if (x / radii.x).hypot(y / radii.y) < 1.0 {
-            continue;
-        }
-        let ring = canvas::Path::new(|path| {
-            path.ellipse(canvas::path::arc::Elliptical {
-                center,
-                radii,
-                rotation: Radians(0.0),
-                start_angle: Radians(0.0),
-                end_angle: Radians(TAU),
-            });
-        });
-        layer.stroke(
-            &ring,
-            canvas::Stroke::default()
-                .with_width(1.5)
-                .with_color(Color::from_rgba(0.94, 0.83, 0.47, opacity)),
-        );
-    }
 }
 
 #[cfg(test)]
