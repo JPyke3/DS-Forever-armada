@@ -86,7 +86,7 @@ impl ButtonArt {
 
     pub(crate) fn tab<'a, M: 'a>(
         &self,
-        label: text::Text<'a>,
+        label: impl Into<Element<'a, M>>,
         active: bool,
         style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
     ) -> button::Button<'a, M> {
@@ -100,7 +100,7 @@ impl ButtonArt {
 
     fn with_art<'a, M: 'a>(
         art: Option<Artwork>,
-        label: text::Text<'a>,
+        label: impl Into<Element<'a, M>>,
         padding: impl Into<Padding>,
         style: impl Fn(&Theme, button::Status) -> button::Style + 'a,
     ) -> button::Button<'a, M> {
@@ -145,6 +145,14 @@ impl<M> Widget<M, Theme, Renderer> for PlateLabel<'_, M> {
 
     fn state(&self) -> tree::State {
         self.label.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.label.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        self.label.as_widget().diff(tree);
     }
 
     fn size(&self) -> Size<Length> {

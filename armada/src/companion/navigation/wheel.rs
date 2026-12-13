@@ -941,9 +941,15 @@ impl canvas::Program<Message> for PauseWheel {
         });
         let (mut frame, front) = self.draw_ring(renderer, theme, bounds, focused, slices, false);
 
-        let shoulders = self.display.glyphs.shoulders().0;
-        let mut key = |control, position: Point, glyph: &str, name: &str| {
-            let turn = matches!(control, WheelControl::Previous | WheelControl::Next);
+        for control in CORNERS {
+            let (glyph, name) = match control {
+                WheelControl::Power if self.direct => ("L3", "Power"),
+                WheelControl::Power => (tr("Select"), "Power"),
+                WheelControl::EditHome => (self.display.command_badge(Face::X).symbol, "Edit Home"),
+                WheelControl::Screens => (self.display.command_badge(Face::Y).symbol, "Screen"),
+                _ => unreachable!(),
+            };
+            let position = layout.corner(control).center();
             let active = focused(control);
             let ink = |classic| {
                 if !self.enabled(control) {
@@ -954,23 +960,7 @@ impl canvas::Program<Message> for PauseWheel {
                     chrome(classic, colors.text)
                 }
             };
-            let (cap_y, name_y, font, size, text_color) = if turn {
-                let side = if control == WheelControl::Next {
-                    -1.
-                } else {
-                    1.
-                };
-                (
-                    -22. * side,
-                    22. * side,
-                    skin::BOOK,
-                    28.5,
-                    Color::from_rgb8(255, 224, 159),
-                )
-            } else {
-                (-15., 24., SEMIBOLD, 19.4, Color::from_rgb8(225, 212, 188))
-            };
-            let cap = position + Vector::new(0., cap_y * scale);
+            let cap = position - Vector::new(0., 15. * scale);
             let width = (glyph.chars().count() as f32 * 10. + 15.).max(42.);
             let plate = canvas::Path::rounded_rectangle(
                 cap - Vector::new(width * 0.5, 18.) * scale,
@@ -1004,22 +994,12 @@ impl canvas::Program<Message> for PauseWheel {
             );
             label(
                 &mut frame,
-                name,
-                position + Vector::new(0., name_y * scale),
-                size * scale,
-                ink(text_color),
-                font,
+                tr(name),
+                position + Vector::new(0., 24. * scale),
+                19.4 * scale,
+                ink(Color::from_rgb8(225, 212, 188)),
+                SEMIBOLD,
             );
-        };
-        for control in CORNERS {
-            let (glyph, name) = match control {
-                WheelControl::Power if self.direct => ("L3", "Power"),
-                WheelControl::Power => (tr("Select"), "Power"),
-                WheelControl::EditHome => (self.display.command_badge(Face::X).symbol, "Edit Home"),
-                WheelControl::Screens => (self.display.command_badge(Face::Y).symbol, "Screen"),
-                _ => unreachable!(),
-            };
-            key(control, layout.corner(control).center(), glyph, tr(name));
         }
         if let WheelPage::Main(page) = self.page {
             for (i, control) in [WheelControl::Previous, WheelControl::Next]
@@ -1032,11 +1012,20 @@ impl canvas::Program<Message> for PauseWheel {
                 } else {
                     format!("{title} ›")
                 };
-                key(
-                    control,
-                    layout.page_control(control),
-                    shoulders[i],
+                let position = layout.page_control(control);
+                let offset = Vector::new(0., if i == 0 { 22. } else { -22. }) * scale;
+                self.display.glyphs.bumpers()[i].paint(&mut frame, position - offset, 36. * scale);
+                label(
+                    &mut frame,
                     &caption,
+                    position + offset,
+                    28.5 * scale,
+                    if focused(control) {
+                        colors.accent
+                    } else {
+                        chrome(Color::from_rgb8(255, 224, 159), colors.text)
+                    },
+                    skin::BOOK,
                 );
             }
         }

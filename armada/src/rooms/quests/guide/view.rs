@@ -310,8 +310,9 @@ impl Cursor {
         display: Option<Display>,
         inline: bool,
     ) -> Pane<'a> {
-        let tabs = display.map(|_| {
-            let mut tabs = row![caption("LB")].align_y(Center).spacing(4);
+        let tabs = display.map(|pad| {
+            let [left, right] = pad.glyphs.bumpers();
+            let mut tabs = row![left.view(24.)].align_y(Center).spacing(4);
             for choice in Group::ALL {
                 tabs = tabs.push(section_tab(
                     choice.label(),
@@ -319,7 +320,7 @@ impl Cursor {
                     self.group(choice),
                 ));
             }
-            tabs.push(caption("RB"))
+            tabs.push(right.view(24.))
         });
         let items = self.items(ps, g);
         let selected = self.selected.min(items.len().saturating_sub(1));

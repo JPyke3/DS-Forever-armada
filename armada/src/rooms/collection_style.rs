@@ -128,7 +128,7 @@ pub(super) fn tile<'a>(content: impl Into<Pane<'a>>, selected: bool) -> Button<'
 }
 
 pub(super) struct Pager<'a> {
-    pub keys: [&'static str; 2],
+    pub glyphs: controller::Glyphs,
     pub turns: [Option<(String, Message)>; 2],
     pub filter: &'a str,
     pub open: Option<Message>,
@@ -188,7 +188,9 @@ impl Pager<'_> {
                 return Space::new(width, Fill).into();
             }
             let opacity = if target.is_some() { 1. } else { 0.35 };
-            let cap = keycap(self.keys[next as usize], opacity);
+            let cap = self.glyphs.triggers()[next as usize]
+                .opacity(opacity)
+                .view(26.);
             let arrow = label(if next { "›" } else { "‹" }, 32.)
                 .font(skin::BOOK)
                 .color(color!(0xffdf9f, opacity));
@@ -248,28 +250,4 @@ fn strip<'a>(content: Pane<'a>, width: Length) -> Button<'a, Message> {
             .then(|| color!(0x38251a, 0.6).into()),
         ..Default::default()
     })
-}
-
-fn keycap<'a>(symbol: &str, opacity: f32) -> Pane<'a> {
-    let key = label(symbol, 13.5)
-        .font(BOLD)
-        .color(color!(0xeedfc1, opacity));
-    container(key)
-        .center_x(29)
-        .center_y(26)
-        .style(move |_| {
-            container::Style::default()
-                .background(color!(0x1a1613, opacity))
-                .border(
-                    iced::border::rounded(5)
-                        .width(1)
-                        .color(color!(0x9f907a, opacity)),
-                )
-                .shadow(Shadow {
-                    color: color!(0x000000, opacity),
-                    offset: Vector::new(0., 2.),
-                    blur_radius: 1.,
-                })
-        })
-        .into()
 }

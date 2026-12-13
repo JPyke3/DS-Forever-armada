@@ -3353,21 +3353,23 @@ impl Companion {
     }
 
     fn pause_tool_view(&self, tool: PauseTool) -> Element<'_, Message> {
-        let tab = |target: PauseTool, bumper: &str| {
+        let bumpers = self.controller.display().glyphs.bumpers();
+        let tab = |target: PauseTool| {
             let style = if target == tool {
                 skin::Button::Selected
             } else {
                 skin::Button::Bronze
             };
-            iced::widget::button(text(format!("{bumper}  {}", tr(target.label()))).size(17))
-                .style(move |theme, status| skin::button_style(theme, style, status))
-                .on_press(Message::Tool(target))
+            let bumper = bumpers[usize::from(target == PauseTool::Keyboard)];
+            iced::widget::button(
+                row![bumper.view(22.), text(tr(target.label())).size(17)]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center),
+            )
+            .style(move |theme, status| skin::button_style(theme, style, status))
+            .on_press(Message::Tool(target))
         };
-        let tabs = row![
-            tab(PauseTool::TrackPad, "LB"),
-            tab(PauseTool::Keyboard, "RB")
-        ]
-        .spacing(8);
+        let tabs = row![tab(PauseTool::TrackPad), tab(PauseTool::Keyboard)].spacing(8);
         let contents = match tool {
             PauseTool::TrackPad => self.trackpad.view(Message::TrackPad),
             PauseTool::Keyboard => self.keyboard.view(Message::Keyboard),

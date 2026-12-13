@@ -231,8 +231,10 @@ impl<'a> Editor<'a> {
     fn grid(&self) -> Pane<'static> {
         let set_count = if self.tab == Situation::Party { 3 } else { 4 };
         let mut grid = column![tabs(
-            ["Base", "ZL", "ZR", "ZL + ZR"]
-                .into_iter()
+            self.display
+                .glyphs
+                .layers()
+                .iter()
                 .take(set_count)
                 .enumerate()
                 .map(|(i, name)| {
@@ -393,7 +395,7 @@ impl<'a> Editor<'a> {
                         ("button", &self.name(pos.clamp(1, 8) as u8)),
                         (
                             "layer",
-                            &tr(["Base", "ZL", "ZR", "ZL + ZR"][set.clamp(1, 4) as usize - 1]),
+                            &tr(&self.display.glyphs.layers()[set.clamp(1, 4) as usize - 1]),
                         ),
                     ],
                 )))

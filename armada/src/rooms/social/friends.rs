@@ -377,7 +377,7 @@ impl State {
             Some((names, Message::Social(Event::Focus(selection(&rows[next])))))
         };
         let nav = style::Pager {
-            keys: ["LT", "RT"],
+            glyphs: display.glyphs,
             turns: [turn(PadPress::TriggerLeft), turn(PadPress::TriggerRight)],
             filter: self.friends.scope.label(),
             open: Some(Message::Social(Event::Menu(Menu::Filters))),

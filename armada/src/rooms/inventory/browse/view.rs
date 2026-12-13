@@ -150,7 +150,7 @@ impl Spread<'_> {
                 .map(|key| (String::new(), Event::Select(key).into()))
         };
         style::Pager {
-            keys: glyphs.shoulders().1,
+            glyphs,
             turns: [turn(false), turn(true)],
             filter: group.label(),
             open: Some(Event::Show(Sheet::Filter(group)).into()),
