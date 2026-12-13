@@ -380,12 +380,14 @@ impl RoomState {
         root: &Path,
         controls: Option<&'a crate::input_controls::InputControls>,
         typing: typing::Options,
+        display: controller::Display,
     ) -> (Pane<'a>, Option<Pane<'a>>) {
         let (grid, detail) = inventory::bags(
             &world.fields,
             &self.art(root),
             &self.bags,
             controls.filter(|_| world.live_bags),
+            display,
         )
         .pod();
         (with_search(grid, &self.bags.search, typing), detail)
@@ -434,16 +436,9 @@ pub fn view<'a>(
             world,
             &art,
             map,
-            controller.glyphs.badge(controller::Face::A),
+            controller.command_badge(controller::Face::A),
         ),
-        "buffs" => auras::view(
-            world,
-            &art,
-            &state.auras,
-            viewport,
-            controls,
-            controller.glyphs,
-        ),
+        "buffs" => auras::view(world, &art, &state.auras, viewport, controls, controller),
         "npc" => npc::view(world, &state.npc, controls, &art, typing),
         "character" => inventory::character(fields, &art, state),
         "bags" => inventory::browse::page(
@@ -451,26 +446,24 @@ pub fn view<'a>(
             &art,
             &state.bags,
             controls.filter(|_| world.live_bags),
-            controller.glyphs,
+            controller,
             animate,
         ),
         "quests" => column![]
             .push_maybe(state.professions.tracker.list())
-            .push(
-                state
-                    .quests
-                    .view(world, &art, controller.glyphs, map, standalone),
-            )
+            .push(state.quests.view(world, &art, controller, map, standalone))
             .spacing(5)
             .into(),
-        "professions" => state.professions.view(world, &art, controls, typing),
+        "professions" => state
+            .professions
+            .view(world, &art, controls, typing, controller),
         "social" => state
             .social
-            .view(&fields["social"], &art, controls, animate),
+            .view(&fields["social"], &art, controls, animate, controller),
         "collections" => {
             collections::view(&world.docs.collections, &state.collections, &art, controls)
         }
-        "macros" => macros::view(&fields["macros"], &state.macros, &art, controls),
+        "macros" => macros::view(&fields["macros"], &state.macros, &art, controls, controller),
         "legacy" => legacy::view(&world.docs.legacy, &state.legacy, &art, controls),
         "talents" => column![
             legacy::entrance(&world.docs.legacy),

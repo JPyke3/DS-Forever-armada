@@ -544,7 +544,7 @@ impl Companion {
         let dashboard = Dashboard::new(&assets, pack.as_deref(), Rc::clone(&icons), ui_scale);
         let navigation = Navigation::new(&assets, pack);
         let controller = controller::State::new();
-        let pause = PauseWheel::new(&assets, controller.display().glyphs);
+        let pause = PauseWheel::new(&assets, controller.display());
         let trackpad = trackpad::Trackpad::new(flavor.clone(), &assets, game_controls);
         let keyboard = Keyboard::new(flavor, &assets, game_controls);
         (

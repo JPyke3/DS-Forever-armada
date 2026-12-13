@@ -10,16 +10,16 @@ pub(in crate::rooms) fn page<'a>(
     art: &Art,
     state: &'a BagState,
     controls: Option<&'a InputControls>,
-    glyphs: Glyphs,
+    display: controller::Display,
     animate: bool,
 ) -> Pane<'a> {
     let actions = BagActions::new(fields, controls);
     if game_owns_view(&actions) {
-        return bags(fields, art, state, controls).page();
+        return bags(fields, art, state, controls, display).page();
     }
     let browser = &state.browse;
     if browser.sheet == Sheet::Options {
-        return bags(fields, art, state, controls).page();
+        return bags(fields, art, state, controls, display).page();
     }
     let spread = Spread::new(state, &actions);
     match browser.sheet {
@@ -35,7 +35,7 @@ pub(in crate::rooms) fn page<'a>(
                 )
                 .into();
             };
-            let card = item_card(&actions, entry.item, CLOSE)
+            let card = item_card(&actions, entry.item, CLOSE, display)
                 .push(note(entry.place()))
                 .push_maybe(actions.status().map(note));
             return surface(
@@ -71,7 +71,7 @@ pub(in crate::rooms) fn page<'a>(
     }
     let pager = spread.pager(
         browser.filter,
-        glyphs,
+        display.glyphs,
         !browser.details && spread.selected().is_some(),
     );
     let content: Pane<'_> = if let Some(entry) = spread.selected() {

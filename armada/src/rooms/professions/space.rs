@@ -166,7 +166,10 @@ impl State {
         dialog: &CraftSpace,
         art: &Art,
         controls: Option<&InputControls>,
+        display: controller::Display,
     ) -> Pane<'static> {
+        use controller::Face;
+
         let craft = &dialog.craft;
         let space = &craft["space"];
         let want = &space["want"];
@@ -204,16 +207,21 @@ impl State {
             content = content.push(note("Inspect only. Start WoW with Armada to make space."));
         } else if !rare.is_null() {
             content = content.push(
-                text(format!(
-                    "Delete {}? Press A to confirm or B to cancel.",
-                    word(&rare["name"])
+                text(tr_format(
+                    "Delete {item}? Press {accept} to confirm or {back} to cancel.",
+                    &[
+                        ("item", &word(&rare["name"])),
+                        ("accept", &display.command_badge(Face::A).symbol),
+                        ("back", &display.command_badge(Face::B).symbol),
+                    ],
                 ))
                 .color(GOLD),
             );
         } else if space["delete"] == true {
-            content = content.push(note(
-                "Use the D-pad to choose an item. Hold A and release to delete it.",
-            ));
+            content = content.push(note(display.command_label(
+                Face::A,
+                "Use the D-pad to choose an item. Hold {button} and release to delete it.",
+            )));
         }
         let mut grid = column![].spacing(GAP);
         for bag in rows(&space["bags"], 5) {

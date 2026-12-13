@@ -5,7 +5,7 @@ use iced::{Alignment, Color, Element, Fill, Task, mouse};
 use serde_json::Value;
 
 use super::{
-    Dashboard, Face, Glyphs, file_id, flat_button, framed, hud::REST_FACE_SIZE, room_glyph,
+    Dashboard, Face, controller, file_id, flat_button, framed, hud::REST_FACE_SIZE, room_glyph,
 };
 use crate::companion::{Companion, Message, Page, focus};
 use crate::input_controls::{
@@ -295,7 +295,7 @@ impl Dashboard {
         &self,
         doc: &Value,
         scale: f32,
-        glyphs: Glyphs,
+        display: controller::Display,
         preview: bool,
     ) -> Element<'_, Message> {
         let cursor = if preview { Cursor::Idle } else { self.bags };
@@ -409,7 +409,7 @@ impl Dashboard {
             }
         }
         let hint = |face, label: &'static str, press| {
-            let badge = glyphs.badge(face);
+            let badge = display.command_badge(face);
             flat_button(
                 row![
                     text(badge.symbol).color(badge.ink).size(22. * scale),

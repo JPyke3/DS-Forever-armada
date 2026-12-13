@@ -2,6 +2,7 @@ use super::{
     BagActions, item_name,
     item_tip::{self, tooltip},
 };
+use crate::companion::controller::{Display, Face};
 use crate::companion::focus::confirm_button;
 use crate::input_controls::bags::{Action, DisenchantTarget, Mode};
 use crate::localization::tr;
@@ -45,7 +46,7 @@ impl<'a> BagActions<'a> {
         self.mode == Some(Mode::Disenchant) || self.resuming()
     }
 
-    pub fn disenchant(&self, art: &Art) -> Option<Pane<'a>> {
+    pub fn disenchant(&self, art: &Art, display: Display) -> Option<Pane<'a>> {
         if !self.disenchant_open() {
             return None;
         }
@@ -94,7 +95,7 @@ impl<'a> BagActions<'a> {
         let loot = &bulk["lw"];
         let modal = if resume || self.ctl["covered"] == true {
             None
-        } else if let Some(dialog) = self.loot_window(loot, art) {
+        } else if let Some(dialog) = self.loot_window(loot, art, display) {
             Some(dialog)
         } else if !waiting && bulk["ask"].is_object() {
             let target = selected.filter(|t| Some(*t) == DisenchantTarget::parse(&bulk["ask"]));
@@ -107,8 +108,14 @@ impl<'a> BagActions<'a> {
                     heading(tr("Disenchant this item?")).size(21),
                     text(name),
                     row![
-                        self.disenchant_button("A  Yes", target.map(Action::ConfirmDisenchant)),
-                        self.button("B  No", Action::Back(Mode::Disenchant))
+                        self.disenchant_button(
+                            &display.command_label(Face::A, "{button}  Yes"),
+                            target.map(Action::ConfirmDisenchant)
+                        ),
+                        self.button(
+                            display.command_label(Face::B, "{button}  No"),
+                            Action::Back(Mode::Disenchant)
+                        )
                     ]
                     .spacing(8)
                 ]
@@ -121,7 +128,7 @@ impl<'a> BagActions<'a> {
             && modal.is_none()
             && let Some(item) = selected.and_then(|t| t.item(self.doc))
         {
-            let details = self.disenchant_tooltip(item);
+            let details = self.disenchant_tooltip(item, display);
             body = body.push(surface(details, Surface::Detail).height(Length::FillPortion(2)));
         }
         let mut window = stack![body.height(Fill)];
@@ -149,20 +156,23 @@ impl<'a> BagActions<'a> {
             _ => "",
         };
         let label = if bulk["nxt"] == true {
-            "Getting ready"
+            tr("Getting ready").to_owned()
         } else {
-            "A  Disenchant"
+            display.command_label(Face::A, "{button}  Disenchant")
         };
-        let back = if bulk["stop"] == true {
-            "B  Stop"
-        } else {
-            "B  Close"
-        };
+        let back = display.command_label(
+            Face::B,
+            if bulk["stop"] == true {
+                "{button}  Stop"
+            } else {
+                "{button}  Close"
+            },
+        );
         let footer = row![
             note(tr(status)).width(Fill),
-            self.disenchant_button(label, selected.map(Action::Disenchant)),
+            self.disenchant_button(&label, selected.map(Action::Disenchant)),
             self.disenchant_button(
-                back,
+                &back,
                 bulk["ask"]
                     .is_null()
                     .then_some(Action::Back(Mode::Disenchant))
@@ -178,7 +188,12 @@ impl<'a> BagActions<'a> {
         )
     }
 
-    fn loot_window(&self, loot: &Value, art: &Art) -> Option<Column<'a, Message>> {
+    fn loot_window(
+        &self,
+        loot: &Value,
+        art: &Art,
+        display: Display,
+    ) -> Option<Column<'a, Message>> {
         let drops: Vec<_> = rows(&loot["items"], 20)
             .filter(|drop| icon_id(&drop["i"]).is_some())
             .collect();
@@ -207,21 +222,21 @@ impl<'a> BagActions<'a> {
             );
         }
         let label = if loot["taking"] == true {
-            "Looting…"
+            tr("Looting…").to_owned()
         } else {
-            "A  Loot All"
+            display.command_label(Face::A, "{button}  Loot All")
         };
         Some(
             column![
                 heading(tr("Items")).size(21),
                 pane_scroll(items).height(height),
-                self.disenchant_button(label, Some(Action::LootAll))
+                self.disenchant_button(&label, Some(Action::LootAll))
             ]
             .spacing(10),
         )
     }
 
-    fn disenchant_tooltip(&self, item: &Value) -> Pane<'a> {
+    fn disenchant_tooltip(&self, item: &Value, display: Display) -> Pane<'a> {
         let bulk = &self.ctl["bulk"];
         let tip = &self.ctl["tip"];
         let mut own = column![].spacing(3);
@@ -241,13 +256,14 @@ impl<'a> BagActions<'a> {
             }
             details = details.push(pane_scroll(equipped).id(scrollable::Id::new(TIP)));
         } else if rows(&tip["cmp"], 1).next().is_some() {
-            details = details.push(note(tr("Hold X to compare")).color(GOLD));
+            details = details
+                .push(note(display.command_label(Face::X, "Hold {button} to compare")).color(GOLD));
         }
         details.into()
     }
 
-    fn disenchant_button(&self, label: &'static str, command: Option<Action>) -> Pane<'a> {
-        let face = action(text(tr(label)).size(16), false);
+    fn disenchant_button(&self, label: &str, command: Option<Action>) -> Pane<'a> {
+        let face = action(text(label.to_owned()).size(16), false);
         match command.and_then(|action| self.command(action)) {
             Some(message) => confirm_button(face, message),
             None => face.into(),

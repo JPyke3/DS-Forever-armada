@@ -5,6 +5,7 @@ use iced::widget::{Column, Row, Space, column, container, row, text};
 use iced::{Color, Fill};
 use serde_json::Value;
 
+use crate::companion::controller::{Display, Face};
 use crate::input_controls::{
     InputControls,
     bags::{
@@ -58,12 +59,15 @@ impl<'a> BagActions<'a> {
         self.mode.is_some() && self.ctl["trash"] == true
     }
 
-    pub fn trash_button(&self) -> Pane<'a> {
+    pub fn trash_button(&self, display: Display) -> Pane<'a> {
         let active = self.trash_active();
         let (label, command) = if active && !self.modal() {
-            ("B  Done", Action::Back(Mode::Trash))
+            (
+                display.command_label(Face::B, "{button}  Done"),
+                Action::Back(Mode::Trash),
+            )
         } else {
-            ("Trash", Action::EnterTrash)
+            (tr("Trash").to_owned(), Action::EnterTrash)
         };
         let focused = self.ctl["bar"]["k"] == "trash";
         let bar = |width, height| {
@@ -78,7 +82,7 @@ impl<'a> BagActions<'a> {
         let can = column![bar(6, 2), bar(16, 2), bar(12, 10)]
             .spacing(1)
             .align_x(iced::Alignment::Center);
-        let face = action(row![can, text(tr(label)).size(14)].spacing(6), false).style(
+        let face = action(row![can, text(label).size(14)].spacing(6), false).style(
             move |theme, status| {
                 let mut style = skin::button_style(
                     theme,
@@ -131,12 +135,12 @@ impl<'a> BagActions<'a> {
         self.select(bag, slot)
     }
 
-    pub fn button(&self, label: &'static str, command: Action) -> Pane<'a> {
+    pub fn button(&self, label: impl AsRef<str>, command: Action) -> Pane<'a> {
         self.control(label, self.command(command))
     }
 
-    fn control(&self, label: &'static str, message: Option<Message>) -> Pane<'a> {
-        let face = action(text(tr(label)).size(14), false);
+    fn control(&self, label: impl AsRef<str>, message: Option<Message>) -> Pane<'a> {
+        let face = action(text(tr(label.as_ref()).to_owned()).size(14), false);
         match message {
             Some(message) => press(face, message).into(),
             None => face.into(),
@@ -186,7 +190,12 @@ impl<'a> BagActions<'a> {
         self.item(self.cursor()?)
     }
 
-    pub fn inspect(&self, mut card: Column<'a, Message>, row: &'a Value) -> Column<'a, Message> {
+    pub fn inspect(
+        &self,
+        mut card: Column<'a, Message>,
+        row: &'a Value,
+        display: Display,
+    ) -> Column<'a, Message> {
         if self.cursor() == Slot::parse(row) {
             card = card.push_maybe(item_tip::card(
                 &self.ctl["tip"],
@@ -199,7 +208,10 @@ impl<'a> BagActions<'a> {
             return card;
         };
         if self.mode == Some(Mode::Trash) {
-            return card.push(self.button("A  Destroy", Action::RequestDestroy(item)));
+            return card.push(self.button(
+                display.command_label(Face::A, "{button}  Destroy"),
+                Action::RequestDestroy(item),
+            ));
         }
         let mut buttons = Row::new().spacing(7);
         if let Some(right) = RightClick::of(row, &self.doc["ctx"]) {

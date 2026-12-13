@@ -1319,8 +1319,7 @@ impl Dashboard {
                 };
             }
             if docks.bag_dock == Some(pane) {
-                let strip =
-                    self.bag_strip(&fields["bags"], scale, controller.glyphs, preview.is_some());
+                let strip = self.bag_strip(&fields["bags"], scale, controller, preview.is_some());
                 panel = panel.push(self.widget(strip, Widget::Bags, mode, scale));
             }
             panel

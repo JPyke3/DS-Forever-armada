@@ -389,7 +389,7 @@ impl Wheel {
         };
         let entry = &self.entries().1[i];
         let choice = |face, caption, button_id| {
-            let badge = companion.controller.display().glyphs.badge(face);
+            let badge = companion.controller.display().command_badge(face);
             focus::confirm_button(
                 button(
                     text(format!("{}   {}", badge.symbol, tr(caption)))
@@ -562,12 +562,12 @@ impl canvas::Program<Message> for View<'_> {
         };
         label(&mut frame, wheel.name(), 36.0 * scale, 36.0, colors.accent);
         label(&mut frame, title, 77.0 * scale, 24.0, colors.text);
-        let glyphs = self.companion.controller.display().glyphs;
+        let display = self.companion.controller.display();
         let help = format!(
             "{}  {}       {}  {}",
-            glyphs.badge(Face::A).symbol,
+            display.command_badge(Face::A).symbol,
             tr("Select"),
-            glyphs.badge(Face::B).symbol,
+            display.command_badge(Face::B).symbol,
             tr("Back")
         );
         let detail = if !wheel.note.is_empty() {

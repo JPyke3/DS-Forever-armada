@@ -1,5 +1,5 @@
 use super::*;
-use crate::companion::controller::{Face, Glyphs};
+use crate::companion::controller::{Display, Face};
 use iced::widget::{Space, column, slider};
 use iced::{
     Alignment::Center, Border, Font, Radians, Shadow, Vector, font::Weight, gradient::Linear,
@@ -139,11 +139,11 @@ fn action_icon<'a>(art: &Art, icon: &'static str, size: u16) -> Pane<'a> {
 }
 
 impl Cursor {
-    fn shortcuts<'a>(&self, g: &Guide, glyphs: Glyphs) -> Row<'a, Message> {
+    fn shortcuts<'a>(&self, g: &Guide, display: Display) -> Row<'a, Message> {
         let mut controls = row![].spacing(8).align_y(Center);
         if g.steps > 0 && !matches!(self.mode, Mode::Steps { .. }) {
             controls = controls.push(shortcut(
-                glyphs.badge(Face::X),
+                display.command_badge(Face::X),
                 "All steps",
                 self.browse(self.step().or(self.shown).unwrap_or(1)),
             ));
@@ -153,7 +153,7 @@ impl Cursor {
         } else {
             ("Actions", self.group(Group::Step))
         };
-        controls.push(shortcut(glyphs.badge(Face::Y), label, action))
+        controls.push(shortcut(display.command_badge(Face::Y), label, action))
     }
 
     fn book_line<'a>(&self, g: &Guide) -> Pane<'a> {
@@ -229,7 +229,7 @@ impl Cursor {
         &self,
         ps: &Polestar,
         g: &Guide,
-        glyphs: Option<Glyphs>,
+        display: Option<Display>,
         inline: Option<&'a TerrainView>,
     ) -> Pane<'a> {
         static SKY: LazyLock<Handle> = LazyLock::new(|| {
@@ -275,7 +275,7 @@ impl Cursor {
             }),
             container(
                 column![container(list_scroll(page).height(Length::Shrink)).center_y(Fill)]
-                    .push_maybe(glyphs.map(|pad| {
+                    .push_maybe(display.map(|pad| {
                         container(self.shortcuts(g, pad))
                             .padding([10, 14])
                             .center_x(Fill)
@@ -307,10 +307,10 @@ impl Cursor {
         ps: &Polestar,
         g: &Guide,
         art: &Art,
-        glyphs: Option<Glyphs>,
+        display: Option<Display>,
         inline: bool,
     ) -> Pane<'a> {
-        let tabs = glyphs.map(|_| {
+        let tabs = display.map(|_| {
             let mut tabs = row![caption("LB")].align_y(Center).spacing(4);
             for choice in Group::ALL {
                 tabs = tabs.push(section_tab(
@@ -374,9 +374,9 @@ impl Cursor {
                             .color(CREAM)
                             .shaping(text::Shaping::Advanced),
                     )
-                    .push_maybe(
-                        glyphs.map(|pad| shortcut(pad.badge(Face::A), "Open", item.action.clone())),
-                    );
+                    .push_maybe(display.map(|pad| {
+                        shortcut(pad.command_badge(Face::A), "Open", item.action.clone())
+                    }));
                 item.action
             } else {
                 Action::Guide(Self {
@@ -406,7 +406,7 @@ impl Cursor {
             container(details(container(detail).center_x(Fill)).height(Length::Shrink))
                 .center_y(Fill)
         ]
-        .push_maybe(glyphs.map(|pad| container(self.shortcuts(g, pad)).center_x(Fill)))
+        .push_maybe(display.map(|pad| container(self.shortcuts(g, pad)).center_x(Fill)))
         .width(Length::FillPortion(49))
         .height(Fill);
         column![]
@@ -777,7 +777,7 @@ impl Cursor {
         &self,
         ps: &Polestar,
         art: &Art,
-        glyphs: Option<Glyphs>,
+        display: Option<Display>,
         map: &'a TerrainView,
         inline: bool,
     ) -> Pane<'a> {
@@ -788,10 +788,10 @@ impl Cursor {
             Mode::Current => self.current(
                 ps,
                 g,
-                glyphs,
+                display,
                 (inline && self.shown.is_some()).then_some(map),
             ),
-            Mode::Actions(group) => self.actions(group, ps, g, art, glyphs, inline),
+            Mode::Actions(group) => self.actions(group, ps, g, art, display, inline),
             mode => {
                 let label = match mode {
                     Mode::Steps { .. } => "All steps",
@@ -808,15 +808,18 @@ impl Cursor {
                     _ => "Polestar",
                 };
                 let mut header = row![].spacing(12).align_y(Center);
-                if let (Some(glyphs), Some(back)) = (glyphs, self.back()) {
-                    header =
-                        header.push(shortcut(glyphs.badge(Face::B), "Back", Action::Guide(back)));
+                if let (Some(display), Some(back)) = (display, self.back()) {
+                    header = header.push(shortcut(
+                        display.command_badge(Face::B),
+                        "Back",
+                        Action::Guide(back),
+                    ));
                 }
                 header = header.push(title_text(tr(label), 23).color(GOLDEN).width(Fill));
-                if let Some(glyphs) = glyphs
+                if let Some(display) = display
                     && matches!(mode, Mode::Steps { .. })
                 {
-                    header = header.push(self.shortcuts(g, glyphs));
+                    header = header.push(self.shortcuts(g, display));
                 }
                 let content: Pane<'a> = match mode {
                     Mode::Steps { step, .. } => self.step_list(ps, g, step),

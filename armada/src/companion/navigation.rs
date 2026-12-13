@@ -634,7 +634,7 @@ impl Companion {
             _ => Commands::new("Select", if back { "Back" } else { "Home" }, "", ""),
         };
         let command = |face, label: &'static str, press| {
-            let badge = self.controller.display().glyphs.badge(face);
+            let badge = self.controller.display().command_badge(face);
             let mark = ButtonGlyph::Face(badge).view(45. * scale);
             let prompt = row![
                 mark,

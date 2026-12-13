@@ -67,7 +67,7 @@ pub(in crate::companion) fn combat(world: &World) -> bool {
         || fields["hub"]["combat"] == true
 }
 
-fn binding(keys: &Value, unit: u8) -> Option<&'static str> {
+fn binding(keys: &Value, unit: u8, display: controller::Display) -> Option<&'static str> {
     if !keys.is_object() {
         return Some(["↑", "→", "↓", "←"][usize::from(unit) - 1]);
     }
@@ -76,11 +76,7 @@ fn binding(keys: &Value, unit: u8) -> Option<&'static str> {
         "PADDRIGHT" => Some("→"),
         "PADDDOWN" => Some("↓"),
         "PADDLEFT" => Some("←"),
-        "PAD1" => Some("A"),
-        "PAD2" => Some("B"),
-        "PAD3" => Some("X"),
-        "PAD4" => Some("Y"),
-        _ => None,
+        key => controller::Face::for_key(key).map(|face| display.command_badge(face).symbol),
     }
 }
 
@@ -98,6 +94,7 @@ impl Plan {
         expanded: bool,
         quest_height: Option<f32>,
         bag_detail: bool,
+        display: controller::Display,
     ) -> Self {
         let (w, h) = (viewport.width, viewport.height);
         let mut plan = Self::default();
@@ -147,7 +144,7 @@ impl Plan {
             && geo.on
             && world.fields["party"]["on"] == true
         {
-            plan.party(geo, &world.fields, viewport);
+            plan.party(geo, &world.fields, viewport, display);
         }
         plan
     }
@@ -164,7 +161,13 @@ impl Plan {
         });
     }
 
-    fn party(&mut self, geo: &PartyGeo, fields: &Value, viewport: Size) {
+    fn party(
+        &mut self,
+        geo: &PartyGeo,
+        fields: &Value,
+        viewport: Size,
+        display: controller::Display,
+    ) {
         let party = &fields["party"];
         if geo.width <= 0. || geo.height <= 0. {
             return;
@@ -219,7 +222,7 @@ impl Plan {
                 unit,
                 health,
                 power,
-                glyph: binding(&fields["lbmap"], unit),
+                glyph: binding(&fields["lbmap"], unit, display),
                 selected: selected == Some(row.unit.as_str()),
                 target: geo.target.as_deref() == Some(&row.unit),
                 live: party["aside"].is_null() || party["fight"] == true,
@@ -287,6 +290,7 @@ mod tests {
             false,
             None,
             true,
+            controller::State::new().display(),
         );
         let rows: Vec<_> = plan
             .layers
@@ -304,10 +308,11 @@ mod tests {
 
     #[test]
     fn reported_shortcuts_replace_defaults_including_unbound_units() {
-        assert_eq!(binding(&Value::Null, 3), Some("↓"));
+        let display = controller::State::new().display();
+        assert_eq!(binding(&Value::Null, 3, display), Some("↓"));
         let reported = json!({"p3":"PADDLEFT"});
-        assert_eq!(binding(&reported, 3), Some("←"));
-        assert_eq!(binding(&reported, 4), None);
+        assert_eq!(binding(&reported, 3, display), Some("←"));
+        assert_eq!(binding(&reported, 4, display), None);
     }
 
     #[test]
@@ -325,6 +330,7 @@ mod tests {
                 false,
                 Some(120.),
                 false,
+                controller::State::new().display(),
             );
             let hidden = |dock| plan.layers.iter().find(|l| l.dock == dock).unwrap().covered;
             assert_eq!((hidden(Dock::Map), hidden(Dock::Chat)), (map, chat));

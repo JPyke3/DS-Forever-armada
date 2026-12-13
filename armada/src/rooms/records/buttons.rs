@@ -1,5 +1,5 @@
 use super::{Art, PAD_POSITIONS, button_name, cast_belt, cast_slot_name, pad_badge};
-use crate::companion::controller::{Display, skills};
+use crate::companion::controller::{Display, Face, skills};
 use crate::input_controls::{
     InputControls,
     spellbook::{BarLayer, BarSlot, BarTarget, Edit, Side, Situation, SpellAction},
@@ -371,11 +371,14 @@ impl<'a> Editor<'a> {
         if b && self.set == 1 && (combat || party) {
             detail = detail.push(
                 self.control(
-                    text(tr(if party {
-                        "Hold B to leave Party mode."
-                    } else {
-                        "Hold B to return Home."
-                    }))
+                    text(self.display.command_label(
+                        Face::B,
+                        if party {
+                            "Hold {button} to leave Party mode."
+                        } else {
+                            "Hold {button} to return Home."
+                        },
+                    ))
                     .size(15),
                     self.focus == Focus::Skill(Side::Alternate),
                     None,
@@ -401,7 +404,11 @@ impl<'a> Editor<'a> {
             if !(b && side == Side::Alternate)
                 && (party || combat || side == Side::Alternate || slot["kind"] != "fixed")
             {
-                controls = controls.push(self.choice("A · Bind", false, Edit::Bind(side)));
+                controls = controls.push(self.choice(
+                    &self.display.command_label(Face::A, "{button} · Bind"),
+                    false,
+                    Edit::Bind(side),
+                ));
             }
             if !party
                 && !matches!(
@@ -410,7 +417,11 @@ impl<'a> Editor<'a> {
                 )
                 && (!combat || slot["kind"] == "combat")
             {
-                controls = controls.push(self.choice("Y · Move", false, Edit::Move));
+                controls = controls.push(self.choice(
+                    &self.display.command_label(Face::Y, "{button} · Move"),
+                    false,
+                    Edit::Move,
+                ));
             }
             detail = detail.push(controls.push(self.choice("Back", false, Edit::Back)));
         } else if matches!(self.focus, Focus::Gear(_)) {
@@ -464,9 +475,18 @@ impl<'a> Editor<'a> {
                 .push(note(tr_format("Moving slot {slot}", &[("slot", &from)])))
                 .push(note(tr("Select a destination to move or swap.")));
         } else if let Some(edit) = self.bar_edit(slot) {
-            let mut actions = row![self.choice("A · Bind", false, edit)].spacing(6);
+            let mut actions = row![self.choice(
+                &self.display.command_label(Face::A, "{button} · Bind"),
+                false,
+                edit
+            )]
+            .spacing(6);
             if entry.is_some() {
-                actions = actions.push(self.choice("X · Move", false, Edit::Move));
+                actions = actions.push(self.choice(
+                    &self.display.command_label(Face::X, "{button} · Move"),
+                    false,
+                    Edit::Move,
+                ));
             }
             detail = detail.push(actions);
         } else {
@@ -749,11 +769,17 @@ impl<'a> Editor<'a> {
                 .spacing(4)
             };
         if self.pos == 7 {
-            left = left.push(self.control(
-                text(tr("Hold B to return Home.")).size(15),
-                self.cursor.row == Some(1),
-                None,
-            ));
+            left = left.push(
+                self.control(
+                    text(
+                        self.display
+                            .command_label(Face::B, "Hold {button} to return Home."),
+                    )
+                    .size(15),
+                    self.cursor.row == Some(1),
+                    None,
+                ),
+            );
         } else if is_alt {
             left = left.push(line(
                 "Second action",

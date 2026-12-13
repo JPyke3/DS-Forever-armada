@@ -1,5 +1,6 @@
 pub(super) mod browse;
 
+use crate::companion::controller::{self, Face};
 use crate::input_controls::{
     InputControls,
     bags::{Action, Item},
@@ -283,9 +284,10 @@ pub(super) fn bags<'a>(
     art: &Art,
     state: &'a BagState,
     controls: Option<&'a InputControls>,
+    display: controller::Display,
 ) -> Bags<'a> {
     let actions = BagActions::new(fields, controls);
-    if let Some(grid) = actions.disenchant(art) {
+    if let Some(grid) = actions.disenchant(art, display) {
         return Bags {
             header: column![],
             grid,
@@ -425,7 +427,8 @@ pub(super) fn bags<'a>(
                     }
                     let selected = selected == Some((id, slot));
                     if selected && !grouped_view && !actions.modal() {
-                        inspection = Some(item_card(&actions, item, Message::BagItem(None)));
+                        inspection =
+                            Some(item_card(&actions, item, Message::BagItem(None), display));
                     }
                     hint(
                         press(
@@ -526,11 +529,14 @@ pub(super) fn bags<'a>(
                     row(buttons).spacing(4).wrap(),
                     search,
                     if trash && !actions.modal() {
-                        actions.button("Y  Suggested", Action::Suggested)
+                        actions.button(
+                            display.command_label(Face::Y, "{button}  Suggested"),
+                            Action::Suggested,
+                        )
                     } else {
                         actions.button("Sort", Action::Sort)
                     },
-                    actions.trash_button(),
+                    actions.trash_button(display),
                 ]
                 .push_maybe(
                     (!trash && doc["de"].is_object())
@@ -595,7 +601,12 @@ fn stack_size(item: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn item_card<'a>(actions: &BagActions<'a>, item: &'a Value, close: Message) -> Column<'a, Message> {
+fn item_card<'a>(
+    actions: &BagActions<'a>,
+    item: &'a Value,
+    close: Message,
+    display: controller::Display,
+) -> Column<'a, Message> {
     let details = [
         if item["cls"] == 12 || item["itype"] == "Quest" {
             String::new()
@@ -619,7 +630,7 @@ fn item_card<'a>(actions: &BagActions<'a>, item: &'a Value, close: Message) -> C
     for (line, tint) in quest_lines(item, actions.doc) {
         add_text(&mut card, line, tint);
     }
-    actions.inspect(card, item)
+    actions.inspect(card, item, display)
 }
 
 fn inspect<'a>(
