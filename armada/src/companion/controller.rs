@@ -711,8 +711,11 @@ mod tests {
     #[test]
     fn start_ring_back_prompt_matches_the_physical_spell_wing() {
         let profile = tempfile::tempdir().unwrap();
-        fs::write(profile.path().join("controller.json"), r#"{"glyphs":"nintendo"}"#)
-            .unwrap();
+        fs::write(
+            profile.path().join("controller.json"),
+            r#"{"glyphs":"nintendo"}"#,
+        )
+        .unwrap();
         let mut app = in_world_companion(profile.path());
         app.controller.thor = true;
 
