@@ -1,13 +1,19 @@
 use super::*;
 use crate::companion::controller::{Face, Glyphs};
 use iced::widget::{Space, column, slider};
-use iced::{Alignment::Center, Border, Radians, gradient::Linear};
+use iced::{
+    Alignment::Center, Border, Font, Radians, Shadow, Vector, font::Weight, gradient::Linear,
+};
 
-const GOLDEN: Color = Color::from_rgb(0.95, 0.8, 0.51);
-const CREAM: Color = Color::from_rgb(0.96, 0.92, 0.84);
-const BLUE: Color = Color::from_rgb(0.60, 0.88, 0.93);
-const GREEN: Color = Color::from_rgb(0.66, 0.81, 0.59);
-const DIM: Color = Color::from_rgb(0.77, 0.71, 0.63);
+const GOLDEN: Color = iced::color!(0xffdd93);
+const CREAM: Color = iced::color!(0xfff3d7);
+const BLUE: Color = iced::color!(0x95dfea);
+const GREEN: Color = iced::color!(0x92dfa6);
+const DIM: Color = iced::color!(0xd1bc94);
+const SEMIBOLD: Font = Font {
+    weight: Weight::Semibold,
+    ..Font::DEFAULT
+};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Style {
@@ -54,8 +60,9 @@ fn clickable<'a>(button: Button<'a, Message>, action: Action) -> Pane<'a> {
 
 fn caption<'a>(label: impl Into<String>) -> Text<'a> {
     text(label.into().to_uppercase())
-        .size(12)
-        .color(GOLDEN)
+        .size(13)
+        .font(SEMIBOLD)
+        .color(color("#ffe3a5"))
         .shaping(text::Shaping::Advanced)
 }
 
@@ -94,33 +101,40 @@ fn toggle<'a>(on: bool) -> Pane<'a> {
 }
 
 fn action_icon<'a>(art: &Art, icon: &'static str, size: u16) -> Pane<'a> {
-    let picture: Pane<'a> = match icon {
-        "book" => art.kit("icon_spellbook"),
-        "map" => art.kit("icon_map"),
-        "list" | "note" => art.kit("plate_quest"),
+    let picture = match icon {
+        "book" | "list" => art.kit("icon_quests"),
+        "more" | "plus" => art.kit("icon_spellbook"),
+        "map" | "route" | "skip" | "back" => art.kit("icon_map"),
+        "note" => art.icon(Some(134327)).or_else(|| art.kit("icon_chat")),
+        "layers" | "search" => art.kit("icon_groupfinder"),
         "gear" | "sliders" => art.kit("icon_settings"),
-        "pin" => art.kit("map_pin"),
-        "pause" => art.kit("ready_waiting"),
+        "pin" => art.kit("icon_professions"),
+        "pause" | "play" => art.kit("icon_calendar"),
+        "check" => art.kit("icon_turnin"),
         _ => None,
-    }
-    .map_or_else(
-        || mark(icon, GOLDEN, f32::from(size) * 0.68).into(),
-        |image| image_at(image, size).into(),
-    );
+    };
+    let fallback = picture.is_none();
+    let picture: Pane<'a> = match picture {
+        Some(handle) => image_at(skin::icon::framed(handle), size).into(),
+        None => mark(icon, GOLDEN, f32::from(size) * 0.62).into(),
+    };
     container(picture)
-        .center_x(size + 2)
-        .center_y(size + 2)
-        .style(|_| {
+        .center(size)
+        .style(move |_| {
             container::Style::default()
                 .background(color("#171618"))
                 .border(
                     Border::default()
                         .color(color("#ac8e59"))
-                        .rounded(6)
-                        .width(1.),
+                        .rounded(f32::from(size) * 0.14)
+                        .width(if fallback { 1. } else { 0. }),
                 )
+                .shadow(Shadow {
+                    color: Color::BLACK.scale_alpha(0.6),
+                    offset: Vector::new(0., 3.),
+                    blur_radius: 7.,
+                })
         })
-        .clip(true)
         .into()
 }
 
@@ -148,14 +162,15 @@ impl Cursor {
                 "{} ⌄",
                 g.title.as_deref().unwrap_or(tr("Choose guide"))
             ))
-            .size(16)
+            .size(15)
+            .font(SEMIBOLD)
             .color(BLUE)
             .width(Fill)
             .shaping(text::Shaping::Advanced),
             Style::Plain,
             false,
         )
-        .padding([6, 4])
+        .padding([11, 0])
         .width(Fill);
         let arrow = |next| {
             let action = self.navigate(g, next);
@@ -166,12 +181,11 @@ impl Cursor {
             };
             clickable(
                 control(
-                    container(title_text(if next { "›" } else { "‹" }, 26).color(tint))
-                        .center_x(32),
+                    container(title_text(if next { "›" } else { "‹" }, 29).color(tint)).center(41),
                     Style::Plain,
                     false,
                 )
-                .padding(3),
+                .padding([0, 2]),
                 action,
             )
         };
@@ -181,7 +195,6 @@ impl Cursor {
             arrow(true)
         ]
         .align_y(Center)
-        .spacing(4)
         .into()
     }
 
@@ -191,7 +204,7 @@ impl Cursor {
         } else if g.tool(Tool::Pause).is_some_and(|t| t.value == Some(1)) {
             tr("Paused").into()
         } else if let Some(live) = g.live.filter(|live| Some(*live) != self.shown) {
-            format!("{} {live}", tr("Live step"))
+            format!("{} · {} {live}", tr("Preview"), tr("Live step"))
         } else if g.complete {
             tr("Guide complete").into()
         } else if let Some(level) = g.gate {
@@ -222,7 +235,7 @@ impl Cursor {
         static SKY: LazyLock<Handle> = LazyLock::new(|| {
             Handle::from_bytes(include_bytes!("../../../../art/polestar-sky.jpg").as_slice())
         });
-        let mut page = column![self.book_line(g)].spacing(10).padding([18, 14]);
+        let mut page = column![self.book_line(g)].spacing(10).padding([17, 21]);
         if let Some(step) = self.shown {
             page = page.push(self.objectives_view(ps, g, step, inline.is_some()));
         } else {
@@ -238,14 +251,30 @@ impl Cursor {
                 .push(note(self.status(ps, g)))
                 .push(self.item_list(self.items(ps, g)));
         }
-        let journal = stack![
+        let opacity = g
+            .tool(Tool::Opacity)
+            .and_then(|tool| tool.value)
+            .unwrap_or(20)
+            .clamp(6, 20) as f32
+            / 20.;
+        let sky = column![
             image(SKY.clone())
                 .content_fit(ContentFit::Cover)
                 .width(Fill)
-                .height(Fill)
-                .opacity(0.55_f32),
+                .height(Length::FillPortion(65))
+                .opacity(0.38 * opacity),
+            Space::with_height(Length::FillPortion(35))
+        ];
+        let journal = stack![
+            container(sky).width(Fill).height(Fill).style(|_| {
+                container::Style::default().background(
+                    Linear::new(Radians(std::f32::consts::FRAC_PI_2))
+                        .add_stop(0., color("#141a1d"))
+                        .add_stop(1., color("#13171c")),
+                )
+            }),
             container(
-                column![list_scroll(page)]
+                column![container(list_scroll(page).height(Length::Shrink)).center_y(Fill)]
                     .push_maybe(glyphs.map(|pad| {
                         container(self.shortcuts(g, pad))
                             .padding([10, 14])
@@ -257,17 +286,19 @@ impl Cursor {
             .width(Fill)
             .style(|_| container::Style::default().background(
                 Linear::new(Radians(std::f32::consts::PI))
-                    .add_stop(0., color("#091719").scale_alpha(0.45))
-                    .add_stop(0.5, color("#101519").scale_alpha(0.95))
-                    .add_stop(1., color("#101216"))
+                    .add_stop(0., color("#161718").scale_alpha(0.06))
+                    .add_stop(0.82, color("#13161b"))
             ))
         ]
         .width(Fill)
         .height(Fill);
-        match inline {
-            Some(map) => row![journal, self.inline(map)].height(Fill).into(),
-            None => journal.into(),
-        }
+        let body = row![journal].push_maybe(inline.map(|map| self.inline(map)));
+        column![
+            container(Space::new(Fill, 1))
+                .style(|_| container::Style::default().background(color("#ac8d53"))),
+            body.height(Fill)
+        ]
+        .into()
     }
 
     fn actions<'a>(
@@ -292,8 +323,11 @@ impl Cursor {
         });
         let items = self.items(ps, g);
         let selected = self.selected.min(items.len().saturating_sub(1));
-        let mut list = column![].spacing(2);
-        let mut detail = column![].align_x(Center).spacing(10).padding(12);
+        let mut list = column![];
+        let mut detail = column![]
+            .align_x(Center)
+            .spacing(11)
+            .padding(iced::Padding::from([10, 8]).left(20));
         if items.is_empty() {
             list = list.push(note(tr("No available choices reported by Polestar.")));
         }
@@ -306,21 +340,37 @@ impl Cursor {
                 }
                 _ => "",
             };
-            let face =
-                column![title_text(&item.label, 19).color(if active { GOLDEN } else { CREAM })]
-                    .push_maybe(
-                        (!hint.is_empty()).then(|| text(hint.to_owned()).color(DIM).size(14)),
-                    )
-                    .spacing(2)
-                    .width(Fill);
+            let face = column![
+                title_text(&item.label, 20)
+                    .line_height(1.05)
+                    .color(if active {
+                        color("#ffe1a0")
+                    } else {
+                        CREAM.scale_alpha(0.81)
+                    })
+            ]
+            .push_maybe((!hint.is_empty()).then(|| {
+                text(hint.to_owned())
+                    .color(color("#ded5c7").scale_alpha(if active { 1. } else { 0.81 }))
+                    .size(13)
+            }))
+            .spacing(4)
+            .width(Fill);
             let target = if active {
                 detail = detail
-                    .push(action_icon(art, item.icon, 72))
-                    .push_maybe((!hint.is_empty()).then(|| caption(hint)))
-                    .push(title_text(item.label, 24).color(GOLDEN))
+                    .push(action_icon(art, item.icon, 84))
+                    .push_maybe((!hint.is_empty()).then(|| caption(hint).center()))
+                    .push(
+                        title_text(item.label, 25)
+                            .color(GOLDEN)
+                            .center()
+                            .line_height(1.05),
+                    )
                     .push(
                         text(item.description)
-                            .size(17)
+                            .size(16)
+                            .center()
+                            .line_height(1.4)
                             .color(CREAM)
                             .shaping(text::Shaping::Advanced),
                     )
@@ -336,100 +386,127 @@ impl Cursor {
             };
             list = list.push(clickable(
                 choice_row(
-                    row![action_icon(art, item.icon, 40), face]
-                        .spacing(12)
-                        .align_y(Center),
+                    row![
+                        container(action_icon(art, item.icon, if active { 50 } else { 44 }))
+                            .center(50),
+                        face
+                    ]
+                    .spacing(10)
+                    .align_y(Center),
                     active,
-                ),
+                )
+                .padding(iced::Padding::from([10.5, 12.]).left(22)),
                 target,
             ));
         }
         if g.hidden {
             detail = detail.push(note(tr("Polestar windows are hidden on the top screen.")));
         }
-        let right = column![details(container(detail).center_x(Fill).padding([36, 0]))]
-            .push_maybe(glyphs.map(|pad| container(self.shortcuts(g, pad)).center_x(Fill)))
-            .width(Fill)
-            .height(Fill);
-        let accent = match group {
-            Group::Guides => color("#2b3440"),
-            Group::Step => color("#332930"),
-            Group::Map => color("#233336"),
-            Group::Tools => color("#352f2b"),
-        };
-        container(
-            column![]
-                .push_maybe(tabs)
-                .push(row![list_scroll(list), right].height(Fill).spacing(10))
-                .padding(10)
-                .spacing(10)
-                .height(Fill),
-        )
-        .style(move |_| {
-            container::Style::default().background(
-                Linear::new(Radians(std::f32::consts::PI))
-                    .add_stop(0., accent)
-                    .add_stop(1., color("#111216")),
-            )
-        })
-        .into()
+        let right = column![
+            container(details(container(detail).center_x(Fill)).height(Length::Shrink))
+                .center_y(Fill)
+        ]
+        .push_maybe(glyphs.map(|pad| container(self.shortcuts(g, pad)).center_x(Fill)))
+        .width(Length::FillPortion(49))
+        .height(Fill);
+        column![]
+            .push_maybe(tabs)
+            .push(row![list_scroll(list).width(Length::FillPortion(51)), right].height(Fill))
+            .height(Fill)
+            .into()
     }
 
     fn item<'a>(&self, i: usize, item: Item, selected: bool) -> Pane<'a> {
-        let split = matches!(self.mode, Mode::Steps { .. });
+        let guide_row = matches!(self.mode, Mode::Guides | Mode::Browse { .. } | Mode::Paths);
+        let goal = self.mode == Mode::Current
+            && matches!(
+                item.icon,
+                "goal" | "tracked" | "done" | "swords" | "package"
+            );
+        let read_note = self.mode == Mode::Current && item.icon == "note";
         let style = match item.icon {
-            "tracked" => Style::Tracked,
+            "tracked" if !goal => Style::Tracked,
             _ if matches!(self.mode, Mode::Confirm(_)) => Style::Tile,
             _ => Style::Plain,
         };
         let tint = match item.icon {
             "done" | "fold" => GREEN,
-            "tracked" => BLUE,
+            "tracked" if !goal => BLUE,
             "reset" => color("#f0a18c"),
             "note" => BLUE,
             _ => CREAM,
         };
-        let mut line = row![].align_y(Center).spacing(9);
-        if matches!(item.action, Action::Command(Command::Tick { .. })) {
-            let check = if item.icon == "done" { "✓" } else { "" };
-            line = line.push(
-                container(
-                    text(check)
-                        .size(16)
-                        .color(GREEN)
-                        .shaping(text::Shaping::Advanced),
+        let mut line = row![].align_y(Center).spacing(if goal { 11 } else { 9 });
+        let tickable = matches!(item.action, Action::Command(Command::Tick { .. }));
+        if tickable || goal {
+            let glyph: Pane<'a> = if tickable {
+                text(if item.icon == "done" { "✓" } else { "" })
+                    .size(19)
+                    .color(GREEN)
+                    .shaping(text::Shaping::Advanced)
+                    .into()
+            } else {
+                mark(
+                    item.icon,
+                    if item.icon == "tracked" { BLUE } else { tint },
+                    17.,
                 )
-                .center_x(23)
-                .center_y(23)
-                .style(|_| {
+                .into()
+            };
+            line = line.push(container(glyph).center(if goal { 26 } else { 23 }).style(
+                move |_| {
+                    let edge = if selected {
+                        color("#d1ac65")
+                    } else {
+                        DIM.scale_alpha(0.5)
+                    };
                     container::Style::default()
-                        .border(Border::default().rounded(4).color(GOLDEN).width(1.))
-                }),
-            );
-        } else if !item.icon.is_empty() {
+                        .background(color("#0c0c0c").scale_alpha(0.73))
+                        .border(
+                            Border::default()
+                                .rounded(4)
+                                .color(edge)
+                                .width(if selected && tickable { 2. } else { 1. }),
+                        )
+                },
+            ));
+        } else if !item.icon.is_empty() && !read_note {
             line = line.push(mark(
                 item.icon,
                 if tint == CREAM { GOLDEN } else { tint },
                 18.,
             ));
         }
-        let size = if split || self.mode == Mode::Settings {
-            15
-        } else if self.mode == Mode::Current {
-            18
-        } else {
-            16
+        let (size, font) = match self.mode {
+            _ if read_note => (15, SEMIBOLD),
+            _ if guide_row => (19, skin::BOOK),
+            _ if goal => (
+                18,
+                Font {
+                    weight: Weight::Medium,
+                    ..Font::DEFAULT
+                },
+            ),
+            Mode::Current => (18, Font::DEFAULT),
+            Mode::Steps { .. } | Mode::Settings => (15, Font::DEFAULT),
+            _ => (16, Font::DEFAULT),
         };
         line = line.push(
-            text(item.label)
-                .color(tint)
-                .size(size)
-                .shaping(text::Shaping::Advanced)
-                .width(Fill),
+            text(if read_note {
+                format!("{} ›", item.label)
+            } else {
+                item.label
+            })
+            .color(tint)
+            .size(size)
+            .font(font)
+            .line_height(1.32)
+            .shaping(text::Shaping::Advanced)
+            .width(Fill),
         );
         match item.end {
             End::Text(s) => {
-                line = line.push(text(s).size(14).color(if style == Style::Tracked {
+                line = line.push(text(s).size(14).color(if item.icon == "tracked" {
                     BLUE
                 } else {
                     DIM
@@ -454,13 +531,28 @@ impl Cursor {
             }
             End::None => {}
         }
-        let padding = if self.mode == Mode::Settings { 5 } else { 6 };
-        let mut b = control(line, style, selected)
-            .width(Fill)
-            .padding([padding, 10]);
-        if matches!(self.mode, Mode::Confirm(_)) {
-            b = b.padding([9, 17]);
+        let b = if guide_row {
+            choice_row(line, selected)
+        } else if goal {
+            let divider = container(Space::new(Fill, 1)).style(|_| {
+                container::Style::default().background(color("#a78848").scale_alpha(0.3))
+            });
+            control(
+                column![divider, container(line).padding([14, 0])],
+                Style::Plain,
+                false,
+            )
+            .padding(0)
+        } else {
+            let padding = match self.mode {
+                _ if read_note => [10, 0],
+                Mode::Settings => [5, 10],
+                Mode::Confirm(_) => [9, 17],
+                _ => [6, 10],
+            };
+            control(line, style, selected).padding(padding)
         }
+        .width(Fill);
         let mut action = item.action;
         if let Action::Guide(cursor) = &mut action
             && let Some(previous) = &mut cursor.previous
@@ -502,7 +594,8 @@ impl Cursor {
         let mut items = self.items(ps, g);
         let fold = items.iter().position(|it| it.icon == "fold");
         let mut bar = row![
-            title_text(title, if split { 22 } else { 27 })
+            title_text(title, if split { 22 } else { 29 })
+                .line_height(1.05)
                 .color(GOLDEN)
                 .width(Fill)
         ]
@@ -524,7 +617,7 @@ impl Cursor {
             );
             bar = bar.push(clickable(button, item.action));
         }
-        let mut body = column![].spacing(9);
+        let mut body = column![].spacing(10);
         if split {
             body = body.push(caption(format!(
                 "{}  ·  {step} / {}",
@@ -538,11 +631,7 @@ impl Cursor {
         }
         body = body.push(bar);
         if !split {
-            body =
-                body.push(text(self.status(ps, g)).size(15).color(DIM))
-                    .push(container(Space::new(Fill, 1)).style(|_| {
-                        container::Style::default().background(GOLDEN.scale_alpha(0.25))
-                    }));
+            body = body.push(text(self.status(ps, g)).size(14).color(DIM));
         }
         if detail.is_none() {
             if !split
@@ -597,11 +686,9 @@ impl Cursor {
             };
             let mut line = row![
                 text(i.to_string()).width(32).size(14).color(GOLDEN),
-                text(title(ps, g, i))
-                    .size(14)
-                    .color(if i == step { BLUE } else { tint })
+                title_text(title(ps, g, i), 18)
+                    .color(if i == step { GOLDEN } else { tint })
                     .width(Fill)
-                    .shaping(text::Shaping::Advanced)
             ]
             .align_y(Center)
             .spacing(4);
@@ -610,19 +697,12 @@ impl Cursor {
             } else if matches!(status, Some(b'k' | b's')) {
                 line = line.push(mark("skip", DIM, 14.));
             }
-            let style = if i == step {
-                Style::Tracked
-            } else {
-                Style::Plain
-            };
-            list = list.push(press(
-                control(line, style, false).padding([7, 5]).width(Fill),
-                msg(self.browse(i)),
-            ));
+            list = list.push(press(choice_row(line, i == step), msg(self.browse(i))));
         }
         row![
             container(list_scroll(list)).width(Length::FillPortion(46)),
-            container(details(self.objectives_view(ps, g, step, false)))
+            container(details(self.objectives_view(ps, g, step, false)).height(Length::Shrink))
+                .center_y(Fill)
                 .width(Length::FillPortion(54))
         ]
         .spacing(9)
@@ -746,18 +826,23 @@ impl Cursor {
                             .get(&(g.stamp, step))
                             .and_then(|s| s.note.clone())
                             .unwrap_or_else(|| tr("Waiting for step details from WoW.").into());
-                        details(
-                            column![
-                                title_text(title(ps, g, step), 26),
-                                text(words)
-                                    .size(18)
-                                    .color(CREAM)
-                                    .shaping(text::Shaping::Advanced)
-                            ]
-                            .spacing(12)
-                            .padding(14),
-                        )
-                        .into()
+                        let note = column![
+                            caption(g.step_label(step)),
+                            title_text(title(ps, g, step), 26).color(GOLDEN),
+                            text(words)
+                                .size(17)
+                                .line_height(1.4)
+                                .color(CREAM)
+                                .shaping(text::Shaping::Advanced)
+                        ]
+                        .spacing(10)
+                        .width(Fill);
+                        let body = row![action_icon(art, "note", 67), note]
+                            .spacing(18)
+                            .padding(14);
+                        container(details(body).height(Length::Shrink))
+                            .center_y(Fill)
+                            .into()
                     }
                     Mode::Confirm(command) => self.confirm(ps, g, command),
                     _ => {

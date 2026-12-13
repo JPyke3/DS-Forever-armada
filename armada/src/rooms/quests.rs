@@ -142,9 +142,10 @@ fn choice_row<'a>(content: impl Into<Pane<'a>>, selected: bool) -> Button<'a, Me
             let background = if selected {
                 Some(
                     iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-                        .add_stop(0., GOLD)
-                        .add_stop(0.012, color("#6c4924"))
-                        .add_stop(1., color("#473628").scale_alpha(0.18))
+                        .add_stop(0.009, color("#ffe092"))
+                        .add_stop(0.01, color("#ad6b22").scale_alpha(0.4))
+                        .add_stop(0.72, color("#b27d2b").scale_alpha(0.33))
+                        .add_stop(1., color("#b27d2b").scale_alpha(0.))
                         .into(),
                 )
             } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
@@ -186,7 +187,22 @@ fn section_tab<'a>(label: &str, selected: bool, target: Action) -> Pane<'a> {
 }
 
 fn list_scroll<'a>(content: impl Into<Pane<'a>>) -> Scrollable<'a, Message> {
-    pane_scroll(content).id(Id::new("quests-list"))
+    scrollable(container(content).width(Fill))
+        .id(Id::new("quests-list"))
+        .width(Fill)
+        .height(Fill)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(3)
+                .scroller_width(3)
+                .margin(4),
+        ))
+        .style(|theme, status| {
+            let mut style = scrollable::default(theme, status);
+            style.vertical_rail.background = Some(color("#c0a475").scale_alpha(0.19).into());
+            style.vertical_rail.scroller.color = color("#e4b65a");
+            style
+        })
 }
 
 fn details<'a>(content: impl Into<Pane<'a>>) -> Scrollable<'a, Message> {
@@ -599,8 +615,8 @@ impl State {
         .style(|_| {
             container::Style::default().color(INK).background(
                 iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
-                    .add_stop(0., color("#302931"))
-                    .add_stop(1., color("#111216")),
+                    .add_stop(0., color("#302931").scale_alpha(0.72))
+                    .add_stop(1., color("#141417").scale_alpha(0.96)),
             )
         })
         .into()
@@ -770,7 +786,8 @@ fn log_view<'a>(doc: &Value, art: &Art, log: Log<'_>) -> Pane<'a> {
         previous_zone = &quest.zone;
         let mut face = column![
             heading(quest.title())
-                .size(21)
+                .font(skin::BOOK)
+                .size(20)
                 .color(color(quest_color(quest.source, doc)))
         ]
         .spacing(4)
@@ -807,14 +824,21 @@ fn log_view<'a>(doc: &Value, art: &Art, log: Log<'_>) -> Pane<'a> {
                     .height(4)
                     .style(|_| progress_bar::Style {
                         background: skin::INK.into(),
-                        bar: GOLD.into(),
+                        bar: color("#e4b65a").into(),
                         border: iced::Border::default(),
                     }),
             );
         }
+        let icon = art
+            .icon(icon_id(&quest.source["ic"]))
+            .or_else(|| art.kit("icon_quests"));
+        let picture: Pane<'a> = match icon {
+            Some(handle) => image_at(skin::icon::framed(handle), 42).into(),
+            None => heading("!").size(24).into(),
+        };
         list = list.push(press(
             choice_row(
-                row![heading("!").size(24), face]
+                row![picture, face]
                     .spacing(10)
                     .align_y(iced::Alignment::Center),
                 index == selected_index,
@@ -837,8 +861,12 @@ fn log_view<'a>(doc: &Value, art: &Art, log: Log<'_>) -> Pane<'a> {
 }
 
 fn quest_detail<'a>(quest: &Quest<'_>, doc: &Value, art: &Art) -> Column<'a, Message> {
-    let mut detail =
-        column![heading(quest.title()).color(color(quest_color(quest.source, doc)))].spacing(9);
+    let mut detail = column![
+        heading(quest.title())
+            .font(skin::BOOK)
+            .color(color(quest_color(quest.source, doc)))
+    ]
+    .spacing(9);
     add_text(
         &mut detail,
         joined([
@@ -941,7 +969,7 @@ fn quest_rewards<'a>(rewards: &Value, art: &Art) -> Option<Column<'a, Message>> 
             };
             let mut reward_row = row![].spacing(7).align_y(iced::Alignment::Center);
             if let Some(icon) = art.icon(icon_id(&reward["ic"])) {
-                reward_row = reward_row.push(image_at(icon, 32));
+                reward_row = reward_row.push(image_at(skin::icon::framed(icon), 32));
             }
             reward_row = reward_row.push(text(title).color(tint));
             if let Some(quantity) = count(&reward["c"]).filter(|n| *n > 1) {

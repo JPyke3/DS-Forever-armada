@@ -41,25 +41,30 @@ fn sheet<'a>(content: impl Into<Pane<'a>>) -> iced::widget::Container<'a, Messag
 fn button_row<'a>(icon: &'static str, label: &'static str, action: Action) -> Pane<'a> {
     press(
         button(
-            row![mark(icon, GOLD, 17.), text(tr(label)).size(15)]
+            row![mark(icon, color("#ffe4a3"), 17.), text(tr(label)).size(15)]
                 .spacing(7)
                 .align_y(Center),
         )
-        .padding([7, 11])
+        .padding([7, 10])
         .style(|_, status| button::Style {
             background: Some(
                 if status == button::Status::Hovered {
                     color("#373225")
                 } else {
-                    color("#101919")
+                    color("#19100a").scale_alpha(0.86)
                 }
                 .into(),
             ),
-            text_color: color("#ffebc1"),
+            text_color: color("#ffe4a3"),
             border: Border::default()
-                .rounded(6)
-                .color(color("#99784a"))
+                .rounded(5)
+                .color(color("#c9a765"))
                 .width(1.),
+            shadow: iced::Shadow {
+                color: Color::BLACK.scale_alpha(0.5),
+                offset: iced::Vector::new(0., 2.),
+                blur_radius: 4.,
+            },
             ..Default::default()
         }),
         msg(action),
@@ -148,10 +153,18 @@ impl Cursor {
             "Layers",
             Action::GuideMap(MapAction::Open(Origin::Guide, true)),
         );
-        sheet(stack![terrain, container(layers).padding(7)])
-            .padding(2)
+        let shade = container(iced::widget::Space::new(Fill, Fill)).style(|_| {
+            container::Style::default().background(
+                iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI))
+                    .add_stop(0., color("#201501").scale_alpha(0.13))
+                    .add_stop(0.35, Color::TRANSPARENT)
+                    .add_stop(1., color("#1d1102").scale_alpha(0.2)),
+            )
+        });
+        container(stack![terrain, shade, container(layers).padding(10)])
             .width(Fill)
             .height(Fill)
+            .style(|_| container::Style::default().background(color("#211a17")))
             .clip(true)
             .into()
     }

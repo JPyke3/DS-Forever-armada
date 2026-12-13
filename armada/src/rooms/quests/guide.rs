@@ -689,7 +689,7 @@ impl Cursor {
                 }
                 items.push(
                     Item::new(
-                        "map",
+                        "gear",
                         tr("Inline guide map"),
                         Action::GuideMap(MapAction::Inline),
                     )
