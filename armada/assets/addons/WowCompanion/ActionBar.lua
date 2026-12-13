@@ -614,7 +614,7 @@ end
 -- RT = rightBar; LT+RT = bottomBar), then the first override bar in pageUnit.overrideBars order
 -- (possess, stance) whose IsBarActivelyOverridingActionBar(base) is true replaces it. The
 -- targeting / shortcuts bars also sit in overrideBars, but here they are their own layers
--- (fr / ho / sc), picked on the app from LB / RB.
+-- (fr / ho / sc), picked from the shoulders.
 local function resolveAll(pu)
     local out = {}
     for _, key in ipairs(LAYERS) do out[key] = emptyLayer() end
@@ -648,6 +648,7 @@ local function resolveAll(pu)
         end
         if bar ~= nil then
             local btns = barButtons(bar)
+            local swapped = (key == "fr" or key == "ho") and btns[1] and field(bar, "faceLeftButton") == btns[1]
             local d = {}
             for p = 1, 8 do
                 local mode = "act"
@@ -659,7 +660,8 @@ local function resolveAll(pu)
                     mode = "fx"
                 end
                 local dd = describe(btns[p], p, mode)
-                local lv = LIVE[key] and LIVE[key][p]
+                if swapped then dd.targetPos = (p + 3) % 8 + 1 end
+                local lv = LIVE[key] and LIVE[key][dd.targetPos or p]
                 if lv and dd.btn ~= nil and (mode == "fx" or mode == "static") then
                     dd.live = lv                  -- structural in the layout; live look in hudS.F
                     dd.k, dd.e = "fixed", true
@@ -766,6 +768,7 @@ local function layoutButton(d)
     b.f = realStr(MS(btn, "GetName")) or ""
     b.fx = d.fx
     if b.k == "fixed" then
+        b.targetPos = d.targetPos
         if not (d.live and d.live:find("i", 1, true)) then b.i = iconOf(btn) end   -- live icons: hudS.F
         return b
     elseif b.k == "" then
@@ -2344,6 +2347,17 @@ local function liveIcon(d, hasTarget)
     return iconOf(d.btn)
 end
 
+local function lossOfControl(fn, id)
+    local info = S(fn, id)
+    if type(info) == "table" and tfield(info, "isActive") == true then return 1 end
+end
+
+local function itemState(id)
+    local count = num(S(api("C_Item", "GetItemCount") or _G.GetItemCount, id))
+    local u = S(api("C_Item", "IsUsableItem") or _G.IsUsableItem, id)
+    return { cnt = count, u = (u == true or u == false) and bit01(u) or nil }
+end
+
 local function buttonState(d, combat, hasTarget)
     local o = { p = d.p }       -- p keeps every entry a JSON object (an empty table encodes as [])
     if d.k == "" or d.k == "fixed" then return o end
@@ -2367,6 +2381,7 @@ local function buttonState(d, combat, hasTarget)
         return o
     end
     local s = d.s
+    o.cc = lossOfControl(api("C_ActionBar", "GetActionLossOfControlCooldownInfo"), s)
     local r = PCALL(A("IsUsableAction"), s)            -- isUsable, isLackingResources
     if r[1] then usableMana(o, SV(r[2]), SV(r[3]), spellIdOf(d)) end
     if hasTarget then
@@ -2397,10 +2412,7 @@ local function buttonState(d, combat, hasTarget)
         if mc and mc > 1 then o.ch = num(tfield(ch, "currentCharges")) end
     end
     if d.k == "item" and d.id then
-        local cf, sf = A("IsConsumableAction"), A("IsStackableAction")
-        if (cf == nil and sf == nil) or S(cf, s) == true or S(sf, s) == true then
-            o.cnt = num(S(api("C_Item", "GetItemCount"), d.id))
-        end
+        o.cnt = num(S(api("C_Item", "GetItemCount") or _G.GetItemCount, d.id))
     end
     local sid = spellIdOf(d)
     local glow = false
@@ -2409,7 +2421,8 @@ local function buttonState(d, combat, hasTarget)
             or S(api("C_SpellActivationOverlay", "IsSpellOverlayed"), sid) == true
     end
     o.gl = bit01(glow)
-    o.chk = bit01(S(A("IsCurrentAction"), s) == true or S(A("IsAutoRepeatAction"), s) == true)
+    if S(A("IsAutoRepeatAction"), s) == true then o.ar = 1 end
+    o.chk = bit01(S(A("IsCurrentAction"), s) == true or o.ar == 1)
     o.eq = bit01(S(A("IsEquippedAction"), s) == true)
     return o
 end
@@ -2682,15 +2695,15 @@ function WC.spellRange(id, unit)
 end
 -- b-combat-bar-states: one SPELL's state, by id (an In-combat spell has no bar slot): the same fields a bar slot's state carries
 local function spellState(id, hasTarget)
-    local o = { i = id, ct = castMs(id) }
+    local o = { i = id, ct = castMs(id), cc = lossOfControl(api("C_Spell", "GetSpellLossOfControlCooldownInfo"), id) }
     local r = PCALL(api("C_Spell", "IsSpellUsable") or _G.IsUsableSpell, id)          -- isUsable, insufficientPower
     if r[1] then usableMana(o, SV(r[2]), SV(r[3]), id) end
     if hasTarget then
         local v = WC.spellRange(id, "target")                  -- b-melee-range
         if v == true or v == 1 then o.r = 1 elseif v == false or v == 0 then o.r = 0 end
     end
-    o.chk = bit01(S(api("C_Spell", "IsCurrentSpell") or _G.IsCurrentSpell, id) == true
-        or S(api("C_Spell", "IsAutoRepeatSpell") or _G.IsAutoRepeatSpell, id) == true)
+    if S(api("C_Spell", "IsAutoRepeatSpell") or _G.IsAutoRepeatSpell, id) == true then o.ar = 1 end
+    o.chk = bit01(S(api("C_Spell", "IsCurrentSpell") or _G.IsCurrentSpell, id) == true or o.ar == 1)
     return o
 end
 
@@ -2782,8 +2795,18 @@ local function buildState()
     -- b-combat-bar-states (the user on 1.0.8-test2): the IN-COMBAT spells drawn over Home's bars in a fight are not bar slots, so the
     -- game's per-slot state never covered them. hudS.fs = their state by spell id, the bars' own fields: u usable, m not enough mana
     -- (the blue tint), r in range (with a target), chk selected for casting (waiting for a target / auto-repeat / next swing)
-    local okf, fspells = pcall(function() return type(WC.padMapFightSpells) == "function" and WC.padMapFightSpells() or nil end)
-    if not (okf and type(fspells) == "table") then okf, fspells = true, {} end
+    local okf, fspells, fitems = pcall(function()
+        if type(WC.padMapFightSpells) == "function" then return WC.padMapFightSpells() end
+    end)
+    if not (okf and type(fspells) == "table") then fspells = {} end
+    if okf and type(fitems) == "table" and #fitems > 0 then
+        local items = {}
+        for _, id in ipairs(fitems) do
+            local item = itemState(id)
+            if next(item) then items[tostring(id)] = item end
+        end
+        if next(items) then st.items = items end
+    end
     -- cb18: the tap-to-cast bar's spells too (its slots' not enough power blue, out of range red, not usable dim; the range poll's)
     local okc, cbs = pcall(function() return type(WC.castBarStateSpells) == "function" and WC.castBarStateSpells() or nil end)
     if okc and type(cbs) == "table" and #cbs > 0 then
@@ -3093,7 +3116,7 @@ local NB = { V = "nbar53", on = false, built = false, B = 46, BC = 44, INSET = 3
              PAD_SET = { GAME_PAD_CONNECTED = true, GAME_PAD_DISCONNECTED = true, GAME_PAD_ACTIVE_CHANGED = true, GAME_PAD_CONFIGS_CHANGED = true },
              OFF = 50, DX = 160, GLYPH = 17, Y_DEF = 64, S_MIN = 70, S_MAX = 150, S_STEP = 10,
              POLL_S = 0.05, STATE_S = 0.2, set = 1, acc = 0, accS = 0, probed = {}, stats = nil,
-             LAYER_OF = { "n", "lt", "rt", "lr" }, LAYER_WORD = { "", "ZL", "ZR", "ZL+ZR" },
+             LAYER_OF = STATE_LAYERS, LAYER_WORD = { "", "ZL", "ZR", "ZL+ZR" },
              -- the button a position is, by the game's binding (bar.actionButtons order: D-pad L / U / R / D, face left / top / right / bottom)
              KEY_OF = { "PADDLEFT", "PADDUP", "PADDRIGHT", "PADDDOWN", "PAD3", "PAD4", "PAD2", "PAD1" },
              -- the place of each position in its diamond (D-pad diamond left, face diamond right)
@@ -3119,7 +3142,7 @@ WC.nbarOn = false
 --     mana, grey for not usable, its ring RED for out of range only (the 11-10 ruling: red = range);
 --   THE CHARGE RING: twelve gold beads round the badge, from 0.25 s held (quick taps show nothing) filling clockwise to the hold point
 --     (WC.padMap.holdSecs: where the router's hold is sure), then all bright ("charged") while still held; let go: gone. The press time
---     is the bar's own read of the controller (NB.heldSet, every NB.POLL_S = 0.05 s, the same read as its pressed rings) and only while
+--     is the bar's own read of the controller (NB.heldButtons, every NB.POLL_S = 0.05 s, the same read as its pressed rings) and only while
 --     the router keeps that press (WC.padMapKept: a read of its kept-press attribute) - the lowest-latency legal source here: the app's
 --     channel would add its own trip, and the bar already polls the controller;
 --   THE TAKEOVER: a release that ran the hold (WC.holdFired) puts the hold spell on the big face (its cooldown / GCD sweep there too) and
@@ -3292,8 +3315,7 @@ function NB.alertArt(b)
 end
 -- the spell [id] is ready now: usable (st.u, plain) and its cooldown not running (isActive, NeverSecret; the GCD alone does not count)
 function NB.alertReady(id, st)
-    if type(st) == "table" and st.u == 0 then return false end
-    if type(st) == "table" and st.cd == 1 then return false end
+    if st and (st.u == 0 or st.cd == 1 or st.cc == 1 or st.m == 1 or st.cnt == 0) then return false end
     local cs = api("C_Spell", "GetSpellCooldown")
     if cs then
         local ok, c = pcall(cs, id)
@@ -3324,7 +3346,7 @@ function NB.alertTick(fight)
         NB.alList, NB.alAt, NB.alPage = (ok and type(l) == "table") and l or {}, now, NB.page
     end
     if not fight then NB.alList = nil end
-    local list = NB.alList
+    local list = not STATIC[NB.layer] and NB.alList or nil
     local function miss(id) return id ~= nil and type(pm) == "table" and type(pm.alertMissing) == "function" and pm.alertMissing(id) == true end
     for p = 1, 8 do
         local b = f.btn[p]
@@ -3340,7 +3362,7 @@ function NB.alertTick(fight)
                 v = pl.m
             end
             if pl.a and b.hb and b.hold and b.hb:IsShown() then
-                if pl.a.b == 1 then onA = miss(pl.ida) else onA = pl.ida ~= nil and NB.alertReady(pl.ida, nil) end
+                if pl.a.b == 1 then onA = miss(pl.ida) else onA = pl.ida ~= nil and NB.alertReady(pl.ida, b.hb.status) end
                 va = pl.a
             end
         end
@@ -3531,20 +3553,38 @@ end
 function NB.holdIcon(e)
     return e and (e.i or (e.t == nil and e.id and select(2, CALL(api("C_Spell", "GetSpellTexture"), e.id)))) or nil
 end
--- nbar21: the badge's states (the big buttons' reads). nbar25 (the user: "The red outline is an eyesore we should just shade the
--- ability like we do with the glyphs"): ONE shade of the badge's icon, in Home's order - GREY when not usable for a reason other than
--- mana (usableMana's u 0, m not 1), else RED out of range (red is range only), else BLUE for not enough mana; its disc always brown
-NB.HOLD_SHADE = { unusable = { 0.45, 0.45, 0.45, true }, range = { 1, 0.32, 0.30, false }, mana = { 0.45, 0.55, 1, false },
-                  ok = { 1, 1, 1, false } }
+function NB.refSpell(ref)
+    return num(ref.ms) or (ref.t == nil and num(ref.id)) or nil
+end
+function NB.refState(ref, hasTarget)
+    local id
+    if ref.t == "item" then
+        local key = realStr(ref.key)
+        id = num(ref.id) or (key and tonumber(key:match("^i:(%d+)$")))
+    elseif ref.t == "macro" then id = num(ref.mt) end
+    if id then return itemState(id) end
+    local spell = NB.refSpell(ref)
+    if spell then return spellState(spell, hasTarget) end
+end
+
+function NB.attackOn(st, spell, interact)
+    return (autoAttack and (interact or spell == 6603)) or (autoRepeat and st and st.ar == 1)
+end
+
 function NB.holdLook(b, e)
     local hb = b.hb
-    local st = (e.t == nil and type(e.id) == "number") and spellState(e.id, S(UnitExists, "target") == true) or nil
-    local u, m, r = st and st.u, st and st.m, st and st.r
-    local look = (u == 0 and m ~= 1 and "unusable") or (r == 0 and "range") or (m == 1 and "mana") or "ok"
-    local sh = NB.HOLD_SHADE[look]
-    pcall(hb.icon.SetDesaturated, hb.icon, sh[4])
-    hb.icon:SetVertexColor(sh[1], sh[2], sh[3])
+    local st = NB.refState(e, S(UnitExists, "target") == true)
+    local r = st and st.r
+    local look = NB.shade(hb.icon, st)
+    if r == 0 and look == "ok" then
+        hb.icon:SetVertexColor(1, 0.32, 0.30)
+        look = "range"
+    end
     b.hlook = look
+    hb.status = st
+    NB.statusBadges(hb, st)
+    hb.attackOn = NB.attackOn(st, NB.refSpell(e))
+    NB.attackLook(hb, hb.icon, true, SN(GetTime) or 0)
     b.hrange = r ~= 0
     local dc = NB.discCol(b.hbV or b.hmV or 0)                                    -- nbar31: brown at rest, gold as it grows into the face
     pcall(hb.disc.SetColorTexture, hb.disc, dc[1], dc[2], dc[3], 1)
@@ -3595,7 +3635,7 @@ NB.SET_KEEPS = { [1] = { [1] = true }, [2] = { [1] = true, [2] = true }, [3] = {
     [4] = { [1] = true, [2] = true, [3] = true, [4] = true } }
 function NB.holdHere(b)
     local o = b.hto
-    if o == nil then return false end
+    if o == nil or STATIC[NB.layer] then return false end
     if o.set == nil then return true end
     local k = NB.SET_KEEPS[o.set]
     return k ~= nil and k[NB.set or 1] == true
@@ -3875,13 +3915,10 @@ function NB.holdCharge(b, now, sure)
     if rg.glow then rg.glow.ga = ga end
     b.hcharge = charged and "charged" or frac
 end
--- [held] the tick's own read (nbar22, the 1531 audit: 0 while a window owns the pad - NB.held keeps its last read then, and the
--- router's kept flag can stay up while the window has the release: the ring would have filled on)
 function NB.holdTick(held)
     local f = NB.f
     if not (f and f.btn) then return end
     local now = SN(GetTime) or 0
-    held = held or NB.held or 0
     local pm = rawget(WC, "padMap")
     local sure = (type(pm) == "table" and type(pm.holdSecs) == "function" and tonumber((select(2, pcall(pm.holdSecs))))) or 0.65
     for p = 1, 8 do
@@ -3994,8 +4031,6 @@ function NB.anchor(b)
     b:SetPoint("CENTER", b.nbParent, "CENTER", cx + a[1] * (NB.ox or NB.OFF), cy + a[2] * (NB.oy or NB.OFF) - (b.down and 2 or 0))
 end
 
--- THE LIVE LAYER: 1 none, 2 ZL, 3 ZR, 4 both, from the controller's own state (addon code reads C_GamePad.GetDeviceMappedState; the
--- buttons indexed as the router's, ButtonBindingToIndex + 1); while a window owns the pad the game draws the base bar alone
 function NB.padIdx(name)
     local gp = rawget(_G, "C_GamePad")
     if type(gp) ~= "table" or type(gp.ButtonBindingToIndex) ~= "function" then return nil end
@@ -4024,10 +4059,28 @@ function NB.triggerSet(bt)
     return 1
 end
 
-function NB.heldSet()
-    local bt = NB.padButtons()
-    if not bt then return 1 end
-    -- nbar11: the eight buttons' own held state too (the ring's pressed look; the same plain read, indices looked up once)
+function NB.shoulderLayer(lb, rb, swap)
+    if lb and rb then return "sc" end
+    if lb then return swap and "ho" or "fr" end
+    if rb then return swap and "fr" or "ho" end
+    return "n"
+end
+
+function NB.hudInput(bu)
+    local bt = bu ~= false and NB.padButtons() or nil
+    local set = NB.triggerSet(bt)
+    local swap = readCV("GamepadSwapTargetModifiers")
+    local function down(key)
+        local i = bt and NB.padIdx(key)
+        return i ~= nil and S(function() return bt[i] end) == true
+    end
+    local lb, rb = down("PADLSHOULDER"), down("PADRSHOULDER")
+    local layer = set ~= 1 and NB.LAYER_OF[set] or NB.shoulderLayer(lb, rb, swap)
+    return { layer = layer, set = set, bt = bt, lb = lb, rb = rb, swap = swap, bu = bu }
+end
+
+function NB.heldButtons(bt)
+    if not bt then return 0 end
     local held = 0
     NB.idx = NB.idx or {}
     for p = 1, 8 do
@@ -4036,14 +4089,12 @@ function NB.heldSet()
         local i = NB.idx[key]
         if i and S(function() return bt[i] end) == true then held = held + 2 ^ (p - 1) end
     end
-    NB.held = held
-    -- nbar12: the bumpers' own held state (the L / R plates: their pressed look and the targeting pictures they open; the same plain read)
-    for _, key in ipairs({ "PADLSHOULDER", "PADRSHOULDER" }) do
-        if NB.idx[key] == nil then NB.idx[key] = NB.padIdx(key) or false end
-    end
-    local lbI, rbI = NB.idx.PADLSHOULDER, NB.idx.PADRSHOULDER
-    NB.sh = { l = lbI ~= false and S(function() return bt[lbI] end) == true, r = rbI ~= false and S(function() return bt[rbI] end) == true }
-    return NB.triggerSet(bt)
+    return held
+end
+
+function NB.displayLayer(input)
+    if NB.top.shown or NB.top.edit then return input.layer end
+    return NB.LAYER_OF[input.set]
 end
 
 -- a texture value (a file id, "atlas:<name>", "tex:<path>") onto a texture; false = nothing to show
@@ -4220,6 +4271,9 @@ function NB.bBack(b, on)
     pcall(hb.icon.SetVertexColor, hb.icon, 1, 1, 1)
     pcall(hb.icon.SetDesaturated, hb.icon, false)
     pcall(hb.cd.Clear, hb.cd)
+    NB.statusBadges(hb, nil)
+    hb.attackOn = false
+    NB.attackLook(hb, hb.icon, true, SN(GetTime) or 0)
     hb:Show()
 end
 function NB.pressLook(mask)
@@ -4407,9 +4461,9 @@ local function refEntry(ref)
         end
         local sid = num(lk.ms)
         if sid then return { kind = "spell", id = sid, icon = lk.i or ref.i } end
-        return { kind = "icon", icon = lk.i or ref.i }
+        return { kind = "icon", icon = lk.i or ref.i, ref = { t = "macro", mt = lk.mt } }
     end
-    if ref.t ~= nil then return { kind = "icon", icon = ref.i } end
+    if ref.t ~= nil then return { kind = "icon", icon = ref.i, ref = ref } end
     local id = num(ref.id)
     local ic = ref.i
     if ic == nil and id then ic = num(S(api("C_Spell", "GetSpellTexture"), id)) end
@@ -4420,7 +4474,7 @@ local function slotEntry(d, hasTarget)
     if d == nil or d.k == "" then return { kind = "empty" } end
     if d.k == "fixed" then
         local ic = d.live and liveIcon(d, hasTarget) or iconOf(d.btn)
-        return { kind = "icon", icon = ic }
+        return { kind = "icon", icon = ic, fx = d.fx }
     end
     if d.k == "pet" then
         local r = PCALL(_G.GetPetActionInfo, d.s)
@@ -4748,7 +4802,10 @@ end
 -- b.range, the face's own picture (b.hflash) and the count are the HOLD spell's (NB.faceLook); the takeover over, the tap's again
 function NB.shade(tx, st)
     local u, m = st and st.u, st and st.m
-    if m == 1 then
+    if st and (st.cc == 1 or st.cnt == 0) then
+        pcall(tx.SetDesaturated, tx, true); tx:SetVertexColor(0.45, 0.45, 0.45)
+        return "unusable"
+    elseif m == 1 then
         pcall(tx.SetDesaturated, tx, false); tx:SetVertexColor(0.45, 0.55, 1)
         return "mana"
     elseif u == 0 then
@@ -4778,20 +4835,64 @@ function NB.faceState(b)
     local o = b.hto
     if o and o.pic and NB.holdHere(b) then
         local e = o.e
-        local st = (type(e) == "table" and e.t == nil and type(e.id) == "number") and spellState(e.id, S(UnitExists, "target") == true) or nil
-        return st, true
+        return NB.refState(e, S(UnitExists, "target") == true), true
     end
     return b.tapSt, false
 end
--- nbar25: the glyph / word red, b.range and the count as the spell the face shows; the takeover's face (b.hflash) in its hold spell's
--- shade (grey not usable, blue not enough mana: NB.tint's own) - plain textures of our own, legal in fights
+function NB.statusBadges(frame, st, button)
+    if st and st.cc == 1 then
+        if not frame.ccText then
+            frame.ccText = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            frame.ccText:SetPoint("TOP", frame, "TOP", 0, -1)
+            frame.ccText:SetText("CC")
+            frame.ccText:SetTextColor(0.87, 0.68, 0.95)
+        end
+        frame.ccText:Show()
+    elseif frame.ccText then frame.ccText:Hide() end
+
+    local count = st and (num(st.cnt) or (button and num(st.ch))) or nil
+    local owner = button or frame
+    local txt = count and tostring(count) or ""
+    if owner.countText ~= txt then
+        owner.countText = txt
+        if count and not owner.count then
+            owner.count = frame:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+            owner.count:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+        end
+        if owner.count then
+            owner.count:SetText(txt)
+            if count == 0 then owner.count:SetTextColor(1, 0.61, 0.43)
+            else owner.count:SetTextColor(1, 1, 1) end
+        end
+    end
+end
+
+function NB.attackLook(frame, icon, circle, now)
+    if not frame.attackOn then
+        if frame.attackMark then frame.attackMark:Hide() end
+        return
+    end
+    if not frame.attackMark then
+        local mark = frame:CreateTexture(nil, "OVERLAY")
+        mark:SetAllPoints(icon)
+        mark:SetColorTexture(1, 0.26, 0.07)
+        local mask = NB.maskFor(frame, mark, circle)
+        if mask then pcall(mark.AddMaskTexture, mark, mask) end
+        frame.attackMark = mark
+    end
+    local alpha = 0.30 + 0.19 * math.cos((now % 0.8) * (2 * math.pi / 0.8))
+    frame.attackMark:SetAlpha(alpha)
+    frame.attackMark:Show()
+end
+
 function NB.faceLook(b)
     local st, hold = NB.faceState(b)
     if hold and b.hflash then b.hlookFace = NB.shade(b.hflash, st) end
     NB.glyphTint(b, st)
-    local cnt = st and (num(st.cnt) or num(st.ch)) or nil
-    local txt = cnt and tostring(cnt) or ""
-    if b.countText ~= txt then b.countText = txt; b.count:SetText(txt) end      -- fe6
+    NB.statusBadges(b.top, st, b)
+    if hold then b.top.attackOn = NB.attackOn(st, NB.refSpell(b.hto.e))
+    else b.top.attackOn = b.tapAttack end
+    NB.attackLook(b.top, b.icon, b.circle, SN(GetTime) or 0)
 end
 
 function NB.glyph(b)
@@ -4815,7 +4916,7 @@ function NB.glyph(b)
 end
 
 -- one full redraw of the live layer
-function NB.refresh()
+function NB.refresh(input)
     local f = NB.f
     if not f or not (NB.on or NB.top.shown or NB.top.edit) then return end
     local combat = S(InCombatLockdown) == true
@@ -4828,12 +4929,14 @@ function NB.refresh()
     pcall(f.SetAlpha, f, (vis and 1 or 0) * ((NB.top.shown and NB.top.alpha) or 1))     -- nbar7: the Wings' fade / dip
     NB.vis = vis
     local fightSw, form = NB.fightCtx(fight)
-    local bu = barsUsable()
-    local set = (bu == false) and 1 or NB.heldSet()
-    NB.set = set
+    input = input or NB.hudInput(barsUsable())
+    local bu, set, layer = input.bu, input.set, NB.displayLayer(input)
+    local static = STATIC[layer]
+    if NB.layer and NB.layer ~= layer then NB.focusAt = SN(GetTime) end
+    NB.set, NB.layer = set, layer
     local pu = pageUnit()
     local layers = resolveAll(pu)
-    local lay = layers[NB.LAYER_OF[set]]
+    local lay = layers[layer]
     local page = currentPage(pu) or 1
     NB.page = page                                                      -- nbar22: a fired hold's own layer is read on it
     local dpadOn = false
@@ -4848,20 +4951,20 @@ function NB.refresh()
     end
     f.layer:SetText((NB.top.shown or NB.top.edit) and "" or (NB.LAYER_WORD[set] or ""))  -- nbar7: the chips say it in the Wings
     if NB.top.shown or NB.top.edit then NB.topChips(set) end
-    NB.swapT = readCV("GamepadSwapTargetModifiers")                                    -- nbar12: the plates' pair (a read only)
     -- nbar12 THE PARTY LAYER (ruling C): the Wings shown with Party mode on carry what the band would show in Party mode
-    local party = (NB.top.shown and NB.partyOn()) and NB.partyCtx() or nil
+    local party = (not static and NB.top.shown and NB.partyOn()) and NB.partyCtx() or nil
     NB.party = party
     NB.topChords(party)
-    if NB.setWas ~= nil and NB.setWas ~= set then NB.focusAt = SN(GetTime) end   -- nbar11: the layer changed: the focus glow flashes
-    NB.setWas = set
     NB.stats = { ok = 0, fail = 0, ch = 0, dim = 0, n = 0, est = 0 }
     NB.shown = {}
     for p = 1, 8 do
         local b = f.btn[p]
         local pic = party and NB.partyPic(p, set, party) or nil
         local e
-        if pic and pic.kind == "fixed" then
+        if static then
+            local d = lay.d[p]
+            e = (not d.live or MS(d.btn, "IsEnabled") == true) and slotEntry(d, hasTarget) or { kind = "empty" }
+        elseif pic and pic.kind == "fixed" then
             -- the game's own button there on EVERY layer (B's Back; Y's Inspect before a cfg), as the router's party pad keeps it whatever
             -- trigger is held: the plain TOP bar's own fixed button (the review, 11-22: never the base layer's slot - a form's stance bar
             -- or a vehicle's possess bar over it puts an action there, while the pad's B still turns Party mode off)
@@ -4875,9 +4978,10 @@ function NB.refresh()
             -- the party spell on the PICKED member: its own usable / mana; dim by PartyStrip.lit (grey, the ring disabled); range = the
             -- picked member's (PadMap's rng), never the target's
             local o = spellState(e.id, false) or {}
-            st = { u = pic.dim and 0 or o.u, m = (not pic.dim) and o.m or nil, r = (party.rng == false) and 0 or nil, ch = o.ch, cnt = o.cnt }
+            st = { u = pic.dim and 0 or o.u, m = (not pic.dim) and o.m or nil, r = (party.rng == false) and 0 or nil, ch = o.ch, cnt = o.cnt, cc = o.cc, ar = o.ar }
         elseif e.kind == "slot" then st = buttonState(e.d, combat, hasTarget)
-        elseif e.kind == "spell" and e.id then st = spellState(e.id, hasTarget) end
+        elseif e.kind == "spell" and e.id then st = spellState(e.id, hasTarget)
+        elseif e.ref then st = NB.refState(e.ref, hasTarget) end
         if e.kind == "empty" or not NB.paint(b.icon, e.icon) then
             b.icon:Hide()
         else
@@ -4898,21 +5002,24 @@ function NB.refresh()
         if NB.cdnOn then pcall(NB.cdnRead, b, ho or e, (not ho) and st or nil, tk) end   -- nbar42: the cooldown's number (setting on only)
         if route then NB.stats.n = NB.stats.n + 1 end
         if route == "dim" then NB.stats.dim = NB.stats.dim + 1 end
-        -- an item's count (consumables), else a multi-charge spell's charges (both plain or absent: buttonState's own reads); nbar25: the
-        -- glyph's red, b.range and the count as the spell the face shows (a takeover's: its hold spell's; NB.faceLook)
-        pcall(NB.faceLook, b)
         b.kind = e.kind
-        -- nbar37: the spell the button casts now (its own, or a slot's) and its picture, for the casting outline
         b.csid = (e.kind == "spell" and type(e.id) == "number" and e.id) or (e.kind == "slot" and e.d and (spellIdOf(e.d)
-            or NB.macroSpell(e.d))) or nil                                     -- nbar39: a macro slot's spell now
-        b.cicon = (e.kind ~= "empty" and type(e.icon) == "number") and e.icon or nil
+            or NB.macroSpell(e.d))) or nil
+        b.tapAttack = NB.attackOn(st, b.csid or (e.ref and NB.refSpell(e.ref)), e.fx == "interact")
+        pcall(NB.faceLook, b)
+        b.cicon = (not static and e.kind ~= "empty" and type(e.icon) == "number") and e.icon or nil
         pcall(NB.castMark, b)
         NB.well(b, e.kind == "empty")                     -- nbar11: an empty slot wears its own art, its ring disabled
         NB.ring(b)
-        if pic then if b.hb then b.hb:Hide() end b.hold = nil else pcall(NB.holdShow, b, set, page) end     -- nbar18: its hold spell
+        if static or pic then
+            if b.hb then b.hb:Hide() end
+            b.hold = nil
+        else
+            pcall(NB.holdShow, b, set, page)
+        end
         -- nbar50 B BOUND (PadMap m232): B's hold badge is the red Home swirl while its binding shows (the fight layer live, or Party
         -- mode's B); after holdShow, which hides a badge with no hold spell
-        if p == 7 then pcall(NB.bBack, b, set == 1 and ((pic ~= nil and pic.kind == "spell") or (pic == nil and fightSw and e.kind ~= "slot" and e.kind ~= "empty"))) end
+        if p == 7 then pcall(NB.bBack, b, not static and set == 1 and ((pic ~= nil and pic.kind == "spell") or (pic == nil and fightSw and e.kind ~= "slot" and e.kind ~= "empty"))) end
         NB.shown[p] = { kind = e.kind, icon = e.icon, id = e.id, s = e.d and e.d.s or nil, route = route }
     end
     NB.probe(fight)
@@ -4944,24 +5051,30 @@ function NB.tick(el)
     end
     if NB.acc < NB.POLL_S then return end
     NB.acc = 0
-    pcall(NB.alertTick, S(UnitAffectingCombat, "player") == true or S(InCombatLockdown) == true)   -- nbar48
     if NB.cdnOn then pcall(NB.cdnTick) end                              -- nbar42: the cooldown numbers (setting on only)
     local bu = barsUsable()
     if bu ~= NB.bu then                                 -- nbar2: a window taking / giving back the pad collapses the stock bar
         NB.bu = bu
         pcall(NB.place)
     end
-    local set = (bu == false) and 1 or NB.heldSet()
-    local held = (bu == false) and 0 or (NB.held or 0)
-    if held ~= (NB.heldWas or 0) then NB.heldWas = held; pcall(NB.pressLook, held) end     -- nbar11: the pressed rings at once
-    if NB.top.shown or NB.top.edit then pcall(NB.topPlates, (bu ~= false) and NB.sh or nil, set ~= 1) end  -- nbar12: the L / R plates
-    if NB.focusAt then pcall(NB.focusTick) end
-    pcall(NB.holdTick, held)                             -- nbar21: the charge rings, the takeovers (start / ease back)
-    if set ~= NB.set or NB.accS >= NB.STATE_S then
+    local input = NB.hudInput(bu)
+    local held = NB.heldButtons(input.bt)
+    if held ~= (NB.heldWas or 0) then NB.heldWas = held; pcall(NB.pressLook, held) end
+    if NB.top.shown or NB.top.edit then pcall(NB.topPlates, input) end
+    if NB.set ~= input.set or NB.layer ~= NB.displayLayer(input) or NB.accS >= NB.STATE_S then
         NB.accS = 0
-        local ok, err = pcall(NB.refresh)
+        local ok, err = pcall(NB.refresh, input)
         if not ok then noteError(err) end
     end
+    pcall(NB.holdTick, STATIC[NB.layer] and 0 or held)
+    local now = SN(GetTime) or 0
+    for _, b in ipairs(NB.f.btn) do
+        if b.top.attackOn then pcall(NB.attackLook, b.top, b.icon, b.circle, now) end
+        local hb = b.hb
+        if hb and hb.attackOn and hb:IsShown() then pcall(NB.attackLook, hb, hb.icon, true, now) end
+    end
+    pcall(NB.alertTick, S(UnitAffectingCombat, "player") == true or S(InCombatLockdown) == true)
+    if NB.focusAt then pcall(NB.focusTick) end
 end
 
 -- Hub.lua's switch (the app's "Nintendo" choice): our bar shown and the stock bar at alpha 0, or the stock bar back (unless the
@@ -6496,12 +6609,7 @@ end
 -- shortcuts, LB = friendly, RB = hostile (the other way round with GamepadSwapTargetModifiers) - and its pair, swapped too; a trigger
 -- held: the base pair (the triggers' layers win the bar). Pure. -> the left plate's picture, the right one's
 function NB.plateKinds(lb, rb, swap, trig)
-    local layer = "n"
-    if not trig then
-        if lb and rb then layer = "sc"
-        elseif lb then layer = swap and "ho" or "fr"
-        elseif rb then layer = swap and "fr" or "ho" end
-    end
+    local layer = trig and "n" or NB.shoulderLayer(lb, rb, swap)
     local l, r = "friendly", "hostile"
     if layer == "fr" then l, r = "friendly", "shortcuts"
     elseif layer == "ho" then l, r = "shortcuts", "hostile"
@@ -6515,16 +6623,14 @@ function NB.plateGlyph(i, pressed, lay)
     if (lay or NB.layout()) == "plain" then return "gamepad-xbox1-trigger-" .. ((i == 1) and "lb" or "rb") .. (pressed and "-down" or "-normal") end
     return "gamepad-switch-128x-shoulder-" .. ((i == 1) and "l" or "r") .. (pressed and "-pressed" or "-normal")
 end
--- the plates now: [sh] the held bumpers ({ l, r }; nil = none: a window owns the pad), [trig] a trigger held. SetAtlas only on a change
-function NB.topPlates(sh, trig)
+function NB.topPlates(input)
     local f = NB.f
     if not (f and f.plate) then return end
-    sh = sh or {}
-    local kl, kr = NB.plateKinds(sh.l == true, sh.r == true, NB.swapT == true, trig == true)
+    local kl, kr = NB.plateKinds(input.lb, input.rb, input.swap, input.set ~= 1)
     local lay = NB.layout()
     for i = 1, 2 do
         local p = f.plate[i]
-        local held = (i == 1 and sh.l == true) or (i == 2 and sh.r == true)
+        local held = (i == 1 and input.lb) or (i == 2 and input.rb)
         local kind = (i == 1) and kl or kr
         local key = kind .. (held and "+" or "-") .. lay
         if p.key ~= key then
@@ -7707,7 +7813,7 @@ local STATE_EVENTS = {
     "BAG_UPDATE_DELAYED", "START_AUTOREPEAT_SPELL", "STOP_AUTOREPEAT_SPELL", "UPDATE_MACROS", "PLAYER_SWING",
     "WEAPON_SLOT_CHANGED", "PLAYER_EQUIPMENT_CHANGED",                 -- nbar5: a hand swapped mid-fight
     -- b-combat-bar-states: a spell waiting for its target (selected for casting) and the In-combat spells' usable / mana
-    "CURRENT_SPELL_CAST_CHANGED", "SPELL_UPDATE_USABLE",
+    "CURRENT_SPELL_CAST_CHANGED", "SPELL_UPDATE_USABLE", "LOSS_OF_CONTROL_ADDED", "LOSS_OF_CONTROL_UPDATE",
 }
 local UNIT_EVENTS = { "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_SUCCEEDED",
     "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_DELAYED",
@@ -7793,7 +7899,6 @@ local function wrapHeartbeat()
     end
 end
 
--- The companion follows trigger changes even when the in-game HUD is hidden.
 -- Send just the layer on a change so the full HUD state's budget does not delay it.
 -- Opening and closing a window are rare, so the barsUsable half costs flushes only when it happens.
 local lastBU, buTicker = nil, nil
@@ -7803,11 +7908,11 @@ local function startBarsPoll()
     buTicker = C_Timer.NewTicker(0.1, function()
         local bu = barsUsable()
         if bu ~= lastBU then lastBU = bu; requestState() end
-        local set = (bu == false) and 1 or NB.triggerSet(NB.padButtons())
-        local layer = NB.LAYER_OF[set]
+        local layer = NB.hudInput(bu).layer
         if layer ~= activeLayer then
             activeLayer = layer
             WC.emit({ type = "full", v = WC.VERSION, actionbar = { activeLayer = layer } })
+            if STATIC[layer] then requestState() end
         end
     end)
 end
