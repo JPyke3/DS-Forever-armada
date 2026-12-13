@@ -1,4 +1,4 @@
-# DS Forever Armada verification map
+# Respec: Forever verification map
 
 Start with [Launch and Doctor](../SKILL.md). Use a fresh session for each desktop journey. Match the entry points affected by the change and capture the corresponding actions and end states.
 

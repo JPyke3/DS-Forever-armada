@@ -13,6 +13,7 @@ use crate::launch::LoginCredentials;
 
 mod kde;
 
+// Existing Secret Service entries are keyed by this schema, independent of the app name.
 const SCHEMA: &CStr = c"io.github.JPyke3.DSForeverArmada.Login";
 const ACCOUNT: &CStr = c"account";
 const BATTLENET: &CStr = c"battlenet";
@@ -105,7 +106,7 @@ pub fn save(executable: PathBuf, credentials: LoginCredentials) -> Result<(), St
         let stored = store(
             schema,
             ptr::null(),
-            c"DS Forever Armada Battle.net login".as_ptr(),
+            c"Respec: Forever Battle.net login".as_ptr(),
             secret.as_ptr(),
             cancel,
             error,

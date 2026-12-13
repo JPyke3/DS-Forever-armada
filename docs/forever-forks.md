@@ -1,6 +1,6 @@
 # WoW Forever and DS Forever fork catalogue
 
-Public repository and release snapshot from December 5, 2026 UTC. Hardware support in this catalogue comes from the respective maintainers. See the [optimization review](fork-optimizations.md) for the Armada changes.
+Public repository and release snapshot from December 5, 2026 UTC. Hardware support in this catalogue comes from the respective maintainers. See the [optimization review](fork-optimizations.md) for the Respec changes.
 
 ## Lineage
 

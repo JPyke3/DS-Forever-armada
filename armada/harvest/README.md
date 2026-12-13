@@ -1,4 +1,4 @@
-# Harvest the local DS Forever UI kit
+# Harvest the local Respec UI kit
 
 The harvester writes a private pack of the original WoW Forever fonts and UI textures. It reads your game files without downloading, repairing, or modifying them. Do not distribute the pack or its game-derived inputs.
 
@@ -6,13 +6,13 @@ The harvester writes a private pack of the original WoW Forever fonts and UI tex
 
 Use Linux, Python 3.10 or newer, and Pillow. To use `--install`, also use a C and C++17 compiler, zlib development files, and a local CascLib Git checkout containing `38a34665624b8775bb875274b36191b21c38d97b`. The build script reads that object, patches a temporary copy, and prints the executable's SHA-256. It does not fetch source. Build on AArch64 for Armada, or set `CC` and `CXX` to cross-compilers with a matching zlib sysroot.
 
-Run these commands from the DS Forever repository root. Use a new output directory outside all source trees.
+Run these commands from the Respec repository root. Use a new output directory outside all source trees.
 
 ```sh
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/ds-forever-armada
 mkdir -p "$cache"
-bash armada/harvest/build-native.sh /path/to/local/CascLib "$cache/dsf-casc-read"
-python3 armada/harvest/harvest.py --helper "$cache/dsf-casc-read" \
+bash armada/harvest/build-native.sh /path/to/local/CascLib "$cache/respec-casc-read"
+python3 armada/harvest/harvest.py --helper "$cache/respec-casc-read" \
     --install /path/to/WoW --out "$cache/kit-build-71309" --allow-missing
 ```
 
@@ -24,7 +24,7 @@ python3 armada/harvest/harvest.py --helper "$cache/dsf-casc-read" \
 
 ## What streamed storage contains
 
-The Armada installer creates `.ds-streamed`, writes `.build.info` and `Data/config`, downloads the Windows client, and stores CDN indexes in `Data/indices`. Those `.index` files describe ranges in Blizzard CDN archives; they do not contain texture bytes. The game creates local `.idx` buckets and `data.NNN` segments as it streams. A local bucket maps the first nine bytes of an encoding key to a segment and offset. A partially resident BLTE may have valid metadata and only some of its frames.
+The Respec installer creates `.ds-streamed`, writes `.build.info` and `Data/config`, downloads the Windows client, and stores CDN indexes in `Data/indices`. Those `.index` files describe ranges in Blizzard CDN archives; they do not contain texture bytes. The game creates local `.idx` buckets and `data.NNN` segments as it streams. A local bucket maps the first nine bytes of an encoding key to a segment and offset. A partially resident BLTE may have valid metadata and only some of its frames.
 
 The native reader delegates storage and ID lookup to CascLib. A read follows the root file data ID to a content key, then the encoding table to an encoded BLTE object. Some build paths need VFS root and child tables too. When a local object is absent, the patch looks for the exact encoded object in `--cache`. When a read of a local single-span asset fails, it can retry a loose cached copy. It does not reconstruct objects from CDN indexes, fetch missing tables or archive ranges, fix local indexes, or zero-fill encrypted assets. A bare streamed install is not a complete extraction source. Upstream's `GameFiles.kt` fetches missing tables and VFS parts into the separate cache over HTTPS. This port does not include that downloader.
 
@@ -44,7 +44,7 @@ Use only paths recorded in `files`. For web CSS, load `fonts.css` and the fonts 
 
 This port covers the game-derived kit recipe, not the full Android art system. It supports fixed WDC5 atlas tables and top-mip BLP2 palette, DXT1/3/5, and BGRA textures. It skips encrypted DB2 sections when the DB2 blob is readable. It does not produce the separate cast kit, world maps, icon packs, or Android-generated `home_stone_*` composites. `ui/kit/home_stone_tile.png` and `ui/kit/home_stone_cracked.png` are the original game inputs for those composites. Upstream's `orig/` and `own/` Home art is copied next to this file (see below); `home.bin.gz` is not, because nothing reads it yet.
 
-The native helper's input is one decimal file data ID per line. Invoke `dsf-casc-read INSTALL LOCALE_MASK CACHE` with an empty final argument when no cache is available. The helper writes `ready` after opening the install. A successful request returns `ok SIZE CKEY\n` followed by exactly `SIZE` decoded bytes. A failed request returns `error MESSAGE\n` and no body. The Python CLI verifies the CKey before it uses the bytes.
+The native helper's input is one decimal file data ID per line. Invoke `respec-casc-read INSTALL LOCALE_MASK CACHE` with an empty final argument when no cache is available. The helper writes `ready` after opening the install. A successful request returns `ok SIZE CKEY\n` followed by exactly `SIZE` decoded bytes. A failed request returns `error MESSAGE\n` and no body. The Python CLI verifies the CKey before it uses the bytes.
 
 ## Copied upstream data
 
@@ -52,7 +52,7 @@ Upstream's data files are copied byte for byte from the same revision, at the pa
 
 | Path here | Upstream path (under `companion/app/src/main/assets/`) | Content |
 | --- | --- | --- |
-| `harvest/kit.json` | `assets/harvest/kit.json` | The recipe this tool and Armada's art loader run |
+| `harvest/kit.json` | `assets/harvest/kit.json` | The recipe this tool and Respec's art loader run |
 | `harvest/cast.json` | `assets/harvest/cast.json` | The cast bar's textures |
 | `harvest/icons.json` | `assets/harvest/icons.json` | The icon pack's source textures |
 | `harvest/npcicons.json` | `assets/harvest/npcicons.json` | The NPC icon strip's source textures |
@@ -74,7 +74,7 @@ The companion writes the resulting names and complete floor PNGs under `$XDG_CAC
 
 ## AppImage
 
-The AppImage includes the native reader and `kit.json`. Armada's Rust art loader builds the kit in the player's private cache. The Python CLI in this directory can extract the recipe's assets for inspection outside the AppImage.
+The AppImage includes the native reader and `kit.json`. Respec's Rust art loader builds the kit in the player's private cache. The Python CLI in this directory can extract the recipe's assets for inspection outside the AppImage.
 
 `kit.json` is the byte-exact data-free recipe from `91c027c060e8e23276e984baf8b90d6b9f2d8442`, `companion/app/src/main/assets/harvest/kit.json`. The code checks its SHA-256 before it runs. `KitBuild.kt`, `Db2.kt`, `Blp.kt`, `UiKit.kt`, and `companion/tools/harvest` at that revision define the ported behavior. The project code and recipe follow the repository license. CascLib is MIT licensed. This tool grants no rights to distribute Blizzard art or the game fonts.
 

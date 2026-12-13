@@ -223,6 +223,6 @@ fn journal_bytes(journal: &TextureJournal) -> io::Result<Vec<u8>> {
 fn invalid_journal() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Armada’s low-memory graphics recovery record is invalid.",
+        "Respec’s low-memory graphics recovery record is invalid.",
     )
 }

@@ -175,7 +175,7 @@ impl<'a> BagActions<'a> {
             }
             _ if self.ctl["covered"] == true => "Finish looting in WoW to return to your bags.",
             _ if self.controls.is_none() => {
-                "Inspect only. Start WoW with Armada to use bag controls."
+                "Inspect only. Start WoW with Respec to use bag controls."
             }
             _ => return None,
         };

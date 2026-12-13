@@ -2739,7 +2739,7 @@ function WC.pnav.go(m, x, y)
     if WC.pg.disabled() then return WC.pnav.say("go", false, "disabled") end
     local api = WC.pnav.api()
     if not api then return WC.pnav.say("go", false, "no Polestar") end
-    local okN, res = pcall(api.Navigate, WC.pnav.OWNER, m, x, y, "DS Forever")
+    local okN, res = pcall(api.Navigate, WC.pnav.OWNER, m, x, y, "Respec")
     if not okN or res == false then return WC.pnav.say("go", false, okN and "refused" or tostring(res):sub(1, 120)) end
     -- ps3 (the user, 2026-11-11: "also the compass is still tracking my focused wow quest"): the GO kept (m, x, y, goAt), so the
     -- top-screen compass (Trail.lua C.targets) can tell when it IS Polestar's own step

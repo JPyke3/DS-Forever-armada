@@ -153,7 +153,7 @@ impl Directory {
     }
 
     /// Keep the newest [BACKUP_KEEP] backups per add-on folder; delete the rest once they are
-    /// at least [BACKUP_YOUNG] seconds old. Never touches anything but Armada's own
+    /// at least [BACKUP_YOUNG] seconds old. Never touches anything but Respec's own
     /// `.dsf-backup-<folder>-<stamp>` directories. Returns the deleted names.
     pub(super) fn cap_backups(&self) -> io::Result<Vec<String>> {
         let now = SystemTime::now()
@@ -222,7 +222,7 @@ impl Directory {
         for (name, owner) in removals {
             if !owns(&self.path().join(name), owner) {
                 return Err(io::Error::other(format!(
-                    "{name} was kept because Armada does not own it."
+                    "{name} was kept because Respec does not own it."
                 )));
             }
         }

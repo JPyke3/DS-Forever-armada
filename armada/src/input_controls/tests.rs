@@ -4482,7 +4482,7 @@ mod social {
         let _ = state.update(yes.clone(), &doc, Some(&mut f.controls));
         assert!(f.controls.pending.is_none());
         let _ = state.update(decline, &doc, Some(&mut f.controls));
-        // Renewing Armada's controller lease pauses delivery without changing the pick.
+        // Renewing Respec's controller lease pauses delivery without changing the pick.
         f.controls.state.next = Some(Instant::now() + COOLDOWN);
         state.sync(&doc, Some(&mut f.controls));
         f.controls.state.next = None;

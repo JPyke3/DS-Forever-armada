@@ -161,7 +161,7 @@ impl Companion {
         } else if draft.sent.is_some() {
             "WoW did not confirm the position. Try again."
         } else if self.controls.is_none() {
-            "Preview only. Start WoW with Armada to save this position."
+            "Preview only. Start WoW with Respec to save this position."
         } else {
             "Tap the preview or use the arrows. WoW sets the size. Auto restores the default position."
         };

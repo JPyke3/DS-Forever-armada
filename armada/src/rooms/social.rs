@@ -747,7 +747,7 @@ impl State {
                 }
             } else {
                 card = card.push(note(tr(
-                    "Inspect only. Start WoW with Armada to use social actions.",
+                    "Inspect only. Start WoW with Respec to use social actions.",
                 )));
             }
         } else {

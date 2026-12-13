@@ -46,9 +46,9 @@ impl DisplayMode {
 
 #[derive(Parser)]
 #[command(
-    name = "ds-forever-armada",
+    name = "respec",
     version,
-    about = "DS Forever Armada game launcher and companion"
+    about = "Respec: Forever, a WoW launcher and companion for Armada Linux"
 )]
 struct Options {
     /// Use an existing WoW Forever installation.
@@ -122,7 +122,7 @@ fn main() {
     match result {
         Ok(()) => {}
         Err(message) => {
-            eprintln!("DS Forever Armada: {message}");
+            eprintln!("Respec: {message}");
             std::process::exit(1);
         }
     }
@@ -183,5 +183,5 @@ fn assets_dir() -> Result<PathBuf, String> {
         return Ok(source);
     }
 
-    Err("Application assets are missing. Reinstall DS Forever Armada.".into())
+    Err("Application assets are missing. Reinstall Respec: Forever.".into())
 }

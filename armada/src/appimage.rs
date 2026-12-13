@@ -13,7 +13,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const REPO: &str = "JPyke3/DS-Forever-armada";
-const ASSET: &str = "DS-Forever-Armada-aarch64.AppImage";
+const ASSET: &str = "Respec-Forever-aarch64.AppImage";
 const RESTART_DIRECTORY: &str = "DSF_APPIMAGE_RESTART_DIRECTORY";
 const READY_FILE: &str = "ready";
 
@@ -220,7 +220,7 @@ impl Update {
             .parent()
             .ok_or_else(|| io::Error::other("The AppImage has no parent folder."))?;
         let staging = tempfile::Builder::new()
-            .prefix(".armada-update-")
+            .prefix(".respec-update-")
             .tempdir_in(parent)?;
         let next_path = staging.path().join("next");
         let mut next = File::options()
@@ -294,7 +294,7 @@ impl Update {
                     eprintln!("Could not sync the restored AppImage: {sync}");
                 }
                 Err(io::Error::other(format!(
-                    "{error} Restored Armada {}.",
+                    "{error} Restored Respec {}.",
                     self.image.version
                 )))
             }
@@ -313,7 +313,7 @@ fn ensure_unchanged(path: &Path, expected: &FileStamp) -> io::Result<()> {
 
 fn image_changed() -> io::Error {
     io::Error::other(
-        "The AppImage changed while the update was pending. Reopen Armada to check again.",
+        "The AppImage changed while the update was pending. Reopen Respec to check again.",
     )
 }
 
@@ -334,7 +334,7 @@ fn curl() -> Command {
         "--connect-timeout",
         "5",
         "--user-agent",
-        "ds-forever-armada",
+        env!("CARGO_PKG_NAME"),
     ]);
     command
 }
@@ -361,7 +361,7 @@ fn wait_for_ready(
         match child.try_wait() {
             Ok(Some(status)) => {
                 return Err(io::Error::other(format!(
-                    "Armada exited during restart ({status})."
+                    "Respec exited during restart ({status})."
                 )));
             }
             Ok(None) => {}
@@ -376,7 +376,7 @@ fn wait_for_ready(
             Err(error) => break error,
         }
         if Instant::now() >= deadline {
-            break io::Error::other("Armada did not open its launcher window after restarting.");
+            break io::Error::other("Respec did not open its launcher window after restarting.");
         }
         thread::sleep(Duration::from_millis(50));
     };
@@ -416,7 +416,7 @@ mod tests {
             "prerelease": tag.contains("-preview."),
             "assets": [
                 {"state": "uploaded", "name": "SHA256SUMS", "size": 42, "digest": format!("sha256:{}", "ab".repeat(32))},
-                {"state": "uploaded", "name": ASSET, "size": 100, "digest": format!("sha256:{}", "cd".repeat(32))}
+                {"state": "uploaded", "name": "Respec-Forever-aarch64.AppImage", "size": 100, "digest": format!("sha256:{}", "cd".repeat(32))}
             ]
         })
     }
@@ -467,7 +467,7 @@ mod tests {
         let mut draft = github_release("v4.0.0");
         draft["draft"] = json!(true);
         let mut wrong_asset = github_release("v3.0.0");
-        wrong_asset["assets"][1]["name"] = json!("DS-Forever-Armada-x86_64.AppImage");
+        wrong_asset["assets"][1]["name"] = json!("Respec-Forever-x86_64.AppImage");
         let mut pending = github_release("v2.1.0");
         pending["assets"][1]["state"] = json!("starter");
         let mut no_digest = github_release("v2.0.0");
@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn failed_download_verification_leaves_the_appimage_in_place() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("Armada.AppImage");
+        let path = temp.path().join("Respec.AppImage");
         let update = update(&path, b"good");
         for corrupt in [b"bad".as_slice(), b"fake".as_slice()] {
             assert!(
@@ -530,7 +530,7 @@ mod tests {
     #[test]
     fn failed_exec_and_early_exit_restore_the_previous_appimage() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("Armada.AppImage");
+        let path = temp.path().join("Respec.AppImage");
         for (bytes, error) in [
             (b"invalid executable".as_slice(), "Exec format error"),
             (b"#!/bin/sh\nexit 19\n".as_slice(), "exit status: 19"),
@@ -564,7 +564,7 @@ mod tests {
     #[test]
     fn an_offer_cannot_overwrite_an_appimage_replaced_in_the_meantime() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("Armada.AppImage");
+        let path = temp.path().join("Respec.AppImage");
         let bytes = b"new AppImage";
         let update = update(&path, bytes);
         let replaced = temp.path().join("newer.AppImage");
@@ -582,7 +582,7 @@ mod tests {
     #[test]
     fn only_the_expected_ready_version_commits_the_replacement() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("Armada.AppImage");
+        let path = temp.path().join("Respec.AppImage");
         let assets = temp.path().join("assets");
         fs::create_dir(&assets).unwrap();
         let bytes = b"new AppImage";

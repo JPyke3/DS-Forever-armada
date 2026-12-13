@@ -456,7 +456,7 @@ impl State {
                         .send(input, command, &world.docs.polestar, Instant::now())
                         .err(),
                     None => Some(
-                        tr("Inspect only. Start WoW with Armada to use Polestar controls.").into(),
+                        tr("Inspect only. Start WoW with Respec to use Polestar controls.").into(),
                     ),
                 };
                 if self.error.is_none() {

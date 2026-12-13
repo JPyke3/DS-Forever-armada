@@ -830,7 +830,7 @@ pub(super) fn view<'a>(
         body = body.push(v.button("Close WoW macro window", Action::CloseWindow, false));
     }
     let status = match controls {
-        None => "Inspect only. Start WoW with Armada to edit macros.",
+        None => "Inspect only. Start WoW with Respec to edit macros.",
         Some(c) if !c.book_status().is_empty() => c.book_status(),
         _ if flag(&m["norow"]) => "No pad row",
         _ if capture.is_none() => "Waiting for WoW to confirm the macro controls.",

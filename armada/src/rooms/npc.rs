@@ -177,7 +177,7 @@ pub(super) fn view<'a>(
         "Game controls unavailable."
     } else {
         controls.map_or(
-            "Inspect only. Start WoW with Armada to use these controls.",
+            "Inspect only. Start WoW with Respec to use these controls.",
             InputControls::npc_status,
         )
     };

@@ -553,7 +553,7 @@ impl<'a> Editor<'a> {
             ("head", "prof") => "Professions",
             ("head", "mount") => "Mounts",
             ("head", "cmd") => "Commands",
-            ("head", "ds") => "DS Forever",
+            ("head", "ds") => "Respec",
             ("head", "item") => "Items",
             ("head", "bind") => "Controller",
             _ => key,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only dsf-casc-read double and position records for an interior map session."""
+"""Read-only respec-casc-read double and position records for an interior map session."""
 
 import hashlib
 import json

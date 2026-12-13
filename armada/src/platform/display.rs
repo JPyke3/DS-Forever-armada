@@ -57,7 +57,7 @@ pub(crate) fn place(id: window::Id, display: &str) -> Task<()> {
             });
         };
         if let Err(error) = request_x11_placement(window, target, overlay) {
-            eprintln!("Could not place the Armada X11 window: {error}");
+            eprintln!("Could not place the Respec X11 window: {error}");
         }
         None
     })

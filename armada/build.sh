@@ -18,20 +18,20 @@ if [[ -n ${APPIMAGE_RUST_BINARY:-} ]]; then
     APPIMAGE_RUST_BINARY=$(realpath -m -- "$APPIMAGE_RUST_BINARY")
 fi
 cd -- "$(dirname -- "$0")/.."
-rust_binary=${APPIMAGE_RUST_BINARY:-armada/target/release/ds-forever-armada}
+rust_binary=${APPIMAGE_RUST_BINARY:-armada/target/release/respec}
 if [[ ! -f $rust_binary ]]; then
     printf 'Build the Rust executable with cargo build --locked --release --manifest-path armada/Cargo.toml, or set APPIMAGE_RUST_BINARY.\n' >&2
     exit 2
 fi
 LC_ALL=C readelf -h "$rust_binary" | grep -qE 'Machine:[[:space:]]+AArch64' || {
-    printf 'The Armada binary must be a native AArch64 executable.\n' >&2
+    printf 'The Respec binary must be a native AArch64 executable.\n' >&2
     exit 2
 }
 mkdir -p -- "$(dirname -- "$output")"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 app="$work/AppDir"
-id=io.github.JPyke3.DSForeverArmada
+id=io.github.JPyke3.Respec
 mkdir -p -- "$app/armada"
 install -m755 armada/AppRun "$app/AppRun"
 install -m644 "armada/$id.desktop" "armada/$id.png" LICENSE THIRD_PARTY_NOTICES "$app/"
@@ -52,7 +52,7 @@ for map in city-of-dalaran excavation-site-wetlands hall-of-thanes ruins-of-lord
     install -Dm644 "armada/thirdparty/sreyes/$map.jpg" "$app/armada/thirdparty/sreyes/$map.jpg"
 done
 install -m644 armada/harvest/LICENSE.CascLib "$app/notices/"
-install -m755 "$rust_binary" "$app/armada/ds-forever-armada"
+install -m755 "$rust_binary" "$app/armada/respec"
 cargo metadata --locked --format-version 1 --filter-platform aarch64-unknown-linux-gnu \
     --manifest-path armada/Cargo.toml > "$work/cargo-metadata.json"
 python3 - "$work/cargo-metadata.json" "$app/notices/rust" <<'PYTHON'
@@ -100,7 +100,7 @@ if [[ -n ${APPIMAGE_CASC_HELPER:-} ]]; then
         printf 'APPIMAGE_CASC_HELPER must be a native AArch64 executable.\n' >&2
         exit 2
     }
-    install -m755 "$APPIMAGE_CASC_HELPER" "$app/armada/harvest/dsf-casc-read"
+    install -m755 "$APPIMAGE_CASC_HELPER" "$app/armada/harvest/respec-casc-read"
 fi
 if [[ -n ${APPIMAGE_RUNTIME_AARCH64:-} ]]; then
     runtime=$APPIMAGE_RUNTIME_AARCH64

@@ -75,8 +75,8 @@ impl Companion {
     pub(super) fn power_view(&self) -> Element<'_, Message> {
         let title = match &self.power {
             Power::Waiting => "Waiting for WoW to exit",
-            Power::Failed(_) => "Could not close DS Forever",
-            _ => "Close DS Forever?",
+            Power::Failed(_) => "Could not close Respec",
+            _ => "Close Respec?",
         };
         let detail = match &self.power {
             Power::Waiting => tr("You can cancel the countdown in WoW."),

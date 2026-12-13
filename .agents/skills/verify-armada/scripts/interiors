@@ -4,19 +4,19 @@ set -euo pipefail
 scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$scripts/../../../.." && pwd)
 fixture="$scripts/../fixtures/interiors-casc.py"
-binary=$(realpath -e -- "${ARMADA_BINARY:-$repo/armada/target/release/ds-forever-armada}")
+binary=$(realpath -e -- "${ARMADA_BINARY:-$repo/armada/target/release/respec}")
 app=$(mktemp -d)
 trap 'rm -rf -- "$app"' EXIT
-cp -- "$binary" "$app/ds-forever-armada"
+cp -- "$binary" "$app/respec"
 ln -s -- "$repo"/armada/{art,assets,thirdparty} "$app/"
 mkdir "$app/harvest"
 ln -s -- "$repo/armada/harvest/kit.json" "$app/harvest/"
-ln -s -- "$fixture" "$app/harvest/dsf-casc-read"
+ln -s -- "$fixture" "$app/harvest/respec-casc-read"
 cat > "$app/launch" <<'LAUNCH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'synthetic interiors\n' > "$ARMADA_GAME_FLAVOR/../.build.info"
-exec "$(dirname "$0")/ds-forever-armada" "$@"
+exec "$(dirname "$0")/respec" "$@"
 LAUNCH
 chmod 700 "$app/launch"
 export ICED_BACKEND=tiny-skia

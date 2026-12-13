@@ -590,7 +590,7 @@ fn route(intent: Intent, ctl: &Value, bags: &Value, combat: bool) -> Option<Vec<
             if !selected || item.count.is_none() || item.find(bags)?["locked"] == true {
                 return None;
             }
-            // Armada's A cell opens the item's prompt and is inert in a confirmation.
+            // Respec's A cell opens the item's prompt and is inert in a confirmation.
             accept()
         }
         Action::ConfirmDestroy(item)

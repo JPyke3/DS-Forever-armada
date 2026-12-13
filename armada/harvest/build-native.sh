@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ $# != 2 ]]; then
-    echo 'usage: bash build-native.sh /path/to/local/CascLib /path/to/dsf-casc-read' >&2
+    echo 'usage: bash build-native.sh /path/to/local/CascLib /path/to/respec-casc-read' >&2
     exit 2
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -21,6 +21,6 @@ inputs=()
 for file in "${files[@]}"; do inputs+=("$src/$file.cpp"); done
 "${CC:-cc}" "${flags[@]}" -c "$src/jenkins/lookup3.c" -o "$scratch/lookup3.o"
 "${CXX:-c++}" "${flags[@]}" '-DLPDWORD=DWORD*' -std=c++17 \
-    "${inputs[@]}" "$here/casc-read.cpp" "$scratch/lookup3.o" -lz -pthread -o "$scratch/dsf-casc-read"
-install -m 0755 -- "$scratch/dsf-casc-read" "$2"
+    "${inputs[@]}" "$here/casc-read.cpp" "$scratch/lookup3.o" -lz -pthread -o "$scratch/respec-casc-read"
+install -m 0755 -- "$scratch/respec-casc-read" "$2"
 sha256sum -- "$2"

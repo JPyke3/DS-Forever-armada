@@ -1,7 +1,7 @@
 ## Interface: 16001
-## Title: DS Forever: Spells
-## IconTexture: Interface\AddOns\WowCompanion\Media\ds_forever_icon
-## Category: DS Forever
+## Title: Respec: Spells
+## IconTexture: Interface\AddOns\WowCompanion\Media\respec
+## Category: Respec: Forever
 ## Group: WowCompanion
 ## Notes: Feeds the Spellbook and Talents rooms on the Thor's bottom screen
 ## Author: DS Forever

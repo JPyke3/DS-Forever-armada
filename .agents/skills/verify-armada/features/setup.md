@@ -1,6 +1,6 @@
 # Set up WoW Forever
 
-Choose a region and use an existing Windows ARM64 client or let Armada download and manage the game.
+Choose a region and use an existing Windows ARM64 client or let Respec download and manage the game.
 
 ## Sub-features
 

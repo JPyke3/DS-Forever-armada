@@ -545,7 +545,7 @@ pub(super) fn view<'a>(
         _ if data.version.is_none() => "Waiting for Collections data from WoW.",
         Some(c) if !c.book_status().is_empty() => c.book_status(),
         _ if data.combat => "Summon, use and favorite are unavailable in combat.",
-        None => "Inspect only. Start WoW with Armada to use collection actions.",
+        None => "Inspect only. Start WoW with Respec to use collection actions.",
         Some(c) if c.book_capture(Page::Collections).is_none() => {
             "Waiting for the Collections controller…"
         }

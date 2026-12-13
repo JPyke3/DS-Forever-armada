@@ -679,7 +679,7 @@ fn details<'a>(
         footer = footer.push(note(tr(status)));
     } else if controls.is_none() {
         footer = footer.push(note(tr(
-            "Inspect only. Start WoW with Armada to remove your buffs.",
+            "Inspect only. Start WoW with Respec to remove your buffs.",
         )));
     }
     if let Key::Buff(id) = selected.key

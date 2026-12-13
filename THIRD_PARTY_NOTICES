@@ -2,7 +2,7 @@
 
 ## DS Forever
 
-This project includes DS Forever’s bundled Lua add-ons, launcher icon, and original Home button art from
+Respec adapts the bundled Lua add-ons and uses the original Home button art from
 [DS Forever at 91c027c060e8e23276e984baf8b90d6b9f2d8442](https://github.com/Jreese702/DS-Forever/tree/91c027c060e8e23276e984baf8b90d6b9f2d8442).
 The Linux ports of setup, client download, and companion log processing also
 reference that source. See `LICENSE` for GPL-3.0. Copyright notices in the
@@ -49,7 +49,7 @@ Battle.net are their owners’ marks.
 
 ## Rust dependencies
 
-The Armada executable uses the Rust dependencies pinned in `armada/Cargo.lock`.
+The Respec executable uses the Rust dependencies pinned in `armada/Cargo.lock`.
 The AppImage lists the crate versions and license identifiers in
 `notices/rust/crates.txt` and includes the license and notice files supplied
 with those crates.

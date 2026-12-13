@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only dsf-casc-read double for a disposable Dungeon Journal session."""
+"""Read-only respec-casc-read double for a disposable Dungeon Journal session."""
 import hashlib
 import struct
 import sys

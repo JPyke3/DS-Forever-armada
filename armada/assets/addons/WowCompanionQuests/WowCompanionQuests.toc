@@ -1,7 +1,7 @@
 ## Interface: 16001
-## Title: DS Forever: Quests
-## IconTexture: Interface\AddOns\WowCompanion\Media\ds_forever_icon
-## Category: DS Forever
+## Title: Respec: Quests
+## IconTexture: Interface\AddOns\WowCompanion\Media\respec
+## Category: Respec: Forever
 ## Group: WowCompanion
 ## Notes: Feeds the Quests room on the Thor's bottom screen
 ## Author: DS Forever

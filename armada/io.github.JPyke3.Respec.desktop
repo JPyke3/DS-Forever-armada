@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Respec: Forever
+Comment=Launch World of Warcraft: Forever with a handheld companion on Armada Linux
+Exec=AppRun
+Icon=io.github.JPyke3.Respec
+Terminal=false
+Categories=Game;

@@ -192,7 +192,7 @@ impl RoomState {
                             .spell_action(save)
                             .map_err(|error| error.to_string())
                     } else {
-                        Err("Connect to WoW with Armada to save this binding.".into())
+                        Err("Connect to WoW with Respec to save this binding.".into())
                     };
                     if let Err(error) = result {
                         self.book.finish_save(Err(error), &world.fields);

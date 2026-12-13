@@ -14,7 +14,7 @@ import javax.imageio.ImageIO
 import kotlin.math.ceil
 import kotlin.math.min
 
-/* Run from DS-Forever's root with a JVM Kotlin compiler and the upstream checkout alongside it.
+/* Run from the Respec repository root with a JVM Kotlin compiler and the upstream checkout alongside it.
  *
  * kotlinc ../upstream-ds-forever/companion/app/src/main/java/com/jrees/wowcompanion/LoadingMath.kt \
  *   armada/tools/LoadingFields.kt -include-runtime -d /tmp/armada-loading-fields.jar

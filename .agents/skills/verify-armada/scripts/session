@@ -21,9 +21,9 @@ for command in Xvfb xauth mcookie dbus-run-session python3 xdotool import; do
     command -v "$command" >/dev/null || { echo "Missing $command" >&2; exit 2; }
 done
 export ARMADA_ENTRY
-ARMADA_ENTRY=$(realpath -m -- "${ARMADA_BINARY:-$repo/armada/target/release/ds-forever-armada}")
+ARMADA_ENTRY=$(realpath -m -- "${ARMADA_BINARY:-$repo/armada/target/release/respec}")
 if [[ ! -f $ARMADA_ENTRY || ! -x $ARMADA_ENTRY ]]; then
-    echo "Build Armada in release mode or set ARMADA_BINARY to an executable." >&2
+    echo "Build Respec in release mode or set ARMADA_BINARY to an executable." >&2
     exit 2
 fi
 

@@ -274,7 +274,7 @@ fn pause_shell_with(
         ));
     }
     let pid = std::process::id().to_string();
-    let unit = format!("--unit=ds-forever-restore-bottom-{pid}");
+    let unit = format!("--unit=respec-restore-bottom-{pid}");
     let (status, _) = run(
         "systemd-run",
         &[
