@@ -483,6 +483,16 @@ pub(super) fn setup(
     })
 }
 
+fn controller_focus_enabled(
+    display: &PlayDisplay,
+    enhancements: bool,
+    setting: Option<&std::ffi::OsStr>,
+) -> bool {
+    enhancements
+        && matches!(display, PlayDisplay::SteamLower(_))
+        && setting != Some(std::ffi::OsStr::new("0"))
+}
+
 fn play_game(
     paths: &Paths,
     game: &Game,
@@ -496,12 +506,13 @@ fn play_game(
 ) -> Result<bool, String> {
     let steam = launch::launched_by_steam();
     let _gamepad = (!steam).then(platform::desktop_gamepad).flatten();
-    let (session, pad) = if enhancements
-        && matches!(display, PlayDisplay::SteamLower(_))
-        && std::env::var_os("DSF_CONTROLLER_FOCUS").as_deref() == Some(std::ffi::OsStr::new("1"))
-    {
+    let (session, pad) = if controller_focus_enabled(
+        &display,
+        enhancements,
+        std::env::var_os("DSF_CONTROLLER_FOCUS").as_deref(),
+    ) {
         let (session, socket) = platform::pad_link::Session::start().map_err(|error| {
-            format!("Cannot reserve the Steam controller ({error}). Remove DSF_CONTROLLER_FOCUS=1 to use standard controls.")
+            format!("Cannot reserve the Steam controller ({error}). Set DSF_CONTROLLER_FOCUS=0 to use standard controls.")
         })?;
         (Some(session), Some(socket))
     } else {
@@ -587,6 +598,21 @@ fn stop_companion(child: &mut std::process::Child, game_exited: bool) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dual_screen_play_reserves_the_pad_without_launch_options() {
+        let lower = PlayDisplay::SteamLower("/run/user/1000/gamescope-secondary".into());
+        assert!(controller_focus_enabled(&lower, true, None));
+        assert!(!controller_focus_enabled(&lower, true, Some("0".as_ref())));
+        assert!(!controller_focus_enabled(&lower, false, None));
+        for display in [
+            PlayDisplay::Companion,
+            PlayDisplay::SteamSingle,
+            PlayDisplay::GamescopeSingle,
+        ] {
+            assert!(!controller_focus_enabled(&display, true, None));
+        }
+    }
 
     #[test]
     fn launch_requires_play_except_for_explicit_cli_requests() {

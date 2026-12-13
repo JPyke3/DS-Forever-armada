@@ -180,6 +180,7 @@ impl Link {
         let socket = UnixDatagram::from(io::stdin().as_fd().try_clone_to_owned().ok()?);
         socket.peer_addr().ok()?;
         socket.set_nonblocking(true).ok()?;
+        eprintln!("Controller focus connected. Armada owns Start and Select.");
         Some(Self(Arc::new(socket)))
     }
 
