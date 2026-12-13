@@ -54,11 +54,41 @@ impl canvas::Program<Message> for Halo {
     }
 }
 
-pub(super) fn arrow(width: u32, height: u32) -> Pixmap {
-    let mut pixmap = Pixmap::new(width, height).expect("valid focus arrow dimensions");
-    let scale = (width as f32 / 192.).min(height as f32 / 76.);
+pub(super) fn arrow(screen_width: u32, screen_height: u32) -> Pixmap {
+    let scale = (screen_width as f32 / 1920.).min(screen_height as f32 / 1080.);
+    let height = (154. * scale).round().max(1.) as u32;
+    let mut pixmap = Pixmap::new(screen_width, height).expect("valid focus cue dimensions");
+    let h = height as f32;
+    let stops = [
+        (0., 0),
+        (0.2, 6),
+        (0.4, 30),
+        (0.6, 83),
+        (0.8, 158),
+        (1., 218),
+    ]
+    .map(|(position, alpha)| {
+        GradientStop::new(position, tiny_skia::Color::from_rgba8(1, 6, 15, alpha))
+    });
+    let shadow = Paint {
+        shader: LinearGradient::new(
+            tiny_skia::Point::from_xy(0., 0.),
+            tiny_skia::Point::from_xy(0., h),
+            stops.into(),
+            SpreadMode::Pad,
+            Transform::identity(),
+        )
+        .unwrap(),
+        ..Paint::default()
+    };
+    pixmap.fill_rect(
+        tiny_skia::Rect::from_xywh(0., 0., screen_width as f32, h).unwrap(),
+        &shadow,
+        Transform::identity(),
+        None,
+    );
     let transform = Transform::from_scale(scale, scale)
-        .post_translate(width as f32 / 2., height as f32 - 76. * scale);
+        .post_translate(screen_width as f32 / 2., h - 76. * scale);
 
     let mut facet = |radius: f32, y: f32, top: f32, tip: f32, light, shade| {
         let mid = radius / 2.;
@@ -119,4 +149,29 @@ pub(super) fn arrow(width: u32, height: u32) -> Pixmap {
     facet(7., 22., 12., 25., ICE, CYAN);
     facet(2., 22., 12., 28., ICE, ICE);
     pixmap
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_width_shadow_fades_above_the_centered_arrow() {
+        for (width, height) in [(1280, 720), (1920, 1080), (2560, 1080), (1240, 1080)] {
+            let image = arrow(width, height);
+            assert_eq!(image.width(), width);
+            let bottom = image.height() - 1;
+            assert!(image.height() < height / 6);
+            let mut previous = 0;
+            for y in 0..=bottom {
+                let left = image.pixel(0, y).unwrap();
+                assert_eq!(left, image.pixel(width - 1, y).unwrap());
+                assert!(left.alpha() >= previous);
+                previous = left.alpha();
+            }
+            assert_eq!(image.pixel(0, 0).unwrap().alpha(), 0);
+            assert!(previous > 200);
+            assert!(image.pixel(width / 2, bottom * 4 / 5).unwrap().blue() > 180);
+        }
+    }
 }

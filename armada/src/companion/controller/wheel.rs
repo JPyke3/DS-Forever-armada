@@ -409,11 +409,11 @@ impl Companion {
         match self.wheel.take() {
             Some(active) if active.input.kind == Kind::Pause => {
                 let previous = self.navigation.before_menu;
-                if self.relayed_pad && previous != Page::Home {
+                if self.pad_focus.active() && previous != Page::Home {
                     return self.show(previous);
                 }
-                if self.relayed_pad {
-                    self.release_relayed_pad();
+                if self.pad_focus.active() {
+                    self.release_controller();
                 } else if let Some(controls) = &mut self.controls {
                     controls.close_armada_pad();
                 }
@@ -735,7 +735,7 @@ impl Companion {
                         .as_ref()
                         .is_some_and(|preview| !preview.showing_entries()) =>
             {
-                if self.relayed_pad
+                if self.pad_focus.active()
                     && active.input.kind == Kind::Pause
                     && self.pause.focus == WheelControl::Resume
                 {
@@ -760,7 +760,7 @@ impl Companion {
             ) => {
                 if active.input.kind != Kind::Pause {
                     self.move_wheel_focus(matches!(button, PadButton::Up | PadButton::Left));
-                } else if !self.relayed_pad {
+                } else if !self.pad_focus.active() {
                     return self.wheel_shortcut(match button {
                         PadButton::Up => WheelShortcut::Emotes,
                         PadButton::Down => WheelShortcut::SitStand,

@@ -5,7 +5,7 @@ use evdev::{
     AbsoluteAxisCode as Axis, EventSummary, InputEvent, KeyCode as Key, SynchronizationCode,
 };
 
-use crate::platform::PadButton;
+use crate::platform::{PadButton, TriggerLayer};
 
 use super::{PadEvent, PadPhase, PadPress, Sector, WheelShortcut};
 
@@ -79,6 +79,9 @@ impl NativePad {
                 Some(PadEvent::Browse)
             }
             (Session::Idle, _) => None,
+            (_, EventSummary::Key(_, Key::BTN_THUMBL, 1)) if phase == Some(PadPhase::Wheel) => {
+                Some(PadEvent::Press(PadPress::Select))
+            }
             (_, EventSummary::Key(_, key, value @ (0 | 1))) => key_press(key)
                 .and_then(|press| self.edge(Source::Key(key), (value == 1).then_some(press), now)),
             (_, EventSummary::AbsoluteAxis(_, axis, value)) => self.axis(axis, value, now),
@@ -107,6 +110,16 @@ impl NativePad {
             Some(PadEvent::Repeat(hold.button))
         } else {
             None
+        }
+    }
+
+    pub(crate) fn trigger_layer(&self) -> TriggerLayer {
+        let down = |button| self.held.values().any(|&held| held == button);
+        match (down(PadPress::TriggerLeft), down(PadPress::TriggerRight)) {
+            (true, true) => TriggerLayer::Both,
+            (true, false) => TriggerLayer::Left,
+            (false, true) => TriggerLayer::Right,
+            (false, false) => TriggerLayer::Base,
         }
     }
 
@@ -150,13 +163,22 @@ impl NativePad {
         if previous == next {
             return None;
         }
-        // A hat can reverse within one event. The new direction supersedes the old shortcut.
-        if let Some(press) = next
-            && !self
+        if let Some(press) = next {
+            if let Some(PadPress::Navigate(previous_direction)) = previous
+                && self
+                    .dpad
+                    .as_ref()
+                    .is_some_and(|hold| hold.button == previous_direction)
+            {
+                self.dpad = None;
+            }
+            if self
                 .held
                 .iter()
                 .any(|(&other, &held)| other != source && held == press)
-        {
+            {
+                return None;
+            }
             return self.press(press, now);
         }
         let press = previous?;

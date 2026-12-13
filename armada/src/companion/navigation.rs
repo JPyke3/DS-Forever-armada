@@ -1266,18 +1266,18 @@ mod tests {
         app.log.world.in_world = true;
         let _ = app.show(Page::Room(SOCIAL));
         let _ = app.show(Page::Home);
-        let _ = app.handle_relayed_pad(PadEvent::Browse);
+        let _ = app.handle_pad(PadEvent::Browse);
         assert_eq!(app.page, Page::Room(SOCIAL));
-        let _ = app.handle_relayed_pad(PadEvent::Press(PadPress::PageLeft));
+        let _ = app.handle_pad(PadEvent::Press(PadPress::PageLeft));
         assert_eq!(app.page, Page::Room(BAGS));
-        assert!(app.relayed_pad);
-        let _ = app.handle_relayed_pad(PadEvent::Press(PadPress::Navigate(PadButton::Back)));
+        assert!(app.pad_focus.active());
+        let _ = app.handle_pad(PadEvent::Press(PadPress::Navigate(PadButton::Back)));
         assert_eq!(app.page, Page::Home);
-        assert!(!app.relayed_pad);
-        let _ = app.handle_relayed_pad(PadEvent::Browse);
+        assert!(!app.pad_focus.active());
+        let _ = app.handle_pad(PadEvent::Browse);
         assert_eq!(app.page, Page::Room(BAGS));
-        let _ = app.handle_relayed_pad(PadEvent::Press(PadPress::FaceLeft));
+        let _ = app.handle_pad(PadEvent::Press(PadPress::FaceLeft));
         assert!(app.rooms.bag_options_open());
-        assert!(!app.relayed_pad);
+        assert!(!app.pad_focus.active());
     }
 }

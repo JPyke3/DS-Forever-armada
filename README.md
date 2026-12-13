@@ -73,6 +73,10 @@ On two screens, tap **Browse** on Home or press **Select** to return to the last
 - **Triggers** or a horizontal swipe turn pages in Bags, Spellbook and Friends. Use the D-pad within the grid. Press the filter button twice to switch between Overview and Details.
 - **Settings → Bottom screen** controls idle wing layout, wing size and the Home target. **Settings → General → Motion** reduces room transitions.
 
+**Experimental controller focus on Thor.** To try it in dual-screen Gaming Mode, prefix the Steam shortcut’s Launch Options with `DSF_CONTROLLER_FOCUS=1`, for example `DSF_CONTROLLER_FOCUS=1 %command%`. Use one Steam Input gamepad with the Gamepad layout and enable the companion. Remove the prefix to restore standard controls.
+
+In the experiment, Armada reserves **Start** and **Select** for the whole game session. Once you're in the world, press **Start** for the ring or **Select** for the last room, even in combat. A blue halo surrounds the lower screen and an arrow points down from the darkened edge of the upper screen. Press **Select** again to return control to WoW. Opening live bag actions also returns control to WoW. Release held buttons and center the sticks before using them again. Click the left stick on the ring for power options. Rumble is unavailable in this mode. If Steam disconnects the virtual pad, relaunch the game to reconnect it.
+
 The prompts between the spell wings follow the same physical button layout as the wings. With the standard Steam Input mapping, use these buttons.
 
 | Action | Nintendo | Xbox |

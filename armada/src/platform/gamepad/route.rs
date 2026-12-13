@@ -8,14 +8,15 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, OpenOptions},
     io,
+    os::fd::{AsFd, BorrowedFd},
     os::unix::fs::OpenOptionsExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-const STEAM_NAME: &str = "Microsoft X-Box 360 pad 0";
+const STEAM_PREFIX: &str = "Microsoft X-Box 360 pad ";
 const STEAM_ID: (u16, u16) = (0x28de, 0x11ff);
-const MIRROR_NAME: &str = "Armada Xbox 360 Gamepad";
-const MIRROR_ID: (u16, u16) = (0xdead, 0xa4da);
+pub(super) const MIRROR_NAME: &str = "Armada Xbox 360 Gamepad";
+
 const MAX_READS: usize = 16;
 const MAX_FRAME_EVENTS: usize = 256;
 
@@ -25,16 +26,20 @@ pub(crate) struct Route {
 }
 
 impl Route {
-    pub(crate) fn open() -> io::Result<Self> {
-        let node = steam_event_node(Path::new("/sys/devices/virtual/input"))?;
+    pub(crate) fn open() -> io::Result<(Self, PathBuf)> {
+        let (sysfs, node) = steam_event_node(Path::new("/sys/devices/virtual/input"))?;
         let source = open_input(&Path::new("/dev/input").join(node))?;
         let id = source.input_id();
-        if source.name() != Some(STEAM_NAME) || (id.vendor(), id.product()) != STEAM_ID {
+        if !source.name().is_some_and(steam_pad_name) || (id.vendor(), id.product()) != STEAM_ID {
             return Err(io::Error::other(
                 "Steam controller changed during discovery",
             ));
         }
-        Self::from_source(source)
+        Ok((Self::from_source(source)?, sysfs))
+    }
+
+    pub(crate) fn source(&self) -> Option<BorrowedFd<'_>> {
+        self.active.as_ref().map(|route| route.source.as_fd())
     }
 
     fn from_source(source: RawDevice) -> io::Result<Self> {
@@ -65,7 +70,6 @@ impl Route {
         if let Some(active) = &mut self.active
             && active.routing.destination == Destination::Companion
         {
-            // Frames queued before release still belong to the companion.
             active.routing.destination = Destination::Draining;
             if let Err(error) = active.poll(|_| {}) {
                 self.active = None;
@@ -87,7 +91,12 @@ fn numbered_node(name: &OsStr, prefix: &[u8]) -> bool {
         .is_some_and(|suffix| !suffix.is_empty() && suffix.iter().all(u8::is_ascii_digit))
 }
 
-fn steam_event_node(virtual_inputs: &Path) -> io::Result<OsString> {
+fn steam_pad_name(name: &str) -> bool {
+    name.strip_prefix(STEAM_PREFIX)
+        .is_some_and(|slot| matches!(slot, "0" | "1" | "2" | "3"))
+}
+
+fn steam_event_node(virtual_inputs: &Path) -> io::Result<(PathBuf, OsString)> {
     let mut slot = None;
     for entry in fs::read_dir(virtual_inputs)? {
         let entry = entry?;
@@ -97,7 +106,7 @@ fn steam_event_node(virtual_inputs: &Path) -> io::Result<OsString> {
         let path = entry.path();
         let matches_slot = (|| {
             Ok::<_, io::Error>(
-                fs::read(path.join("name"))?.trim_ascii_end() == STEAM_NAME.as_bytes()
+                steam_pad_name(fs::read_to_string(path.join("name"))?.trim_end())
                     && fs::read_to_string(path.join("id/vendor"))?.trim_end() == "28de"
                     && fs::read_to_string(path.join("id/product"))?.trim_end() == "11ff",
             )
@@ -106,7 +115,7 @@ fn steam_event_node(virtual_inputs: &Path) -> io::Result<OsString> {
             Ok(true) if slot.is_none() => slot = Some(path),
             Ok(true) => {
                 return Err(io::Error::other(
-                    "multiple Steam virtual controllers in slot 0",
+                    "connect only one Steam gamepad for controller focus",
                 ));
             }
             Ok(false) => {}
@@ -115,10 +124,11 @@ fn steam_event_node(virtual_inputs: &Path) -> io::Result<OsString> {
         }
     }
 
-    let slot = slot
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Steam virtual slot 0 not found"))?;
+    let slot = slot.ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "Steam virtual gamepad not found")
+    })?;
     let mut node = None;
-    for entry in fs::read_dir(slot)? {
+    for entry in fs::read_dir(&slot)? {
         let name = entry?.file_name();
         if numbered_node(&name, b"event") && node.replace(name).is_some() {
             return Err(io::Error::other(
@@ -126,7 +136,8 @@ fn steam_event_node(virtual_inputs: &Path) -> io::Result<OsString> {
             ));
         }
     }
-    node.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Steam slot 0 has no evdev node"))
+    node.map(|node| (slot, node))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Steam slot 0 has no evdev node"))
 }
 
 fn open_input(path: &Path) -> io::Result<RawDevice> {
@@ -149,7 +160,7 @@ fn gamepad_key(key: Key) -> bool {
         || (Key::BTN_TRIGGER_HAPPY1.0..=Key::BTN_TRIGGER_HAPPY4.0).contains(&key.0)
 }
 
-fn mirror_keys(source: Option<&AttributeSetRef<Key>>) -> io::Result<AttributeSet<Key>> {
+fn mirror_keys(source: Option<&AttributeSetRef<Key>>) -> io::Result<&AttributeSetRef<Key>> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -169,11 +180,9 @@ fn mirror_keys(source: Option<&AttributeSetRef<Key>>) -> io::Result<AttributeSet
     {
         return Err(invalid());
     }
-    let mut keys = AttributeSet::new();
-    for key in source.iter().filter(|&key| !reserved(key)) {
-        keys.insert(key);
-    }
-    Ok(keys)
+    // Wine indexes the Steam pad by key position. Removing the two reserved
+    // capabilities turns the stick clicks into Back and Start.
+    Ok(source)
 }
 
 struct ActiveRoute {
@@ -190,8 +199,9 @@ impl ActiveRoute {
         let keys = mirror_keys(source.supported_keys())?;
         let mut mirror = VirtualDevice::builder()?
             .name(MIRROR_NAME)
-            .input_id(InputId::new(BusType::BUS_USB, MIRROR_ID.0, MIRROR_ID.1, 1))
-            .with_keys(&keys)?;
+            // Steam remaps other IDs as a second physical gamepad, creating a feedback loop.
+            .input_id(InputId::new(BusType::BUS_USB, STEAM_ID.0, STEAM_ID.1, 1))
+            .with_keys(keys)?;
         let mut axes = HashMap::new();
         for (code, info) in source.get_absinfo()? {
             let axis = AxisState::new(code, info)?;
@@ -271,7 +281,10 @@ impl ActiveRoute {
                             self.mirror.emit(&self.game)?;
                             self.game.clear();
                         }
-                        self.companion.drain(..).for_each(&mut emit);
+                        if !self.companion.is_empty() {
+                            self.companion.drain(..).for_each(&mut emit);
+                            emit(event);
+                        }
                     }
                     EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => {
                         return Err(io::Error::new(
@@ -365,33 +378,37 @@ impl Routing {
         })
     }
 
+    fn claim_frame(&mut self, frame: &[InputEvent], game: &mut Vec<InputEvent>) -> Option<usize> {
+        if self.destination != Destination::Game {
+            return None;
+        }
+        let open = self.opener(frame)?;
+        self.block_held();
+        self.destination = Destination::Companion;
+        game.extend(
+            self.down
+                .iter()
+                .filter(|&key| !reserved(key))
+                .map(|key| InputEvent::from(KeyEvent::new(key, 0))),
+        );
+        game.extend(
+            self.axes
+                .keys()
+                .map(|&code| InputEvent::from(AbsoluteAxisEvent::new(code, 0))),
+        );
+        Some(open)
+    }
+
     fn dispatch(
         &mut self,
         frame: &[InputEvent],
         game: &mut Vec<InputEvent>,
         companion: &mut Vec<InputEvent>,
     ) {
-        // Even controls listed before the opener in this frame go to the companion.
-        let opener = (self.destination == Destination::Game)
-            .then(|| self.opener(frame))
-            .flatten();
+        let opener = self.claim_frame(frame, game);
         if let Some(open) = opener {
-            self.block_held();
-            self.destination = Destination::Companion;
-            game.extend(
-                self.down
-                    .iter()
-                    .filter(|&key| !reserved(key))
-                    .map(|key| InputEvent::from(KeyEvent::new(key, 0))),
-            );
-            game.extend(
-                self.axes
-                    .keys()
-                    .map(|&code| InputEvent::from(AbsoluteAxisEvent::new(code, 0))),
-            );
             companion.push(frame[open]);
         }
-
         for (index, &event) in frame.iter().enumerate() {
             match event.destructure() {
                 EventSummary::Key(_, key, value) => {

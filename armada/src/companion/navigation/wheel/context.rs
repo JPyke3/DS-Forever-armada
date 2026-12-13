@@ -352,7 +352,7 @@ impl Companion {
             }
         }
         self.context = None;
-        self.release_relayed_pad();
+        self.release_controller();
         self.focus_page()
     }
 

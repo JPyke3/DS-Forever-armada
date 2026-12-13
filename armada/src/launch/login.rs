@@ -222,6 +222,7 @@ impl LoginFile {
         prefix: &Path,
         log: &Path,
         preferences: LaunchPreferences,
+        pad: Option<&crate::platform::pad_link::Session>,
     ) -> Result<Child, String> {
         if self.used {
             return Err("This temporary login has already been used.".into());
@@ -233,7 +234,7 @@ impl LoginFile {
         }
         check_executable(game, &self.directory)?;
         self.used = true;
-        spawn_proton(runtime, game, prefix, log, preferences)
+        spawn_proton(runtime, game, prefix, log, preferences, pad)
     }
 
     fn verify(&mut self) -> Result<(), String> {

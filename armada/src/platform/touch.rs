@@ -288,7 +288,7 @@ pub(crate) fn bind_selected_game(
         })?;
     let home = glib::home_dir();
     let runtime = crate::launch::runtime_at(&home).map_err(io::Error::other)?;
-    let mut command = crate::launch::proton_command(&runtime, &game, prefix)?;
+    let mut command = crate::launch::proton_command(&runtime, &game, prefix, None)?;
     game_x11_environment(&mut command, |key| env::var_os(key));
     WinePost::bind(&command, helper)
 }

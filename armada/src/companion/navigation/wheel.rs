@@ -143,6 +143,7 @@ enum StickAim {
 }
 
 pub(in crate::companion) struct PauseWheel {
+    pub(in crate::companion) direct: bool,
     pub(in crate::companion) polestar: bool,
     pub(in crate::companion) questie: bool,
     pub(in crate::companion) legacy_lock: Option<String>,
@@ -165,6 +166,7 @@ impl PauseWheel {
         art::prepare();
         let badge = display.command_badge(Face::B);
         Self {
+            direct: false,
             polestar: false,
             questie: false,
             legacy_lock: None,
@@ -1011,6 +1013,7 @@ impl canvas::Program<Message> for PauseWheel {
         };
         for control in CORNERS {
             let (glyph, name) = match control {
+                WheelControl::Power if self.direct => ("L3", "Power"),
                 WheelControl::Power => (tr("Select"), "Power"),
                 WheelControl::EditHome => (self.display.command_badge(Face::X).symbol, "Edit Home"),
                 WheelControl::Screens => (self.display.command_badge(Face::Y).symbol, "Screen"),

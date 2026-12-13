@@ -108,7 +108,7 @@ fn a_held_opener_needs_a_new_press() {
 }
 
 #[test]
-fn selects_only_one_virtual_steam_slot_zero() {
+fn requires_a_single_steam_pad_even_if_steam_changed_its_slot() {
     let sysfs = tempfile::tempdir().unwrap();
     let input = |number: u8, name: &str, vendor: &str, product: &str| {
         let path = sysfs.path().join(format!("input{number}"));
@@ -118,17 +118,19 @@ fn selects_only_one_virtual_steam_slot_zero() {
         fs::write(path.join("id/product"), format!("{product}\n")).unwrap();
         fs::create_dir(path.join(format!("event{number}"))).unwrap();
     };
-    input(1, "Microsoft X-Box 360 pad 1", "28de", "11ff");
-    input(2, STEAM_NAME, "045e", "028e");
+    input(1, "Microsoft X-Box 360 pad 1 spare", "28de", "11ff");
+    input(2, "Microsoft X-Box 360 pad 0", "045e", "028e");
     input(3, "Steam Keyboard", "28de", "11ff");
-    input(4, STEAM_NAME, "28de", "11fe");
+    input(4, "Microsoft X-Box 360 pad 0", "28de", "11fe");
     assert_eq!(
         steam_event_node(sysfs.path()).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
-    input(5, STEAM_NAME, "28de", "11ff");
-    assert_eq!(steam_event_node(sysfs.path()).unwrap(), "event5");
-    input(6, STEAM_NAME, "28de", "11ff");
+    input(5, "Microsoft X-Box 360 pad 1", "28de", "11ff");
+    assert_eq!(steam_event_node(sysfs.path()).unwrap().1, "event5");
+    input(7, MIRROR_NAME, "28de", "11ff");
+    assert_eq!(steam_event_node(sysfs.path()).unwrap().1, "event5");
+    input(6, "Microsoft X-Box 360 pad 0", "28de", "11ff");
     assert!(steam_event_node(sysfs.path()).is_err());
 }
 
@@ -244,11 +246,11 @@ fn uinput_routes_only_the_selected_synthetic_pad() {
     let mut mirror = open_test_device(&mirror_node);
     mirror.grab().unwrap();
     let mirror_id = mirror.input_id();
-    assert_eq!((mirror_id.vendor(), mirror_id.product()), MIRROR_ID);
+    assert_eq!((mirror_id.vendor(), mirror_id.product()), STEAM_ID);
     assert_eq!(mirror.name(), Some(MIRROR_NAME));
     let mirror_keys = mirror.supported_keys().unwrap();
-    assert!(!mirror_keys.contains(Key::BTN_START));
-    assert!(!mirror_keys.contains(Key::BTN_SELECT));
+    assert!(mirror_keys.contains(Key::BTN_START));
+    assert!(mirror_keys.contains(Key::BTN_SELECT));
     assert!(mirror.supported_ff().is_none());
 
     let mut app = Vec::new();
@@ -324,13 +326,13 @@ fn uinput_routes_only_the_selected_synthetic_pad() {
     source.emit(&resumed).unwrap();
     route.poll(&mut dispatch).unwrap();
     assert_eq!(controls(&mut mirror), resumed.map(values));
-    assert_eq!(app, [values(start), values(east)]);
+    assert_eq!(app, [values(start), values(east), (0, 0, 0)]);
 
     let select = key(Key::BTN_SELECT, 1);
     source.emit(&[select]).unwrap();
     let mut reopened = Vec::new();
     route.poll(|event| reopened.push(values(event))).unwrap();
-    assert_eq!(reopened, [values(select)]);
+    assert_eq!(reopened, [values(select), (0, 0, 0)]);
 
     drop(route);
     witness.grab().unwrap();

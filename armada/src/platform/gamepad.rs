@@ -465,6 +465,13 @@ impl EvdevPads {
             1 => self.devices.values().next(),
             _ if steam => {
                 // Steam Input can leave the physical source visible beside its virtual gamepad.
+                if let Some(mirror) = self
+                    .devices
+                    .values()
+                    .find(|pad| pad.device.name() == Some(route::MIRROR_NAME))
+                {
+                    return mirror.triggers.as_ref().map(PadTriggers::layer);
+                }
                 let mut virtual_pads = self.devices.values().filter(|pad| {
                     let id = pad.device.input_id();
                     (id.vendor(), id.product()) == (0x28de, 0x11ff)

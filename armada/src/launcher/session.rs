@@ -496,15 +496,26 @@ fn play_game(
 ) -> Result<bool, String> {
     let steam = launch::launched_by_steam();
     let _gamepad = (!steam).then(platform::desktop_gamepad).flatten();
+    let (session, pad) = if enhancements
+        && matches!(display, PlayDisplay::SteamLower(_))
+        && std::env::var_os("DSF_CONTROLLER_FOCUS").as_deref() == Some(std::ffi::OsStr::new("1"))
+    {
+        let (session, socket) = platform::pad_link::Session::start().map_err(|error| {
+            format!("Cannot reserve the Steam controller ({error}). Remove DSF_CONTROLLER_FOCUS=1 to use standard controls.")
+        })?;
+        (Some(session), Some(socket))
+    } else {
+        (None, None)
+    };
     let prefix = paths.data.join("compatdata");
     let log = paths.state.join("session.log");
     let mut login = credentials
         .map(|credentials| launch::stage_login(game, credentials))
         .transpose()?;
     let mut game_process = if let Some(login) = &mut login {
-        login.spawn_game(runtime, game, &prefix, &log, preferences)?
+        login.spawn_game(runtime, game, &prefix, &log, preferences, session.as_ref())?
     } else {
-        launch::spawn_game(runtime, game, &prefix, &log, preferences)?
+        launch::spawn_game(runtime, game, &prefix, &log, preferences, session.as_ref())?
     };
     let game_open = if display.waits_for_gamescope() {
         launch::wait_for_gamescope_window(&mut game_process, game, &prefix, |saving| {
@@ -521,7 +532,7 @@ fn play_game(
     let running = matches!(game_process.try_wait(), Ok(None));
     let mut companion = if game_open && running {
         let child = if enhancements {
-            launch::launch_session_companion(game, &display, pack, &log)
+            launch::launch_session_companion(game, &display, pack, &log, pad)
                 .inspect_err(|error| eprintln!("Could not open the companion: {error}"))
                 .ok()
         } else {
