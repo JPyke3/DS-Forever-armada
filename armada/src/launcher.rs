@@ -21,7 +21,8 @@ use crate::appearance::{Appearance, Presentation};
 use crate::appimage::{self, AppImage, RestartNotice};
 use crate::companion::controller::Display as ControllerDisplay;
 use crate::launch::{
-    self, Game, LaunchChoice, LaunchPreferences, LoginCredentials, Region, Settings,
+    self, Game, LaunchChoice, LaunchPreferences, LoginCredentials, ProtonInstallations, Region,
+    Settings,
 };
 use crate::loading::LoadingScene;
 use crate::localization::{tr, tr_format};
@@ -127,6 +128,8 @@ enum Action {
     Back,
     Graphics,
     Region(Region),
+    ProtonVersion,
+    ProtonChoice(Option<usize>),
     Enhancements,
     Polestar,
     SmartGraphics,
@@ -170,9 +173,30 @@ enum Page {
     Ready,
     Menu,
     Graphics,
+    ProtonVersion(ProtonPicker),
     Failed(String),
+    RuntimeFailed(String),
     UpdateRequired(String),
     UpdateCheckFailed,
+}
+
+struct ProtonPicker {
+    installed: Result<ProtonInstallations, String>,
+    saved: Option<PathBuf>,
+    error: Option<String>,
+    return_error: Option<String>,
+}
+
+impl ProtonPicker {
+    fn directories(&self) -> &[PathBuf] {
+        self.installed
+            .as_ref()
+            .map_or(&[], ProtonInstallations::directories)
+    }
+
+    fn selected(&self, index: Option<usize>) -> bool {
+        self.saved.as_deref() == index.map(|index| self.directories()[index].as_path())
+    }
 }
 
 enum AppUpdate {
@@ -679,7 +703,7 @@ impl Launcher {
             (None, Page::Folder(_)) if self.region.is_some() => Context::Folder,
             (None, Page::Ready) => Context::Ready,
             (None, Page::Opening { .. }) => Context::Opening,
-            (None, Page::Failed(_)) => Context::Failed,
+            (None, Page::Failed(_) | Page::RuntimeFailed(_)) => Context::Failed,
             (None, Page::UpdateRequired(_)) => Context::UpdateRequired,
             (None, Page::UpdateCheckFailed) => Context::UpdateCheckFailed,
             _ => Context::Checks,
@@ -749,7 +773,10 @@ impl Launcher {
                 Page::Ready => Some(Action::Play),
                 Page::Menu => Some(Action::Choose),
                 Page::Graphics => Some(Action::Back),
-                Page::Failed(_) | Page::UpdateCheckFailed => Some(Action::Retry),
+                Page::ProtonVersion(_) => Some(Action::ProtonChoice(None)),
+                Page::Failed(_) | Page::RuntimeFailed(_) | Page::UpdateCheckFailed => {
+                    Some(Action::Retry)
+                }
                 Page::UpdateRequired(_) => Some(Action::Update),
                 Page::Working if !self.cancelled() => Some(Action::CancelSetup),
                 Page::Working | Page::Opening { .. } => None,
@@ -873,6 +900,46 @@ impl Launcher {
                 self.focus = Some(action);
                 self.region = Some(region);
                 self.region_selected = true;
+                Task::none()
+            }
+            Action::ProtonVersion => {
+                let return_error = match &self.page {
+                    Page::RuntimeFailed(error) => Some(error.clone()),
+                    _ => None,
+                };
+                let picker = ProtonPicker {
+                    installed: ProtonInstallations::discover(&self.paths.home),
+                    saved: Settings::proton_directory(&self.paths.settings()),
+                    error: None,
+                    return_error,
+                };
+                let selected = picker
+                    .directories()
+                    .iter()
+                    .position(|directory| Some(directory) == picker.saved.as_ref());
+                self.show(Page::ProtonVersion(picker));
+                self.focus = Some(Action::ProtonChoice(selected));
+                view::reveal_focus()
+            }
+            Action::ProtonChoice(index) => {
+                let Page::ProtonVersion(picker) = &mut self.page else {
+                    return Task::none();
+                };
+                let directory = index.map(|index| picker.directories()[index].clone());
+                let save = || {
+                    if let Some(directory) = &directory {
+                        ProtonInstallations::discover(&self.paths.home)?.installed(directory)?;
+                    }
+                    Settings::set_proton_directory(&self.paths.settings(), directory.as_deref())
+                };
+                match save() {
+                    Ok(()) => {
+                        picker.saved = directory;
+                        picker.error = None;
+                    }
+                    Err(error) => picker.error = Some(error),
+                }
+                self.focus = Some(action);
                 Task::none()
             }
             Action::Enhancements => self.toggle_enhancements(),
@@ -1014,6 +1081,13 @@ impl Launcher {
         } else if matches!(self.page, Page::Graphics) {
             self.show(Page::Menu);
             self.focus = Some(Action::Graphics);
+        } else if let Page::ProtonVersion(picker) = &self.page {
+            let page = picker
+                .return_error
+                .as_ref()
+                .map_or(Page::Menu, |error| Page::RuntimeFailed(error.clone()));
+            self.show(page);
+            self.focus = Some(Action::ProtonVersion);
         } else if matches!(self.page, Page::Menu) {
             self.show(Page::Ready);
             self.focus = Some(Action::Menu);
@@ -1385,6 +1459,10 @@ impl Launcher {
                     SetupError::Failure(message) => {
                         eprintln!("{message}");
                         self.show(Page::Failed(message));
+                    }
+                    SetupError::Runtime(message) => {
+                        eprintln!("{message}");
+                        self.show(Page::RuntimeFailed(message));
                     }
                     SetupError::UpdateRequired(message) => {
                         self.show(Page::UpdateRequired(message));

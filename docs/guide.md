@@ -4,7 +4,9 @@
 
 ### Install the WoW compatibility runtime
 
-Switch to Desktop Mode and open Steam. In the Steam library, enable the **Tools** filter. Install **Steam Linux Runtime 4 (ARM64)** and **Proton Experimental (ARM64)** in Steam's default library.
+Install Proton from the Armada Store to use the default build.
+
+To use the patched WoW compatibility build, switch to Desktop Mode and open Steam. In the Steam library, enable the **Tools** filter. Install **Steam Linux Runtime 4 (ARM64)** and **Proton Experimental (ARM64)** in Steam's default library.
 
 Download and read the installer in a terminal.
 
@@ -22,7 +24,7 @@ bash install-wow-proton.sh
 
 The script verifies the pinned Proton archive and copies the ARM64 graphics DLLs from your Steam installation. This setup reached character creation on a single-screen Odin 3 Portal with its system Vulkan driver. [Proton compatibility build](https://github.com/aanze/wow-arm64-armada/releases/tag/proton-11.0-2e-arm64-fix-1)
 
-Current builds automatically select this tool. If the script reports an incompatible existing tool, move the directory it prints aside and run the script again. The Thor sign-in test also used a separate Vulkan driver. [Thor Turnip setup](ui-parity.md#current-thor-checkpoint)
+Select **proton-11.0-2e-arm64-fix** in **Proton version** to use this build. If the script reports an incompatible existing tool, move the directory it prints out of Steam’s `compatibilitytools.d` and run the script again. The Thor sign-in test also used a separate Vulkan driver. [Thor Turnip setup](ui-parity.md#current-thor-checkpoint)
 
 ### Open the AppImage
 
@@ -45,13 +47,21 @@ The launcher installs the bundled add-ons, enables their game log, and starts Wo
 
 For a game-only session, open **Menu** and turn off **Respec enhancements**. On the next launch, Respec moves its bundled add-ons and the packages it manages to `Interface/.dsf-disabled-addons` and leaves the lower display available. Your other add-ons, saved variables, and optional install choices stay in place. Turn enhancements back on to restore the moved add-ons before you play.
 
-If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Respec-Forever-aarch64.AppImage`. The default download and Wine prefix are under `~/.local/share/ds-forever-armada/`. Proton output goes to `~/.local/state/ds-forever-armada/session.log`. Run with `DSF_PROTON=/path/to/arm64-proton` to choose another installed tool directory containing `proton`.
+If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Respec-Forever-aarch64.AppImage`. The default download and Wine prefix are under `~/.local/share/ds-forever-armada/`. Proton output goes to `~/.local/state/ds-forever-armada/session.log`.
 
 Set `DSF_RECLAIM_LOG_PADDING=1` when starting the launcher to free disk blocks used by consumed add-on padding in `Logs/General.log`. This opt-in applies to the companion started by the launcher for a Respec-managed WoW Forever installation. The log keeps its logical size and the latest 8 MiB. Reclaimed padding reads back as zero bytes. Keep the option off if you rotate or edit the log while playing. Linux cannot make the identity and content checks atomic with hole punching. Reclamation stops if the log changes identity or the filesystem refuses the operation.
 
 Game data and `WTF/` settings stay outside the AppImage.
 
 To add in-game graphics tuning, open **Menu** and select **Install Forever Smart Graphics**. Open `/fsg` in WoW to choose a target FPS and enable Smart mode. The launcher keeps any existing copy of the add-on. While Smart mode is on, the launcher’s frame limit steps aside for the next start and the saved choice stays. It applies again when Smart mode is off. Low-memory graphics still apply. The [fork catalogue](forever-forks.md) and [optimization review](fork-optimizations.md) record the upstream performance work.
+
+### Choose a Proton version
+
+Open **Menu**, then select **Proton version** below **Game region**. **Automatic (Armada default)** first looks for an executable `compatibilitytools.d/armada-proton/proton` in your Steam directory. Armada Store Proton can run without **Steam Linux Runtime 4 (ARM64)**. If Armada Store Proton is unavailable, Automatic tries the system ARM64 Proton. With **Steam Linux Runtime 4 (ARM64)** installed, Automatic then tries other Steam ARM64 builds, starting with the patched compatibility build when available.
+
+Select a build to save it for future launches. If the saved version becomes unavailable, select **Proton version** on the error screen to choose an installed build or return to **Automatic (Armada default)**. Select **Back**, then **Try again**.
+
+For a launch-specific override, set `DSF_PROTON=/path/to/arm64-proton` to a directory containing an executable `proton`. The override takes precedence over the saved choice.
 
 ## Play from Steam Gaming Mode
 

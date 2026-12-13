@@ -73,31 +73,201 @@ fn reads_python_settings_and_round_trips_flags() {
 }
 
 #[test]
-fn selects_arm64_executable_and_preserves_steam_runtime_order() {
+fn saves_and_clears_proton_without_replacing_other_profile_fields() {
+    let fixture = Fixture::new();
+    let profile = fixture.path().join("settings.json");
+    fs::write(
+        &profile,
+        br#"{"game_root":"/WoW Forever","region":"eu","frame_limit":40}"#,
+    )
+    .unwrap();
+    let directory = fixture.path().join("Steam/Proton Experimental (ARM64)");
+    assert_eq!(Settings::proton_directory(&profile), None);
+    Settings::set_proton_directory(&profile, Some(&directory)).unwrap();
+    let mut settings = Settings::read(&profile).unwrap();
+    settings.region = "us".into();
+    settings.write(&profile).unwrap();
+    assert_eq!(Settings::proton_directory(&profile), Some(directory));
+
+    Settings::set_proton_directory(&profile, None).unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&fs::read(&profile).unwrap()).unwrap();
+    assert_eq!(document["game_root"], "/WoW Forever");
+    assert_eq!(document["region"], "us");
+    assert_eq!(document["frame_limit"], 40);
+    assert!(document.get("proton_directory").is_none());
+    assert_eq!(Settings::proton_directory(&profile), None);
+}
+
+fn make_executable(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, b"#!/bin/sh\n").unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn prefers_armada_store_proton_with_or_without_the_arm64_runner() {
+    let fixture = Fixture::new();
+    let home = fixture.path();
+    let steam = home.join(".local/share/Steam");
+    let store = steam.join("compatibilitytools.d/armada-proton");
+    let system = home.join("system tools");
+    let cachyos = system.join("proton-cachyos-arm64");
+    let runner = steam.join("steamapps/common/SteamLinuxRuntime_4-arm64/run");
+    make_executable(&store.join("proton"));
+    make_executable(&cachyos.join("proton"));
+
+    let discover = || ProtonInstallations::scan(home, &system, None).unwrap();
+    let runtime = discover().runtime(None).unwrap();
+    assert_eq!(runtime.proton, store.join("proton"));
+    assert_eq!(runtime.container, None);
+    assert_eq!(
+        discover().runtime(Some(&cachyos)).unwrap().proton,
+        cachyos.join("proton"),
+    );
+
+    make_executable(&runner);
+    assert_eq!(
+        discover().directories(),
+        [store.as_path(), cachyos.as_path()],
+    );
+    assert_eq!(
+        discover().runtime(None).unwrap().proton,
+        store.join("proton"),
+    );
+
+    fs::set_permissions(store.join("proton"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        discover().runtime(None).unwrap().proton,
+        cachyos.join("proton"),
+    );
+}
+
+#[test]
+fn discovers_armada_first_and_steam_proton_with_the_arm64_runner() {
+    let fixture = Fixture::new();
+    let home = fixture.path();
+    let steam = home.join(".local/share/Steam");
+    let custom = steam.join("compatibilitytools.d");
+    let common = steam.join("steamapps/common");
+    let system = home.join("system tools");
+    let armada = system.join("Proton-arm64-armada");
+    let patched = custom.join("proton-11.0-2e-arm64-fix");
+    let other = custom.join("Z-Other-Proton-ARM64EC");
+    let experimental = common.join("Proton Experimental (ARM64)");
+    let stable = common.join("Proton 11.0 (ARM64)");
+    let newer = common.join("Proton 12.0 (ARM64)");
+    let runner = common.join("SteamLinuxRuntime_4-arm64/run");
+    for directory in [
+        &armada,
+        &patched,
+        &other,
+        &experimental,
+        &stable,
+        &newer,
+        &custom.join("Proton-x86_64"),
+        &custom.join(".hidden-arm64"),
+        &system.join("Proton-x86_64"),
+    ] {
+        make_executable(&directory.join("proton"));
+    }
+    let non_executable = custom.join("Proton-non-executable-arm64/proton");
+    fs::create_dir_all(non_executable.parent().unwrap()).unwrap();
+    fs::write(non_executable, []).unwrap();
+
+    let without_runner = ProtonInstallations::scan(home, &system, None).unwrap();
+    assert_eq!(without_runner.directories(), std::slice::from_ref(&armada));
+    let runtime = without_runner.runtime(None).unwrap();
+    assert_eq!(runtime.proton, armada.join("proton"));
+    assert_eq!(runtime.container, None);
+
+    make_executable(&runner);
+    let discover = || ProtonInstallations::scan(home, &system, None).unwrap();
+    assert_eq!(
+        discover().directories(),
+        [&armada, &patched, &other, &experimental, &stable, &newer].map(PathBuf::as_path),
+    );
+    assert_eq!(
+        discover().runtime(None).unwrap().proton,
+        armada.join("proton")
+    );
+    let pinned = discover().runtime(Some(&experimental)).unwrap();
+    assert_eq!(pinned.proton, experimental.join("proton"));
+    assert_eq!(pinned.container, Some(runner));
+
+    fs::remove_file(armada.join("proton")).unwrap();
+    assert_eq!(
+        discover().runtime(None).unwrap().proton,
+        patched.join("proton")
+    );
+    fs::remove_file(patched.join("proton")).unwrap();
+    fs::remove_file(other.join("proton")).unwrap();
+    assert_eq!(
+        discover().runtime(None).unwrap().proton,
+        experimental.join("proton")
+    );
+    fs::remove_file(experimental.join("proton")).unwrap();
+    let error = discover().runtime(Some(&experimental)).unwrap_err();
+    assert!(error.contains(experimental.to_str().unwrap()));
+    assert!(error.contains("Choose Automatic"));
+    assert_eq!(
+        discover().runtime(None).unwrap().proton,
+        stable.join("proton")
+    );
+}
+
+#[test]
+fn explicit_override_takes_precedence_even_when_a_saved_version_is_missing() {
+    let fixture = Fixture::new();
+    let home = fixture.path();
+    let system = home.join("system tools");
+    let armada = system.join("Proton-arm64-armada");
+    let override_directory = home.join("external tool");
+    let override_path = OsStr::new("~/external tool");
+    let saved = home.join("removed version");
+    fs::create_dir_all(home.join(".steam/steam")).unwrap();
+    make_executable(&armada.join("proton"));
+    make_executable(&override_directory.join("proton"));
+
+    let discover = |value| ProtonInstallations::scan(home, &system, Some(value)).unwrap();
+    let installed = discover(override_path);
+    assert!(installed.has_override());
+    assert_eq!(installed.directories(), std::slice::from_ref(&armada));
+    assert_eq!(
+        installed.runtime(Some(&saved)).unwrap().proton,
+        override_directory.join("proton"),
+    );
+    assert!(
+        discover(OsStr::new("~/missing"))
+            .runtime(Some(&armada))
+            .unwrap_err()
+            .contains("DSF_PROTON")
+    );
+    assert_eq!(
+        discover(OsStr::new(""))
+            .runtime(Some(&armada))
+            .unwrap()
+            .proton,
+        armada.join("proton"),
+    );
+}
+
+#[test]
+fn runs_the_arm64_game_and_applies_launch_preferences() {
     let fixture = Fixture::new();
     let game = fixture.game();
     assert_eq!(game.product, "wowf");
     assert_eq!(game.executable.file_name().unwrap(), "WOW-ARM64.EXE");
     let steam = fixture.path().join(".steam/steam");
     let patched = steam.join("compatibilitytools.d/proton-11.0-2e-arm64-fix/proton");
-    let experimental = steam.join("steamapps/common/Proton Experimental (ARM64)/proton");
     let runner = steam.join("steamapps/common/SteamLinuxRuntime_4-arm64/run");
-    for path in [&patched, &experimental, &runner] {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, b"#!/bin/sh\n").unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    for path in [&patched, &runner] {
+        make_executable(path);
     }
     let absent_system_tools = fixture.path().join("none");
-    let runtime = find_runtime(fixture.path(), &absent_system_tools, None).unwrap();
-    assert_eq!(runtime.proton, patched);
-    assert_eq!(runtime.container.as_ref(), Some(&runner));
-    let override_dir = experimental.parent().unwrap().as_os_str();
-    assert_eq!(
-        find_runtime(fixture.path(), &absent_system_tools, Some(override_dir))
-            .unwrap()
-            .proton,
-        experimental,
-    );
+    let runtime = ProtonInstallations::scan(fixture.path(), &absent_system_tools, None)
+        .unwrap()
+        .runtime(None)
+        .unwrap();
     let prefix = fixture.path().join("Private Prefix");
     let profile = fixture.path().join("settings.json");
     Settings {
@@ -757,9 +927,10 @@ fn enhancements_leave_linked_addon_folders_alone() {
 fn only_single_steam_sessions_share_the_game_display() {
     let fixture = Fixture::new();
     let game = fixture.game();
+    let proton = fixture.path().join("Selected Proton");
     let scale = OsStr::new("WINIT_X11_SCALE_FACTOR");
     for display in [PlayDisplay::SteamSingle, PlayDisplay::GamescopeSingle] {
-        let command = companion_command(&game, &display, None).unwrap();
+        let command = companion_command(&game, &proton, &display, None).unwrap();
         let args: Vec<_> = command.get_args().collect();
         assert!(args.ends_with(&[
             OsStr::new("--game-controls"),
@@ -777,7 +948,7 @@ fn only_single_steam_sessions_share_the_game_display() {
         assert_eq!(env.get(scale), Some(&Some(OsStr::new("1"))));
     }
     let lower = PlayDisplay::SteamLower("/run/gamescope-secondary".into());
-    let bottom = companion_command(&game, &lower, None).unwrap();
+    let bottom = companion_command(&game, &proton, &lower, None).unwrap();
     assert_eq!(bottom.get_args().last(), Some(OsStr::new("gaming-mode")));
     assert!(
         bottom
@@ -785,9 +956,14 @@ fn only_single_steam_sessions_share_the_game_display() {
             .any(|(k, v)| k == "WAYLAND_DISPLAY"
                 && v == Some(OsStr::new("/run/gamescope-secondary")))
     );
-    let desktop = companion_command(&game, &PlayDisplay::Companion, None).unwrap();
+    let desktop = companion_command(&game, &proton, &PlayDisplay::Companion, None).unwrap();
     assert!(!desktop.get_args().any(|arg| arg == "--display"));
     for command in [bottom, desktop] {
         assert!(!command.get_envs().any(|(key, _)| key == scale));
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| { key == "DSF_PROTON" && value == Some(proton.as_os_str()) })
+        );
     }
 }

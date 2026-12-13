@@ -22,6 +22,8 @@ use std::{
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::localization::{tr, tr_format};
+
 mod addons;
 mod game_config;
 mod game_window;
@@ -180,66 +182,160 @@ pub struct Runtime {
     pub container: Option<PathBuf>,
 }
 
-pub fn runtime_at(home: &Path) -> Result<Runtime, String> {
-    find_runtime(
-        home,
-        Path::new("/usr/share/steam/compatibilitytools.d"),
-        env::var_os("DSF_PROTON").as_deref(),
-    )
+pub(crate) fn runtime_at(home: &Path, profile: &Path) -> Result<Runtime, String> {
+    ProtonInstallations::discover(home)?.runtime(Settings::proton_directory(profile).as_deref())
 }
 
-fn find_runtime(
-    home: &Path,
-    system_tools: &Path,
-    override_dir: Option<&OsStr>,
-) -> Result<Runtime, String> {
-    let steam = [home.join(".local/share/Steam"), home.join(".steam/steam")]
-        .into_iter()
-        .find(|directory| directory.is_dir())
-        .ok_or("Open Steam on Armada once so it can set up its runtime.")?;
-    let common = steam.join("steamapps/common");
-    let runner = common.join("SteamLinuxRuntime_4-arm64/run");
-    let container = executable(&runner).then_some(runner);
-    let mut tools = Vec::new();
-    if let Some(path) = override_dir.filter(|value| !value.is_empty()) {
-        let path = Path::new(path);
-        let path = match path.strip_prefix("~") {
-            Ok(suffix) => home.join(suffix),
-            Err(_) => path.to_path_buf(),
-        };
-        tools.extend(path.canonicalize().ok());
-    } else {
-        if container.is_some() {
-            tools.extend([
-                steam.join("compatibilitytools.d/proton-11.0-2e-arm64-fix"),
-                common.join("Proton Experimental (ARM64)"),
-                common.join("Proton 11.0 (ARM64)"),
-            ]);
-        }
-        if let Ok(entries) = system_tools.read_dir() {
-            let mut installed: Vec<_> = entries
-                .filter_map(Result::ok)
-                .filter(|entry| {
-                    let name = entry.file_name();
-                    let name = name.as_bytes();
-                    !name.starts_with(b".") && name.windows(6).any(|part| part == b"-arm64")
-                })
-                .map(|entry| entry.path())
-                .collect();
-            installed.sort_unstable_by(|left, right| right.cmp(left));
-            tools.extend(installed);
-        }
+pub(crate) struct ProtonInstallations {
+    steam: PathBuf,
+    container: Option<PathBuf>,
+    directories: Vec<PathBuf>,
+    override_dir: Option<Result<PathBuf, String>>,
+}
+
+impl ProtonInstallations {
+    pub(crate) fn discover(home: &Path) -> Result<Self, String> {
+        Self::scan(
+            home,
+            Path::new("/usr/share/steam/compatibilitytools.d"),
+            env::var_os("DSF_PROTON").as_deref(),
+        )
     }
-    let proton = tools
-        .into_iter()
-        .map(|tool| tool.join("proton"))
-        .find(|path| executable(path))
-        .ok_or("No ARM64 Proton found. Install Armada’s ARM64 Proton through Steam.")?;
-    Ok(Runtime {
-        steam,
-        proton,
-        container,
-    })
+
+    fn scan(
+        home: &Path,
+        system_tools: &Path,
+        override_dir: Option<&OsStr>,
+    ) -> Result<Self, String> {
+        let steam = [home.join(".local/share/Steam"), home.join(".steam/steam")]
+            .into_iter()
+            .find(|directory| directory.is_dir())
+            .ok_or_else(|| {
+                tr("Open Steam on Armada once so it can set up its runtime.").to_owned()
+            })?;
+        let common = steam.join("steamapps/common");
+        let runner = common.join("SteamLinuxRuntime_4-arm64/run");
+        let container = executable(&runner).then_some(runner);
+        let custom_tools = steam.join("compatibilitytools.d");
+        let store_proton = custom_tools.join("armada-proton");
+        let mut directories = Vec::new();
+        if executable(&store_proton.join("proton")) {
+            directories.push(store_proton);
+        }
+        directories.extend(installed_proton_dirs(system_tools, &[]));
+        if container.is_some() {
+            directories.extend(installed_proton_dirs(
+                &custom_tools,
+                &["proton-11.0-2e-arm64-fix"],
+            ));
+            directories.extend(installed_proton_dirs(
+                &common,
+                &["Proton Experimental (ARM64)", "Proton 11.0 (ARM64)"],
+            ));
+        }
+        let override_dir = override_dir.filter(|value| !value.is_empty()).map(|value| {
+            let path = Path::new(value);
+            let directory = path
+                .strip_prefix("~")
+                .map_or_else(|_| path.to_owned(), |suffix| home.join(suffix));
+            directory
+                .canonicalize()
+                .ok()
+                .filter(|directory| executable(&directory.join("proton")))
+                .ok_or_else(|| {
+                    tr_format(
+                        "DSF_PROTON points to {path}, which has no executable Proton.",
+                        &[("path", &directory.display())],
+                    )
+                })
+        });
+        Ok(Self {
+            steam,
+            container,
+            directories,
+            override_dir,
+        })
+    }
+
+    pub(crate) fn has_override(&self) -> bool {
+        self.override_dir.is_some()
+    }
+
+    pub(crate) fn directories(&self) -> &[PathBuf] {
+        &self.directories
+    }
+
+    pub(crate) fn installed(&self, directory: &Path) -> Result<&Path, String> {
+        self.directories
+            .iter()
+            .find(|path| *path == directory)
+            .map(PathBuf::as_path)
+            .ok_or_else(|| {
+                tr_format(
+                    "Proton at {path} is unavailable. Choose Automatic or another installed version.",
+                    &[("path", &directory.display())],
+                )
+            })
+    }
+
+    pub(crate) fn effective_directory(&self, saved: Option<&Path>) -> Result<&Path, String> {
+        if let Some(directory) = &self.override_dir {
+            return directory.as_deref().map_err(String::clone);
+        }
+        if let Some(directory) = saved {
+            return self.installed(directory);
+        }
+        self.directories
+            .first()
+            .map(PathBuf::as_path)
+            .ok_or_else(|| {
+                tr("No ARM64 Proton found. Install Armada’s ARM64 Proton through Steam.").to_owned()
+            })
+    }
+
+    fn runtime(self, saved: Option<&Path>) -> Result<Runtime, String> {
+        let proton = self.effective_directory(saved)?.join("proton");
+        Ok(Runtime {
+            steam: self.steam,
+            proton,
+            container: self.container,
+        })
+    }
+}
+
+fn installed_proton_dirs(parent: &Path, preferred: &[&str]) -> Vec<PathBuf> {
+    let Ok(entries) = parent.read_dir() else {
+        return Vec::new();
+    };
+    let mut directories: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.as_bytes();
+            !name.starts_with(b".")
+                && name
+                    .split(|byte| !byte.is_ascii_alphanumeric())
+                    .any(|part| {
+                        part.eq_ignore_ascii_case(b"arm64")
+                            || part.eq_ignore_ascii_case(b"arm64ec")
+                            || part.eq_ignore_ascii_case(b"aarch64")
+                    })
+        })
+        .map(|entry| entry.path())
+        .filter(|path| executable(&path.join("proton")))
+        .collect();
+    let priority = |directory: &Path| {
+        preferred
+            .iter()
+            .position(|name| directory.file_name() == Some(OsStr::new(name)))
+            .unwrap_or(preferred.len())
+    };
+    directories.sort_unstable_by(|left, right| {
+        priority(left)
+            .cmp(&priority(right))
+            .then_with(|| right.cmp(left))
+    });
+    directories
 }
 
 fn executable(path: &Path) -> bool {
@@ -294,6 +390,31 @@ impl Settings {
 
     pub fn read(path: &Path) -> Option<Self> {
         serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+
+    pub(crate) fn proton_directory(path: &Path) -> Option<PathBuf> {
+        let profile: Profile = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        profile.get("proton_directory")?.as_str().map(PathBuf::from)
+    }
+
+    pub(crate) fn set_proton_directory(
+        path: &Path,
+        directory: Option<&Path>,
+    ) -> Result<(), String> {
+        edit_profile(path, |profile| {
+            if let Some(directory) = directory {
+                profile.insert("proton_directory".into(), serde_json::to_value(directory)?);
+            } else {
+                profile.remove("proton_directory");
+            }
+            Ok(())
+        })
+        .map_err(|error| {
+            tr_format(
+                "Could not save the Proton version. {error}",
+                &[("error", &error)],
+            )
+        })
     }
 
     pub(crate) fn set_enhancements(path: &Path, enabled: bool) -> Result<(), String> {
@@ -723,6 +844,7 @@ impl PlayDisplay {
 
 fn companion_command(
     game: &Game,
+    proton_directory: &Path,
     display: &PlayDisplay,
     art: Option<&Path>,
 ) -> io::Result<Command> {
@@ -730,7 +852,8 @@ fn companion_command(
     command
         .args(["--companion-only", "--game-root"])
         .arg(&game.root)
-        .arg("--game-controls");
+        .arg("--game-controls")
+        .env("DSF_PROTON", proton_directory);
     match display {
         PlayDisplay::SteamLower(bottom) => {
             command.args(["--display", "gaming-mode"]);
@@ -748,15 +871,16 @@ fn companion_command(
     Ok(command)
 }
 
-pub fn launch_session_companion(
+pub(crate) fn launch_session_companion(
     game: &Game,
+    runtime: &Runtime,
     display: &PlayDisplay,
     art: Option<&Path>,
     log: &Path,
     pad: Option<std::os::unix::net::UnixDatagram>,
 ) -> Result<Child, String> {
     let launch = || -> io::Result<Child> {
-        let mut command = companion_command(game, display, art)?;
+        let mut command = companion_command(game, runtime.proton.parent().unwrap(), display, art)?;
         if let Some(socket) = pad {
             crate::platform::pad_link::attach(&mut command, socket);
         }

@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use iced::advanced::widget::{Id, Operation, operate, operation};
@@ -20,10 +22,11 @@ use crate::skin::{self, SERIF};
 use super::lower::{Context, Press, Shortcut, SignIn, Status};
 use super::{
     Action, AppUpdate, CheckState, Checks, Edit, Field, Launcher, Message, Overlay, Page,
-    Region, Step,
+    ProtonPicker, Region, Step,
 };
 
 const UPDATE_CHECK_WARNING: &str = "The installed version may be too old to connect.";
+const PROTON_VERSION: &str = "Proton version";
 const PANEL_SCROLL: &str = "launcher-panel";
 const FOCUSED_CONTROL: &str = "launcher-focused-control";
 
@@ -242,7 +245,7 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
         Page::Menu => menu_actions(launcher)
             .into_iter()
             .chain(regions)
-            .chain([Action::Enhancements])
+            .chain([Action::ProtonVersion, Action::Enhancements])
             .chain(launcher.enhancements.then_some(Action::Polestar))
             .chain([Action::Back])
             .collect(),
@@ -265,10 +268,15 @@ pub(super) fn actions(launcher: &Launcher) -> Vec<Action> {
             actions.push(Action::Back);
             actions
         }
+        Page::ProtonVersion(ref picker) => std::iter::once(Action::ProtonChoice(None))
+            .chain((0..picker.directories().len()).map(|index| Action::ProtonChoice(Some(index))))
+            .chain([Action::Back])
+            .collect(),
         Page::Ready => vec![Action::Play, Action::ConfigureLogin, Action::Menu],
         Page::Working if !launcher.cancelled() => vec![Action::CancelSetup],
         Page::Working | Page::Opening { .. } => Vec::new(),
         Page::Failed(_) => vec![Action::Retry, Action::Choose],
+        Page::RuntimeFailed(_) => vec![Action::Retry, Action::ProtonVersion, Action::Choose],
         Page::UpdateRequired(_) => vec![Action::Update, Action::Choose],
         Page::UpdateCheckFailed => vec![Action::Retry, Action::PlayAnyway],
     }
@@ -328,14 +336,13 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             AppUpdate::Available(update) => (
                 "Respec update available",
                 column![
-                    text(tr_format(
-                        "Respec: Forever {version} is ready to install. You have {current}. Respec restarts after it verifies the download.",
-                        &[("version", update.version()), ("current", update.current_version())],
-                    ))
-                    .font(skin::body_font())
-                    .size(layout.px(16))
-                    .width(Fill)
-                    .shaping(text::Shaping::Advanced),
+                    styled_body_text(
+                        tr_format(
+                            "Respec: Forever {version} is ready to install. You have {current}. Respec restarts after it verifies the download.",
+                            &[("version", update.version()), ("current", update.current_version())],
+                        ),
+                        layout,
+                    ),
                     buttons(
                         launcher,
                         &[Action::UpdateApp, Action::SkipAppUpdate],
@@ -436,6 +443,7 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             let mut content = column![
                 buttons(launcher, &menu_actions(launcher), layout),
                 region_options(launcher, layout),
+                control(launcher, Action::ProtonVersion, Shrink, true, layout),
                 toggle(
                     launcher,
                     "Respec enhancements",
@@ -476,11 +484,23 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
                 content.push(control(launcher, Action::Back, Shrink, true, layout)),
             )
         }
+        Page::ProtonVersion(picker) => (PROTON_VERSION, proton_options(launcher, picker, layout)),
         Page::Failed(error) => (
             "WoW Forever couldn’t start",
             column![
                 body_text(error, layout),
                 buttons(launcher, &[Action::Retry, Action::Choose], layout),
+            ],
+        ),
+        Page::RuntimeFailed(error) => (
+            "ARM64 Proton is unavailable",
+            column![
+                body_text(error, layout),
+                buttons(
+                    launcher,
+                    &[Action::Retry, Action::ProtonVersion, Action::Choose],
+                    layout
+                ),
             ],
         ),
         Page::UpdateRequired(error) => (
@@ -499,6 +519,73 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
         ),
     };
     panel(launcher, title, content, layout)
+}
+
+fn proton_options<'a>(
+    launcher: &Launcher,
+    picker: &'a ProtonPicker,
+    layout: Layout,
+) -> Column<'a, Message> {
+    let mut content = column![];
+    let effective = picker
+        .installed
+        .as_ref()
+        .map_err(String::clone)
+        .and_then(|installed| installed.effective_directory(picker.saved.as_deref()));
+    content = match effective {
+        Ok(directory) => content.push(
+            styled_body_text(
+                tr_format(
+                    "The next launch uses {version}.",
+                    &[("version", &proton_name(directory))],
+                ),
+                layout,
+            )
+            .style(skin::muted_text),
+        ),
+        Err(error) => content.push(styled_body_text(error, layout).style(skin::accent_text)),
+    };
+    if picker
+        .installed
+        .as_ref()
+        .is_ok_and(|installed| installed.has_override())
+    {
+        content = content.push(
+            body_text("DSF_PROTON takes precedence over this setting.", layout)
+                .style(skin::muted_text),
+        );
+    }
+
+    let mut choices = column![control(
+        launcher,
+        Action::ProtonChoice(None),
+        Fill,
+        true,
+        layout
+    )]
+    .spacing(layout.px(5));
+    for (index, directory) in picker.directories().iter().enumerate() {
+        choices = choices.push(control_with_label(
+            launcher,
+            Action::ProtonChoice(Some(index)),
+            proton_name(directory),
+            Fill,
+            true,
+            layout,
+        ));
+    }
+    content = content.push(choices);
+    if let Some(error) = &picker.error {
+        content = content.push(body_text(error, layout).style(skin::accent_text));
+    }
+    content.push(control(launcher, Action::Back, Shrink, true, layout))
+}
+
+fn proton_name(directory: &Path) -> Cow<'_, str> {
+    directory
+        .file_name()
+        .unwrap_or(directory.as_os_str())
+        .to_string_lossy()
 }
 
 fn region_options(launcher: &Launcher, layout: Layout) -> Element<'static, Message> {
@@ -555,7 +642,7 @@ fn graphics_options(launcher: &Launcher, layout: Layout) -> Element<'static, Mes
                 control_with_label(
                     launcher,
                     Action::LaunchChoice(choice),
-                    label,
+                    tr(label),
                     Shrink,
                     true,
                     layout,
@@ -815,6 +902,8 @@ fn control<'a>(
         Action::PlayAnyway => "Play anyway",
         Action::Menu => "Menu",
         Action::Graphics => "Graphics",
+        Action::ProtonVersion => PROTON_VERSION,
+        Action::ProtonChoice(None) => "Automatic (Armada default)",
         Action::LaunchChoice(LaunchChoice::RecommendedGraphics) => LaunchChoice::RECOMMENDED_LABEL,
         Action::Region(region) => region.label(),
         Action::Browse if !enabled => "Waiting for picker…",
@@ -827,17 +916,18 @@ fn control<'a>(
         | Action::Enhancements
         | Action::Polestar
         | Action::SmartGraphics
+        | Action::ProtonChoice(Some(_))
         | Action::LaunchChoice(_) => {
             unreachable!()
         }
     };
-    control_with_label(launcher, action, label, width, enabled, layout)
+    control_with_label(launcher, action, tr(label), width, enabled, layout)
 }
 
 fn control_with_label<'a>(
     launcher: &Launcher,
     action: Action,
-    label: &'static str,
+    label: impl text::IntoFragment<'a>,
     width: Length,
     enabled: bool,
     layout: Layout,
@@ -845,6 +935,11 @@ fn control_with_label<'a>(
     let focused = enabled && launcher.focused_action() == Some(action);
     let kind = match action {
         Action::Region(region) if launcher.region == Some(region) => skin::Button::Selected,
+        Action::ProtonChoice(index)
+            if matches!(&launcher.page, Page::ProtonVersion(picker) if picker.selected(index)) =>
+        {
+            skin::Button::Selected
+        }
         Action::LaunchChoice(choice)
             if launcher
                 .launch_preferences
@@ -863,7 +958,7 @@ fn control_with_label<'a>(
     };
     let (size, height, horizontal_padding) = match action {
         Action::Play => (25, 56, 15),
-        Action::Region(_) | Action::LaunchChoice(_) => (15, 33, 8),
+        Action::Region(_) | Action::LaunchChoice(_) | Action::ProtonChoice(_) => (15, 33, 8),
         Action::SaveLogin
         | Action::UseOnce
         | Action::ManualLogin
@@ -888,7 +983,7 @@ fn control_with_label<'a>(
         style
     };
 
-    let content = text(tr(label))
+    let content = text(label)
         .font(SERIF)
         .shaping(text::Shaping::Advanced)
         .size(layout.px(size))
@@ -1027,7 +1122,14 @@ fn title_text(title: &str, size: u16) -> iced::widget::Text<'_> {
 }
 
 fn body_text(value: &str, layout: Layout) -> iced::widget::Text<'_> {
-    text(tr(value))
+    styled_body_text(tr(value), layout)
+}
+
+fn styled_body_text<'a>(
+    value: impl text::IntoFragment<'a>,
+    layout: Layout,
+) -> iced::widget::Text<'a> {
+    text(value)
         .font(skin::body_font())
         .size(layout.px(16))
         .width(Fill)

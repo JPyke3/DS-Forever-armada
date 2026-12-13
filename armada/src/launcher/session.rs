@@ -18,7 +18,7 @@ use crate::platform;
 
 pub(super) struct Paths {
     pub(super) assets: PathBuf,
-    home: PathBuf,
+    pub(super) home: PathBuf,
     data: PathBuf,
     pub(super) config: PathBuf,
     state: PathBuf,
@@ -262,6 +262,7 @@ pub(super) enum Outcome {
 
 pub(super) enum SetupError {
     Failure(String),
+    Runtime(String),
     UpdateRequired(String),
     UpdateCheckFailed(String),
 }
@@ -385,8 +386,9 @@ pub(super) fn setup(
     check_cancelled()?;
     send(Event::Art(pack.clone()));
     send(Event::Stage(Step::Runtime));
-    progress("Checking Armada’s ARM64 Proton…");
-    let runtime = launch::runtime_at(&paths.home)?;
+    progress("Checking ARM64 Proton…");
+    let runtime =
+        launch::runtime_at(&paths.home, &paths.settings()).map_err(SetupError::Runtime)?;
     let preferences = if request.play {
         send(Event::Stage(Step::Addons));
         progress(if settings.enhancements {
@@ -454,7 +456,7 @@ pub(super) fn setup(
     };
 
     send(Event::Stage(Step::Game));
-    progress("Starting World of Warcraft with Armada’s Proton…");
+    progress("Starting World of Warcraft with Proton…");
     check_cancelled()?;
     let display = PlayDisplay::detect(monitor_count);
     let (ready, opening) = mpsc::channel();
@@ -543,7 +545,7 @@ fn play_game(
     let running = matches!(game_process.try_wait(), Ok(None));
     let mut companion = if game_open && running {
         let child = if enhancements {
-            launch::launch_session_companion(game, &display, pack, &log, pad)
+            launch::launch_session_companion(game, runtime, &display, pack, &log, pad)
                 .inspect_err(|error| eprintln!("Could not open the companion: {error}"))
                 .ok()
         } else {
