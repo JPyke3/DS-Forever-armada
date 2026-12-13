@@ -352,7 +352,7 @@ impl Companion {
             }
         }
         self.context = None;
-        self.release_relayed_pad();
+        self.release_controller();
         self.focus_page()
     }
 
@@ -392,10 +392,15 @@ impl Wheel {
             let badge = companion.controller.display().command_badge(face);
             focus::confirm_button(
                 button(
-                    text(format!("{}   {}", badge.symbol, tr(caption)))
-                        .size(19)
-                        .center()
-                        .width(Fill),
+                    container(
+                        row![
+                            ButtonGlyph::Face(badge).view(24.),
+                            text(tr(caption)).size(19)
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    )
+                    .center_x(Fill),
                 )
                 .width(132)
                 .padding(12)
@@ -505,9 +510,9 @@ impl canvas::Program<Message> for View<'_> {
             Some(WheelControl::Slice(i)) => Some(i),
             _ => None,
         });
-        let focused = |control| match control {
-            WheelControl::Slice(i) => pointed == Some(i),
-            _ => Some(control) == hovered,
+        let highlight = Highlight {
+            focus: level.pointed.map(WheelControl::Slice),
+            hover: hovered,
         };
         let slices = level.slices();
         let art = slices.map(|slice| {
@@ -543,10 +548,10 @@ impl canvas::Program<Message> for View<'_> {
                 }
             })
         });
-        let (mut frame, front) = self
+        let mut frame = self
             .companion
             .pause
-            .draw_ring(renderer, theme, bounds, focused, art, true);
+            .draw_ring(renderer, theme, bounds, highlight, art, true);
         let colors = skin::colors(theme);
         let layout = WheelLayout::new(bounds.size());
         let scale = layout.scale;
@@ -563,13 +568,6 @@ impl canvas::Program<Message> for View<'_> {
         label(&mut frame, wheel.name(), 36.0 * scale, 36.0, colors.accent);
         label(&mut frame, title, 77.0 * scale, 24.0, colors.text);
         let display = self.companion.controller.display();
-        let help = format!(
-            "{}  {}       {}  {}",
-            display.command_badge(Face::A).symbol,
-            tr("Select"),
-            display.command_badge(Face::B).symbol,
-            tr("Back")
-        );
         let detail = if !wheel.note.is_empty() {
             &wheel.note
         } else if let Some(Slice::Entry(i)) = pointed.and_then(|slot| slices[slot]) {
@@ -588,14 +586,17 @@ impl canvas::Program<Message> for View<'_> {
             28.0,
             colors.text,
         );
-        label(
-            &mut frame,
-            &help,
-            layout.footer + 98.0 * scale,
-            26.0,
-            colors.accent,
-        );
-        vec![frame.into_geometry(), front.into_geometry()]
+        for (face, caption, x) in [(Face::A, "Select", -110.), (Face::B, "Back", 110.)] {
+            prompt(
+                &mut frame,
+                display.command_badge(face),
+                tr(caption),
+                Point::new(layout.center.x + x * scale, layout.footer + 98. * scale),
+                26. * scale,
+                colors.accent,
+            );
+        }
+        vec![frame.into_geometry()]
     }
 }
 

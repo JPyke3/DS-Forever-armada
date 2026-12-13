@@ -302,21 +302,11 @@ impl<'a> BagActions<'a> {
             .height(TILE)
             .clip(true)
             .style(move |theme, status| {
-                let mut style = skin::button_style(
-                    theme,
-                    if active {
-                        skin::Button::Selected
-                    } else {
-                        skin::Button::Bronze
-                    },
-                    status,
-                );
-                style.border.color = if active {
-                    GOLD
-                } else {
-                    color(ITEM_QUALITY[target.quality as usize])
-                };
-                style.border.width = if active { 3. } else { 1. };
+                if active {
+                    return crate::companion::focus::style();
+                }
+                let mut style = skin::button_style(theme, skin::Button::Bronze, status);
+                style.border.color = color(ITEM_QUALITY[target.quality as usize]);
                 style
             });
         let command = if active {

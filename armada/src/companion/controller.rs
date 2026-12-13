@@ -671,8 +671,8 @@ mod tests {
 
     fn relayed_pause_companion(profile: &Path) -> Companion {
         let mut app = in_world_companion(profile);
-        let _ = app.handle_relayed_pad(PadEvent::Acquired);
-        let _ = app.handle_relayed_pad(PadEvent::OpenerUp);
+        let _ = app.handle_pad(PadEvent::Acquired);
+        let _ = app.handle_pad(PadEvent::OpenerUp);
         assert_eq!(app.page, Page::HomeMenu);
         app
     }
@@ -840,17 +840,17 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let mut app = relayed_pause_companion(profile.path());
         let talents = Sector::from_index(7).unwrap();
-        let _ = app.handle_relayed_pad(PadEvent::Center(talents));
+        let _ = app.handle_pad(PadEvent::Center(talents));
         assert_eq!(app.page, Page::HomeMenu);
 
-        let _ = app.handle_relayed_pad(PadEvent::Aim(talents));
-        let _ = app.handle_relayed_pad(PadEvent::Press(PadPress::CancelAim));
-        let _ = app.handle_relayed_pad(PadEvent::Center(talents));
+        let _ = app.handle_pad(PadEvent::Aim(talents));
+        let _ = app.handle_pad(PadEvent::Press(PadPress::CancelAim));
+        let _ = app.handle_pad(PadEvent::Center(talents));
         assert_eq!(app.page, Page::HomeMenu);
 
-        let _ = app.handle_relayed_pad(PadEvent::Aim(talents));
+        let _ = app.handle_pad(PadEvent::Aim(talents));
         assert_eq!(app.page, Page::HomeMenu);
-        let _ = app.handle_relayed_pad(PadEvent::Center(talents));
+        let _ = app.handle_pad(PadEvent::Center(talents));
         assert_eq!(app.page, Page::Room(TALENTS));
     }
 
@@ -862,10 +862,10 @@ mod tests {
         let mut app = relayed_pause_companion(profile.path());
         let talents = Sector::from_index(7).unwrap();
 
-        let _ = app.handle_relayed_pad(PadEvent::Aim(talents));
-        let _ = app.handle_relayed_pad(PadEvent::Center(talents));
+        let _ = app.handle_pad(PadEvent::Aim(talents));
+        let _ = app.handle_pad(PadEvent::Center(talents));
         assert_eq!(app.page, Page::HomeMenu);
-        let _ = app.handle_relayed_pad(PadEvent::Press(PadPress::Navigate(PadButton::Accept)));
+        let _ = app.handle_pad(PadEvent::Press(PadPress::Navigate(PadButton::Accept)));
         assert_eq!(app.page, Page::Room(TALENTS));
     }
 

@@ -22,7 +22,7 @@ use crate::input_controls::{
 use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
-use crate::platform::{self, PadButton, PadInput, TriggerLayer};
+use crate::platform::{self, PadButton, PadInput, TriggerLayer, pad_link};
 use crate::rooms::auras::{Event as AuraEvent, Key as AuraKey};
 use crate::terrain::{MapView, TerrainWorker};
 use crate::terrain_view::{self, TerrainView};
@@ -32,8 +32,10 @@ use crate::{rooms, skin};
 mod bottom;
 mod combat_overlay;
 pub(crate) mod controller;
+mod controller_focus;
 mod dashboard;
 pub(crate) mod focus;
+mod focus_cue;
 pub(crate) mod icons;
 mod interact;
 mod navigation;
@@ -47,6 +49,7 @@ mod wings;
 
 use combat_overlay::CombatOverlay;
 use controller::{Kind as WheelKind, wheel};
+use controller_focus::PadFocus;
 use dashboard::{Dashboard, Mode as DashboardMode};
 pub(crate) use navigation::{Commands, surface::collection_grid};
 use navigation::{Navigation, PauseWheel, Screens, WheelControl, context};
@@ -246,6 +249,7 @@ enum Message {
     FaceTop,
     ChangeRoom(bool),
     Command(PadPress),
+    Routed(pad_link::Packet),
     OpenPolestar,
     Power(PowerAction),
     GameExited,
@@ -290,6 +294,7 @@ impl Message {
                 | Self::Focused(_)
                 | Self::Frame
                 | Self::Tick
+                | Self::Routed(_)
                 | Self::TriggerLayer(_)
                 | Self::CheckNavigationArt
                 | Self::Close
@@ -451,7 +456,10 @@ struct Companion {
     power: Power,
     pad: Option<PadInput>,
     focused: bool,
-    relayed_pad: bool,
+    pad_focus: PadFocus,
+    pad_link: Option<pad_link::Link>,
+    last_turn: u32,
+    upper_arrow: Option<platform::overlay::FocusArrow>,
     navigation: Navigation,
     pending_navigation_art: Option<PathBuf>,
     pause: PauseWheel,
@@ -459,7 +467,8 @@ struct Companion {
     controller: controller::State,
     wheel: Option<wheel::Active>,
     wheel_keys: HashSet<WheelKind>,
-    spellbook_keys: HashMap<Named, Option<u64>>,
+    spellbook_keys: HashMap<Named, rooms::SpellbookGesture>,
+    spellbook_pad: [Option<rooms::SpellbookGesture>; 2],
 }
 
 impl Companion {
@@ -585,7 +594,12 @@ impl Companion {
                 power: Power::Idle,
                 pad: (display != Display::GamingMode).then(PadInput::new),
                 focused: false,
-                relayed_pad: false,
+                pad_focus: PadFocus::Game,
+                pad_link: (game_controls && display == Display::GamingMode)
+                    .then(pad_link::Link::inherited)
+                    .flatten(),
+                last_turn: 0,
+                upper_arrow: None,
                 navigation,
                 pending_navigation_art,
                 pause,
@@ -594,6 +608,7 @@ impl Companion {
                 wheel: None,
                 wheel_keys: HashSet::new(),
                 spellbook_keys: HashMap::new(),
+                spellbook_pad: [None; 2],
             },
             Task::batch([opened.map(Message::Opened), fonts]),
         )
@@ -612,7 +627,7 @@ impl Companion {
                             .is_some_and(|c| c.tip_axis(Instant::now()).abs() > 0.25))
                 {
                     33
-                } else if self.relayed_pad
+                } else if self.pad_focus.active()
                     || (self.page == Page::Room(SPELLBOOK)
                         && self
                             .controls
@@ -675,6 +690,9 @@ impl Companion {
             }
         }
         if self.closing_at.is_none() {
+            if let Some(link) = &self.pad_link {
+                subscriptions.push(link.events().map(Message::Routed));
+            }
             subscriptions.push(platform::trigger_layers().map(Message::TriggerLayer));
         }
         if self.pending_navigation_art.is_some() && self.closing_at.is_none() {
@@ -717,8 +735,11 @@ impl Companion {
     }
 
     fn animating(&self) -> bool {
-        if self.closing_at.is_some() || !self.log.world.in_world {
+        if self.closing_at.is_some() {
             return false;
+        }
+        if !self.log.world.in_world {
+            return self.binding() && self.rooms.book.moving();
         }
         let visible = self.power == Power::Idle
             && self.wheel.is_none()
@@ -775,6 +796,7 @@ impl Companion {
     fn sync_combat_overlay(&mut self) {
         let was_paused = self.combat_overlay.blocks_page();
         if self.display == Display::Single
+            || self.pad_focus.direct()
             || !self.log.world.in_world
             || self.power != Power::Idle
             || self.closing_at.is_some()
@@ -797,7 +819,7 @@ impl Companion {
                 self.interact.down = None;
                 self.interrupt_chat();
                 self.wheel_keys.clear();
-                self.spellbook_keys.clear();
+                self.clear_spellbook_input();
                 if let Some(wheel) = &mut self.wheel {
                     wheel.input.cancel_press();
                 }
@@ -831,7 +853,19 @@ impl Companion {
         let page = self.page;
         let panel = (!presentation && !self.reduced_motion() && self.display != Display::Single)
             .then(|| self.panel());
+        let owned = self.pad_focus.active();
         let mut task = self.handle(message);
+        if self.display == Display::GamingMode && owned != self.pad_focus.active() {
+            self.upper_arrow = if self.pad_focus.active() {
+                self.upper_arrow.take().or_else(|| {
+                    platform::overlay::FocusArrow::show(focus_cue::arrow)
+                        .inspect_err(|error| eprintln!("Controller pointer unavailable: {error}"))
+                        .ok()
+                })
+            } else {
+                None
+            };
+        }
         if layer != self.dashboard.active_layer {
             self.dashboard.flash.replay(!self.reduced_motion());
         }
@@ -845,6 +879,9 @@ impl Companion {
             return task;
         }
         self.sync_combat_overlay();
+        if covered != self.covered() {
+            self.clear_spellbook_input();
+        }
         if self.display == Display::Single && covered != self.covered() {
             task = task.chain(if covered {
                 self.focus_page()
@@ -984,13 +1021,16 @@ impl Companion {
                     self.interact.down = None;
                     self.interrupt_chat();
                 }
+                if self.pad_focus.direct() {
+                    return Task::none();
+                }
                 if changed
-                    && self.relayed_pad
+                    && self.pad_focus.active()
                     && !self.combat_overlay.blocks_page()
                     && !self.covered()
                     && (focused || self.power == Power::Idle)
                 {
-                    self.release_relayed_pad();
+                    self.release_controller();
                     if self.page == Page::HomeMenu && self.power == Power::Idle {
                         return self.show(Page::Home);
                     }
@@ -999,7 +1039,7 @@ impl Companion {
                 if !focused && !self.combat_overlay.blocks_page() {
                     self.dashboard.editor.dismiss();
                     self.wheel_keys.clear();
-                    self.spellbook_keys.clear();
+                    self.clear_spellbook_input();
                     if self.power == Power::Idle {
                         return self.close_wheel();
                     }
@@ -1101,14 +1141,12 @@ impl Companion {
                 self.loading.advance();
                 Task::none()
             }
-            Message::Tick => self.refresh(),
+            Message::Routed(packet) => self.routed_input(packet),
+            Message::Tick => Task::batch([self.refresh(), self.poll_controller()]),
             Message::TriggerLayer(layer) => {
-                self.rooms.book.trigger(layer);
-                self.dashboard.set_trigger_layer(
-                    layer,
-                    &self.log.world.fields,
-                    &self.log.world.docs,
-                );
+                if !self.pad_focus.direct() {
+                    self.controller_layer(layer);
+                }
                 Task::none()
             }
             Message::CheckNavigationArt => {
@@ -1144,7 +1182,7 @@ impl Companion {
             Message::Keyboard(action) => {
                 self.keyboard.update(action);
                 if matches!(action, game_keyboard::Message::Close) {
-                    self.release_relayed_pad();
+                    self.release_controller();
                     return self.focus_page();
                 }
                 Task::none()
@@ -1152,7 +1190,7 @@ impl Companion {
             Message::TrackPad(action) => {
                 self.trackpad.update(action);
                 if matches!(action, trackpad::Message::Close) {
-                    self.release_relayed_pad();
+                    self.release_controller();
                     return self.focus_page();
                 }
                 Task::none()
@@ -1346,7 +1384,7 @@ impl Companion {
                                                 |c| c.on && c.revision == Some(revision),
                                             )
                                     }
-                                    _ => room.key == "spellbook",
+                                    _ => room == SPELLBOOK && !self.rooms.book.local_binding(),
                                 } =>
                         {
                             if let Some(controls) = &mut self.controls {
@@ -1360,14 +1398,19 @@ impl Companion {
                                 };
                             }
                         }
+                        rooms::Message::Book(_) if room != SPELLBOOK => {}
                         message @ rooms::Message::BagBrowse(_) if room == BAGS => {
                             let task =
                                 self.rooms
                                     .update(message, &self.log.world, self.controls.as_mut());
                             // Browse locally until Options actually opens. Only then give
                             // the game the controller to drive its validated slot actions.
-                            if self.relayed_pad && self.rooms.bag_options_open() {
-                                self.release_relayed_pad();
+                            if self.pad_focus.active()
+                                && self.rooms.bag_options_open()
+                                && (!self.pad_focus.direct()
+                                    || (self.controls.is_some() && self.log.world.live_bags))
+                            {
+                                self.release_controller();
                                 if let Some(controls) = &mut self.controls {
                                     controls.enter_bags();
                                 }
@@ -1680,6 +1723,7 @@ impl Companion {
         let paused = self.combat_overlay.blocks_page();
         let modal_scroll = self.refresh_modal();
         if covered != self.covered() {
+            self.clear_spellbook_input();
             if !covered {
                 // The dialog takes the release event away from Hold to Talk.
                 self.interrupt_chat();
@@ -1695,7 +1739,7 @@ impl Companion {
             && (!self.log.world.in_world || self.log.world.fields["actionbar"]["hudS"]["c"] == true)
         {
             if self.context.take().is_some() {
-                self.release_relayed_pad();
+                self.release_controller();
             }
             self.log.world.docs.polestar.menu = None;
         } else if !paused
@@ -1802,6 +1846,15 @@ impl Companion {
         }
         self.keyboard.refresh();
         self.trackpad.refresh();
+        if character_changed && self.rooms.book.local_binding() {
+            if self.rooms.book.local_saving()
+                && let Some(controls) = &mut self.controls
+            {
+                controls.cancel_spell_request();
+            }
+            self.rooms.book.leave();
+            self.clear_spellbook_input();
+        }
         if character_changed || !in_world {
             self.dashboard.editor.dismiss();
         }
@@ -1823,6 +1876,7 @@ impl Companion {
         } else if paused {
             Task::none()
         } else if !npc_open
+            && !self.pad_focus.direct()
             && in_world
             && rooms::npc::window(&self.log.world).is_some()
             && matches!(self.page, Page::Home | Page::Room(_))
@@ -1832,7 +1886,7 @@ impl Companion {
             && self.power == Power::Idle
         {
             self.before_npc = Some(self.page);
-            self.release_relayed_pad();
+            self.release_controller();
             self.show(Page::Room(NPC))
         } else if was_in_world != in_world && self.power != Power::Waiting {
             self.keyboard.close();
@@ -1963,6 +2017,9 @@ impl Companion {
         if let Some(controls) = &mut self.controls {
             let arranging = controls.arranging_bar();
             controls.tick(in_world);
+            if let Some(result) = controls.take_spell_save_result() {
+                self.rooms.book.finish_save(result, &self.log.world.fields);
+            }
             if arranging && !controls.arranging_bar() && !controls.spell_status().is_empty() {
                 self.dashboard.editor.hint(controls.spell_status());
             }
@@ -2093,7 +2150,7 @@ impl Companion {
         let mut relayed = false;
         if let Some(controls) = &mut self.controls {
             for press in controls.profession_presses() {
-                if self.page != Page::Room(PROFESSIONS) {
+                if self.page != Page::Room(PROFESSIONS) || self.pad_focus.direct() {
                     break;
                 }
                 navigation = navigation.chain(self.navigate_pad(press));
@@ -2114,7 +2171,7 @@ impl Companion {
         {
             let page = self.page;
             for press in controls.book_presses() {
-                if self.page != page {
+                if self.page != page || self.pad_focus.direct() {
                     break;
                 }
                 navigation = navigation.chain(self.navigate_pad(press));
@@ -2125,11 +2182,21 @@ impl Companion {
             .as_mut()
             .and_then(InputControls::take_armada_pad)
         {
-            relayed = true;
-            navigation = navigation.chain(self.handle_relayed_pad(event));
+            if !self.pad_focus.direct() {
+                relayed = true;
+                let release_only_accept =
+                    event == PadEvent::Press(PadPress::Navigate(PadButton::Accept));
+                if release_only_accept
+                    && self.page == Page::Room(SPELLBOOK)
+                    && self.rooms.book.local_reviewing()
+                {
+                    continue;
+                }
+                navigation = navigation.chain(self.handle_pad(event));
+            }
         }
         if !relayed
-            && !self.relayed_pad
+            && !self.pad_focus.active()
             && !self.game_has_spellbook_pad()
             && !(self.page == Page::Room(NPC)
                 && self.controls.is_some()
@@ -2142,21 +2209,33 @@ impl Companion {
             && !(matches!(self.page, Page::Room(room) if room.key == "bags")
                 && self.log.world.fields["bagsctl"]["on"] == true
                 && self.controls.is_some())
-            && let Some(button) = self.pad.as_ref().and_then(|pad| {
-                pad.take()
-                    .or_else(|| self.quest_repeat().then(|| pad.held_direction()).flatten())
+            && let Some((button, down, at)) = self.pad.as_ref().and_then(|pad| {
+                pad.take_edge(self.spellbook_pad_input()).or_else(|| {
+                    self.quest_repeat()
+                        .then(|| {
+                            pad.held_direction()
+                                .map(|button| (button, true, Instant::now()))
+                        })
+                        .flatten()
+                })
             })
         {
-            let preview_open = self
-                .wheel
-                .as_ref()
-                .is_some_and(|wheel| wheel.preview.is_some());
-            let press = match (preview_open, button) {
-                (true, PadButton::Left) => PadPress::PageLeft,
-                (true, PadButton::Right) => PadPress::PageRight,
-                _ => PadPress::Navigate(button),
-            };
-            navigation = self.navigate_pad(press);
+            if self.spellbook_pad_input() && matches!(button, PadButton::Accept | PadButton::Back) {
+                if !down || self.rooms.book.accepts_pad_press(at) {
+                    navigation = self.spellbook_pad_edge(button, down);
+                }
+            } else if down {
+                let preview_open = self
+                    .wheel
+                    .as_ref()
+                    .is_some_and(|wheel| wheel.preview.is_some());
+                let press = match (preview_open, button) {
+                    (true, PadButton::Left) => PadPress::PageLeft,
+                    (true, PadButton::Right) => PadPress::PageRight,
+                    _ => PadPress::Navigate(button),
+                };
+                navigation = self.navigate_pad(press);
+            }
         }
         let portrait = self
             .rooms
@@ -2239,7 +2318,8 @@ impl Companion {
 
     fn game_has_spellbook_pad(&self) -> bool {
         let ctl = &self.log.world.fields["spellsctl"];
-        matches!(self.page, Page::Room(room) if room.key == "spellbook")
+        self.page == Page::Room(SPELLBOOK)
+            && !self.rooms.book.local_binding()
             && crate::input_controls::spellbook::book_room(ctl)
             && ctl["on"] == true
     }
@@ -2257,7 +2337,7 @@ impl Companion {
                 self.focused
                     && !self.covered()
                     && !self.combat_overlay.blocks_page()
-                    && !self.relayed_pad
+                    && !self.pad_focus.active()
                     && !((self.controller_room() || self.page == Page::Room(MACROS))
                         && self.controls.is_some()),
             );
@@ -2276,10 +2356,10 @@ impl Companion {
             && self.log.world.fields["actionbar"]["hudS"]["c"] != true
     }
 
-    fn handle_relayed_pad(&mut self, event: PadEvent) -> Task<Message> {
+    fn handle_pad(&mut self, event: PadEvent) -> Task<Message> {
         if self.combat_overlay.blocks_page() {
             match event {
-                PadEvent::Released => self.relayed_pad = false,
+                PadEvent::Released => self.pad_focus = PadFocus::Game,
                 PadEvent::Acquired
                 | PadEvent::Browse
                 | PadEvent::Touch
@@ -2295,7 +2375,7 @@ impl Companion {
         }
         if self.covered() {
             if event == PadEvent::Released {
-                self.relayed_pad = false;
+                self.pad_focus = PadFocus::Game;
                 self.context = None;
             }
             return Task::none();
@@ -2313,7 +2393,7 @@ impl Companion {
                     }
                     return Task::none();
                 }
-                self.relayed_pad = true;
+                self.pad_focus = PadFocus::Addon;
                 self.sync_local_pad();
                 if self.page == Page::Home {
                     self.show(self.navigation.last)
@@ -2334,7 +2414,7 @@ impl Companion {
                     && menu.valid_unit()
                 {
                     self.context = Some(context::Wheel::new(menu));
-                    self.relayed_pad = true;
+                    self.pad_focus = PadFocus::Addon;
                     self.sync_local_pad();
                     if let Some(controls) = &mut self.controls {
                         controls.clear_touch_placement();
@@ -2353,7 +2433,7 @@ impl Companion {
                     && !matches!(self.page, Page::Room(BAGS | CHAT))
                     && self.log.world.in_world =>
             {
-                self.relayed_pad = true;
+                self.pad_focus = PadFocus::Addon;
                 self.sync_local_pad();
                 Task::none()
             }
@@ -2371,23 +2451,23 @@ impl Companion {
                     }
                     return Task::none();
                 }
-                self.relayed_pad = true;
+                self.pad_focus = PadFocus::Addon;
                 self.sync_local_pad();
                 self.show(Page::HomeMenu)
             }
-            PadEvent::Released if self.relayed_pad => {
-                self.relayed_pad = false;
+            PadEvent::Released if self.pad_focus.active() => {
+                self.pad_focus = PadFocus::Game;
                 self.sync_local_pad();
                 if self.context.take().is_some() || self.close_tools() {
                     return self.focus_page();
                 }
                 self.return_from_relayed_pad()
             }
-            PadEvent::Press(press) if self.relayed_pad => self.navigate_pad(press),
-            PadEvent::Repeat(button) if self.relayed_pad && self.quest_repeat() => {
+            PadEvent::Press(press) if self.pad_focus.active() => self.navigate_pad(press),
+            PadEvent::Repeat(button) if self.pad_focus.active() && self.quest_repeat() => {
                 self.navigate_pad(PadPress::Navigate(button))
             }
-            PadEvent::OpenerUp if self.relayed_pad && self.page == Page::HomeMenu => {
+            PadEvent::OpenerUp if self.pad_focus.active() && self.page == Page::HomeMenu => {
                 if self.controller.rules(WheelKind::Pause).open == controller::Open::Hold {
                     self.close_wheel()
                 } else {
@@ -2395,19 +2475,23 @@ impl Companion {
                 }
             }
             PadEvent::Aim(sector)
-                if self.relayed_pad && self.page == Page::HomeMenu && self.power == Power::Idle =>
+                if self.pad_focus.active()
+                    && self.page == Page::HomeMenu
+                    && self.power == Power::Idle =>
             {
                 self.pause.aim_stick(sector);
                 Task::none()
             }
-            PadEvent::Center(sector) if self.relayed_pad && self.page == Page::HomeMenu => {
+            PadEvent::Center(sector) if self.pad_focus.active() && self.page == Page::HomeMenu => {
                 let picks = self.power == Power::Idle
                     && self.controller.rules(WheelKind::Pause).pick == controller::Pick::Release;
                 self.pause
                     .center_stick(sector, picks)
                     .map_or_else(Task::none, |control| self.select_pause(control))
             }
-            PadEvent::Shortcut(shortcut) if self.relayed_pad && self.page == Page::HomeMenu => {
+            PadEvent::Shortcut(shortcut)
+                if self.pad_focus.active() && self.page == Page::HomeMenu =>
+            {
                 self.wheel_shortcut(shortcut)
             }
             _ => Task::none(),
@@ -2426,17 +2510,6 @@ impl Companion {
             Task::none()
         } else {
             self.show(Page::Home)
-        }
-    }
-
-    fn release_relayed_pad(&mut self) {
-        if self.relayed_pad {
-            self.context = None;
-            self.relayed_pad = false;
-            self.sync_local_pad();
-            if let Some(controls) = &mut self.controls {
-                controls.close_armada_pad();
-            }
         }
     }
 
@@ -2552,10 +2625,11 @@ impl Companion {
             return task;
         }
         if self.page == Page::Room(SPELLBOOK) {
-            if self
-                .controls
-                .as_ref()
-                .is_some_and(InputControls::spell_request_pending)
+            if !self.rooms.book.local_binding()
+                && self
+                    .controls
+                    .as_ref()
+                    .is_some_and(InputControls::spell_request_pending)
             {
                 return Task::none();
             }
@@ -2628,8 +2702,8 @@ impl Companion {
         }
         match press {
             Navigate(PadButton::Back) if self.page == Page::Room(BAGS) => self.back(),
-            Navigate(PadButton::Back) if self.relayed_pad => {
-                self.release_relayed_pad();
+            Navigate(PadButton::Back) if self.pad_focus.active() => {
+                self.release_controller();
                 self.return_from_relayed_pad()
             }
             Navigate(PadButton::Back) => self.back(),
@@ -2665,6 +2739,8 @@ impl Companion {
     }
 
     fn begin_close(&mut self) -> Task<Message> {
+        self.release_controller();
+        self.rooms.book.leave();
         self.rooms.chat.cancel_talk();
         self.close_tools();
         if let Some(controls) = &mut self.controls {
@@ -2746,7 +2822,7 @@ impl Companion {
         }
         self.single.leave();
         if self.context.take().is_some() {
-            self.release_relayed_pad();
+            self.release_controller();
         }
         if let Some(controls) = &mut self.controls {
             controls.clear_touch_placement();
@@ -2778,8 +2854,8 @@ impl Companion {
             }
             _ => None,
         };
-        if book.is_some() {
-            self.release_relayed_pad();
+        if book.is_some() && !self.pad_focus.direct() {
+            self.release_controller();
         }
         if (book.is_some() || matches!(self.page, Page::Room(LEGACY | COLLECTIONS | MACROS | CHAT)))
             && let Some(controls) = &mut self.controls
@@ -2804,7 +2880,9 @@ impl Companion {
             );
         }
         if page == Page::Room(PROFESSIONS) {
-            self.release_relayed_pad();
+            if !self.pad_focus.direct() {
+                self.release_controller();
+            }
             if self.page == Page::Room(BAGS) && self.rooms.professions.from_craft() {
                 self.rooms.professions.resume();
             } else {
@@ -2840,7 +2918,7 @@ impl Companion {
             {
                 controls.leave_spellbook();
             } else if room.key == "bags"
-                && !self.relayed_pad
+                && !self.pad_focus.active()
                 && let Some(controls) = &mut self.controls
             {
                 if self.log.world.fields["bagsctl"]["note"] != "left-B" {
@@ -2869,7 +2947,9 @@ impl Companion {
             self.settings.bottom.close_editor();
         }
         if matches!(page, Page::Room(room) if room.key == "controller") {
-            self.relayed_pad = false;
+            if !self.pad_focus.direct() {
+                self.pad_focus = PadFocus::Game;
+            }
             self.rooms.spell_status.clear();
             if let Some(controls) = &mut self.controls {
                 controls.enter_controller();
@@ -2884,14 +2964,14 @@ impl Companion {
         }
         if page == Page::Room(BAGS) {
             if self.display == Display::Single {
-                self.release_relayed_pad();
+                self.release_controller();
             }
             self.rooms.follow_bag_cursor();
             use crate::input_controls::bags::Mode;
             if Mode::parse(&self.log.world.fields["bagsctl"]) == Some(Mode::Search) {
                 self.rooms.bag_search_mode(&self.log.world.fields, true);
             }
-            if !self.relayed_pad
+            if !self.pad_focus.active()
                 && let Some(controls) = &mut self.controls
             {
                 controls.enter_bags();
@@ -2899,17 +2979,18 @@ impl Companion {
         }
         let capture_pod =
             self.display == Display::Single && matches!(page, Page::Room(MAP | QUESTS));
-        let from_menu = self.relayed_pad
+        let from_menu = self.pad_focus.active()
             && self.page == Page::HomeMenu
             && matches!(page, Page::Room(_) | Page::Settings | Page::EditHome(_));
         if (capture_pod || from_menu)
+            && !self.pad_focus.direct()
             && let Some(controls) = &mut self.controls
         {
             controls.set_armada_pad_phase(PadPhase::Room);
         } else if self.page != Page::HomeMenu && page == Page::Home {
-            self.release_relayed_pad();
+            self.release_controller();
         }
-        self.spellbook_keys.clear();
+        self.clear_spellbook_input();
         self.navigation
             .enter(self.page, page, !self.reduced_motion());
         self.page = page;
@@ -2918,9 +2999,12 @@ impl Companion {
         }
         self.sync_local_pad();
         if page == Page::HomeMenu {
-            if let Some(controls) = &mut self.controls {
+            if !self.pad_focus.direct()
+                && let Some(controls) = &mut self.controls
+            {
                 controls.set_armada_pad_phase(PadPhase::Wheel);
             }
+            self.pause.direct = self.pad_focus.direct();
             self.pause.open();
             self.sync_wheel_screens();
             self.wheel = Some(self.new_wheel(WheelKind::Pause, false));
@@ -2983,7 +3067,7 @@ impl Companion {
             return self.show(origin.return_page());
         }
         if self.close_tools() {
-            self.release_relayed_pad();
+            self.release_controller();
             return self.focus_page();
         }
         if self.page == Page::Room(NPC) {
@@ -2997,6 +3081,9 @@ impl Companion {
             return self.show(before);
         }
         if self.page == Page::Room(SPELLBOOK) && self.rooms.book.binding(&self.log.world.fields) {
+            if let Some(message) = self.rooms.book.local_back(&self.log.world.fields) {
+                return self.update(Message::Room(message));
+            }
             return self.navigate_pad(PadPress::Navigate(PadButton::Back));
         }
         if self.controller_room()
@@ -3221,7 +3308,7 @@ impl Companion {
             PauseTool::TrackPad => self.trackpad.open(),
             PauseTool::Keyboard => self.keyboard.toggle(),
         }
-        if self.relayed_pad
+        if matches!(self.pad_focus, PadFocus::Addon)
             && let Some(controls) = &mut self.controls
         {
             controls.set_armada_pad_phase(PadPhase::Tool);
@@ -3266,21 +3353,23 @@ impl Companion {
     }
 
     fn pause_tool_view(&self, tool: PauseTool) -> Element<'_, Message> {
-        let tab = |target: PauseTool, bumper: &str| {
+        let bumpers = self.controller.display().glyphs.bumpers();
+        let tab = |target: PauseTool| {
             let style = if target == tool {
                 skin::Button::Selected
             } else {
                 skin::Button::Bronze
             };
-            iced::widget::button(text(format!("{bumper}  {}", tr(target.label()))).size(17))
-                .style(move |theme, status| skin::button_style(theme, style, status))
-                .on_press(Message::Tool(target))
+            let bumper = bumpers[usize::from(target == PauseTool::Keyboard)];
+            iced::widget::button(
+                row![bumper.view(22.), text(tr(target.label())).size(17)]
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center),
+            )
+            .style(move |theme, status| skin::button_style(theme, style, status))
+            .on_press(Message::Tool(target))
         };
-        let tabs = row![
-            tab(PauseTool::TrackPad, "LB"),
-            tab(PauseTool::Keyboard, "RB")
-        ]
-        .spacing(8);
+        let tabs = row![tab(PauseTool::TrackPad), tab(PauseTool::Keyboard)].spacing(8);
         let contents = match tool {
             PauseTool::TrackPad => self.trackpad.view(Message::TrackPad),
             PauseTool::Keyboard => self.keyboard.view(Message::Keyboard),
@@ -3297,8 +3386,12 @@ impl Companion {
         if let Some(controls) = &mut self.controls {
             match controls.queue_pause_action_and_release(action) {
                 Ok(()) => {
-                    self.relayed_pad = false;
-                    self.sync_local_pad();
+                    if self.pad_focus.direct() {
+                        self.release_controller();
+                    } else {
+                        self.pad_focus = PadFocus::Game;
+                        self.sync_local_pad();
+                    }
                     return self.show(Page::Home);
                 }
                 Err(error) => eprintln!("DS Forever pause action: {error}"),
@@ -3333,6 +3426,10 @@ impl Companion {
                     }),
                 )
             }))
+            .push_maybe(
+                (self.display == Display::GamingMode && self.pad_focus.active())
+                    .then(focus_cue::halo),
+            )
             .into()
     }
 

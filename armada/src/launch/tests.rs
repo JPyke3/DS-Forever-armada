@@ -126,7 +126,7 @@ fn selects_arm64_executable_and_preserves_steam_runtime_order() {
         .is_err()
     );
     let performance = LaunchPreferences::read(&profile, &game.root).unwrap();
-    let mut command = proton_command(&runtime, &game, &prefix).unwrap();
+    let mut command = proton_command(&runtime, &game, &prefix, None).unwrap();
     performance.configure(&mut command, &game);
     let environment: std::collections::BTreeMap<_, _> = command.get_envs().collect();
     assert_eq!(

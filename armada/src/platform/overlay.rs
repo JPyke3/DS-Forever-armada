@@ -6,16 +6,27 @@ use x11rb::{
         shape::{ConnectionExt as _, SK, SO},
         xproto::{self, AtomEnum, ClipOrdering, ConnectionExt as _, PropMode},
     },
+    rust_connection::RustConnection,
     wrapper::ConnectionExt as _,
 };
 
 use super::display::x11_window;
 
+mod focus_arrow;
+pub(crate) use focus_arrow::FocusArrow;
+
 pub(super) fn is_gamescope_root(display: &str) -> bool {
-    let Ok((conn, screen)) = x11rb::connect(Some(&format!("unix/{display}"))) else {
-        return false;
-    };
-    gamescope_server_id(&conn, conn.setup().roots[screen].root).ok() == Some(Some(0))
+    connect_gamescope_root(display).is_ok()
+}
+
+fn connect_gamescope_root(
+    display: &str,
+) -> Result<(RustConnection, usize), Box<dyn std::error::Error>> {
+    let (conn, screen) = x11rb::connect(Some(&format!("unix/{display}")))?;
+    if gamescope_server_id(&conn, conn.setup().roots[screen].root)? != Some(0) {
+        return Err("The Gamescope overlay requires its root XWayland server.".into());
+    }
+    Ok((conn, screen))
 }
 
 fn gamescope_server_id(conn: &impl Connection, root: u32) -> Result<Option<u32>, ReplyError> {
@@ -27,6 +38,15 @@ fn gamescope_server_id(conn: &impl Connection, root: u32) -> Result<Option<u32>,
         .get_property(false, root, server, AtomEnum::CARDINAL, 0, 1)?
         .reply()?;
     Ok(id.value32().and_then(|mut words| words.next()))
+}
+
+fn tag_external_overlay(conn: &impl Connection, window: u32) -> Result<(), ReplyError> {
+    let atom = conn
+        .intern_atom(false, b"GAMESCOPE_EXTERNAL_OVERLAY")?
+        .reply()?
+        .atom;
+    conn.change_property32(PropMode::REPLACE, window, atom, AtomEnum::CARDINAL, &[1])?
+        .check()
 }
 
 pub(crate) fn size() -> Result<Size, String> {
@@ -84,12 +104,7 @@ impl Regions {
                 return Err("The Gamescope overlay requires its root XWayland server.".into());
             }
             // External overlays leave the Steam shortcut and keyboard focus on WoW.
-            let atom = conn
-                .intern_atom(false, b"GAMESCOPE_EXTERNAL_OVERLAY")?
-                .reply()?
-                .atom;
-            conn.change_property32(PropMode::REPLACE, window, atom, AtomEnum::CARDINAL, &[1])?
-                .check()?;
+            tag_external_overlay(&conn, window)?;
             if id == Some(0) {
                 return Ok(());
             }

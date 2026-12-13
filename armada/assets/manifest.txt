@@ -1,5 +1,5 @@
-set 535
-ac197a4a8eaa4f5b54b19b6ca21159e8  WowCompanion/ActionBar.lua
+set 536
+2200c35f5f7a4f2d0c4954846c5dd586  WowCompanion/ActionBar.lua
 85288b69de9f543e5958d82f70a1ebb5  WowCompanion/Bags.lua
 d08a050e3d30e268fcd9ba44c028fa14  WowCompanion/Chat.lua
 922cc518a3522afacf7f7387a47dd4c2  WowCompanion/Coords.lua
@@ -29,7 +29,7 @@ dbe39cd0183421e3ad2932ab35223f93  WowCompanion/Media/wings_ret_hostile.tga
 b714c4048d5fd47aec1a857c174cc433  WowCompanion/Media/wings_glow.tga
 d1710d1e199c2c8f19b40a2512b694f1  WowCompanion/Safety.lua
 36e8f86c7771b232be9af1b49df0be0d  WowCompanion/Sink.lua
-21002a42f7df4223213be6ddf5fb32fc  WowCompanion/TapPad.lua
+af708f2dc0d8986bdb4634b1dde4a368  WowCompanion/TapPad.lua
 f821ac41b3fcf50f200d2f96b955d083  WowCompanion/Trail.lua
 3829b5ed9b98975d4caf2e50ef81a5b9  WowCompanion/WowCompanion.toc
 55891dad15eb314483bc4d90c56e4daa  WowCompanionCalendar/Calendar.lua
@@ -54,11 +54,11 @@ fb93a025616fc88b8fe1269798b60946  WowCompanionPvp/Pvp.lua
 89f9318dbe38c7c097151bb0a170fb3d  WowCompanionQuests/WowCompanionQuests.toc
 8b6f0a0af74667d368d729064793399f  WowCompanionSocial/Social.lua
 3cf9d80677ff491b9597bfb84b8de2e6  WowCompanionSocial/WowCompanionSocial.toc
-9c6345b3f475795b9814445718a05fce  WowCompanionSpells/Book.lua
-b2d58659d819d24ef02301c37820c049  WowCompanionSpells/PadMap.lua
-9d1ac170613c5bd81284b246897246cb  WowCompanionSpells/PadTabCtl.lua
+5ce2361521f6342a59e1f9bf45d88f21  WowCompanionSpells/Book.lua
+d46c7aaabafc958e351c19ed9f76a43b  WowCompanionSpells/PadMap.lua
+3ede66138d92ddb3a64b351d9511e1fe  WowCompanionSpells/PadTabCtl.lua
 856c355834d054c99ab2a5aaede98eda  WowCompanionSpells/Radial.lua
-fcf81128b273eac9919c40682c77ae44  WowCompanionSpells/Spells.lua
+8fd46a5608839cd124d80de70b8f05f9  WowCompanionSpells/Spells.lua
 87884804f075e38c646d1f5dd96e5fdf  WowCompanionSpells/Talents.lua
 a0008c397d552bcc3e4132ae49a0c46a  WowCompanionSpells/TalentsCtl.lua
 39d91be4ed04ac9a378f1dcb317b487a  WowCompanionSpells/WowCompanionSpells.toc

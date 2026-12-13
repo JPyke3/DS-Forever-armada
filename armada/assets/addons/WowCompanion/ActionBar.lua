@@ -1665,6 +1665,7 @@ function CB.send(force)
         CB.last = line
         doc.armadaRev = CB.armadaRev
         CB.sent = WC.encode(doc)
+        if WC.spellsBindingChanged then WC.spellsBindingChanged() end
     elseif not force then return end
     WC.send(CB.sent)
     if type(WC.push) == "function" then WC.push() end
@@ -1755,6 +1756,14 @@ function CB.put(slot, kind, v, layer)
     end
     if not cbWho() then return cbAck(false, "character", "put", slot, nil, layer) end
     return cbEdit({ op = "put", s = slot, e = e, layer = layer })
+end
+function CB.saveSpell(slot, id, combat, revision)
+    if cbFight() or revision ~= CB.armadaRev or not CB.last or WC.encode(CB.doc()) ~= CB.last then
+        return false, "bar"
+    end
+    local layer = combat and "f" or nil
+    if cbSpell(CB.at(slot, layer)) == id then return CB.clear(slot, layer) end
+    return CB.put(slot, "spell", id, layer)
 end
 function CB.clear(slot, layer)
     if layer ~= nil and not CB_LAYERS[layer] then layer = nil end

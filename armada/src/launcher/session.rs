@@ -483,6 +483,16 @@ pub(super) fn setup(
     })
 }
 
+fn controller_focus_enabled(
+    display: &PlayDisplay,
+    enhancements: bool,
+    setting: Option<&std::ffi::OsStr>,
+) -> bool {
+    enhancements
+        && matches!(display, PlayDisplay::SteamLower(_))
+        && setting != Some(std::ffi::OsStr::new("0"))
+}
+
 fn play_game(
     paths: &Paths,
     game: &Game,
@@ -496,15 +506,27 @@ fn play_game(
 ) -> Result<bool, String> {
     let steam = launch::launched_by_steam();
     let _gamepad = (!steam).then(platform::desktop_gamepad).flatten();
+    let (session, pad) = if controller_focus_enabled(
+        &display,
+        enhancements,
+        std::env::var_os("DSF_CONTROLLER_FOCUS").as_deref(),
+    ) {
+        let (session, socket) = platform::pad_link::Session::start().map_err(|error| {
+            format!("Cannot reserve the Steam controller ({error}). Set DSF_CONTROLLER_FOCUS=0 to use standard controls.")
+        })?;
+        (Some(session), Some(socket))
+    } else {
+        (None, None)
+    };
     let prefix = paths.data.join("compatdata");
     let log = paths.state.join("session.log");
     let mut login = credentials
         .map(|credentials| launch::stage_login(game, credentials))
         .transpose()?;
     let mut game_process = if let Some(login) = &mut login {
-        login.spawn_game(runtime, game, &prefix, &log, preferences)?
+        login.spawn_game(runtime, game, &prefix, &log, preferences, session.as_ref())?
     } else {
-        launch::spawn_game(runtime, game, &prefix, &log, preferences)?
+        launch::spawn_game(runtime, game, &prefix, &log, preferences, session.as_ref())?
     };
     let game_open = if display.waits_for_gamescope() {
         launch::wait_for_gamescope_window(&mut game_process, game, &prefix, |saving| {
@@ -521,7 +543,7 @@ fn play_game(
     let running = matches!(game_process.try_wait(), Ok(None));
     let mut companion = if game_open && running {
         let child = if enhancements {
-            launch::launch_session_companion(game, &display, pack, &log)
+            launch::launch_session_companion(game, &display, pack, &log, pad)
                 .inspect_err(|error| eprintln!("Could not open the companion: {error}"))
                 .ok()
         } else {
@@ -576,6 +598,21 @@ fn stop_companion(child: &mut std::process::Child, game_exited: bool) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dual_screen_play_reserves_the_pad_without_launch_options() {
+        let lower = PlayDisplay::SteamLower("/run/user/1000/gamescope-secondary".into());
+        assert!(controller_focus_enabled(&lower, true, None));
+        assert!(!controller_focus_enabled(&lower, true, Some("0".as_ref())));
+        assert!(!controller_focus_enabled(&lower, false, None));
+        for display in [
+            PlayDisplay::Companion,
+            PlayDisplay::SteamSingle,
+            PlayDisplay::GamescopeSingle,
+        ] {
+            assert!(!controller_focus_enabled(&display, true, None));
+        }
+    }
 
     #[test]
     fn launch_requires_play_except_for_explicit_cli_requests() {

@@ -8,6 +8,8 @@ use crate::world::PlayerMenu;
 
 use super::{Clock, TapRow, TouchAim, boot_number, integer};
 
+pub(crate) mod native;
+
 const VERSION: &str = "ap2";
 const ROW: &str = "pause";
 const RENEW: u32 = 40;

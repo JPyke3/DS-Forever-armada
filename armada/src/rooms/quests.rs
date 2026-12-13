@@ -92,13 +92,12 @@ fn msg(action: Action) -> Message {
 }
 
 fn confirm<'a>(badge: controller::Badge, label: &str, action_msg: Message) -> Pane<'a> {
-    let glyph = text(badge.symbol)
-        .size(16)
-        .shaping(text::Shaping::Advanced)
-        .color(badge.ink);
+    let glyph = controller::ButtonGlyph::Face(badge).view(20.);
     press(
         action(
-            row![glyph, text(tr(label).to_owned()).font(SERIF).size(16)].spacing(7),
+            row![glyph, text(tr(label).to_owned()).font(SERIF).size(16)]
+                .spacing(7)
+                .align_y(iced::Alignment::Center),
             false,
         ),
         action_msg,
@@ -106,22 +105,7 @@ fn confirm<'a>(badge: controller::Badge, label: &str, action_msg: Message) -> Pa
 }
 
 fn shortcut<'a>(badge: controller::Badge, label: &str, action: Action) -> Pane<'a> {
-    let symbol = container(
-        text(badge.symbol)
-            .size(14)
-            .color(badge.ink)
-            .shaping(text::Shaping::Advanced),
-    )
-    .center_x(23)
-    .center_y(23)
-    .style(move |_| {
-        container::Style::default().border(
-            iced::Border::default()
-                .rounded(12)
-                .width(1)
-                .color(badge.ink),
-        )
-    });
+    let symbol = controller::ButtonGlyph::Face(badge).view(23.);
     press(
         button(
             row![symbol, text(tr(label).to_owned()).size(15).color(INK)]
@@ -135,30 +119,18 @@ fn shortcut<'a>(badge: controller::Badge, label: &str, action: Action) -> Pane<'
 }
 
 fn choice_row<'a>(content: impl Into<Pane<'a>>, selected: bool) -> Button<'a, Message> {
-    button(content)
+    let row = button(content)
         .width(Fill)
         .padding([9, 12])
-        .style(move |_, status| {
-            let background = if selected {
-                Some(
-                    iced::gradient::Linear::new(iced::Radians(std::f32::consts::FRAC_PI_2))
-                        .add_stop(0.009, color("#ffe092"))
-                        .add_stop(0.01, color("#ad6b22").scale_alpha(0.4))
-                        .add_stop(0.72, color("#b27d2b").scale_alpha(0.33))
-                        .add_stop(1., color("#b27d2b").scale_alpha(0.))
-                        .into(),
-                )
-            } else if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                Some(GOLD.scale_alpha(0.09).into())
-            } else {
-                None
-            };
+        .style(|_, status| {
+            let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
             button::Style {
-                background,
+                background: hover.then_some(GOLD.scale_alpha(0.09).into()),
                 text_color: INK,
                 ..Default::default()
             }
-        })
+        });
+    focus::highlight(row, selected)
 }
 
 fn section_tab<'a>(label: &str, selected: bool, target: Action) -> Pane<'a> {

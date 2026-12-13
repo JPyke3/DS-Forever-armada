@@ -208,7 +208,7 @@ impl Fixture {
     fn receive(&mut self) -> Tap {
         match self.receive_request() {
             Request::Tap(tap) => tap,
-            Request::GameMenuKey { .. } => panic!("expected a tap"),
+            _ => panic!("expected a tap"),
         }
     }
 
@@ -1275,18 +1275,165 @@ fn guarded_request(fixture: &mut Fixture, action: spellbook::SpellAction, ctl: V
     fixture.controls.tick_at(true, fixture.now);
 }
 
+fn spell_save_fixture() -> (Fixture, spellbook::SpellAction) {
+    use spellbook::{SaveTarget, Side, SpellAction};
+    let (mut fixture, spell) = spell_fixture();
+    let mut report = hub();
+    let pad = &mut report["hub"]["pad"];
+    pad["rows"]["spells"] = json!(3);
+    pad["sizes"]["spells"] = json!(60);
+    fixture.observe(report);
+    fixture.observe(json!({
+        "type": "spells",
+        "s": {
+            "items": [{"id":331,"a":332,"pv":168,"t":1}],
+            "win": {"save": "s1"},
+            "binding": {
+                "rev": 123,
+                "normal": [{"sets": [[{"locked": false}]]}]
+            }
+        }
+    }));
+
+    let action = SpellAction::Save {
+        spell,
+        revision: 123,
+        target: SaveTarget::Controller {
+            combat: false,
+            form: 0,
+            set: 1,
+            pos: 1,
+            side: Side::Press,
+        },
+    };
+    (fixture, action)
+}
+
+#[test]
+fn spellbook_save_surfaces_log_interruption_once_even_across_loading() {
+    let (mut fixture, action) = spell_save_fixture();
+    fixture
+        .controls
+        .spell_action_at(action, fixture.now)
+        .unwrap();
+    assert!(matches!(fixture.receive_request(), Request::TapSequence(_)));
+    fixture.controls.invalidate_log();
+    fixture.observe(json!({"type":"load", "on":true}));
+    assert!(!fixture.controls.spell_request_pending());
+    let Some(Err(message)) = fixture.controls.take_spell_save_result() else {
+        panic!("A lost log left the Spellbook saving forever");
+    };
+    assert!(message.contains("confirm"));
+    assert!(fixture.controls.take_spell_save_result().is_none());
+    assert!(fixture.taps.try_recv().is_err());
+}
+
+#[test]
+fn spellbook_save_sends_one_sequence_and_accepts_only_the_matching_receipt() {
+    use spellbook::SpellAction;
+    let (mut fixture, action) = spell_save_fixture();
+    let background_tap = {
+        let hub = fixture.controls.state.fresh_hub(fixture.now).unwrap();
+        let row = TapRow::parse(&hub.data["pad"], "uisw").unwrap();
+        hub.tap(row.aim(0).unwrap(), fixture.now)
+    };
+    fixture
+        .controls
+        .post(background_tap, PostOrigin::Hud, fixture.now.steady)
+        .unwrap();
+    fixture
+        .controls
+        .spell_action_at(action, fixture.now)
+        .unwrap();
+    fixture.receive();
+    assert!(fixture.controls.spell_request_pending());
+    assert!(fixture.taps.try_recv().is_err());
+    fixture.advance(COOLDOWN);
+    fixture.controls.tick_at(true, fixture.now);
+    let Request::TapSequence(taps) = fixture.receive_request() else {
+        panic!("Save must post one tap sequence");
+    };
+    assert_eq!(taps.len(), 24);
+    let columns: Vec<_> = taps
+        .iter()
+        .map(|tap| {
+            let (left, top, right, bottom) = coordinates(tap);
+            assert_eq!((top, right - left, bottom), (18., 6., 20.));
+            assert_eq!(tap.expires, taps[0].expires);
+            ((left - 360.) / 6.) as u32
+        })
+        .collect();
+    assert_eq!((columns[0], columns[23]), (57, 58));
+    let mut previous = 0;
+    let payload: String = columns[1..23]
+        .iter()
+        .map(|col| {
+            let raw = col - 40;
+            let digit = (raw + 16 - previous) % 17;
+            previous = raw;
+            char::from_digit(digit, 16).unwrap()
+        })
+        .collect();
+    assert_eq!(&payload[..7], "000007b");
+    assert_eq!(&payload[13..18], "a8000");
+    let nonce = u32::from_str_radix(&payload[7..13], 16).unwrap();
+    let checksum = payload.as_bytes()[..18]
+        .iter()
+        .fold(0, |sum, byte| (sum * 257 + u32::from(*byte)) % 65521);
+    assert_eq!(&payload[18..], format!("{checksum:04x}"));
+
+    fixture.advance(Duration::from_millis(300));
+    for receipt in [
+        json!({"type":"spellsaveack"}),
+        json!({"type":"spellsaveack","rev":123,"ok":true}),
+        json!({"type":"spellsaveack","rev":123,"nonce":nonce}),
+    ] {
+        fixture.observe_at(receipt, fixture.now.wall);
+        assert!(fixture.controls.spell_request_pending());
+        assert!(fixture.controls.take_spell_save_result().is_none());
+    }
+    fixture.observe_at(
+        json!({"type":"spellsaveack", "rev":123, "nonce":nonce + 1, "ok":true}),
+        fixture.now.wall,
+    );
+    assert!(fixture.controls.take_spell_save_result().is_none());
+    assert!(fixture.controls.spell_request_pending());
+    fixture.controls.tick_at(true, fixture.now);
+    assert!(fixture.taps.try_recv().is_err());
+
+    fixture.observe_at(
+        json!({"type":"spellsaveack", "rev":123, "nonce":nonce, "ok":true}),
+        fixture.now.wall,
+    );
+    assert_eq!(fixture.controls.take_spell_save_result(), Some(Ok(())));
+    assert!(fixture.controls.take_spell_save_result().is_none());
+    assert!(fixture.controls.spell_status().is_empty());
+    assert!(!fixture.controls.spell_request_pending());
+
+    let SpellAction::Save { spell, target, .. } = action else {
+        unreachable!();
+    };
+    fixture
+        .controls
+        .spell_action_at(
+            SpellAction::Save {
+                spell,
+                revision: 122,
+                target,
+            },
+            fixture.now,
+        )
+        .unwrap();
+    assert!(matches!(
+        fixture.controls.take_spell_save_result(),
+        Some(Err(_))
+    ));
+    assert!(fixture.taps.try_recv().is_err());
+}
+
 #[test]
 fn spellbook_routes_advertised_cells_and_all_eight_bar_slots() {
     use spellbook::{Destination::*, SpellAction::*};
-    let (mut fixture, spell) = spell_fixture();
-    let book =
-        json!({"pg":"book","on":false,"mode":"book","note":"armada-ready","guard":5,"mapRev":6});
-    guarded_request(&mut fixture, Start(spell), book);
-    let first = fixture.receive();
-    let second = fixture.receive();
-    assert_eq!(coordinates(&first), (516., 18., 522., 20.));
-    assert_eq!(coordinates(&second), (594., 18., 600., 20.));
-    assert_eq!(first.expires, second.expires);
     let bind = json!({"pg":"book","on":true,"via":"touch","sel":331,"bind":331,"mode":"bind","note":"armada-ready","guard":7,"mapRev":6});
     for (dest, expected) in [
         (Controller { combat: false }, 13),
@@ -1396,10 +1543,9 @@ fn spellbook_clears_the_request_only_after_its_acknowledgement() {
     let (mut f, spell) = spell_fixture();
     guarded_request(
         &mut f,
-        spellbook::SpellAction::Start(spell),
-        json!({"pg":"book","on":false,"mode":"book","note":"armada-ready","guard":5,"mapRev":6}),
+        spellbook::SpellAction::Tab(spell, spellbook::Destination::Controller { combat: true }),
+        json!({"pg":"book","on":true,"via":"touch","sel":331,"bind":331,"mode":"bind","note":"armada-ready","guard":5,"mapRev":6}),
     );
-    f.receive();
     f.receive();
     f.observe_at(
         json!({"type":"spellsctl","ctl":{"note":"bind-select","armadaAck":4}}),
@@ -1473,7 +1619,7 @@ fn spellbook_ignores_old_receipts_and_requires_current_unique_rows() {
     let (mut f, spell) = spell_fixture();
     let ctl = json!({"type":"spellsctl","ctl":{"pg":"book","on":false,"mode":"book","note":"armada-ready","mapRev":6,"guard":1}});
     f.observe(ctl);
-    let action = spellbook::SpellAction::Start(spell);
+    let action = spellbook::SpellAction::Tab(spell, spellbook::Destination::Bar { combat: false });
     f.controls.spell_action_at(action, f.now).unwrap();
     f.receive();
     f.controls.tick_at(true, f.now);
@@ -2257,9 +2403,14 @@ fn polestar_frames_use_the_live_pnav_row_and_checksum() {
     report["hub"]["pad"]["sizes"]["pnav"] = json!(40);
     fixture.observe(report.clone());
     fixture.controls.polestar_at(command, fixture.now).unwrap();
-    for col in [38, 12, 18, 24, 29, 2, 1] {
+    let Request::TapSequence(taps) = fixture.receive_request() else {
+        panic!("Polestar split one command across multiple Proton starts");
+    };
+    let expected = [38, 12, 18, 24, 29, 2, 1];
+    assert_eq!(taps.len(), expected.len());
+    for (tap, col) in taps.iter().zip(expected) {
         let x = 360. + 6. * f64::from(col);
-        assert_eq!(coordinates(&fixture.receive()), (x, 54., x + 6., 56.));
+        assert_eq!(coordinates(tap), (x, 54., x + 6., 56.));
     }
     for invalid in [
         Command::Step { stamp: 10, step: 2 },

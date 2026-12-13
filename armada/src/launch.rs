@@ -612,11 +612,20 @@ pub fn launched_by_steam() -> bool {
     steam_game_id(env::var_os("SteamGameId").as_deref())
 }
 
-pub(crate) fn proton_command(runtime: &Runtime, game: &Game, prefix: &Path) -> io::Result<Command> {
+pub(crate) fn proton_command(
+    runtime: &Runtime,
+    game: &Game,
+    prefix: &Path,
+    pad: Option<&crate::platform::pad_link::Session>,
+) -> io::Result<Command> {
     let mut dirs = fs::DirBuilder::new();
     dirs.recursive(true).mode(0o700).create(prefix)?;
-    let mut command = if let Some(container) = &runtime.container {
-        let mut command = Command::new(container);
+    let program = runtime.container.as_ref().unwrap_or(&runtime.proton);
+    let mut command = match pad {
+        Some(session) => session.game_command(program),
+        None => Command::new(program),
+    };
+    if let Some(container) = &runtime.container {
         let tools = env::join_paths([
             runtime.proton.parent().unwrap(),
             container.parent().unwrap(),
@@ -626,10 +635,7 @@ pub(crate) fn proton_command(runtime: &Runtime, game: &Game, prefix: &Path) -> i
             .arg("--")
             .arg(&runtime.proton)
             .env("STEAM_COMPAT_TOOL_PATHS", tools);
-        command
-    } else {
-        Command::new(&runtime.proton)
-    };
+    }
     command
         .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", &runtime.steam)
         .env("STEAM_COMPAT_DATA_PATH", prefix)
@@ -652,9 +658,10 @@ pub fn spawn_game(
     prefix: &Path,
     log: &Path,
     preferences: LaunchPreferences,
+    pad: Option<&crate::platform::pad_link::Session>,
 ) -> Result<Child, String> {
     check_manual_login(game)?;
-    spawn_proton(runtime, game, prefix, log, preferences)
+    spawn_proton(runtime, game, prefix, log, preferences, pad)
 }
 
 fn spawn_proton(
@@ -663,9 +670,10 @@ fn spawn_proton(
     prefix: &Path,
     log: &Path,
     preferences: LaunchPreferences,
+    pad: Option<&crate::platform::pad_link::Session>,
 ) -> Result<Child, String> {
     let launch = || -> io::Result<Child> {
-        let mut command = proton_command(runtime, game, prefix)?;
+        let mut command = proton_command(runtime, game, prefix, pad)?;
         preferences.configure(&mut command, game);
         let output = OpenOptions::new()
             .write(true)
@@ -745,9 +753,13 @@ pub fn launch_session_companion(
     display: &PlayDisplay,
     art: Option<&Path>,
     log: &Path,
+    pad: Option<std::os::unix::net::UnixDatagram>,
 ) -> Result<Child, String> {
     let launch = || -> io::Result<Child> {
         let mut command = companion_command(game, display, art)?;
+        if let Some(socket) = pad {
+            crate::platform::pad_link::attach(&mut command, socket);
+        }
         if env::var_os("DSF_RECLAIM_LOG_PADDING").as_deref() == Some(OsStr::new("1"))
             && game.product == "wowf"
             && game.flavor() == game.root.join("_forever_")

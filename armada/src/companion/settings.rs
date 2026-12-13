@@ -669,12 +669,19 @@ impl Companion {
 
     pub(super) fn settings_view(&self) -> Element<'_, Message> {
         let active = self.settings.tab;
-        let [left, right] = self.controller.display().glyphs.shoulders().1;
-        let page = |label: String, forward| {
+        let triggers = self.controller.display().glyphs.triggers();
+        let page = |forward: bool| {
+            let cap = triggers[forward as usize].view(24.);
+            let label = if forward {
+                row![cap, text("›")]
+            } else {
+                row![text("‹"), cap]
+            };
+
             focus::button(
                 self.button_art
                     .tab(
-                        text(label).size(14).center().width(Fill).height(Fill),
+                        container(label.spacing(4).align_y(Alignment::Center)).center(Fill),
                         false,
                         |theme, status| skin::button_style(theme, skin::Button::Bronze, status),
                     )
@@ -688,11 +695,11 @@ impl Companion {
         let categories = column![
             tabs,
             row![
-                page(format!("‹  {left}"), false),
+                page(false),
                 note(format!("{} / {}", active as usize + 1, Tab::ALL.len()))
                     .center()
                     .width(Fill),
-                page(format!("{right}  ›"), true),
+                page(true),
             ]
             .align_y(Alignment::Center),
         ]

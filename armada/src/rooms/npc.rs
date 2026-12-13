@@ -137,7 +137,17 @@ struct View<'a> {
 
 impl View<'_> {
     fn button(&self, label: impl Into<String>, op: Action, selected: bool) -> Pane<'static> {
-        let face = action(text(label.into()).size(16), selected);
+        self.choice(label, op, selected, false)
+    }
+
+    fn choice(
+        &self,
+        label: impl Into<String>,
+        op: Action,
+        selected: bool,
+        focused: bool,
+    ) -> Pane<'static> {
+        let face = focus::highlight(action(text(label.into()).size(16), selected), focused);
         if self
             .controls
             .is_some_and(|c| c.npc_enabled(self.window, &op))
@@ -206,7 +216,7 @@ pub(super) fn view<'a>(
     };
     page = page.push(
         row![
-            view.button(search, Action::Edit, w.cursor == "ahedit text"),
+            view.choice(search, Action::Edit, false, w.cursor == "ahedit text"),
             note(a.money.map(coin_text).unwrap_or_default())
         ]
         .spacing(12)
@@ -234,7 +244,12 @@ pub(super) fn view<'a>(
             list = if it.commodity {
                 list.push(note(label))
             } else {
-                list.push(view.button(label, Action::Inspect(r.row), state.index == i))
+                list.push(view.choice(
+                    label,
+                    Action::Inspect(r.row),
+                    state.index == i,
+                    matches!(a.purchase, Purchase::Idle) && w.cursor == format!("ahrow {}", r.row),
+                ))
             };
         }
         if it.listings.is_empty() {
@@ -261,7 +276,12 @@ pub(super) fn view<'a>(
                         .align_y(iced::Alignment::Center)
                         .spacing(8),
                     )
-                    .push(view.button("Review price", Action::Review(None), false));
+                    .push(view.choice(
+                        "Review price",
+                        Action::Review(None),
+                        false,
+                        w.cursor == "ahbuy",
+                    ));
             }
             Purchase::Idle => {
                 if let Some(r) = current {
@@ -292,17 +312,19 @@ pub(super) fn view<'a>(
         }
     } else {
         detail = detail
-            .push(view.button("Reset", Action::Reset, w.cursor == "ahreset"))
-            .push(view.button(
+            .push(view.choice("Reset", Action::Reset, false, w.cursor == "ahreset"))
+            .push(view.choice(
                 "Favorites",
                 Action::Favorites,
-                a.favorites || w.cursor == "ahcat fav",
+                a.favorites,
+                w.cursor == "ahcat fav",
             ));
         for (i, c) in a.categories.iter().enumerate() {
-            detail = detail.push(view.button(
+            detail = detail.push(view.choice(
                 c.name.clone(),
                 Action::Category(i),
-                c.selected || w.cursor == format!("ahcat {}", c.key),
+                c.selected,
+                w.cursor == format!("ahcat {}", c.key),
             ));
         }
         for (i, r) in a.results.iter().enumerate() {
@@ -310,7 +332,12 @@ pub(super) fn view<'a>(
             let label = format!("{} × {} · {price}", r.name, r.count);
             list = list.push(
                 row![
-                    view.button(label, Action::Result(i), state.index == i),
+                    view.choice(
+                        label,
+                        Action::Result(i),
+                        state.index == i,
+                        w.cursor == format!("ahres {}", r.row)
+                    ),
                     view.button("Stats", Action::Inspect(r.row), false)
                 ]
                 .spacing(4),
@@ -432,10 +459,11 @@ fn bank_view(
     page = page.push(tabs_row.align_y(iced::Alignment::Center));
     page = page.push(tabs(bank.tabs.iter().enumerate().map(
         |(i, (_, name, _))| {
-            view.button(
+            view.choice(
                 or(name.clone(), || format!("Tab {}", i + 1)),
                 Action::Page(i),
                 i + 1 == bank.page,
+                view.window.cursor == format!("bkpage {}", i + 1),
             )
         },
     )));
@@ -477,7 +505,7 @@ fn bank_view(
                 row![]
                     .push_maybe(art.icon(s.icon).map(|h| image_at(h, 26)))
                     .push(text(name).size(14).width(Fill))
-                    .push(view.button(verb, op, on))
+                    .push(view.choice(verb, op, false, on))
                     .spacing(5)
                     .align_y(iced::Alignment::Center),
             );

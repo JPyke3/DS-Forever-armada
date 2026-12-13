@@ -1,4 +1,5 @@
 use super::motion::Motion;
+use crate::companion::focus;
 use iced::advanced::{Layout, Renderer as _, Shell, renderer};
 use iced::{Border, Color, Point, Renderer, Shadow, Vector, window};
 use std::time::Instant;
@@ -105,21 +106,21 @@ impl Flight {
             .map_or(0., |n| n.position().y - origin.y);
         let p = self.position();
         let bounds = first.bounds() + Vector::new(x * p.x, y * p.y);
-        let gold = Color::from_rgba8(255, 212, 122, (1. - self.focus.eased().powi(5)).sqrt());
+        let glow = focus::CYAN.scale_alpha((1. - self.focus.eased().powi(5)).sqrt());
         renderer.fill_quad(
             renderer::Quad {
                 bounds,
                 border: Border::default()
                     .width(2.)
-                    .color(gold)
+                    .color(glow)
                     .rounded(if self.cell.columns == 5 { 8. } else { 2. }),
                 shadow: Shadow {
-                    color: gold.scale_alpha(0.48),
+                    color: glow.scale_alpha(0.48),
                     offset: Vector::ZERO,
                     blur_radius: 9.,
                 },
             },
-            gold.scale_alpha(0.13),
+            glow.scale_alpha(0.13),
         );
     }
 }

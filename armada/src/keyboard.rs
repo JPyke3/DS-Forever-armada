@@ -436,7 +436,7 @@ impl Board {
     ) -> Element<'_, M> {
         let chat = matches!(layout, Layout::Chat);
         let height = if chat { 42 } else { 56 };
-        let key = |label: String, action: Message, share: u16, size, selected: bool| {
+        let key = |label: String, action: Message, share, size, selected, focused| {
             let control = button(
                 text(label)
                     .font(skin::body_font())
@@ -447,6 +447,7 @@ impl Board {
             .width(Length::FillPortion(share))
             .height(height)
             .style(move |theme, status| key_style(theme, status, selected));
+            let control = focus::highlight(control, focused);
             match action {
                 // Shift reports its press and release, so it stays pressed while held.
                 Message::Shift => focus::press_button(
@@ -500,8 +501,11 @@ impl Board {
                 let selected = i == pick.at;
                 let control = button(text(ch.to_string()).size(24).center())
                     .height(height)
-                    .style(move |theme, status| key_style(theme, status, selected));
-                focus::button(control, message(Message::Accent(*ch)))
+                    .style(|theme, status| key_style(theme, status, false));
+                focus::button(
+                    focus::highlight(control, selected),
+                    message(Message::Accent(*ch)),
+                )
             }));
             let strip = strip.push(focus::button(
                 button(text(tr("Cancel")).size(15))
@@ -543,11 +547,11 @@ impl Board {
                         | Message::AccentHold(_)
                         | Message::AccentClose => unreachable!("not a keyboard key"),
                     };
-                    let selected = self.cursor == Some((index, column))
-                        || (matches!(action, Message::Shift)
-                            && (self.held || !matches!(self.shift, Shift::Off)))
+                    let focused = self.pick.is_none() && self.cursor == Some((index, column));
+                    let selected = (matches!(action, Message::Shift)
+                        && (self.held || !matches!(self.shift, Shift::Off)))
                         || (matches!(action, Message::Symbols) && self.symbols);
-                    key(label, action, share, size, selected)
+                    key(label, action, share, size, selected, focused)
                 },
             ));
             if row.inset > 0 {
@@ -572,8 +576,11 @@ impl Board {
 }
 
 fn key_style(theme: &iced::Theme, status: button::Status, selected: bool) -> button::Style {
-    if selected || matches!(status, button::Status::Hovered | button::Status::Pressed) {
+    if selected {
         return skin::button_style(theme, skin::Button::Selected, status);
+    }
+    if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+        return skin::button_style(theme, skin::Button::Bronze, status);
     }
     button::Style {
         background: Some(Color::from_rgb8(43, 42, 40).into()),

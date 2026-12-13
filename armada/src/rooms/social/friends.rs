@@ -306,10 +306,12 @@ impl State {
             let top = row![
                 token(&friend, art),
                 heading(tr("Profile")).size(22).width(Fill),
-                tab(
-                    tr("Back"),
-                    self.confirm.is_none()
-                        && !matches!(self.focus, Some(Event::Act(..) | Event::Whisper(_))),
+                press(
+                    cursor_action(
+                        text(tr("Back")).font(SERIF).size(16),
+                        self.confirm.is_none()
+                            && !matches!(self.focus, Some(Event::Act(..) | Event::Whisper(_)))
+                    ),
                     Message::Social(Event::Back)
                 ),
             ]
@@ -377,7 +379,7 @@ impl State {
             Some((names, Message::Social(Event::Focus(selection(&rows[next])))))
         };
         let nav = style::Pager {
-            keys: ["LT", "RT"],
+            glyphs: display.glyphs,
             turns: [turn(PadPress::TriggerLeft), turn(PadPress::TriggerRight)],
             filter: self.friends.scope.label(),
             open: Some(Message::Social(Event::Menu(Menu::Filters))),
@@ -408,14 +410,15 @@ impl State {
         for pair in options.chunks(2) {
             let mut line = row![].width(Fill).height(Fill);
             for (event, label, meta) in pair {
-                let meta = if *event == Event::Layout {
-                    display.command_badge(controller::Face::Y).symbol
+                let meta: Pane<'_> = if *event == Event::Layout {
+                    controller::ButtonGlyph::Face(display.command_badge(controller::Face::Y))
+                        .view(20.)
                 } else {
-                    meta.as_str()
+                    style::label(meta, 16.).color(color("#d4c2a0")).into()
                 };
                 let content = row![
                     container(style::title(label, 22.5, color("#ffedc2"))).width(Fill),
-                    style::label(meta, 16.).color(color("#d4c2a0")),
+                    meta,
                 ]
                 .align_y(Center);
                 line = line.push(tile(content, event == active, event.clone()));

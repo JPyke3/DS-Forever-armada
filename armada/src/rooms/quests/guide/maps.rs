@@ -232,7 +232,7 @@ impl Cursor {
                 .spacing(7)
                 .align_y(Center);
                 rows = rows.push(press(
-                    action(line, index == self.selected)
+                    cursor_action(line, index == self.selected)
                         .width(Fill)
                         .padding([6, 7]),
                     msg(Action::GuideMap(MapAction::Layer(layer))),

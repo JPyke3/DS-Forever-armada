@@ -5,11 +5,59 @@ use iced::advanced::layout::{Limits, Node};
 use iced::advanced::renderer::{Quad, Style};
 use iced::advanced::widget::{Id, Operation, Tree, operation, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget};
-use iced::widget::Button;
+use iced::widget::{Button, button::Style as ButtonStyle};
 use iced::{
     Color, Element, Event, Length, Rectangle, Renderer, Size, Task, Theme, event, mouse, touch,
     window,
 };
+
+pub(crate) const CYAN: Color = iced::color!(0x5debff);
+pub(crate) const GROUND: Color = iced::color!(0x10475a);
+
+pub(crate) fn border() -> iced::Border {
+    iced::border::rounded(5).color(CYAN).width(3)
+}
+
+pub(crate) fn style() -> ButtonStyle {
+    let wash = iced::gradient::Linear::new(iced::Degrees(105.))
+        .add_stop(0., GROUND)
+        .add_stop(1., iced::color!(0x081c2d));
+    ButtonStyle {
+        background: Some(wash.into()),
+        text_color: iced::color!(0xe8ffff),
+        border: border(),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn highlight<M>(control: Button<'_, M>, focused: bool) -> Button<'_, M> {
+    if focused {
+        control.style(|_, _| style())
+    } else {
+        control
+    }
+}
+
+fn draw_focus(renderer: &mut Renderer, bounds: Rectangle) {
+    use iced::advanced::Renderer as _;
+
+    for (edge, tint) in [
+        (
+            border().color(iced::color!(0x071525)).width(4),
+            Color::TRANSPARENT,
+        ),
+        (border(), CYAN.scale_alpha(0.09)),
+    ] {
+        renderer.fill_quad(
+            Quad {
+                bounds,
+                border: edge,
+                ..Quad::default()
+            },
+            tint,
+        );
+    }
+}
 
 pub(crate) fn button<M: Clone + 'static>(button: Button<'_, M>, action: M) -> Element<'_, M> {
     button_with_id(button, action, None)
@@ -291,8 +339,6 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        use iced::advanced::Renderer as _;
-
         self.content.as_widget().draw(
             &tree.children[0],
             renderer,
@@ -303,22 +349,7 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for FocusControl<'_, M> {
             viewport,
         );
         if tree.state.downcast_ref::<ButtonFocus<M>>().focused {
-            renderer.fill_quad(
-                Quad {
-                    bounds: layout.bounds(),
-                    border: iced::Border {
-                        color: if crate::skin::is_classic(theme) {
-                            theme.palette().primary
-                        } else {
-                            crate::skin::colors(theme).focus
-                        },
-                        width: 2.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Quad::default()
-                },
-                Color::TRANSPARENT,
-            );
+            draw_focus(renderer, layout.bounds());
         }
     }
 
@@ -483,8 +514,6 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for PressControl<'_, M> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        use iced::advanced::Renderer as _;
-
         self.content.as_widget().draw(
             &tree.children[0],
             renderer,
@@ -495,22 +524,7 @@ impl<M: Clone + 'static> Widget<M, Theme, Renderer> for PressControl<'_, M> {
             viewport,
         );
         if tree.state.downcast_ref::<Focus>().focused {
-            renderer.fill_quad(
-                Quad {
-                    bounds: layout.bounds(),
-                    border: iced::Border {
-                        color: if crate::skin::is_classic(theme) {
-                            theme.palette().primary
-                        } else {
-                            crate::skin::colors(theme).focus
-                        },
-                        width: 2.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Quad::default()
-                },
-                Color::TRANSPARENT,
-            );
+            draw_focus(renderer, layout.bounds());
         }
     }
 
@@ -574,6 +588,13 @@ pub(super) fn clear<M: Send + 'static>() -> Task<M> {
 mod tests {
     use super::*;
     use iced::Point;
+
+    #[test]
+    fn menu_focus_has_a_legible_label_and_outline_on_the_lightest_stop() {
+        let focused = style();
+        assert!(crate::appearance::contrast(focused.text_color, GROUND) >= 7.);
+        assert!(crate::appearance::contrast(focused.border.color, GROUND) >= 4.5);
+    }
 
     #[test]
     fn confirmation_requires_the_same_pointer_and_keeps_the_pressed_action() {
