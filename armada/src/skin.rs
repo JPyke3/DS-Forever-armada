@@ -1,6 +1,7 @@
 //! Shared Iced styles for the DS Forever launcher and companion.
 
 mod button_art;
+pub(crate) mod icon;
 
 pub(crate) use button_art::ButtonArt;
 

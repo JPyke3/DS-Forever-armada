@@ -513,7 +513,7 @@ impl Companion {
             .and_then(|i| i.art.clone())
             .map_or_else(
                 || room_glyph(key, size * 0.8, true).into(),
-                |art| image(art).width(size).height(size).into(),
+                |art| image(skin::icon::framed(art)).width(size).height(size).into(),
             );
         let icon = if current == Destination::Quests(Tab::Polestar) {
             rooms::polestar_mark("star", Color::from_rgb8(242, 211, 132), size * 0.94).into()
