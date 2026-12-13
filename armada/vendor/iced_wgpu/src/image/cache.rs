@@ -37,7 +37,7 @@ impl Cache {
 
     #[cfg(feature = "image")]
     pub fn measure_image(&mut self, handle: &core::image::Handle) -> Size<u32> {
-        self.raster.load(handle).dimensions()
+        self.raster.measure(handle, &mut self.atlas)
     }
 
     #[cfg(feature = "svg")]
@@ -78,7 +78,7 @@ impl Cache {
 
     pub fn trim(&mut self) {
         #[cfg(feature = "image")]
-        self.raster.trim(&mut self.atlas);
+        self.raster.trim(|entry| self.atlas.remove(entry));
 
         #[cfg(feature = "svg")]
         self.vector.trim(&mut self.atlas);
