@@ -1761,7 +1761,9 @@ function CB.saveSpell(slot, id, combat, revision)
     if cbFight() or revision ~= CB.armadaRev or not CB.last or WC.encode(CB.doc()) ~= CB.last then
         return false, "bar"
     end
-    return CB.put(slot, "spell", id, combat and "f" or nil)
+    local layer = combat and "f" or nil
+    if cbSpell(CB.at(slot, layer)) == id then return CB.clear(slot, layer) end
+    return CB.put(slot, "spell", id, layer)
 end
 function CB.clear(slot, layer)
     if layer ~= nil and not CB_LAYERS[layer] then layer = nil end
