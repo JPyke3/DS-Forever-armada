@@ -135,13 +135,11 @@ impl Companion {
             Layer::Ready { pieces, .. } => *pieces,
             _ => None,
         };
-        iced::widget::canvas(dashboard::UpperBand {
+        dashboard::UpperBand {
             dashboard: &self.dashboard,
             controller: self.controller.display(),
             pieces,
-        })
-        .width(Fill)
-        .height(Fill)
-        .into()
+        }
+        .view()
     }
 }

@@ -444,13 +444,13 @@ impl CastBelt<'_> {
             if let Some(look) = slot.alert {
                 skills::alert(frame, center, size * 0.43, look, false);
             }
-            if slot.dimmed {
+            if slot.look.dimmed {
                 frame.fill(&recess, Color::from_rgba(0.0, 0.0, 0.0, 0.55));
             }
             if self.numbers {
                 countdown(frame, self.dashboard.now, slot.cooldown, center, size);
             }
-            if let Some(count) = slot.count {
+            if let Some(count) = slot.look.count {
                 let position = center + Vector::new(size * 0.30, size * 0.31);
                 label(
                     frame,

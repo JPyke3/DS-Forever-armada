@@ -19,12 +19,12 @@ use super::navigation::{art_handle, icon_art, kit_art, room_glyph, surface::surf
 use super::{CALENDAR, MAP, Message, Navigation, Page, focus};
 use crate::input_controls::{TouchCast, context::Unit};
 use crate::localization::{tr, tr_format};
-use crate::platform::TriggerLayer;
+use crate::platform::{PadModifiers, TriggerLayer};
 use crate::rooms::{self, chat};
 use crate::skin::{self, GOLD, SERIF};
 use crate::terrain_view::{MinimapOverlay, TerrainView};
 use crate::world::{
-    Docs, SkillAlerts, SkillLook,
+    Docs, HudLayer, SkillAlerts, SkillLook,
     holds::{Charge, Cooldown},
 };
 
@@ -51,21 +51,14 @@ const FRAME_EDGE: Color = Color::from_rgb(0.46, 0.39, 0.29);
 const QUEST_BLUE: Color = Color::from_rgb(0.52, 0.81, 1.0);
 const DIRECTIONS: [&str; 4] = ["left", "up", "right", "down"];
 const FACE_PLATES: [&str; 4] = ["x", "y", "b", "a"];
-const HUD_LAYERS: [(TriggerLayer, &str); 4] = [
-    (TriggerLayer::Base, "n"),
-    (TriggerLayer::Left, "lt"),
-    (TriggerLayer::Right, "rt"),
-    (TriggerLayer::Both, "lr"),
-];
 
 #[derive(Default)]
 struct Slot {
     label: String,
     icon: Option<u32>,
     checked: bool,
-    count: Option<u64>,
     art: Option<String>,
-    dimmed: bool,
+    look: ActionLook,
     touch_cast: Option<TouchCast>,
     spell: Option<i64>,
     alert: Option<SkillLook>,
@@ -80,6 +73,54 @@ struct Alternate {
     icon: Option<u32>,
     label: String,
     alert: Option<SkillLook>,
+    look: ActionLook,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ActionLook {
+    count: Option<u64>,
+    dimmed: bool,
+    mana_short: bool,
+    controlled: bool,
+    attacking: bool,
+}
+
+impl ActionLook {
+    fn reported(state: &Value, action: &Value, status: Option<&Value>) -> Self {
+        let count = status
+            .filter(|_| action_item(action).is_some())
+            .and_then(|status| status["cnt"].as_u64());
+        let controlled = status.is_some_and(|status| status["cc"] == 1);
+        Self {
+            count,
+            dimmed: controlled || count == Some(0) || status.is_some_and(|status| status["u"] == 0),
+            mana_short: !controlled
+                && count != Some(0)
+                && status.is_some_and(|status| status["m"] == 1),
+            controlled,
+            attacking: (state["aa"] == true
+                && (action["fx"] == "interact" || spell_id(action) == Some(6603)))
+                || (state["ar"] == true && status.is_some_and(|status| status["ar"] == 1)),
+        }
+    }
+}
+
+fn action_item(action: &Value) -> Option<u64> {
+    match action["t"].as_str().or_else(|| action["k"].as_str()) {
+        Some("item") => action["id"]
+            .as_u64()
+            .or_else(|| action["key"].as_str()?.strip_prefix("i:")?.parse().ok()),
+        Some("macro") => action["mt"].as_u64(),
+        _ => None,
+    }
+    .filter(|&id| id > 0)
+}
+
+fn assigned_action_state<'a>(state: &'a Value, action: &Value) -> Option<&'a Value> {
+    if let Some(id) = action_item(action) {
+        return state["items"].get(id.to_string());
+    }
+    spell_state(state, spell_id(action))
 }
 
 /// Controller places are side-specific. Only the cast belt uses the by-spell fallback.
@@ -99,13 +140,14 @@ fn skill_alert(
         return alerts.missing.contains(&assigned).then_some(look);
     }
     (shown == Some(assigned)
+        && usable(state)
         && state.is_none_or(|s| s["u"] == 1 && s["cd"] != 1)
         && cooldown.is_none_or(|cd| cd.ends <= Instant::now()))
     .then_some(look)
 }
 
 fn usable(status: Option<&Value>) -> bool {
-    status.is_none_or(|s| s["u"] != 0 && s["m"] != 1)
+    status.is_none_or(|s| s["u"] != 0 && s["m"] != 1 && s["cc"] != 1 && s["cnt"] != 0)
 }
 
 fn spell_id(entry: &Value) -> Option<i64> {
@@ -203,9 +245,11 @@ pub(super) struct Dashboard {
     grow: wings::Slide,
     now: Instant,
     controller_live: bool,
-    pub(super) active_layer: TriggerLayer,
+    pub(super) active_layer: HudLayer,
+    shoulders: [bool; 2],
+    swap_targets: bool,
     pub(super) flash: super::navigation::motion::Motion,
-    local_trigger_layer: Option<TriggerLayer>,
+    local_modifiers: Option<PadModifiers>,
     previous: [Value; 6],
     art: HashMap<String, image::Handle>,
     plates: [Option<image::Handle>; 8],
@@ -284,9 +328,11 @@ impl Dashboard {
             grow: Default::default(),
             now: Instant::now(),
             controller_live: false,
-            active_layer: TriggerLayer::Base,
+            active_layer: HudLayer::Base,
+            shoulders: [false; 2],
+            swap_targets: false,
             flash: super::navigation::motion::Motion::new(240, 1.),
-            local_trigger_layer: None,
+            local_modifiers: None,
             previous: Default::default(),
             art,
             plates,
@@ -426,7 +472,7 @@ impl Dashboard {
                     slot.cooldown = docs
                         .holds
                         .cast_cd(i, slot.item)
-                        .filter(|_| !slot.dimmed && usable(status));
+                        .filter(|_| !slot.look.dimmed && usable(status));
                     slot.alert = alerts.and_then(|a| {
                         let id = slot.spell?;
                         skill_alert(
@@ -445,13 +491,13 @@ impl Dashboard {
         self.clock.update_bags(&fields["bags"], &fields["equipped"]);
     }
 
-    pub(super) fn set_trigger_layer(
+    pub(super) fn set_pad_modifiers(
         &mut self,
-        layer: Option<TriggerLayer>,
+        modifiers: Option<PadModifiers>,
         fields: &Value,
         docs: &Docs,
     ) {
-        self.local_trigger_layer = layer;
+        self.local_modifiers = modifiers;
         if self.controller_live {
             self.update_actions(fields, docs);
         }
@@ -463,31 +509,75 @@ impl Dashboard {
         let state = &bar["hudS"];
         let bars_usable = state["bu"].as_u64() != Some(0);
         let live = self.controller_live;
+        self.swap_targets = hud["cv"]["swapT"] == true;
+        let local = self.local_modifiers.filter(|_| live);
         let layer = if bars_usable {
             // A local release also takes precedence over a delayed WoW report.
-            HUD_LAYERS
-                .iter()
-                .position(|&(layer, key)| {
-                    live && self.local_trigger_layer == Some(layer) && hud["L"][key].is_array()
-                })
-                .or_else(|| {
-                    HUD_LAYERS
-                        .iter()
-                        .position(|&(_, key)| bar["activeLayer"] == key)
-                })
-                .unwrap_or(0)
+            local
+                .map(
+                    |pad| match (pad.triggers, pad.shoulders, self.swap_targets) {
+                        (TriggerLayer::Left, _, _) => HudLayer::LeftTrigger,
+                        (TriggerLayer::Right, _, _) => HudLayer::RightTrigger,
+                        (TriggerLayer::Both, _, _) => HudLayer::BothTriggers,
+                        (_, [true, true], _) => HudLayer::Shortcuts,
+                        (_, [true, false], false) | (_, [false, true], true) => HudLayer::Friendly,
+                        (_, [false, true], false) | (_, [true, false], true) => HudLayer::Hostile,
+                        _ => HudLayer::Base,
+                    },
+                )
+                .filter(|layer| hud["L"][layer.key()].is_array())
+                .or_else(|| HudLayer::from_report(&bar["activeLayer"]))
+                .unwrap_or_default()
         } else {
-            0
+            HudLayer::Base
         };
-        self.active_layer = HUD_LAYERS[layer].0;
-        let active = HUD_LAYERS[layer].1;
-        let set = layer as u8 + 1;
+        self.active_layer = layer;
+        self.shoulders = local.map_or_else(
+            || match layer {
+                HudLayer::Friendly => [!self.swap_targets, self.swap_targets],
+                HudLayer::Hostile => [self.swap_targets, !self.swap_targets],
+                HudLayer::Shortcuts => [true, true],
+                _ => [false; 2],
+            },
+            |pad| pad.shoulders,
+        );
+        let active = layer.key();
         let mut actions: [Option<&Value>; 8] = [None; 8];
         for action in rows(&hud["L"][active]).take(8) {
             if let Some(index) = slot_number(&action["p"]) {
                 actions[index] = Some(action);
             }
         }
+
+        let layer = match layer {
+            HudLayer::Base => 0,
+            HudLayer::LeftTrigger => 1,
+            HudLayer::RightTrigger => 2,
+            HudLayer::BothTriggers => 3,
+            HudLayer::Friendly | HudLayer::Hostile | HudLayer::Shortcuts => {
+                self.actions = std::array::from_fn(|slot| {
+                    let Some(action) = actions[slot].filter(|action| action["k"] == "fixed") else {
+                        return Slot::default();
+                    };
+                    let look = &state["F"][format!("{active}{}", slot + 1)];
+                    let enabled = look["e"]
+                        .as_u64()
+                        .map_or(action["e"] != false, |value| value != 0);
+                    if !enabled {
+                        return Slot::default();
+                    }
+                    Slot {
+                        label: shoulder_action_label(layer, slot, action, look),
+                        icon: file_id(&look["i"])
+                            .or_else(|| file_id(&action["look"]["i"]))
+                            .or_else(|| file_id(&action["i"])),
+                        ..Slot::default()
+                    }
+                });
+                return;
+            }
+        };
+        let set = layer as u8 + 1;
 
         // A harmful press can arm the upper bar before combat starts.
         let fight_slots = self.combat || self.top.away;
@@ -541,22 +631,25 @@ impl Dashboard {
             if !overlay.is_object() && look["e"].as_u64() == Some(0) {
                 return Slot::default();
             }
-            let icon = file_id(&overlay["i"])
-                .or_else(|| file_id(&look["i"]))
+            let icon = (!overlay.is_object())
+                .then(|| file_id(&look["i"]))
+                .flatten()
                 .or_else(|| file_id(&item["look"]["i"]))
                 .or_else(|| file_id(&item["i"]));
             let spell = spell_id(item);
             let status = if overlay.is_object() {
-                spell_state(state, spell)
+                assigned_action_state(state, item)
             } else {
                 rows(&state["L"][active])
                     .take(8)
                     .find(|entry| slot_number(&entry["p"]) == Some(slot))
             };
-            let cooldown = docs
-                .holds
-                .action_cd(layer, slot, item, fight_slots)
-                .filter(|_| live && item.is_object() && item["k"] != "" && usable(status));
+            let cooldown = if let Some(id) = action_item(item).filter(|_| overlay.is_object()) {
+                docs.holds.cast_cd(slot, Some(id))
+            } else {
+                docs.holds.action_cd(layer, slot, item, fight_slots)
+            }
+            .filter(|_| live && item.is_object() && item["k"] != "" && usable(status));
             let checked = status.is_some_and(|s| s["chk"] == 1);
             let place = alerts
                 .filter(|_| !party_mode)
@@ -566,20 +659,19 @@ impl Dashboard {
             let alt = &mapping[if fight_slots { "hc" } else { "h" }];
             let alternate = (live && !party_mode && alt.is_object()).then(|| {
                 let id = spell_id(alt);
+                let status = assigned_action_state(state, alt);
                 Alternate {
-                    cooldown: docs
-                        .holds
-                        .hold_cd(layer, slot)
-                        .filter(|_| usable(spell_state(state, id))),
+                    cooldown: docs.holds.hold_cd(layer, slot).filter(|_| usable(status)),
                     icon: file_id(&alt["i"]),
                     label: action_name(alt),
+                    look: ActionLook::reported(state, alt, status),
                     alert: place.and_then(|(a, p)| {
                         skill_alert(
                             a,
                             p.hold,
                             p.hold_id,
                             id,
-                            spell_state(state, id),
+                            status,
                             docs.holds.hold_cd(layer, slot),
                         )
                     }),
@@ -597,6 +689,11 @@ impl Dashboard {
                 checked,
                 cooldown,
                 art,
+                look: if live {
+                    ActionLook::reported(state, item, status)
+                } else {
+                    ActionLook::default()
+                },
                 // A combat override can replace the spell shown by the underlying
                 // secure cell. Only the displayed action may advertise a tap.
                 touch_cast: TouchCast::from_report(&item["c"]),
@@ -622,6 +719,14 @@ impl Dashboard {
 
     pub(super) fn animating(&self, home: bool, cast_visible: bool, prefs: Preferences) -> bool {
         self.top.moving()
+            || ((home || cast_visible || self.top.live)
+                && self.actions.iter().any(|slot| {
+                    slot.look.attacking
+                        || slot
+                            .alternate
+                            .as_ref()
+                            .is_some_and(|alt| alt.look.attacking)
+                }))
             || (cast_visible && self.cast_progress().is_some())
             || (home
                 && (self.grow.moving()
@@ -1187,7 +1292,7 @@ impl Dashboard {
         progress: f32,
         started: Option<Instant>,
     ) -> Element<'_, Message> {
-        canvas(ControllerBand {
+        ControllerBand {
             dashboard: self,
             scale,
             controller,
@@ -1199,10 +1304,8 @@ impl Dashboard {
             slide: 0.,
             compact: 0.,
             overlay: Some(hud::CombatOverlay { progress, started }),
-        })
-        .width(Fill)
-        .height(Fill)
-        .into()
+        }
+        .overlay_view()
     }
 
     fn belt_view<'a>(
@@ -1678,10 +1781,14 @@ fn cast_belt(report: &Value) -> Option<BeltSlots> {
                         .then(|| entry["id"].as_u64())
                         .flatten(),
                     icon: file_id(&entry["i"]),
-                    count: count.filter(|&count| count != 1 || entry["cons"].as_u64() == Some(1)),
-                    dimmed: entry["q"].as_u64() == Some(1)
-                        || entry["miss"].as_u64() == Some(1)
-                        || count == Some(0),
+                    look: ActionLook {
+                        count: count
+                            .filter(|&count| count != 1 || entry["cons"].as_u64() == Some(1)),
+                        dimmed: entry["q"].as_u64() == Some(1)
+                            || entry["miss"].as_u64() == Some(1)
+                            || count == Some(0),
+                        ..ActionLook::default()
+                    },
                     ..Slot::default()
                 });
             }
@@ -1744,6 +1851,39 @@ fn action_name(entry: &Value) -> String {
             })
         })
         .unwrap_or_default()
+}
+
+fn shoulder_action_label(layer: HudLayer, slot: usize, action: &Value, look: &Value) -> String {
+    let name = clean_text(&action["n"]);
+    if !name.is_empty() {
+        return name;
+    }
+    let slot = slot_number(&action["targetPos"]).unwrap_or(slot);
+    let art = [&look["i"], &action["look"]["i"], &action["i"]]
+        .into_iter()
+        .find_map(Value::as_str)
+        .unwrap_or_default();
+    let label = match art {
+        "atlas:gamepad-targeting-left" => "Target Left",
+        "atlas:gamepad-targeting-up" => "Target Up",
+        "atlas:gamepad-targeting-right" => "Target Right",
+        "atlas:gamepad-targeting-down" => "Target Down",
+        "atlas:gamepad-targeting-last-hostile" => "Last",
+        "atlas:gamepad-radial-icon-quests" => "Quests",
+        "atlas:gamepad-radial-icon-viewbuffs" => "Buffs",
+        "atlas:gamepad-radial-icon-bags" => "Bags",
+        _ => match layer {
+            HudLayer::Friendly => [
+                "Party 4", "Party 1", "Party 2", "Party 3", "Pet", "Mark", "Assist", "Self",
+            ][slot],
+            HudLayer::Hostile => ["", "", "", "", "Shoot", "Mark", "Assist", "Last"][slot],
+            HudLayer::Shortcuts => [
+                "Prev", "Quests", "Next", "Chat", "Sheathe", "Buffs", "Bags", "Focus",
+            ][slot],
+            _ => "",
+        },
+    };
+    tr(label).into()
 }
 
 fn rows(value: &Value) -> impl Iterator<Item = &Value> {

@@ -23,7 +23,7 @@ use crate::keyboard::{self as game_keyboard, Keyboard, compatibility_prefix};
 use crate::launch::vela;
 use crate::loading::{LoadingScene, Screen};
 use crate::localization::tr;
-use crate::platform::{self, PadButton, PadInput, TriggerLayer, pad_link};
+use crate::platform::{self, PadButton, PadInput, PadModifiers, pad_link};
 use crate::rooms::auras::{Event as AuraEvent, Key as AuraKey};
 use crate::terrain::{MapView, TerrainWorker};
 use crate::terrain_view::{self, TerrainView};
@@ -261,7 +261,7 @@ enum Message {
     Animate,
     Frame,
     Tick,
-    TriggerLayer(Option<TriggerLayer>),
+    PadModifiers(Option<PadModifiers>),
     CheckNavigationArt,
     VelaStatusTick,
     Pick(Page),
@@ -297,7 +297,7 @@ impl Message {
                 | Self::Frame
                 | Self::Tick
                 | Self::Routed(_)
-                | Self::TriggerLayer(_)
+                | Self::PadModifiers(_)
                 | Self::CheckNavigationArt
                 | Self::Close
                 | Self::GameExited
@@ -705,7 +705,7 @@ impl Companion {
             if let Some(link) = &self.pad_link {
                 subscriptions.push(link.events().map(Message::Routed));
             }
-            subscriptions.push(platform::trigger_layers().map(Message::TriggerLayer));
+            subscriptions.push(platform::pad_modifiers().map(Message::PadModifiers));
         }
         if self.pending_navigation_art.is_some() && self.closing_at.is_none() {
             subscriptions.push(
@@ -860,7 +860,7 @@ impl Companion {
         let opened = matches!(message, Message::Opened(id) if self.window == id);
         let vela_tick = matches!(message, Message::VelaStatusTick);
         let presentation =
-            vela_tick || matches!(message, Message::Frame | Message::TriggerLayer(_));
+            vela_tick || matches!(message, Message::Frame | Message::PadModifiers(_));
         let vela_visible = self.vela_status_visible();
         let covered = self.covered();
         let layer = self.dashboard.active_layer;
@@ -1161,9 +1161,9 @@ impl Companion {
             }
             Message::Routed(packet) => self.routed_input(packet),
             Message::Tick => Task::batch([self.refresh(), self.poll_controller()]),
-            Message::TriggerLayer(layer) => {
+            Message::PadModifiers(modifiers) => {
                 if !self.pad_focus.direct() {
-                    self.controller_layer(layer);
+                    self.controller_modifiers(modifiers);
                 }
                 Task::none()
             }
