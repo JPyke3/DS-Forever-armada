@@ -104,6 +104,7 @@ struct MapCanvas<'a> {
     frame: Option<&'a MapFrame>,
     minimap: MinimapLayout,
     scale: f32,
+    record_size: bool,
 }
 
 struct MinimapRaster<'a> {
@@ -197,6 +198,12 @@ impl TerrainView {
 
     pub(crate) fn set_pixel_scale(&mut self, scale: f32) {
         self.pixel_scale = scale;
+    }
+
+    fn record_canvas_size(&self, size: Size, record_size: bool) {
+        if record_size {
+            self.canvas_size.set(size);
+        }
     }
 
     fn refresh_view(
@@ -333,11 +340,20 @@ impl TerrainView {
     }
 
     pub(crate) fn view(&self, scale: f32, overlay: Option<MinimapOverlay>) -> Element<'_, Message> {
-        self.render(scale, None, overlay)
+        self.render(scale, None, overlay, true)
+    }
+
+    pub(crate) fn dashboard_view(
+        &self,
+        scale: f32,
+        overlay: Option<MinimapOverlay>,
+        record_size: bool,
+    ) -> Element<'_, Message> {
+        self.render(scale, None, overlay, record_size)
     }
 
     pub(crate) fn room_view<'a>(&'a self, navigation: Navigation<'a>) -> Element<'a, Message> {
-        self.render(1.0, Some(navigation), None)
+        self.render(1.0, Some(navigation), None, true)
     }
 
     fn render<'a>(
@@ -345,6 +361,7 @@ impl TerrainView {
         scale: f32,
         navigation: Option<Navigation<'a>>,
         overlay: Option<MinimapOverlay>,
+        record_size: bool,
     ) -> Element<'a, Message> {
         let room = self.mode == Some(MapView::Room);
         let guide_map = matches!(navigation, Some(Navigation::Room { expanded: true, .. }));
@@ -403,6 +420,7 @@ impl TerrainView {
                     frame,
                     minimap,
                     scale,
+                    record_size,
                 })
                 .width(Fill)
                 .height(Fill),
@@ -784,8 +802,7 @@ impl canvas::Program<Message> for MapCanvas<'_> {
     ) -> Vec<canvas::Geometry> {
         // Canvas events omit window resizes. The next refresh uses the last drawn size.
         self.view
-            .canvas_size
-            .set(self.minimap.coverage(bounds.size()));
+            .record_canvas_size(self.minimap.coverage(bounds.size()), self.record_size);
         // Tiny Skia reads the frame clip in window coordinates even after Canvas
         // translates its paths. Let the surrounding Stack clip to the map.
         let mut layer = canvas::Frame::new(
@@ -1169,6 +1186,35 @@ fn draw_grid(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn home_reveal_requests_new_map_data_at_the_last_settled_size() {
+        let mut view = TerrainView::new(1.);
+        let zoom = MinimapZoom::OUTDOORS;
+        let mut place = json!({"mapID":47,"x":0.25,"y":0.6});
+        view.refresh_minimap(None, &place, zoom);
+        view.record_canvas_size(Size::new(900., 920.), true);
+        let initial = view.request(view.canvas_size.get());
+
+        for width in [620., 720., 810.] {
+            view.record_canvas_size(Size::new(width, 920.), false);
+            assert_eq!(view.request(view.canvas_size.get()), initial);
+        }
+
+        place["x"] = json!(0.5);
+        let zoom = zoom.step(1).unwrap();
+        view.refresh_minimap(None, &place, zoom);
+        assert_eq!(
+            view.request(view.canvas_size.get()),
+            MapRequest::minimap(&place, 900, 920, zoom)
+        );
+
+        view.record_canvas_size(Size::new(920., 940.), true);
+        assert_eq!(
+            view.request(view.canvas_size.get()),
+            MapRequest::minimap(&place, 920, 940, zoom)
+        );
+    }
 
     #[test]
     fn minimap_without_terrain_eases_into_each_range_from_the_visible_range() {
