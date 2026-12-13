@@ -15,6 +15,8 @@ use std::{
 
 use unicode_casefold::UnicodeCaseFold;
 
+pub(crate) mod route;
+
 const SERVICE: &str = "org.shadowblip.InputPlumber";
 const INPUT_DEVICE: &str = "org.shadowblip.Input.DBusDevice";
 const TARGET_PATH: &str = "/org/shadowblip/InputPlumber/devices/target/dbus";
