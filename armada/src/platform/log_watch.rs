@@ -32,7 +32,6 @@ fn changes(path: PathBuf) -> impl Stream<Item = ()> {
         loop {
             let active = match watch.take() {
                 Some(active) => {
-                    // Leave burst events queued for a single refresh after the gap.
                     tokio::time::sleep(REFRESH_GAP).await;
                     Ok(active)
                 }
@@ -60,7 +59,8 @@ fn watch_directory(path: &Path) -> io::Result<AsyncFd<File>> {
     if unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: The registered File owns its descriptor for the lifetime of the AsyncFd.
+    // SAFETY: `file` owns the valid, nonblocking descriptor. It stays open and
+    // refers to the same inotify instance until the `AsyncFd` is dropped.
     unsafe { AsyncFd::register_with_interest(file, Interest::READABLE) }.map_err(Into::into)
 }
 
@@ -73,7 +73,8 @@ async fn wait_for_change(watch: &AsyncFd<File>, log_name: &[u8]) -> io::Result<b
         let mut events = &buffer[..count];
         let mut changed = false;
         while let Some(header) = events.get(..size_of::<libc::inotify_event>()) {
-            // SAFETY: inotify read returns whole events, and the header is read unaligned.
+            // SAFETY: inotify returns whole events, and `header` spans the full
+            // integer-only header. `read_unaligned` permits the byte buffer's alignment.
             let event = unsafe {
                 header
                     .as_ptr()

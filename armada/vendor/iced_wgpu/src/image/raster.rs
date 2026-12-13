@@ -155,7 +155,6 @@ impl Cache {
         }
     }
 
-    /// Keep current hits and a bounded set of recently used device allocations.
     pub fn trim(&mut self, mut release: impl FnMut(&atlas::Entry)) {
         for (id, memory) in self.map.extract_if(|id, _| !self.hits.contains(id))
         {
