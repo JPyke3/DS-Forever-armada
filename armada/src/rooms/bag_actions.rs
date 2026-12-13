@@ -110,11 +110,63 @@ impl<'a> BagActions<'a> {
         self.mode == Some(Mode::Grid) && self.ctl["pick"].is_object()
     }
 
-    fn command(&self, action: Action) -> Option<Message> {
+    pub(super) fn command(&self, action: Action) -> Option<Message> {
         let intent = Intent::new(self.ctl, action);
         self.controls
             .filter(|controls| controls.can_bag_action(intent, self.doc))
             .map(|_| Message::BagCommand(intent))
+    }
+
+    pub(super) fn primary(&self, row: &Value) -> Option<(RightClick, Option<Message>)> {
+        let item = Item::parse(row)?;
+        let right = RightClick::of(row, &self.doc["ctx"])?;
+        Some((right, self.command(Action::Use(item, right))))
+    }
+
+    pub(super) fn slot_action(&self) -> Option<Message> {
+        let slot = self.cursor()?;
+        let action = if self.carrying() {
+            if Slot::parse(&self.ctl["pick"]) == Some(slot) {
+                return None;
+            }
+            Action::Put(slot)
+        } else {
+            Action::RequestDestroy(Item::parse(self.item(slot)?)?)
+        };
+        self.command(action)
+    }
+
+    pub(super) fn dialog_press(&self, press: crate::input_controls::PadPress) -> Option<Message> {
+        use crate::input_controls::PadPress::Navigate;
+        use crate::platform::PadButton::*;
+        let mode = self.mode?;
+        let action = match (mode, press) {
+            (Mode::Menu, Navigate(Accept)) => Action::Menu(Menu::parse(&self.ctl["menu"])?),
+            (Mode::DestroyPicker, Navigate(Accept)) => {
+                Action::RequestDestroy(selected_suggestion(self.ctl, self.doc)?)
+            }
+            (Mode::Split | Mode::Equip | Mode::Target, Navigate(Accept)) => Action::Accept(mode),
+            (
+                Mode::Menu
+                | Mode::DestroyPicker
+                | Mode::Split
+                | Mode::Equip
+                | Mode::Target
+                | Mode::BagMenu,
+                Navigate(direction),
+            ) => Action::Step(
+                mode,
+                match direction {
+                    Left => Direction::Left,
+                    Right => Direction::Right,
+                    Up => Direction::Up,
+                    Down => Direction::Down,
+                    _ => return None,
+                },
+            ),
+            _ => return None,
+        };
+        self.command(action)
     }
 
     pub fn select(&self, bag: u64, slot: usize) -> Option<Message> {
@@ -142,7 +194,7 @@ impl<'a> BagActions<'a> {
     fn control(&self, label: impl AsRef<str>, message: Option<Message>) -> Pane<'a> {
         let face = action(text(tr(label.as_ref()).to_owned()).size(14), false);
         match message {
-            Some(message) => press(face, message).into(),
+            Some(message) => focus::confirm_button(face, message),
             None => face.into(),
         }
     }
@@ -196,7 +248,7 @@ impl<'a> BagActions<'a> {
         row: &'a Value,
         display: Display,
     ) -> Column<'a, Message> {
-        if self.cursor() == Slot::parse(row) {
+        if self.cursor() == Slot::parse(row) && self.ctl["cursorItem"] == row["id"] {
             card = card.push_maybe(item_tip::card(
                 &self.ctl["tip"],
                 item_tip::ROOM,
@@ -214,8 +266,8 @@ impl<'a> BagActions<'a> {
             ));
         }
         let mut buttons = Row::new().spacing(7);
-        if let Some(right) = RightClick::of(row, &self.doc["ctx"]) {
-            buttons = buttons.push(self.button(right.word(), Action::Use(item, right)));
+        if let Some((right, command)) = self.primary(row) {
+            buttons = buttons.push(self.control(right.word(), command));
         }
         if self.mode == Some(Mode::Grid) {
             buttons = buttons
@@ -277,7 +329,16 @@ impl<'a> BagActions<'a> {
                 let mut menu = column![heading(tr("Item actions")), note(name())].spacing(8);
                 for value in list(&self.ctl["menus"], 4) {
                     if let Some(choice) = Menu::parse(value) {
-                        menu = menu.push(self.button(choice.word(), Action::Menu(choice)));
+                        let face = super::cursor_action(
+                            text(tr(choice.word())).size(16),
+                            Menu::parse(&self.ctl["menu"]) == Some(choice),
+                        )
+                        .width(Fill);
+                        let button: Pane<'_> = match self.command(Action::Menu(choice)) {
+                            Some(message) => focus::confirm_button(face, message),
+                            None => face.into(),
+                        };
+                        menu = menu.push(button);
                     }
                 }
                 menu.push(back())

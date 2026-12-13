@@ -403,6 +403,38 @@ impl Default for World {
     }
 }
 
+fn retain_bag_metadata(items: &mut [Value], previous: &[Value]) {
+    const DISPLAY_FIELDS: [&str; 7] = ["name", "icon", "cls", "sub", "itype", "isub", "desc"];
+    let identity = |row: &Value| {
+        row["id"]
+            .as_u64()
+            .filter(|id| (1..=u32::MAX as u64).contains(id))
+    };
+    let missing = |value: &Value| value.is_null() || value == "";
+    let mut known = BTreeMap::new();
+    for row in previous {
+        let Some(id) = identity(row) else { continue };
+        let values = known
+            .entry(id)
+            .or_insert([&Value::Null; DISPLAY_FIELDS.len()]);
+        for (field, value) in DISPLAY_FIELDS.into_iter().zip(values) {
+            if !missing(&row[field]) {
+                *value = &row[field];
+            }
+        }
+    }
+    for item in items {
+        let Some(prior) = identity(item).and_then(|id| known.get(&id)) else {
+            continue;
+        };
+        for (field, &value) in DISPLAY_FIELDS.into_iter().zip(prior) {
+            if missing(&item[field]) && !value.is_null() {
+                item[field] = value.clone();
+            }
+        }
+    }
+}
+
 impl World {
     pub(crate) fn visible_auras(&self) -> Option<(&Auras, Option<f64>)> {
         let current = self.docs.auras.as_ref()?;
@@ -812,9 +844,14 @@ impl World {
                 bags.remove("total");
             }
         }
-        if bags.get("items").is_some_and(Value::is_array) {
+        if let Some(items) = bags.get_mut("items").and_then(Value::as_array_mut) {
             if let Some(current) = self.fields["bags"].as_object_mut() {
-                for key in ["bags", "htip", "mv"] {
+                if let Some(previous) = current.get("items").and_then(Value::as_array) {
+                    retain_bag_metadata(items, previous);
+                }
+                const OMITTED_WHEN_INACTIVE: [&str; 7] =
+                    ["bags", "htip", "ptips", "mv", "ctx", "de", "gameDoors"];
+                for key in OMITTED_WHEN_INACTIVE {
                     if !bags.contains_key(key) {
                         changed |= current.remove(key).is_some();
                     }
@@ -5142,6 +5179,46 @@ mod tests {
         send(5, now, json!({"type":"load"}));
         reader.poll();
         assert_eq!(reader.world.docs.holds, holds::Holds::default());
+    }
+
+    #[test]
+    fn bag_refresh_keeps_display_data_only_for_current_items_and_clears_sale_context() {
+        let mut world = World::default();
+        let mut send = |doc: Value| {
+            world.accept(
+                doc.as_object().unwrap().clone(),
+                Some(std::time::Instant::now()),
+            );
+            world.fields["bags"].clone()
+        };
+        send(
+            json!({"type":"full","bags":{"ctx":"merchant","de":{},"items":[
+                {"bag":0,"slot":1,"id":10,"name":"Potion","count":5,"icon":91,"cls":0,
+                 "use":true,"locked":true,"quality":1,"qstart":true,"equip":"INVTYPE_BAG"},
+                {"bag":0,"slot":2,"id":11,"name":"Cloth","icon":90},
+                {"bag":0,"slot":3,"id":10,"count":1,"pending":true,"sub":1}
+            ]}}),
+        );
+        let partial = send(json!({"type":"pos","bags":{"money":2}}));
+        assert_eq!(partial["ctx"], "merchant");
+        let updated = send(json!({"type":"full","bags":{"items":[
+            {"bag":0,"slot":1,"id":12},{"bag":0,"slot":2,"id":10,"pending":true,"count":2}
+        ]}}));
+        assert_eq!(
+            updated["items"],
+            json!([
+                {"bag":0,"slot":1,"id":12},
+                {"bag":0,"slot":2,"id":10,"pending":true,"count":2,"name":"Potion","icon":91,"cls":0,"sub":1}
+            ])
+        );
+        assert!(updated["ctx"].is_null() && updated["de"].is_null());
+        send(json!({"type":"full","bags":{"items":[]}}));
+        let returned = send(json!({"type":"full","bags":{"items":[{"id":10}]}}));
+        assert!(returned["items"][0]["name"].is_null());
+        send(json!({"type":"full","bags":{"items":[{"id":10,"name":"Changed"}]}}));
+        send(json!({"type":"hello"}));
+        let fresh = send(json!({"type":"full","bags":{"items":[{"id":10}]}}));
+        assert!(fresh["items"][0]["name"].is_null());
     }
 
     #[test]

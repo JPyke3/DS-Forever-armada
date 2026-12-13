@@ -2,7 +2,7 @@ use super::{
     Companion, Message, PadButton, PadEvent, PadPhase, PadPress, Page, Power, SPELLBOOK,
     TriggerLayer,
 };
-use crate::input_controls::NativePad;
+use crate::input_controls::{NativePad, bags::Intent};
 use crate::platform::pad_link::Packet;
 use evdev::{EventSummary, KeyCode};
 use iced::{Task, keyboard::key::Named};
@@ -16,12 +16,17 @@ pub(super) enum PadFocus {
     Direct {
         turn: u32,
         pad: NativePad,
+        bag_press_intent: Option<Intent>,
     },
 }
 
 impl PadFocus {
     pub(super) fn active(&self) -> bool {
         !matches!(self, Self::Game)
+    }
+
+    pub(super) fn uses_bag_controls(&self) -> bool {
+        !matches!(self, Self::Addon)
     }
 
     pub(super) fn direct(&self) -> bool {
@@ -68,6 +73,10 @@ impl Companion {
 
     pub(super) fn release_controller(&mut self) {
         self.spellbook_pad.fill(None);
+        if self.interact.controller_down {
+            self.interact.controller_down = false;
+            self.interact.cancel_hold();
+        }
         match std::mem::take(&mut self.pad_focus) {
             PadFocus::Game => return,
             PadFocus::Addon => {
@@ -136,15 +145,35 @@ impl Companion {
         };
         let now = Instant::now();
         let spellbook = self.spellbook_pad_input();
-        if let PadFocus::Direct { turn, pad } = &mut self.pad_focus {
+        let accept_edge = match packet.event.destructure() {
+            EventSummary::Key(_, KeyCode::BTN_SOUTH, edge @ (0 | 1)) => Some(edge == 1),
+            _ => None,
+        };
+        let command = (accept_edge == Some(true)).then(|| self.bag_accept_command());
+        if let PadFocus::Direct {
+            turn,
+            pad,
+            bag_press_intent,
+        } = &mut self.pad_focus
+        {
             if *turn != packet.turn {
                 return Task::none();
+            }
+            if let Some(command) = command {
+                *bag_press_intent = command;
             }
             let layer = pad.trigger_layer();
             let event = pad.input(packet.event, Some(phase), now);
             let next = pad.trigger_layer();
             if next != layer {
                 self.controller_layer(Some(next));
+            }
+            if let Some(down) = accept_edge
+                && (self.interact.controller_down
+                    || (self.covered() && self.log.world.docs.space().is_some()))
+            {
+                self.space_accept(down);
+                return Task::none();
             }
             if spellbook
                 && self.rooms.book.local_binding()
@@ -192,6 +221,7 @@ impl Companion {
         self.pad_focus = PadFocus::Direct {
             turn: packet.turn,
             pad,
+            bag_press_intent: None,
         };
         self.pause.direct = true;
         self.controller_layer(Some(TriggerLayer::Base));
@@ -209,17 +239,51 @@ impl Companion {
         }
     }
 
+    pub(super) fn bag_accept_command(&self) -> Option<Intent> {
+        if self.page != Page::Room(super::BAGS)
+            || self.display == super::Display::Single
+            || self.covered()
+            || self.wheel.is_some()
+            || self.pause_tool().is_some()
+        {
+            return None;
+        }
+        match self.rooms.bag_press(
+            PadPress::Navigate(PadButton::Accept),
+            &self.log.world,
+            self.controls.as_ref(),
+        ) {
+            Some(crate::rooms::Message::BagCommand(intent)) => Some(intent),
+            _ => None,
+        }
+    }
+
     fn direct_event(&mut self, event: PadEvent) -> Task<Message> {
+        if event == PadEvent::Press(PadPress::Navigate(PadButton::Accept))
+            && let PadFocus::Direct {
+                bag_press_intent, ..
+            } = &mut self.pad_focus
+            && bag_press_intent.take() != self.bag_accept_command()
+        {
+            return Task::none();
+        }
         match event {
             PadEvent::Released => self.return_to_game(),
             PadEvent::Press(press) if self.covered() => {
                 let key = match press {
                     PadPress::Navigate(PadButton::Accept) => Named::Enter,
                     PadPress::Navigate(PadButton::Back) => Named::Escape,
-                    _ => return Task::none(),
+                    _ => {
+                        self.space_move(press);
+                        return Task::none();
+                    }
                 };
                 self.modal_key(key, true);
                 self.modal_key(key, false);
+                Task::none()
+            }
+            PadEvent::Repeat(direction) if self.covered() => {
+                self.space_move(PadPress::Navigate(direction));
                 Task::none()
             }
             PadEvent::Press(PadPress::Navigate(PadButton::Accept | PadButton::Back))
@@ -353,6 +417,74 @@ mod tests {
 
         let _ = app.show(Page::Room(BAGS));
         assert!(!app.rooms.book.local_binding());
+    }
+
+    #[test]
+    fn bag_use_cannot_be_released_as_a_sale() {
+        let (mut app, _host, _dir) = app();
+        let (controls, fields) = InputControls::bag_test_session();
+        app.controls = Some(controls);
+        app.log.world.live_bags = true;
+        app.log.world.fields = fields;
+        let _ = app.show(Page::Room(BAGS));
+        tap(&mut app, 1, Key::BTN_SELECT);
+        tap(&mut app, 1, Key::BTN_SOUTH);
+        let use_item = app.bag_accept_command().unwrap();
+        let edge = |value| {
+            Message::Routed(Packet {
+                turn: 1,
+                event: KeyEvent::new(Key::BTN_SOUTH, value).into(),
+            })
+        };
+        let _ = app.update(edge(1));
+        app.log.world.fields["bags"]["ctx"] = serde_json::json!("merchant");
+        let sell = app.bag_accept_command().unwrap();
+        assert_ne!(use_item, sell);
+        let _ = app.update(edge(0));
+        assert_eq!(
+            app.bag_accept_command(),
+            Some(sell),
+            "release must not post a sale"
+        );
+        tap(&mut app, 1, Key::BTN_SOUTH);
+        assert!(
+            app.bag_accept_command().is_none(),
+            "a fresh press posts the sale once"
+        );
+    }
+
+    #[test]
+    fn bag_options_and_make_space_keep_direct_input_until_return() {
+        use serde_json::json;
+        let (mut app, _host, _dir) = app();
+        app.log.world.fields =
+            json!({"bags":{"items":[{"bag":0,"slot":1,"id":101,"name":"Cloth"}]}});
+        let _ = app.show(Page::Room(BAGS));
+        tap(&mut app, 1, Key::BTN_SELECT);
+        tap(&mut app, 1, Key::BTN_NORTH);
+        assert!(app.pad_focus.direct() && app.rooms.bag_item_open());
+        tap(&mut app, 1, Key::BTN_EAST);
+        assert!(app.pad_focus.direct() && !app.rooms.bag_item_open());
+        assert_eq!(app.page, Page::Room(BAGS));
+        let doc = json!({"iv":"i195","nav":{"cur":"bag 0 1 101"},"loot":{"space":{
+            "delete":true,"bags":[{"bag":0,"items":[{"bag":0,"slot":1,"id":101,"count":1,"quality":1}]}],
+            "confirm":{"key":"bag 0 1 101","token":1,"cell":5}
+        }}});
+        app.log.world.docs.interact = crate::world::Interact::parse(doc.as_object().unwrap());
+        let edge = |value| {
+            Message::Routed(Packet {
+                turn: 1,
+                event: KeyEvent::new(Key::BTN_SOUTH, value).into(),
+            })
+        };
+        let _ = app.update(edge(1));
+        assert!(app.interact.charging());
+        let _ = app.update(edge(0));
+        assert!(!app.interact.charging());
+        let _ = app.update(edge(1));
+        app.log.world.docs.interact = None;
+        let _ = app.update(edge(0));
+        assert!(app.pad_focus.direct() && !app.rooms.bag_item_open());
     }
 
     #[test]
