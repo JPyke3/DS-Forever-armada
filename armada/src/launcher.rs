@@ -1,3 +1,5 @@
+mod addons;
+mod artwork;
 mod lower;
 mod session;
 mod view;
@@ -15,7 +17,6 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::widget::text_input;
 use iced::{Settings as IcedSettings, Size, Subscription, Task, event, time, window};
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 
 use crate::appearance::{Appearance, Presentation};
 use crate::appimage::{self, AppImage, RestartNotice};
@@ -27,12 +28,12 @@ use crate::launch::{
 use crate::loading::LoadingScene;
 use crate::localization::{tr, tr_format};
 use crate::platform::{self, PadButton, PadInput};
-use crate::skin::{self, ButtonArt};
+use crate::skin;
 
-use lower::{Context, LowerWindow, Press, Shortcut, SignIn, Snapshot, Status};
+use lower::LowerWindow;
 use session::{
     ArtHarvest, Event, MISSING_SAVED_FOLDER, Opening, Operation, Outcome, Paths, Preparation,
-    Request, SetupError, Step,
+    Request, SetupError,
 };
 
 const WINDOW_SIZE: Size = Size::new(960.0, 720.0);
@@ -116,6 +117,8 @@ enum Action {
     Install,
     Choose,
     ConfigureLogin,
+    BrowserLogin,
+    PasswordLogin,
     ManualLogin,
     Update,
     UpdateApp,
@@ -123,15 +126,15 @@ enum Action {
     Retry,
     CancelSetup,
     Play,
+    ExitLauncher,
     PlayAnyway,
-    Menu,
-    Back,
+    Addon(addons::Input),
     Graphics,
-    Vela,
+    Pick(Setting),
     Region(Region),
     ProtonVersion,
     ProtonChoice(Option<usize>),
-    Enhancements,
+    Enhancements(bool),
     Polestar,
     SmartGraphics,
     LaunchChoice(LaunchChoice),
@@ -143,9 +146,45 @@ enum Action {
     ForgetLogin,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shortcut {
+    ReturnToGame,
+    DismissOverlay,
+    ParentSettings,
+    Addon(addons::Input),
+    CancelSetup,
+    SkipAppUpdate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Category {
+    Game,
+    Addons,
+    BattleNet,
+    Settings,
+}
+
+impl Category {
+    const ALL: [Self; 4] = [Self::Game, Self::Addons, Self::BattleNet, Self::Settings];
+
+    fn adjacent(self, right: bool) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|&category| category == self)
+            .unwrap();
+        let count = Self::ALL.len();
+        let offset = if right { 1 } else { count - 1 };
+        Self::ALL[(index + offset) % count]
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Message {
     Action(Action),
+    Shortcut(u64, Shortcut),
+    Category(Category),
+    Artwork(artwork::Asset, Option<iced::widget::image::Handle>),
+    Addons(addons::Ticket, addons::Event),
     Edit(Edit),
     FolderSelected(u64, Option<PathBuf>),
     LoginStored(Result<Option<PathBuf>, String>),
@@ -157,36 +196,61 @@ enum Message {
     WindowFocused(window::Id, bool),
     CloseRequested(window::Id),
     LowerPlaced(window::Id, bool),
-    Shortcut(Press),
     Animate,
     Tick,
 }
 
 enum Page {
-    AppUpdate {
-        request: Request,
-        state: AppUpdate,
-    },
+    AppUpdate { request: Request, state: AppUpdate },
     Folder(String),
     Working,
-    Opening {
-        show_startup_hint: bool,
-    },
+    Opening { show_startup_hint: bool },
     Ready,
-    Menu,
-    Graphics,
-    ProtonVersion(ProtonPicker),
-    Vela,
+    Addons(addons::Manager),
+    Settings(SettingsPage),
     Failed(String),
     RuntimeFailed(String),
     UpdateRequired(String),
     UpdateCheckFailed,
 }
 
+impl Page {
+    fn category(&self, overlay: Option<&Overlay>) -> Option<Category> {
+        match (self, overlay) {
+            (Self::Ready, None) => Some(Category::Game),
+            (Self::Addons(manager), None) if matches!(manager.phase, addons::Phase::Browse) => {
+                Some(Category::Addons)
+            }
+            (Self::Ready, Some(Overlay::Login(form))) if !form.password_form && !form.busy => {
+                Some(Category::BattleNet)
+            }
+            (Self::Settings(SettingsPage::Root(_)), None) => Some(Category::Settings),
+            _ => None,
+        }
+    }
+}
+
+enum SettingsPage {
+    Root(Option<PathBuf>),
+    Graphics,
+    Picker(Setting),
+    Proton(ProtonPicker),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Setting {
+    FrameLimit,
+    VideoMemory,
+    LowMemory,
+    Vela,
+    RenderScale,
+    Enhancements,
+    Region,
+}
+
 struct ProtonPicker {
     installed: Result<ProtonInstallations, String>,
     saved: Option<PathBuf>,
-    error: Option<String>,
     return_error: Option<String>,
 }
 
@@ -196,10 +260,6 @@ impl ProtonPicker {
             .as_ref()
             .map_or(&[], ProtonInstallations::directories)
     }
-
-    fn selected(&self, index: Option<usize>) -> bool {
-        self.saved.as_deref() == index.map(|index| self.directories()[index].as_path())
-    }
 }
 
 enum AppUpdate {
@@ -207,6 +267,15 @@ enum AppUpdate {
     Available(appimage::Update),
     Installing(mpsc::Receiver<io::Result<Child>>),
     Failed(String),
+}
+
+impl AppUpdate {
+    fn skip_label(&self) -> &'static str {
+        match self {
+            Self::Failed(_) => "Continue",
+            _ => "Skip for this launch",
+        }
+    }
 }
 
 enum Overlay {
@@ -219,6 +288,7 @@ enum Overlay {
 
 #[derive(Default)]
 struct LoginForm {
+    password_form: bool,
     email: String,
     password: String,
     notice: Option<String>,
@@ -232,6 +302,7 @@ enum Login {
     Manual,
     Once(PathBuf, Arc<LoginCredentials>),
     Saved(PathBuf),
+    Browser(PathBuf),
 }
 
 struct Active {
@@ -241,18 +312,15 @@ struct Active {
     opening: Option<Opening>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-enum CheckState {
-    Idle,
-    Running,
-    Failed,
+enum SignIn {
+    Browser,
+    InGame,
+    Saved,
+    Once,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Default)]
 struct Checks {
-    step: Step,
-    state: CheckState,
-    art_ready: bool,
     status: String,
     progress: Option<f32>,
 }
@@ -261,20 +329,20 @@ struct Launcher {
     paths: Arc<Paths>,
     appearance: Presentation,
     scene: LoadingScene,
-    button_art: ButtonArt,
+    artwork: [Option<iced::widget::image::Handle>; 5],
     main_window: Option<window::Id>,
-    checks_window: Option<window::Id>,
+    logo_window: Option<window::Id>,
     main_size: Size,
-    checks_size: Size,
     desktop_split: bool,
     lower: Option<LowerWindow>,
     art: Option<PathBuf>,
-    shortcut_epoch: u64,
+    page_epoch: u64,
     monitor_count: u32,
     quit_after_play: bool,
     input: Option<PadInput>,
     pad_display: ControllerDisplay,
     focus: Option<Action>,
+    slide: Option<(std::time::Instant, f32)>,
     page: Page,
     overlay: Option<Overlay>,
     folder_dialog: Option<u64>,
@@ -282,11 +350,10 @@ struct Launcher {
     region: Option<Region>,
     region_selected: bool,
     enhancements: bool,
-    enhancements_error: Option<String>,
+    settings_error: Option<String>,
     polestar: bool,
     smart_graphics: bool,
     launch_preferences: Option<LaunchPreferences>,
-    graphics_error: Option<String>,
     vela: Option<vela::Capabilities>,
     vela_probe: u64,
     ready_game: Option<Game>,
@@ -319,76 +386,13 @@ impl Launcher {
             (None, Some(settings)) => Region::parse(&settings.region),
             (None, None) => Ok(Region::default()),
         };
-        let steam = launch::launched_by_steam();
         let art = crate::art::cached_art(&paths.expand_root(&root));
-        let mut scene = LoadingScene::new(&paths.assets);
-        scene.set_art(art.as_deref());
-        let mut launcher = Self {
-            paths,
-            appearance: Appearance::read().presentation(),
-            scene,
-            button_art: ButtonArt::load(art.as_deref(), 1.0),
-            main_window: None,
-            checks_window: None,
-            main_size: WINDOW_SIZE,
-            checks_size: WINDOW_SIZE,
-            desktop_split: false,
-            lower: None,
-            shortcut_epoch: 0,
-            monitor_count: platform::monitor_count(),
-            quit_after_play: steam
-                || options.game_root.is_some()
-                || options.download
-                || options.update,
-            input: None,
-            pad_display: ControllerDisplay::for_launcher(),
-            focus: None,
-            page: Page::Working,
-            overlay: None,
-            folder_dialog: None,
-            next_dialog: 0,
-            region: region.ok(),
-            region_selected: options.region.is_some()
-                || stored
-                    .as_ref()
-                    .is_some_and(|settings| settings.region_selected),
-            enhancements: stored
-                .as_ref()
-                .map_or_else(launch::enhancements_default, |settings| {
-                    settings.enhancements
-                }),
-            enhancements_error: None,
-            polestar: stored.as_ref().is_some_and(|settings| settings.polestar),
-            smart_graphics: stored
-                .as_ref()
-                .is_some_and(|settings| settings.smart_graphics),
-            launch_preferences: None,
-            graphics_error: None,
-            vela: None,
-            vela_probe: 0,
-            ready_game: None,
-            saved_for: None,
-            last_request: None,
-            checked_build: None,
-            art_harvest: None,
-            active: None,
-            login: Login::Discover,
-            checks: Checks {
-                step: Step::Folder,
-                state: CheckState::Idle,
-                art_ready: art.is_some(),
-                status: String::new(),
-                progress: None,
-            },
-            art: art.clone(),
-            restart,
-            restart_notice: RestartNotice::from_env(),
-        };
-
+        let mut launcher = Self::from_profile(paths, &options, stored, region.ok(), art, restart);
         launcher.configure_lower_display();
         let windows = Task::batch([
             launcher.open_windows(),
-            crate::skin::load_fonts(art.as_deref()),
+            artwork::load(),
+            crate::skin::load_fonts(launcher.art.as_deref()),
         ]);
         if options.update && configured.is_none() {
             launcher
@@ -417,8 +421,75 @@ impl Launcher {
         (launcher, Task::batch([windows, setup]))
     }
 
+    fn from_profile(
+        paths: Arc<Paths>,
+        options: &LauncherOptions,
+        stored: Option<Settings>,
+        region: Option<Region>,
+        art: Option<PathBuf>,
+        restart: mpsc::Sender<Child>,
+    ) -> Self {
+        let steam = launch::launched_by_steam();
+        let mut scene = LoadingScene::new(&paths.assets);
+        scene.set_art(art.as_deref());
+        Self {
+            paths,
+            appearance: Appearance::read().presentation(),
+            scene,
+            artwork: Default::default(),
+            main_window: None,
+            logo_window: None,
+            main_size: WINDOW_SIZE,
+            desktop_split: false,
+            lower: None,
+            page_epoch: 0,
+            monitor_count: platform::monitor_count(),
+            quit_after_play: steam
+                || options.game_root.is_some()
+                || options.download
+                || options.update,
+            input: None,
+            pad_display: ControllerDisplay::for_launcher(),
+            focus: None,
+            slide: None,
+            page: Page::Working,
+            overlay: None,
+            folder_dialog: None,
+            next_dialog: 0,
+            region,
+            region_selected: options.region.is_some()
+                || stored
+                    .as_ref()
+                    .is_some_and(|settings| settings.region_selected),
+            enhancements: stored
+                .as_ref()
+                .map_or_else(launch::enhancements_default, |settings| {
+                    settings.enhancements
+                }),
+            settings_error: None,
+            polestar: stored.as_ref().is_some_and(|settings| settings.polestar),
+            smart_graphics: stored
+                .as_ref()
+                .is_some_and(|settings| settings.smart_graphics),
+            launch_preferences: None,
+            vela: None,
+            vela_probe: 0,
+            ready_game: None,
+            saved_for: None,
+            last_request: None,
+            checked_build: None,
+            art_harvest: None,
+            active: None,
+            login: Login::Discover,
+            checks: Checks::default(),
+            art,
+            restart,
+            restart_notice: RestartNotice::from_env(),
+        }
+    }
+
     fn title(&self, id: window::Id) -> String {
-        if self.checks_window == Some(id) {
+        if self.logo_window == Some(id) {
             tr("Respec status").into()
         } else {
             skin::APP_TITLE.into()
@@ -452,36 +523,38 @@ impl Launcher {
         }
     }
 
-    fn open_checks_window(&mut self) -> Task<Message> {
+    fn open_logo_window(&mut self) -> Task<Message> {
         if !self.desktop_split {
             return Task::none();
         }
         let (id, open) = window::open(self.window_settings());
-        self.checks_window = Some(id);
+        self.logo_window = Some(id);
         open.map(Message::WindowOpened)
     }
 
     fn open_windows(&mut self) -> Task<Message> {
         self.input = Some(PadInput::launcher());
         self.scene.advance();
-        let checks = self.open_checks_window();
+        let checks = self.open_logo_window();
         let (id, open) = window::open(self.window_settings());
         self.main_window = Some(id);
         checks.chain(open.map(Message::WindowOpened))
     }
 
-    fn toggle_enhancements(&mut self) -> Task<Message> {
-        self.focus = Some(Action::Enhancements);
-        let enabled = !self.enhancements;
-        if let Err(error) = Settings::set_enhancements(&self.paths.settings(), enabled) {
-            self.enhancements_error = Some(error);
+    fn set_enhancements(&mut self, enabled: bool) -> Task<Message> {
+        if enabled == self.enhancements {
+            self.return_from_settings();
             return Task::none();
         }
-        self.enhancements_error = None;
+        if let Err(error) = Settings::set_enhancements(&self.paths.settings(), enabled) {
+            self.settings_error = Some(error);
+            return Task::none();
+        }
         self.enhancements = enabled;
+        self.return_from_settings();
         self.configure_lower_display();
-        if enabled {
-            let checks = self.open_checks_window();
+        let windows = if enabled {
+            let checks = self.open_logo_window();
             if let Some(id) = self.main_window.filter(|_| self.desktop_split) {
                 return checks.chain(
                     platform::place(id, "upper")
@@ -491,16 +564,17 @@ impl Launcher {
             }
             checks
         } else {
-            self.checks_window
+            self.logo_window
                 .take()
                 .map_or_else(Task::none, window::close)
-        }
+        };
+        windows
     }
 
     fn hide_windows(&mut self) -> Task<Message> {
         self.input = None;
         Task::batch(
-            [self.main_window.take(), self.checks_window.take()]
+            [self.main_window.take(), self.logo_window.take()]
                 .into_iter()
                 .flatten()
                 .map(window::close),
@@ -554,7 +628,16 @@ impl Launcher {
             Subscription::batch([
                 input,
                 redraw,
-                self.scene.frames().map(|_| Message::Animate),
+                if self.slide.is_some() {
+                    time::every(Duration::from_millis(16)).map(|_| Message::Animate)
+                } else if self.scene.has_art()
+                    && self.artwork[artwork::Asset::Masthead as usize].is_none()
+                    && matches!(self.page, Page::Working | Page::Opening { .. })
+                {
+                    self.scene.frames().map(|_| Message::Animate)
+                } else {
+                    Subscription::none()
+                },
                 time::every(Duration::from_millis(90)).map(|_| Message::Tick),
             ])
         } else if self.active.is_some() {
@@ -566,7 +649,7 @@ impl Launcher {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::WindowOpened(id) if self.checks_window == Some(id) => {
+            Message::WindowOpened(id) if self.logo_window == Some(id) => {
                 platform::place_lower_setup(id).map(move |placed| Message::LowerPlaced(id, placed))
             }
             Message::WindowOpened(id) if self.main_window == Some(id) => {
@@ -594,8 +677,7 @@ impl Launcher {
             Message::WindowResized(id, size) => {
                 if self.main_window == Some(id) {
                     self.main_size = size;
-                } else if self.checks_window == Some(id) {
-                    self.checks_size = size;
+                    return view::reveal_focus();
                 }
                 Task::none()
             }
@@ -608,21 +690,49 @@ impl Launcher {
                 Task::none()
             }
             Message::CloseRequested(id) | Message::LowerPlaced(id, false)
-                if self.checks_window == Some(id) =>
+                if self.logo_window == Some(id) =>
             {
                 self.desktop_split = false;
-                self.checks_window = None;
+                self.logo_window = None;
                 window::close(id)
             }
             Message::CloseRequested(id) if self.main_window == Some(id) => self.close(),
             Message::CloseRequested(_) | Message::LowerPlaced(..) => Task::none(),
-            Message::Shortcut(press) => self.shortcut(press),
             Message::Key(id, button) if self.main_window == Some(id) => self.navigate(button),
             Message::Key(_, _) => Task::none(),
-            Message::Action(action) => self.activate(action),
+            Message::Action(action) => Task::batch([self.activate(action), view::reveal_focus()]),
+            Message::Shortcut(epoch, shortcut) if epoch == self.page_epoch => {
+                self.activate_shortcut(shortcut)
+            }
+            Message::Shortcut(..) => Task::none(),
+            Message::Category(category) => self.select_category(category),
+            Message::Artwork(asset, handle) => {
+                self.artwork[asset as usize] = handle;
+                Task::none()
+            }
+            Message::Addons(ticket, event) => {
+                let (None, Page::Addons(manager), Some(game)) =
+                    (&self.overlay, &mut self.page, &self.ready_game)
+                else {
+                    return Task::none();
+                };
+                let (task, preference) = manager.update(ticket, event, game);
+                if let Some((addon, enabled)) = preference {
+                    match addon {
+                        launch::OptionalAddon::Polestar => self.polestar = enabled,
+                        launch::OptionalAddon::SmartGraphics => self.smart_graphics = enabled,
+                    }
+                }
+                if !matches!(self.focus, Some(Action::Addon(input)) if manager.current(input)) {
+                    self.focus = manager.preferred().map(Action::Addon);
+                    return Task::batch([task, view::reveal_focus()]);
+                }
+                task
+            }
             Message::VelaDetected(probe, capabilities) => {
                 if self.vela_probe == probe {
                     self.vela = capabilities;
+                    return view::reveal_focus();
                 }
                 Task::none()
             }
@@ -666,103 +776,79 @@ impl Launcher {
                 Task::none()
             }
             Message::Animate => {
+                if self
+                    .slide
+                    .is_some_and(|(started, _)| started.elapsed() >= Duration::from_millis(160))
+                {
+                    self.slide = None;
+                }
                 self.scene.advance();
                 Task::none()
             }
             Message::Tick => {
-                let mut tasks = vec![
-                    self.poll_app_update(),
-                    self.poll_worker(),
-                    self.poll_art(),
-                ];
-                match self.lower.as_mut().map(LowerWindow::poll) {
-                    Some(Ok(presses)) => {
-                        for press in presses {
-                            tasks.push(self.shortcut(press));
-                        }
-                    }
-                    Some(Err(error)) => {
-                        eprintln!("Lower-screen status is unavailable: {error}");
-                        self.lower = None;
-                    }
-                    None => {}
+                let mut tasks = vec![self.poll_app_update(), self.poll_worker(), self.poll_art()];
+                if let Some(lower) = &mut self.lower
+                    && let Err(error) = lower
+                        .poll()
+                        .and_then(|()| lower.set_visible(self.main_window.is_some()))
+                {
+                    eprintln!("Lower-screen logo is unavailable: {error}");
+                    self.lower = None;
                 }
                 while let Some(button) = self.input.as_ref().and_then(PadInput::take) {
                     tasks.push(self.navigate(button));
                 }
                 self.open_game_when_ready();
-                self.publish_status();
                 Task::batch(tasks)
             }
         }
     }
 
     fn split(&self) -> bool {
-        self.checks_window.is_some() || self.lower.as_ref().is_some_and(LowerWindow::ready)
+        self.logo_window.is_some() || self.lower.as_ref().is_some_and(LowerWindow::ready)
     }
 
     fn sign_in(&self) -> SignIn {
         match self.login {
             Login::Discover | Login::Manual => SignIn::InGame,
             Login::Once(..) => SignIn::Once,
+            Login::Browser(_) => SignIn::Browser,
             Login::Saved(_) => SignIn::Saved,
         }
     }
 
-    fn status(&self) -> Status {
-        let context = match (&self.overlay, &self.page) {
-            (Some(Overlay::Folder { .. }), _) => Context::FolderEntry,
-            (Some(Overlay::Login(form)), _) => Context::BattleNet { busy: form.busy },
-            (None, Page::Folder(_)) if self.region.is_some() => Context::Folder,
-            (None, Page::Ready) => Context::Ready,
-            (None, Page::Opening { .. }) => Context::Opening,
-            (None, Page::Failed(_) | Page::RuntimeFailed(_)) => Context::Failed,
-            (None, Page::UpdateRequired(_)) => Context::UpdateRequired,
-            (None, Page::UpdateCheckFailed) => Context::UpdateCheckFailed,
-            _ => Context::Checks,
-        };
-        Status {
-            context,
-            sign_in: self.ready_game.as_ref().map(|_| self.sign_in()),
-            epoch: self.shortcut_epoch,
-        }
+    fn category(&self) -> Option<Category> {
+        self.page.category(self.overlay.as_ref())
     }
 
-    fn shortcut(&mut self, press: Press) -> Task<Message> {
-        let Some(id) = self.main_window else {
+    fn select_category(&mut self, category: Category) -> Task<Message> {
+        let Some(current) = self.category() else {
             return Task::none();
         };
-        if !self.status().accepts(press) {
+        if current == category || (category != Category::Game && self.ready_game.is_none()) {
             return Task::none();
         }
-        let action = match press.shortcut {
-            Shortcut::Play => Action::Play,
-            Shortcut::PlayAnyway => Action::PlayAnyway,
-            Shortcut::BattleNet => Action::ConfigureLogin,
-            Shortcut::ChooseFolder => Action::Choose,
-            Shortcut::Retry => Action::Retry,
+        let direction = if current.adjacent(true) == category {
+            1.0
+        } else {
+            -1.0
         };
-        Task::batch([window::gain_focus(id), self.activate(action)])
+        self.slide = Some((std::time::Instant::now(), direction));
+        match category {
+            Category::Game => self.show(Page::Ready),
+            Category::Addons => return self.open_addons(),
+            Category::BattleNet => {
+                self.show(Page::Ready);
+                self.configure_login();
+            }
+            Category::Settings => self.show(self.settings_root()),
+        }
+        view::reveal_focus()
     }
 
-    fn publish_status(&mut self) {
-        if self.lower.is_none() {
-            return;
-        }
-        let snapshot = self.main_window.map(|_| Snapshot {
-            status: self.status(),
-            checks: self.checks.clone(),
-            art: self
-                .art
-                .as_ref()
-                .map(|path| path.as_os_str().as_encoded_bytes().to_vec()),
-        });
-        if let Some(lower) = &mut self.lower
-            && let Err(error) = lower.publish(snapshot)
-        {
-            eprintln!("Could not send lower-screen status: {error}");
-            self.lower = None;
-        }
+    fn settings_root(&self) -> Page {
+        let proton = Settings::proton_directory(&self.paths.settings());
+        Page::Settings(SettingsPage::Root(proton))
     }
 
     fn focused_action(&self) -> Option<Action> {
@@ -773,9 +859,7 @@ impl Launcher {
             match self.page {
                 Page::AppUpdate { ref state, .. } => match state {
                     AppUpdate::Available(_) => Some(Action::UpdateApp),
-                    AppUpdate::Checking(_) | AppUpdate::Failed(_) => {
-                        Some(Action::SkipAppUpdate)
-                    }
+                    AppUpdate::Checking(_) | AppUpdate::Failed(_) => Some(Action::SkipAppUpdate),
                     _ => None,
                 },
                 Page::Folder(_) => Some(if self.region.is_some() {
@@ -784,10 +868,8 @@ impl Launcher {
                     Action::Region(Region::ALL[0])
                 }),
                 Page::Ready => Some(Action::Play),
-                Page::Menu => Some(Action::Choose),
-                Page::Graphics => Some(Action::Vela),
-                Page::Vela => Some(Action::LaunchChoice(LaunchChoice::Vela(vela::Mode::Off))),
-                Page::ProtonVersion(_) => Some(Action::ProtonChoice(None)),
+                Page::Addons(_) => None,
+                Page::Settings(ref page) => view::settings::preferred(self, page),
                 Page::Failed(_) | Page::RuntimeFailed(_) | Page::UpdateCheckFailed => {
                     Some(Action::Retry)
                 }
@@ -798,14 +880,69 @@ impl Launcher {
         })
     }
 
-    fn navigate(&mut self, button: PadButton) -> Task<Message> {
-        let actions = view::actions(self);
-        if button == PadButton::Back {
-            return view::back_shortcut(&self.page, self.overlay.is_some(), &actions)
-                .map_or_else(Task::none, |(action, _)| {
-                    Task::batch([self.activate(action), view::reveal_focus()])
-                });
+    fn back_shortcut(&self) -> Option<(Shortcut, &'static str)> {
+        match (&self.page, &self.overlay) {
+            (_, Some(Overlay::Login(form))) if form.busy => None,
+            (Page::Ready, Some(Overlay::Login(form))) if !form.password_form => {
+                Some((Shortcut::ReturnToGame, "Back"))
+            }
+            (_, Some(_)) => Some((Shortcut::DismissOverlay, "Cancel")),
+            (Page::Settings(SettingsPage::Root(_)), None) => Some((Shortcut::ReturnToGame, "Back")),
+            (Page::Settings(_), None) => Some((Shortcut::ParentSettings, "Back")),
+            (Page::Addons(manager), None) => manager
+                .back_shortcut()
+                .map(|(input, label)| (Shortcut::Addon(input), label)),
+            (Page::Working, None) if !self.cancelled() => Some((Shortcut::CancelSetup, "Cancel")),
+            (Page::AppUpdate { state, .. }, None) => match state {
+                AppUpdate::Installing(_) => None,
+                _ => Some((Shortcut::SkipAppUpdate, state.skip_label())),
+            },
+            _ => None,
         }
+    }
+
+    fn activate_shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
+        if !self
+            .back_shortcut()
+            .is_some_and(|(current, _)| current == shortcut)
+        {
+            return Task::none();
+        }
+        let task = match shortcut {
+            Shortcut::ReturnToGame => return self.select_category(Category::Game),
+            Shortcut::DismissOverlay => {
+                self.dismiss_overlay();
+                return view::reveal_focus();
+            }
+            Shortcut::ParentSettings => {
+                self.return_from_settings();
+                return view::reveal_focus();
+            }
+            Shortcut::Addon(input) if input.command == addons::Command::Exit => {
+                return self.select_category(Category::Game);
+            }
+            Shortcut::Addon(input) => return self.activate_addon(input),
+            Shortcut::CancelSetup => self.close(),
+            Shortcut::SkipAppUpdate => self.skip_app_update(),
+        };
+        Task::batch([task, view::reveal_focus()])
+    }
+
+    fn navigate(&mut self, button: PadButton) -> Task<Message> {
+        if button == PadButton::Back {
+            return self
+                .back_shortcut()
+                .map_or_else(Task::none, |(shortcut, _)| self.activate_shortcut(shortcut));
+        }
+        if matches!(button, PadButton::Left | PadButton::Right) {
+            if let Some(current) = self.category() {
+                return self.select_category(current.adjacent(button == PadButton::Right));
+            }
+            if matches!(self.page, Page::Settings(_)) {
+                return Task::none();
+            }
+        }
+        let actions = view::actions(self);
         if actions.is_empty() {
             return Task::none();
         }
@@ -839,6 +976,9 @@ impl Launcher {
         if !view::actions(self).contains(&action) {
             return Task::none();
         }
+        if matches!(self.page, Page::Settings(_)) {
+            self.focus = Some(action);
+        }
         match action {
             Action::Install => self.begin(Request::new(self.paths.game(), Operation::Install)),
             Action::Choose => {
@@ -856,7 +996,21 @@ impl Launcher {
                 text_input::focus(Field::Folder.id())
             }
             Action::ConfigureLogin => {
-                self.open_overlay(Overlay::Login(LoginForm::default()));
+                self.configure_login();
+                Task::none()
+            }
+            Action::BrowserLogin => {
+                if let Some(game) = &self.ready_game {
+                    self.login = Login::Browser(game.executable.clone());
+                    self.show(Page::Ready);
+                }
+                Task::none()
+            }
+            Action::PasswordLogin => {
+                self.open_overlay(Overlay::Login(LoginForm {
+                    password_form: true,
+                    ..LoginForm::default()
+                }));
                 self.focus = Some(Action::Edit(Field::Email));
                 text_input::focus(Field::Email.id())
             }
@@ -881,7 +1035,7 @@ impl Launcher {
                 .last_request
                 .clone()
                 .map_or_else(Task::none, |request| self.begin(request)),
-            Action::CancelSetup => self.close(),
+            Action::CancelSetup | Action::ExitLauncher => self.close(),
             Action::Play => self.begin_ready(Operation::Play),
             Action::PlayAnyway => self
                 .last_request
@@ -893,19 +1047,14 @@ impl Launcher {
                         ..request
                     })
                 }),
-            Action::Menu => {
-                self.show(Page::Menu);
-                Task::none()
-            }
-            Action::Back => self.back(),
+            Action::Addon(input) => self.activate_addon(input),
             Action::Graphics => {
-                self.graphics_error = None;
                 self.launch_preferences = self
                     .ready_game
                     .as_ref()
                     .and_then(|game| LaunchPreferences::read(&self.paths.settings(), &game.root));
-                self.show(Page::Graphics);
-                self.vela_probe = self.shortcut_epoch;
+                self.show(Page::Settings(SettingsPage::Graphics));
+                self.vela_probe = self.page_epoch;
                 self.vela = None;
                 let probe = self.vela_probe;
                 Task::perform(
@@ -917,16 +1066,26 @@ impl Launcher {
                     move |capabilities| Message::VelaDetected(probe, capabilities),
                 )
             }
-            Action::Vela => {
-                self.graphics_error = None;
-                self.show(Page::Vela);
-                let mode = self.launch_preferences.unwrap_or_default().vela;
-                if view::vela_mode_enabled(self, mode) {
-                    self.focus = Some(Action::LaunchChoice(LaunchChoice::Vela(mode)));
-                }
+            Action::Pick(setting) => {
+                self.show(Page::Settings(SettingsPage::Picker(setting)));
                 Task::none()
             }
             Action::Region(region) => {
+                if matches!(self.page, Page::Settings(_)) {
+                    if let Err(error) = launch::edit_profile(&self.paths.settings(), |profile| {
+                        profile.insert("region".into(), region.code().into());
+                        profile.insert("region_selected".into(), true.into());
+                        Ok(())
+                    }) {
+                        self.settings_error =
+                            Some(format!("{} {error}", tr("Could not save the game region.")));
+                        return Task::none();
+                    }
+                    self.region = Some(region);
+                    self.region_selected = true;
+                    self.return_from_settings();
+                    return Task::none();
+                }
                 if self.region.is_none() {
                     self.ask_folder("");
                 }
@@ -943,19 +1102,13 @@ impl Launcher {
                 let picker = ProtonPicker {
                     installed: ProtonInstallations::discover(&self.paths.home),
                     saved: Settings::proton_directory(&self.paths.settings()),
-                    error: None,
                     return_error,
                 };
-                let selected = picker
-                    .directories()
-                    .iter()
-                    .position(|directory| Some(directory) == picker.saved.as_ref());
-                self.show(Page::ProtonVersion(picker));
-                self.focus = Some(Action::ProtonChoice(selected));
-                view::reveal_focus()
+                self.show(Page::Settings(SettingsPage::Proton(picker)));
+                Task::none()
             }
             Action::ProtonChoice(index) => {
-                let Page::ProtonVersion(picker) = &mut self.page else {
+                let Page::Settings(SettingsPage::Proton(picker)) = &self.page else {
                     return Task::none();
                 };
                 let directory = index.map(|index| picker.directories()[index].clone());
@@ -965,17 +1118,14 @@ impl Launcher {
                     }
                     Settings::set_proton_directory(&self.paths.settings(), directory.as_deref())
                 };
-                match save() {
-                    Ok(()) => {
-                        picker.saved = directory;
-                        picker.error = None;
-                    }
-                    Err(error) => picker.error = Some(error),
+                if let Err(error) = save() {
+                    self.settings_error = Some(error);
+                    return Task::none();
                 }
-                self.focus = Some(action);
+                self.return_from_settings();
                 Task::none()
             }
-            Action::Enhancements => self.toggle_enhancements(),
+            Action::Enhancements(enabled) => self.set_enhancements(enabled),
             Action::Polestar => {
                 self.focus = Some(action);
                 self.polestar = !self.polestar;
@@ -991,12 +1141,15 @@ impl Launcher {
                     match LaunchPreferences::update(&self.paths.settings(), &game.root, choice) {
                         Ok(preferences) => {
                             self.launch_preferences = Some(preferences);
-                            self.graphics_error = None;
+                            self.settings_error = None;
+                            if matches!(self.page, Page::Settings(SettingsPage::Picker(_))) {
+                                self.return_from_settings();
+                                return Task::none();
+                            }
                         }
-                        Err(error) => self.graphics_error = Some(error),
+                        Err(error) => self.settings_error = Some(error),
                     }
                 }
-                self.focus = Some(action);
                 Task::none()
             }
             Action::Edit(field) => {
@@ -1018,6 +1171,33 @@ impl Launcher {
             Action::UseOnce | Action::SaveLogin => self.submit_login(action == Action::SaveLogin),
             Action::ForgetLogin => self.forget_login(),
         }
+    }
+
+    fn open_addons(&mut self) -> Task<Message> {
+        let Some(game) = &self.ready_game else {
+            return Task::none();
+        };
+        let manager = addons::Manager::new(
+            game,
+            self.paths.config.join("addon-options.json"),
+            self.enhancements,
+            addons::LaunchAddons {
+                polestar: self.polestar,
+                smart_graphics: self.smart_graphics,
+            },
+            self.page_epoch + 1,
+            self.paths.lock_session(),
+        );
+        let notices = manager.check_updates();
+        let focus = manager.preferred().map(Action::Addon);
+        self.show(Page::Addons(manager));
+        self.focus = focus;
+        Task::batch([notices, view::reveal_focus()])
+    }
+
+    fn configure_login(&mut self) {
+        self.open_overlay(Overlay::Login(LoginForm::default()));
+        self.focus = view::actions(self).first().copied();
     }
 
     fn browse(&mut self) -> Task<Message> {
@@ -1103,35 +1283,62 @@ impl Launcher {
         )
     }
 
-    fn back(&mut self) -> Task<Message> {
-        if let Some(overlay) = self.overlay.take() {
-            self.shortcut_epoch += 1;
-            self.folder_dialog = None;
-            self.focus = Some(match overlay {
-                Overlay::Folder { .. } => Action::Choose,
-                Overlay::Login(_) => Action::ConfigureLogin,
-            });
-        } else if matches!(self.page, Page::Vela) {
-            self.show(Page::Graphics);
-            self.focus = Some(Action::Vela);
-        } else if matches!(self.page, Page::Graphics) {
-            self.show(Page::Menu);
-            self.focus = Some(Action::Graphics);
-        } else if let Page::ProtonVersion(picker) = &self.page {
-            let page = picker
-                .return_error
-                .as_ref()
-                .map_or(Page::Menu, |error| Page::RuntimeFailed(error.clone()));
-            self.show(page);
-            self.focus = Some(Action::ProtonVersion);
-        } else if matches!(self.page, Page::Menu) {
-            self.show(Page::Ready);
-            self.focus = Some(Action::Menu);
-        }
-        Task::none()
+    fn activate_addon(&mut self, input: addons::Input) -> Task<Message> {
+        let (Page::Addons(manager), Some(game)) = (&mut self.page, &self.ready_game) else {
+            return Task::none();
+        };
+        let task = manager.activate(input.command, game);
+        self.focus = manager.preferred().map(Action::Addon);
+        Task::batch([task, view::reveal_focus()])
+    }
+
+    fn dismiss_overlay(&mut self) {
+        let Some(overlay) = self.overlay.take() else {
+            return;
+        };
+        self.page_epoch += 1;
+        self.folder_dialog = None;
+        self.focus = Some(match overlay {
+            Overlay::Folder { .. } => Action::Choose,
+            Overlay::Login(form) if form.password_form => {
+                self.open_overlay(Overlay::Login(LoginForm::default()));
+                Action::PasswordLogin
+            }
+            Overlay::Login(_) => Action::ConfigureLogin,
+        });
+    }
+
+    fn return_from_settings(&mut self) {
+        let (destination, parent) = match &self.page {
+            Page::Settings(SettingsPage::Graphics) => (self.settings_root(), Action::Graphics),
+            Page::Settings(SettingsPage::Picker(
+                setting @ (Setting::Region | Setting::Enhancements),
+            )) => (self.settings_root(), Action::Pick(*setting)),
+            Page::Settings(SettingsPage::Picker(setting)) => (
+                Page::Settings(SettingsPage::Graphics),
+                Action::Pick(*setting),
+            ),
+            Page::Settings(SettingsPage::Proton(picker)) => (
+                picker
+                    .return_error
+                    .clone()
+                    .map_or_else(|| self.settings_root(), Page::RuntimeFailed),
+                Action::ProtonVersion,
+            ),
+            _ => return,
+        };
+        self.show(destination);
+        self.focus = Some(parent);
     }
 
     fn close(&mut self) -> Task<Message> {
+        if let Page::Addons(manager) = &mut self.page
+            && manager.busy()
+        {
+            manager.cancel_download();
+            self.focus = manager.preferred().map(Action::Addon);
+            return Task::none();
+        }
         if matches!(&self.overlay, Some(Overlay::Login(form)) if form.busy)
             || matches!(
                 self.page,
@@ -1156,26 +1363,20 @@ impl Launcher {
     }
 
     fn open_overlay(&mut self, overlay: Overlay) {
-        self.shortcut_epoch += 1;
+        self.page_epoch += 1;
         self.overlay = Some(overlay);
     }
 
     fn show(&mut self, page: Page) {
-        self.shortcut_epoch += 1;
+        self.page_epoch += 1;
         self.page = page;
+        self.settings_error = None;
         self.overlay = None;
         self.folder_dialog = None;
         self.focus = None;
-        if matches!(self.page, Page::Ready) {
-            self.checks.status = "Ready".into();
-        }
     }
 
     fn ask_folder(&mut self, detail: &str) {
-        self.checks.step = Step::Folder;
-        self.checks.state = CheckState::Idle;
-        self.checks.art_ready = false;
-        self.checks.status = "Waiting for the game folder".into();
         self.show(Page::Folder(detail.into()));
     }
 
@@ -1299,9 +1500,6 @@ impl Launcher {
             events,
             opening: None,
         });
-        self.checks.step = Step::Folder;
-        self.checks.state = CheckState::Running;
-        self.checks.art_ready = false;
         self.checks.progress = None;
         self.checks.status.clear();
         self.show(Page::Working);
@@ -1375,22 +1573,16 @@ impl Launcher {
     }
 
     fn set_art(&mut self, pack: Option<PathBuf>) -> Task<Message> {
-        self.checks.art_ready = pack.is_some();
         if self.art == pack {
             return Task::none();
         }
         self.art = pack;
         self.scene.set_art(self.art.as_deref());
-        self.button_art = ButtonArt::load(self.art.as_deref(), 1.0);
         crate::skin::load_fonts(self.art.as_deref())
     }
 
     fn session_event(&mut self, event: Event) -> Task<Message> {
         match event {
-            Event::Stage(step) => {
-                self.checks.step = step;
-                self.checks.progress = None;
-            }
             Event::Progress(message) if !self.cancelled() => {
                 self.checks.progress = progress_fraction(&message);
                 self.checks.status = message;
@@ -1477,38 +1669,30 @@ impl Launcher {
                 };
                 self.ready_game = Some(game);
                 self.saved_for = saved_login;
-                self.checks.state = CheckState::Idle;
-                self.checks.step = Step::Addons;
                 self.show(Page::Ready);
             }
             Ok(Outcome::PowerOff) => return iced::exit(),
             Ok(Outcome::Played(game)) => {
                 self.ready_game = Some(game);
-                self.checks.state = CheckState::Idle;
-                self.checks.step = Step::Finished;
                 self.show(Page::Ready);
             }
-            Err(error) => {
-                self.checks.state = CheckState::Failed;
-                self.checks.status = "Setup needs attention".into();
-                match error {
-                    SetupError::Failure(message) => {
-                        eprintln!("{message}");
-                        self.show(Page::Failed(message));
-                    }
-                    SetupError::Runtime(message) => {
-                        eprintln!("{message}");
-                        self.show(Page::RuntimeFailed(message));
-                    }
-                    SetupError::UpdateRequired(message) => {
-                        self.show(Page::UpdateRequired(message));
-                    }
-                    SetupError::UpdateCheckFailed(message) => {
-                        eprintln!("Could not check for a new build: {message}");
-                        self.show(Page::UpdateCheckFailed);
-                    }
+            Err(error) => match error {
+                SetupError::Failure(message) => {
+                    eprintln!("{message}");
+                    self.show(Page::Failed(message));
                 }
-            }
+                SetupError::Runtime(message) => {
+                    eprintln!("{message}");
+                    self.show(Page::RuntimeFailed(message));
+                }
+                SetupError::UpdateRequired(message) => {
+                    self.show(Page::UpdateRequired(message));
+                }
+                SetupError::UpdateCheckFailed(message) => {
+                    eprintln!("Could not check for a new build: {message}");
+                    self.show(Page::UpdateCheckFailed);
+                }
+            },
         }
         if self.main_window.is_none() {
             self.open_windows()
@@ -1527,4 +1711,498 @@ fn progress_fraction(message: &str) -> Option<f32> {
         .get(2)
         .map_or(Some(100.0), |total| total.as_str().parse::<f32>().ok())?;
     (total > 0.0).then(|| (amount / total).min(1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use PadButton::{Accept, Back, Down, Left, Right, Up};
+    use std::fs;
+
+    fn ready(directory: &Path) -> Launcher {
+        let paths = Paths::for_test(directory);
+        let root = directory.join("game");
+        fs::create_dir_all(root.join("Data")).unwrap();
+        fs::create_dir_all(root.join("_forever_")).unwrap();
+        fs::write(root.join(".build.info"), "Product!STRING:0\nwowf\n").unwrap();
+        fs::write(root.join("_forever_/Wow-arm64.exe"), "").unwrap();
+        let game = launch::game_at(&root).unwrap().unwrap();
+        let stored = Settings {
+            root: game.root.clone(),
+            region: "eu".into(),
+            region_selected: true,
+            enhancements: true,
+            polestar: false,
+            smart_graphics: false,
+        };
+        stored.write(&paths.settings()).unwrap();
+        let options = LauncherOptions {
+            game_root: None,
+            region: None,
+            choose: false,
+            download: false,
+            update: false,
+        };
+        let mut launcher = Launcher::from_profile(
+            Arc::new(paths),
+            &options,
+            Some(stored),
+            Some(Region::Eu),
+            None,
+            mpsc::channel().0,
+        );
+        launcher.ready_game = Some(game);
+        launcher.show(Page::Ready);
+        launcher
+    }
+
+    fn navigate(launcher: &mut Launcher, keys: &[PadButton]) -> Action {
+        for key in keys {
+            let _ = launcher.navigate(*key);
+        }
+        launcher.focused_action().expect("one focused command")
+    }
+
+    #[test]
+    fn setup_and_failure_screens_offer_exit_without_starting_or_retrying() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        launcher.show(Page::Folder(String::new()));
+        assert_eq!(navigate(&mut launcher, &[Down, Down]), Action::ExitLauncher);
+        launcher.region = None;
+        for page in [
+            Page::Folder(String::new()),
+            Page::Failed(String::new()),
+            Page::RuntimeFailed(String::new()),
+            Page::UpdateRequired(String::new()),
+            Page::UpdateCheckFailed,
+        ] {
+            launcher.show(page);
+            assert_eq!(navigate(&mut launcher, &[Up]), Action::ExitLauncher);
+        }
+    }
+
+    #[test]
+    fn browsing_each_graphics_picker_leaves_the_profile_alone_until_confirm() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let path = launcher.paths.settings();
+        let root = launcher.ready_game.as_ref().unwrap().root.clone();
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Accept]),
+            Action::Pick(Setting::Vela)
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Accept]),
+            Action::LaunchChoice(LaunchChoice::Vela(vela::Mode::Off))
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Down]),
+            Action::LaunchChoice(LaunchChoice::Vela(vela::Mode::Off))
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Back]),
+            Action::Pick(Setting::Vela)
+        );
+
+        for (setting, choice) in [
+            (
+                Setting::RenderScale,
+                LaunchChoice::GameResolution(launch::GameResolution::P720),
+            ),
+            (Setting::FrameLimit, LaunchChoice::FrameLimit(Some(30))),
+            (
+                Setting::VideoMemory,
+                LaunchChoice::VideoMemoryLimit(Some(2048)),
+            ),
+            (Setting::LowMemory, LaunchChoice::LowMemoryGraphics(true)),
+        ] {
+            let before = fs::read(&path).unwrap();
+            assert_eq!(navigate(&mut launcher, &[Down]), Action::Pick(setting));
+            assert_eq!(
+                navigate(&mut launcher, &[Accept, Down]),
+                Action::LaunchChoice(choice)
+            );
+            assert_eq!(
+                navigate(&mut launcher, &[Right]),
+                Action::LaunchChoice(choice)
+            );
+            assert_eq!(
+                navigate(&mut launcher, &[Left]),
+                Action::LaunchChoice(choice)
+            );
+            assert_eq!(navigate(&mut launcher, &[Back]), Action::Pick(setting));
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert_eq!(
+                navigate(&mut launcher, &[Accept, Down, Accept]),
+                Action::Pick(setting)
+            );
+            assert!(
+                LaunchPreferences::read(&path, &root)
+                    .unwrap()
+                    .selected(choice)
+            );
+            assert_eq!(
+                navigate(&mut launcher, &[Accept]),
+                Action::LaunchChoice(choice)
+            );
+            assert_eq!(navigate(&mut launcher, &[Back]), Action::Pick(setting));
+        }
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::Graphics);
+    }
+
+    #[test]
+    fn region_and_enhancements_cancel_and_save_to_their_own_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let path = launcher.paths.settings();
+        let before = fs::read(&path).unwrap();
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Down, Down, Down, Accept]),
+            Action::Region(Region::Eu)
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Down, Back]),
+            Action::Pick(Setting::Region)
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            navigate(&mut launcher, &[Accept, Down, Accept]),
+            Action::Pick(Setting::Region)
+        );
+        assert_eq!(Settings::read(&path).unwrap().region, "kr");
+        assert_eq!(
+            navigate(&mut launcher, &[Up, Accept]),
+            Action::Enhancements(true)
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Up, Back]),
+            Action::Pick(Setting::Enhancements)
+        );
+        assert!(Settings::read(&path).unwrap().enhancements);
+        assert_eq!(
+            navigate(&mut launcher, &[Accept, Up, Accept]),
+            Action::Pick(Setting::Enhancements)
+        );
+        let saved = Settings::read(&path).unwrap();
+        assert!(!saved.enhancements);
+        assert_eq!(saved.region, "kr");
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::Play);
+    }
+
+    #[test]
+    fn proton_picker_restores_the_runtime_error_on_cancel_and_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let path = launcher.paths.settings();
+        let steam = dir
+            .path()
+            .join(".local/share/Steam/compatibilitytools.d/armada-proton");
+        fs::create_dir_all(&steam).unwrap();
+        std::os::unix::fs::symlink("/bin/true", steam.join("proton")).unwrap();
+        Settings::set_proton_directory(&path, Some(&steam)).unwrap();
+        launcher.show(Page::RuntimeFailed("Runtime failed".into()));
+        assert_eq!(
+            navigate(&mut launcher, &[Down, Accept]),
+            Action::ProtonChoice(Some(0))
+        );
+        assert_eq!(navigate(&mut launcher, &[Up, Back]), Action::ProtonVersion);
+        assert_eq!(Settings::proton_directory(&path), Some(steam));
+        assert_eq!(
+            navigate(&mut launcher, &[Accept, Up, Accept]),
+            Action::ProtonVersion
+        );
+        assert_eq!(Settings::proton_directory(&path), None);
+        assert!(
+            matches!(launcher.page, Page::RuntimeFailed(ref error) if error == "Runtime failed")
+        );
+    }
+
+    #[test]
+    fn failed_graphics_save_keeps_the_picker_and_the_saved_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let path = launcher.paths.settings();
+        let before = fs::read(&path).unwrap();
+        let _ = navigate(&mut launcher, &[Left, Accept, Down, Down, Accept, Down]);
+        fs::remove_file(path.with_extension("lock")).unwrap();
+        fs::create_dir(path.with_extension("lock")).unwrap();
+        assert_eq!(
+            navigate(&mut launcher, &[Accept]),
+            Action::LaunchChoice(LaunchChoice::FrameLimit(Some(30)))
+        );
+        assert!(launcher.settings_error.is_some());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            navigate(&mut launcher, &[Back, Accept]),
+            Action::LaunchChoice(LaunchChoice::FrameLimit(None))
+        );
+        assert!(launcher.settings_error.is_none());
+    }
+
+    #[test]
+    fn setup_region_remains_pending_until_install_or_folder_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let path = launcher.paths.settings();
+        fs::remove_file(&path).unwrap();
+        launcher.ready_game = None;
+        launcher.region = None;
+        launcher.ask_folder("");
+        assert_eq!(
+            navigate(&mut launcher, &[Down, Accept]),
+            Action::Region(Region::Eu)
+        );
+        assert_eq!(launcher.region, Some(Region::Eu));
+        assert!(view::actions(&launcher).contains(&Action::Install));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn category_navigation_wraps_in_tab_order() {
+        let order = [
+            Category::Game,
+            Category::Addons,
+            Category::BattleNet,
+            Category::Settings,
+            Category::Game,
+        ];
+        for pair in order.windows(2) {
+            assert_eq!(pair[0].adjacent(true), pair[1]);
+            assert_eq!(pair[1].adjacent(false), pair[0]);
+        }
+    }
+
+    fn exits(task: Task<Message>) -> bool {
+        use iced::futures::{StreamExt, executor::block_on};
+
+        iced_runtime::task::into_stream(task).is_some_and(|stream| {
+            block_on(
+                stream.any(|action| async move { matches!(action, iced_runtime::Action::Exit) }),
+            )
+        })
+    }
+
+    #[test]
+    fn game_wraps_between_play_and_exit_and_only_accept_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        assert_eq!(
+            view::actions(&launcher),
+            [Action::Play, Action::Choose, Action::ExitLauncher]
+        );
+        let root = &launcher.ready_game.as_ref().unwrap().root;
+        fs::write(root.join(".ds-streamed"), "").unwrap();
+        assert_eq!(
+            view::actions(&launcher),
+            [
+                Action::Play,
+                Action::Update,
+                Action::Choose,
+                Action::ExitLauncher
+            ]
+        );
+        assert_eq!(navigate(&mut launcher, &[Up]), Action::ExitLauncher);
+        assert!(!exits(launcher.navigate(Back)));
+        assert_eq!(navigate(&mut launcher, &[Down]), Action::Play);
+        assert_eq!(navigate(&mut launcher, &[Up]), Action::ExitLauncher);
+        assert!(exits(launcher.navigate(Accept)));
+
+        let _ = launcher.activate(Action::Choose);
+        assert!(!exits(
+            launcher.update(Message::Action(Action::ExitLauncher))
+        ));
+        assert!(matches!(launcher.overlay, Some(Overlay::Folder { .. })));
+    }
+
+    #[test]
+    fn settings_without_enabled_choices_only_offers_the_back_shortcut() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Up]),
+            Action::Pick(Setting::Region)
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Down, Accept]),
+            Action::Pick(Setting::Vela)
+        );
+        launcher.launch_preferences = None;
+        let _ = launcher.navigate(Accept);
+        assert!(view::actions(&launcher).is_empty());
+        for key in [Up, Down, Left, Right, Accept] {
+            let _ = launcher.navigate(key);
+            assert!(launcher.focused_action().is_none());
+            assert!(matches!(
+                launcher.page,
+                Page::Settings(SettingsPage::Picker(Setting::Vela))
+            ));
+        }
+        let (shortcut, label) = launcher.back_shortcut().unwrap();
+        assert_eq!(label, "Back");
+        let _ = launcher.update(Message::Shortcut(launcher.page_epoch, shortcut));
+        assert_eq!(launcher.focused_action(), Some(Action::Pick(Setting::Vela)));
+        let _ = launcher.navigate(Back);
+        assert_eq!(launcher.focused_action(), Some(Action::Graphics));
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::Play);
+    }
+
+    #[test]
+    fn back_dismisses_forms_and_restores_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        launcher.ask_folder("");
+        let _ = launcher.activate(Action::Choose);
+        assert_eq!(navigate(&mut launcher, &[Up]), Action::Browse);
+        let (shortcut, label) = launcher.back_shortcut().unwrap();
+        assert_eq!(label, "Cancel");
+        let footer = Message::Shortcut(launcher.page_epoch, shortcut);
+        let _ = launcher.update(footer.clone());
+        assert_eq!(launcher.focused_action(), Some(Action::Choose));
+        assert!(matches!(launcher.page, Page::Folder(_)));
+        let _ = launcher.activate(Action::Choose);
+        let _ = launcher.update(footer);
+        assert!(matches!(launcher.overlay, Some(Overlay::Folder { .. })));
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::Choose);
+
+        launcher.show(Page::Ready);
+        let _ = launcher.select_category(Category::BattleNet);
+        assert_eq!(navigate(&mut launcher, &[Up]), Action::PasswordLogin);
+        assert_eq!(
+            navigate(&mut launcher, &[Accept]),
+            Action::Edit(Field::Email)
+        );
+        assert_eq!(navigate(&mut launcher, &[Up]), Action::UseOnce);
+        let (shortcut, _) = launcher.back_shortcut().unwrap();
+        let footer = Message::Shortcut(launcher.page_epoch, shortcut);
+        let Some(Overlay::Login(form)) = &mut launcher.overlay else {
+            panic!()
+        };
+        form.busy = true;
+        let _ = launcher.update(footer);
+        let _ = launcher.navigate(Back);
+        assert!(
+            matches!(&launcher.overlay, Some(Overlay::Login(form)) if form.busy && form.password_form)
+        );
+        assert!(launcher.back_shortcut().is_none());
+        let Some(Overlay::Login(form)) = &mut launcher.overlay else {
+            panic!()
+        };
+        form.busy = false;
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::PasswordLogin);
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::Play);
+    }
+
+    #[test]
+    fn stale_addon_footer_cannot_leave_a_new_phase() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let _ = launcher.select_category(Category::Addons);
+        let (browse_back, _) = launcher.back_shortcut().unwrap();
+        let Some(Action::Addon(open)) = launcher.focused_action() else {
+            panic!("Expected an add-on to be focused on the browse page");
+        };
+        let _ = launcher.navigate(Accept);
+        let (detail_back, _) = launcher.back_shortcut().unwrap();
+        let footer = Message::Shortcut(launcher.page_epoch, detail_back);
+        let _ = launcher.update(Message::Shortcut(launcher.page_epoch, browse_back));
+        assert_eq!(launcher.category(), None);
+        let _ = launcher.update(footer.clone());
+        assert_eq!(launcher.category(), Some(Category::Addons));
+        assert!(matches!(
+            launcher.focused_action(),
+            Some(Action::Addon(current)) if current.command == open.command
+        ));
+        let _ = launcher.navigate(Accept);
+        let _ = launcher.update(footer);
+        assert_eq!(launcher.category(), None);
+        let _ = launcher.navigate(Back);
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::Play);
+    }
+
+    #[test]
+    fn busy_setup_keeps_cancel_available_until_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let (_tx, events) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        launcher.active = Some(Active {
+            request: Request::new(dir.path().into(), Operation::Install),
+            cancel: Arc::clone(&cancel),
+            events,
+            opening: None,
+        });
+        launcher.show(Page::Working);
+        assert_eq!(launcher.focused_action(), Some(Action::CancelSetup));
+        assert!(!exits(launcher.navigate(Back)));
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(view::actions(&launcher).is_empty());
+        assert!(launcher.back_shortcut().is_none());
+    }
+
+    #[test]
+    fn app_update_shortcut_is_available_until_installing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let (_tx, rx) = mpsc::channel();
+        let request = Request::new(dir.path().into(), Operation::Check);
+        for (state, label) in [
+            (AppUpdate::Checking(rx), "Skip for this launch"),
+            (AppUpdate::Failed("Update failed".into()), "Continue"),
+        ] {
+            launcher.show(Page::AppUpdate {
+                request: request.clone(),
+                state,
+            });
+            assert_eq!(launcher.focused_action(), Some(Action::SkipAppUpdate));
+            assert_eq!(
+                launcher.back_shortcut(),
+                Some((Shortcut::SkipAppUpdate, label))
+            );
+        }
+        let (_tx, rx) = mpsc::channel();
+        launcher.show(Page::AppUpdate {
+            request,
+            state: AppUpdate::Installing(rx),
+        });
+        assert!(launcher.back_shortcut().is_none());
+    }
+
+    #[test]
+    fn categories_are_available_only_on_root_screens() {
+        let login = Overlay::Login(LoginForm::default());
+        let password = Overlay::Login(LoginForm {
+            password_form: true,
+            ..LoginForm::default()
+        });
+        let busy_login = Overlay::Login(LoginForm {
+            busy: true,
+            ..LoginForm::default()
+        });
+        let folder = Overlay::Folder {
+            path: String::new(),
+            error: None,
+        };
+
+        assert_eq!(Page::Ready.category(None), Some(Category::Game));
+        assert_eq!(
+            Page::Settings(SettingsPage::Root(None)).category(None),
+            Some(Category::Settings)
+        );
+        assert_eq!(
+            Page::Ready.category(Some(&login)),
+            Some(Category::BattleNet)
+        );
+        assert_eq!(Page::Ready.category(Some(&password)), None);
+        assert_eq!(Page::Ready.category(Some(&busy_login)), None);
+        assert_eq!(Page::Ready.category(Some(&folder)), None);
+        assert_eq!(
+            Page::Settings(SettingsPage::Picker(Setting::Region)).category(None),
+            None
+        );
+        assert_eq!(Page::Settings(SettingsPage::Graphics).category(None), None);
+        assert_eq!(Page::Working.category(None), None);
+        assert_eq!(Page::Failed(String::new()).category(Some(&login)), None);
+    }
 }

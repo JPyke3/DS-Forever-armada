@@ -596,24 +596,13 @@ impl Companion {
         let open = self.settings.open_card;
         let docks = layout.docks(Scene::Rest);
         let enabled = |value| if value { "On" } else { "Off" };
-        let edit_home = if self.log.world.in_world {
-            Card::link(
-                Picture::Home,
-                "Edit Home",
-                "Open",
-                Event::EditHome.into(),
-                "edit-home",
-            )
-        } else {
-            Card::new(
-                Picture::Home,
-                "Edit Home",
-                "Unavailable",
-                column![settings::note(
-                    "Enter the world to preview your Home layout."
-                ),],
-            )
-        };
+        let edit_home = Card::link(
+            Picture::Home,
+            "Edit Home",
+            "Open",
+            Event::EditHome.into(),
+            "edit-home",
+        );
         column![
             section("Home"),
             card_row(

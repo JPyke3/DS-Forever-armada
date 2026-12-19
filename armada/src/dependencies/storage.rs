@@ -62,6 +62,17 @@ impl Directory {
         self.0.lock()
     }
 
+    pub(super) fn parked_names(flavor: &Path) -> io::Result<BTreeSet<String>> {
+        let flavor = open_directory(flavor)?;
+        let Some(interface) = optional_directory(Self::child(&flavor, "Interface", false))? else {
+            return Ok(BTreeSet::new());
+        };
+        optional_directory(Self::child(&interface, PARKED_ADDONS, false))?.map_or_else(
+            || Ok(BTreeSet::new()),
+            |parked| Ok(Self(parked).index()?.into_keys().collect()),
+        )
+    }
+
     pub(super) fn reconcile_launch_addons(
         flavor: &Path,
         bundled: &BTreeMap<String, &str>,

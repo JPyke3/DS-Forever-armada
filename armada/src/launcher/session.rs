@@ -8,8 +8,6 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
-
 use super::{LauncherOptions, Login};
 use crate::installer::{CheckedBuild, UpdateCheck};
 use crate::launch::{self, Game, LaunchPreferences, LoginCredentials, PlayDisplay, Settings};
@@ -25,6 +23,17 @@ pub(super) struct Paths {
 }
 
 impl Paths {
+    #[cfg(test)]
+    pub(super) fn for_test(directory: &Path) -> Self {
+        Self {
+            assets: directory.to_owned(),
+            home: directory.to_owned(),
+            data: directory.to_owned(),
+            config: directory.to_owned(),
+            state: directory.to_owned(),
+        }
+    }
+
     pub(super) fn new(assets: PathBuf) -> Self {
         let home = glib::home_dir();
         let storage = |variable, fallback: &str| {
@@ -60,6 +69,28 @@ impl Paths {
                 .map_err(|error| format!("Could not open {}: {error}", directory.display()))?;
         }
         Ok(())
+    }
+
+    pub(super) fn lock_session(&self) -> Result<fs::File, String> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(self.state.join("session.lock"))
+            .map_err(|error| {
+                tr_format(
+                    "Could not open Respec’s session lock: {error}",
+                    &[("error", &error)],
+                )
+            })?;
+        match lock.try_lock() {
+            Ok(()) => Ok(lock),
+            Err(TryLockError::WouldBlock) => Err("Respec is already running.".into()),
+            Err(TryLockError::Error(error)) => Err(tr_format(
+                "Could not lock Respec’s session: {error}",
+                &[("error", &error)],
+            )),
+        }
     }
 
     pub(super) fn expand_root(&self, root: &Path) -> PathBuf {
@@ -223,19 +254,7 @@ impl Drop for ArtHarvest {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub(super) enum Step {
-    Folder,
-    Build,
-    Art,
-    Runtime,
-    Addons,
-    Game,
-    Finished,
-}
-
 pub(super) enum Event {
-    Stage(Step),
     Progress(String),
     Art(Option<PathBuf>),
     Opening(Opening),
@@ -299,34 +318,11 @@ pub(super) fn setup(
             .ok_or("Setup cancelled.")
     };
     paths.create_storage()?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(paths.state.join("session.lock"))
-        .map_err(|error| {
-            tr_format(
-                "Could not open Respec’s session lock: {error}",
-                &[("error", &error)],
-            )
-        })?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Err("Respec is already running.".into()),
-        Err(TryLockError::Error(error)) => {
-            return Err(tr_format(
-                "Could not lock Respec’s session: {error}",
-                &[("error", &error)],
-            )
-            .into());
-        }
-    }
+    let _session_lock = paths.lock_session()?;
     check_cancelled()?;
     if request.operation == Operation::Install {
-        send(Event::Stage(Step::Build));
         crate::installer::install(&request.root, &settings.region, false, cancel, &progress)?;
     } else if request.operation == Operation::Update {
-        send(Event::Stage(Step::Build));
         crate::installer::install(&request.root, &settings.region, true, cancel, &progress)?;
     } else if fs::symlink_metadata(request.root.join(".dsf-update")).is_ok() {
         return Err(SetupError::UpdateRequired(
@@ -345,7 +341,6 @@ pub(super) fn setup(
     if game.needs_china_sign_in(settings.region_selected)? {
         return Ok(Outcome::ChinaSignIn);
     }
-    send(Event::Stage(Step::Build));
     let mut checked_build = None;
     if request.operation == Operation::PlayAnyway {
         crate::installer::validate_managed_install(&game.root)?;
@@ -373,7 +368,6 @@ pub(super) fn setup(
     }
     check_cancelled()?;
 
-    send(Event::Stage(Step::Art));
     let pack = crate::art::cached_art(&game.root);
     let _harvest = if request.play && pack.is_none() {
         preparation
@@ -385,12 +379,10 @@ pub(super) fn setup(
     };
     check_cancelled()?;
     send(Event::Art(pack.clone()));
-    send(Event::Stage(Step::Runtime));
     progress("Checking ARM64 Proton…");
     let runtime =
         launch::runtime_at(&paths.home, &paths.settings()).map_err(SetupError::Runtime)?;
     let preferences = if request.play {
-        send(Event::Stage(Step::Addons));
         progress(if settings.enhancements {
             "Installing the Respec add-ons…"
         } else {
@@ -424,7 +416,9 @@ pub(super) fn setup(
     settings.root = game.root.clone();
     settings.write(&paths.settings())?;
     let changed_client = match login {
-        Login::Saved(path) | Login::Once(path, _) => path != &game.executable,
+        Login::Browser(path) | Login::Saved(path) | Login::Once(path, _) => {
+            path != &game.executable
+        }
         _ => false,
     };
     let saved =
@@ -449,13 +443,15 @@ pub(super) fn setup(
             checked_build,
         });
     }
-    let credentials = match login {
-        Login::Manual => None,
-        Login::Once(_, credentials) => Some(credentials.as_ref()),
-        Login::Discover | Login::Saved(_) => saved_credentials,
+    let sign_in = match login {
+        Login::Browser(_) => SignIn::Browser(launch::Region::parse(&settings.region)?),
+        Login::Manual => SignIn::InGame,
+        Login::Once(_, credentials) => SignIn::Password(credentials),
+        Login::Discover | Login::Saved(_) => {
+            saved_credentials.map_or(SignIn::InGame, SignIn::Password)
+        }
     };
 
-    send(Event::Stage(Step::Game));
     progress("Starting World of Warcraft with Proton…");
     check_cancelled()?;
     let display = PlayDisplay::detect(monitor_count);
@@ -471,7 +467,7 @@ pub(super) fn setup(
         paths,
         &game,
         &runtime,
-        credentials,
+        sign_in,
         display,
         pack.as_deref(),
         settings.enhancements,
@@ -495,11 +491,17 @@ fn controller_focus_enabled(
         && setting != Some(std::ffi::OsStr::new("0"))
 }
 
+enum SignIn<'a> {
+    InGame,
+    Password(&'a LoginCredentials),
+    Browser(launch::Region),
+}
+
 fn play_game(
     paths: &Paths,
     game: &Game,
     runtime: &launch::Runtime,
-    credentials: Option<&LoginCredentials>,
+    sign_in: SignIn<'_>,
     display: PlayDisplay,
     pack: Option<&Path>,
     enhancements: bool,
@@ -522,16 +524,51 @@ fn play_game(
     };
     let prefix = paths.data.join("compatdata");
     let log = paths.state.join("session.log");
-    let mut login = credentials
-        .map(|credentials| launch::stage_login(game, credentials))
-        .transpose()?;
+    let _login_guard;
     let launch::GameProcess {
         child: mut game_process,
         vela,
-    } = if let Some(login) = &mut login {
-        login.spawn_game(runtime, game, &prefix, &log, preferences, session.as_ref())?
-    } else {
-        launch::spawn_game(runtime, game, &prefix, &log, preferences, session.as_ref())?
+    } = match sign_in {
+        SignIn::Password(credentials) => {
+            let mut staged = launch::stage_login(game, credentials)?;
+            let process =
+                staged.spawn_game(runtime, game, &prefix, &log, preferences, session.as_ref())?;
+            _login_guard = staged;
+            process
+        }
+        SignIn::Browser(region) => {
+            send(Event::Progress(
+                "Complete sign-in in the Battle.net window…".into(),
+            ));
+            let browser =
+                launch::browser::Session::start(game, region, &paths.assets, &paths.state)?;
+            let mut process = launch::spawn_game(
+                runtime,
+                game,
+                &prefix,
+                &log,
+                preferences,
+                session.as_ref(),
+                Some(&browser),
+            )?;
+            if let Err(error) = browser.wait(&mut process.child) {
+                thread::spawn(move || {
+                    let _ = process.child.wait();
+                });
+                return Err(error);
+            }
+            send(Event::Progress("Opening the game…".into()));
+            process
+        }
+        SignIn::InGame => launch::spawn_game(
+            runtime,
+            game,
+            &prefix,
+            &log,
+            preferences,
+            session.as_ref(),
+            None,
+        )?,
     };
     let game_open = if display.waits_for_gamescope() {
         launch::wait_for_gamescope_window(&mut game_process, game, &prefix, |saving| {
@@ -672,6 +709,20 @@ mod tests {
             config: root.join("config"),
             state: root.join("state"),
         }
+    }
+
+    #[test]
+    fn manager_and_game_cannot_hold_the_session_at_the_same_time() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture_paths(root.path());
+        paths.create_storage().unwrap();
+        let manager = paths.lock_session().unwrap();
+        let request = Request::new(root.path().into(), Operation::Play);
+        assert!(
+            matches!(run_setup(&paths, &request), Err(SetupError::Failure(message)) if message.contains("already running"))
+        );
+        drop(manager);
+        assert!(paths.lock_session().is_ok());
     }
 
     fn run_setup(paths: &Paths, request: &Request) -> Result<Outcome, SetupError> {

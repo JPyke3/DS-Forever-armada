@@ -9,16 +9,13 @@ use crate::input_controls::{GameMenuAction, SETTINGS, Setting, SettingView};
 use crate::localization::tr;
 
 impl Companion {
-    pub(super) fn game_menu_controls(&self) -> Option<Element<'_, Message>> {
-        if !self.log.world.in_world {
-            return None;
-        }
+    pub(super) fn game_menu_controls(&self) -> Element<'_, Message> {
         let art = &self.button_art;
         let Some(controls) = &self.controls else {
-            return Some(cards::line(
+            return cards::line(
                 "World of Warcraft",
                 column![note(tr("Use Esc in WoW to open its menu."))],
-            ));
+            );
         };
         let content = if self.settings.game_exit_confirmation {
             column![
@@ -60,10 +57,7 @@ impl Companion {
                 }
                 Err(error) => tr(error),
             });
-        Some(cards::line(
-            "World of Warcraft",
-            content.push_maybe(feedback.map(note)),
-        ))
+        cards::line("World of Warcraft", content.push_maybe(feedback.map(note)))
     }
 
     pub(super) fn choose_game_setting(&mut self, choice: Choice) {
@@ -85,9 +79,7 @@ impl Companion {
         group: Group,
     ) -> Card<'_> {
         let mut rows = Vec::new();
-        if self.log.world.in_world
-            && let Some(controls) = &self.controls
-        {
+        if let Some(controls) = &self.controls {
             for setting in SETTINGS.iter().filter(|setting| setting.group == group) {
                 if let Some(state) = controls.setting(setting) {
                     rows.push(setting_row(setting, state));
@@ -102,8 +94,6 @@ impl Companion {
                 } else {
                     self.controls_status.as_str()
                 }
-            } else if !self.log.world.in_world {
-                "Enter the world to change these settings."
             } else if group == Group::Graphics {
                 "Waiting for Forever Smart Graphics."
             } else {

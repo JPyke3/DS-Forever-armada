@@ -32,7 +32,6 @@ const PAINTINGS: [u32; 8] = [
 #[repr(usize)]
 pub enum Screen {
     Top,
-    Bottom,
     #[default]
     Single,
 }
@@ -41,7 +40,6 @@ impl Screen {
     fn region(self) -> (f32, f32, f32, f32) {
         match self {
             Self::Top => (0., 0., 1920., 1080.),
-            Self::Bottom => (340., 1220., 1240., 1080.),
             Self::Single => (0., 0., SINGLE.0, SINGLE.1),
         }
     }
@@ -57,7 +55,7 @@ struct Scene {
     arrivals: [f32; 257],
     paths: Vec<PathBuf>,
     pictures: VecDeque<(PathBuf, Option<std::rc::Rc<Picture>>)>,
-    rendered: [Option<Rendered>; 3],
+    rendered: [Option<Rendered>; 2],
 }
 
 struct Rendered {
@@ -69,9 +67,7 @@ struct Rendered {
 impl LoadingScene {
     pub fn new(assets: &Path) -> Self {
         let fields = Fields::open(&assets.join("art/loading_fields.zip"))
-            .inspect_err(|error| {
-                eprintln!("Respec: loading animation unavailable: {error}")
-            })
+            .inspect_err(|error| eprintln!("Respec: loading animation unavailable: {error}"))
             .ok();
         let mut arrivals = [0.; 257];
         for step in 0..256 {
@@ -88,7 +84,7 @@ impl LoadingScene {
             arrivals,
             paths: Vec::new(),
             pictures: VecDeque::new(),
-            rendered: [None, None, None],
+            rendered: [None, None],
         }))
     }
 

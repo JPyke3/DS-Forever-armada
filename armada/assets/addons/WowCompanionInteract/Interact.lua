@@ -4880,8 +4880,11 @@ end
 -- its portrait, its minimap button, its first-run welcome), and OUR stop rules: speech stops when the player leaves the NPC (B, Decline,
 -- the window closed; "Stop speech on B, Decline or close", default on) and on Accept ("Stop speech on Accept", default off). Only
 -- Spoken's own public API (Spoken:StopAll) and its own settings table are touched (an add-on's, never the game's: no taint); its own
--- sound CVar writes are the user's accepted exception. The options live in the app; it taps "spkopt" with the value it has.
-N.spk = { close = true, accept = false }
+-- sound CVar writes are the user's accepted exception. Respec writes both choices before launch.
+do
+    local _, launchOptions = ...
+    N.spk = launchOptions and launchOptions.spoken or { close = true, accept = false }
+end
 function N.spk.on()
     local sp = rawget(_G, "Spoken")
     return (type(sp) == "table" and type(sp.StopAll) == "function") and sp or nil

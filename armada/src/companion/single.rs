@@ -329,9 +329,6 @@ impl Companion {
     }
 
     pub(super) fn single_view(&self) -> Option<Element<'_, Message>> {
-        if !self.log.world.in_world {
-            return Some(Space::new(Fill, Fill).into());
-        }
         if !self.play_overlay() {
             return None;
         }

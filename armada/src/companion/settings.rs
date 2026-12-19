@@ -1,4 +1,3 @@
-mod addons;
 mod cards;
 mod navigation;
 mod theme;
@@ -33,17 +32,15 @@ pub(super) enum Tab {
     Bottom,
     Top,
     Controller,
-    Addons,
     Performance,
 }
 
 impl Tab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 5] = [
         Self::General,
         Self::Bottom,
         Self::Top,
         Self::Controller,
-        Self::Addons,
         Self::Performance,
     ];
 
@@ -53,7 +50,6 @@ impl Tab {
             Self::Bottom => "Bottom screen",
             Self::Top => "Top screen",
             Self::Controller => "Controller",
-            Self::Addons => "Add-ons",
             Self::Performance => "Performance",
         }
     }
@@ -64,7 +60,6 @@ impl Tab {
             Self::Bottom => Picture::Rest,
             Self::Top => Picture::Hud,
             Self::Controller => Picture::Buttons,
-            Self::Addons => Picture::Polestar,
             Self::Performance => Picture::Frames,
         }
     }
@@ -80,7 +75,6 @@ impl Tab {
             Self::Bottom => "settings-bottom",
             Self::Top => "settings-top",
             Self::Controller => "settings-controller",
-            Self::Addons => "settings-addons",
             Self::Performance => "settings-performance",
         }
     }
@@ -194,21 +188,11 @@ pub(super) enum Event {
     SaveReport,
     Support,
     Feedback(String),
-    Addons(addons::Event),
 }
 
 impl Event {
     pub(super) fn is_background_result(&self) -> bool {
-        matches!(
-            self,
-            Self::Feedback(_)
-                | Self::Addons(
-                    addons::Event::Picked(_)
-                        | addons::Event::Reviewed(_)
-                        | addons::Event::Notices(_)
-                        | addons::Event::Finished(_)
-                )
-        )
+        matches!(self, Self::Feedback(_))
     }
 }
 
@@ -291,7 +275,6 @@ pub(super) struct State {
     pub(super) prefs: Preferences,
     pub(super) bottom: bottom::State,
     path: PathBuf,
-    addons: addons::State,
     launch_preferences: Option<LaunchPreferences>,
     vela: Option<VelaStatus>,
     reset_confirmation: Option<(Reset, Option<Intent>)>,
@@ -323,7 +306,6 @@ impl State {
             bottom,
             prefs,
             path,
-            addons: addons::State::new(),
             launch_preferences: None,
             vela: vela_status.map(|file| VelaStatus {
                 file,
@@ -381,25 +363,17 @@ impl State {
         self.reset_confirmation = None;
         self.game_exit_confirmation = false;
         self.bottom.dismiss_confirmation();
-        if tab == Tab::Addons {
-            self.addons.refresh(log_path);
-        } else {
-            self.addons.cancel_prompt();
-        }
         if matches!(tab, Tab::General | Tab::Controller | Tab::Performance) {
             self.launch_preferences = game_root(log_path)
                 .and_then(|root| LaunchPreferences::read(&Settings::path(), &root));
         }
-        let mut tasks = vec![
+        let tasks = vec![
             scrollable::snap_to(
                 scrollable::Id::new(SCROLL),
                 scrollable::RelativeOffset::START,
             ),
             focus::set(tab.id()),
         ];
-        if tab == Tab::Addons {
-            tasks.push(self.addons.check_updates());
-        }
         Task::batch(tasks)
     }
 
@@ -419,9 +393,7 @@ impl State {
     }
 
     pub(super) fn cancel_prompt(&mut self) -> Option<Task<Message>> {
-        if self.tab == Tab::Addons && self.addons.cancel_prompt() {
-            Some(self.focus())
-        } else if std::mem::take(&mut self.game_exit_confirmation) {
+        if std::mem::take(&mut self.game_exit_confirmation) {
             Some(focus::set("settings-game-exit"))
         } else if let Some((scope, _)) = self.reset_confirmation.take() {
             Some(focus::set(scope.id()))
@@ -472,7 +444,7 @@ impl Companion {
             && self.wheel.is_none()
             && self.pause_tool().is_none()
             && !self.combat_overlay.blocks_page()
-            && (self.display != Display::Single || self.log.world.in_world)
+            && self.log.world.in_world
             && !self.covered()
     }
 
@@ -657,13 +629,8 @@ impl Companion {
                 });
             }
             Event::SaveReport => {
-                let connection = if self.log.world.in_world {
-                    "Receiving game data"
-                } else {
-                    "Waiting for game data"
-                };
                 let report = format!(
-                    "Respec: Forever problem report\nCompanion: {connection}\nDisplay: {}\nTheme: {}\n\nWhat happened?\n",
+                    "Respec: Forever problem report\nCompanion: Receiving game data\nDisplay: {}\nTheme: {}\n\nWhat happened?\n",
                     self.display,
                     self.settings.theme.preset()
                 );
@@ -693,7 +660,6 @@ impl Companion {
                 }
             }
             Event::Feedback(feedback) => self.settings.feedback = feedback,
-            Event::Addons(event) => return self.settings.addons.update(event, &self.log_path),
         }
         Task::none()
     }
@@ -795,19 +761,6 @@ impl Companion {
                         self.game_group(Picture::Combat, "Combat helpers", Group::Combat),
                     ],
                 )),
-            Tab::Addons => {
-                let enabled = self.settings.prefs.polestar.enabled;
-                column![
-                    tile("Polestar companion", column![
-                        note(tr("Show Polestar in Quests, Home and maps. Turning this off leaves the game add-on and its progress intact.")),
-                        choices([
-                            ("Off", !enabled, Preference::Polestar(false)),
-                            ("On", enabled, Preference::Polestar(true)),
-                        ]),
-                    ].spacing(8)),
-                    self.settings.addons.view(&self.button_art, open).spacing(8),
-                ]
-            }
             Tab::Performance => self.performance_settings(),
         };
         let content = scrollable(content.spacing(8).padding([8, 14]).width(Fill))
@@ -816,14 +769,6 @@ impl Companion {
 
         container(
             Column::new()
-                .push_maybe((!self.log.world.in_world).then(|| {
-                    row![
-                        skin::heading(tr("Settings"), 28).width(Fill),
-                        control(&self.button_art, "Back to Home", Message::Show(Page::Home)),
-                    ]
-                    .align_y(Alignment::Center)
-                    .padding([8, 14])
-                }))
                 .push(
                     row![
                         categories,
@@ -958,6 +903,13 @@ impl Companion {
                 ]
             ),
             cards::line("Language", self.settings.language_picker()),
+            cards::line("Polestar companion", column![
+                note(tr("Show Polestar in Quests, Home and maps. Turning this off leaves the game add-on and its progress intact.")),
+                choices([
+                    ("Off", !self.settings.prefs.polestar.enabled, Preference::Polestar(false)),
+                    ("On", self.settings.prefs.polestar.enabled, Preference::Polestar(true)),
+                ]),
+            ].spacing(8)),
             cards::line(
                 "Motion",
                 column![choices([
@@ -1008,7 +960,7 @@ impl Companion {
             cards::line("Game account", account),
             section("Help"),
             Column::new()
-                .push_maybe(self.game_menu_controls())
+                .push(self.game_menu_controls())
                 .push(cards::line("Game connection", column![connection]))
                 .spacing(8),
             cards::line("Reload game UI", column![note(tr("Use /reload in WoW."))]),
@@ -1240,14 +1192,6 @@ fn save_report(report: &str) -> io::Result<PathBuf> {
 
 pub(super) fn note<'a>(value: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(value).size(14).style(skin::muted_text)
-}
-
-pub(super) fn tile<'a>(title: &'static str, content: Column<'a, Message>) -> Element<'a, Message> {
-    container(column![skin::heading(tr(title), 18), content.spacing(7)].spacing(8))
-        .padding(10)
-        .width(Fill)
-        .style(skin::panel)
-        .into()
 }
 
 pub(super) fn control(

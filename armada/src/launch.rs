@@ -25,6 +25,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::localization::{tr, tr_format};
 
 mod addons;
+pub(crate) mod browser;
 mod game_config;
 mod game_window;
 mod login;
@@ -90,6 +91,8 @@ pub struct Game {
     pub root: PathBuf,
     pub product: String,
     branch: Option<String>,
+    build: Option<u32>,
+    locale: String,
     pub executable: PathBuf,
 }
 
@@ -166,6 +169,22 @@ pub fn game_at(root: &Path) -> Result<Option<Game>, String> {
                         branch: branch
                             .and_then(|index| row.split('|').nth(index))
                             .map(|code| code.trim().to_ascii_lowercase()),
+                        build: column("Version")
+                            .and_then(|i| row.split('|').nth(i))
+                            .and_then(|v| v.rsplit('.').next()?.parse().ok())
+                            .filter(|&n| n > 0 && n <= i32::MAX as u32),
+                        locale: column("Tags")
+                            .and_then(|i| row.split('|').nth(i))
+                            .and_then(|tags| {
+                                tags.split_whitespace().find(|tag| {
+                                    let b = tag.as_bytes();
+                                    b.len() == 4
+                                        && b[..2].iter().all(u8::is_ascii_lowercase)
+                                        && b[2..].iter().all(u8::is_ascii_uppercase)
+                                })
+                            })
+                            .unwrap_or("enUS")
+                            .into(),
                         executable: entry.path(),
                     }));
                 }
@@ -774,6 +793,7 @@ pub(crate) fn proton_command(
     game: &Game,
     prefix: &Path,
     pad: Option<&crate::platform::pad_link::Session>,
+    browser: Option<&browser::Session>,
 ) -> io::Result<Command> {
     let mut dirs = fs::DirBuilder::new();
     dirs.recursive(true).mode(0o700).create(prefix)?;
@@ -797,12 +817,14 @@ pub(crate) fn proton_command(
         .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", &runtime.steam)
         .env("STEAM_COMPAT_DATA_PATH", prefix)
         .env("STEAM_COMPAT_INSTALL_PATH", &game.root)
-        .args([
-            OsStr::new("waitforexitandrun"),
-            game.executable.as_os_str(),
-            OsStr::new("-d3d11"),
-        ])
+        .arg("waitforexitandrun")
         .current_dir(game.flavor());
+    if let Some(session) = browser {
+        session.configure(&mut command, game)?;
+    } else {
+        command.arg(&game.executable);
+    }
+    command.arg("-d3d11");
     if !launched_by_steam() {
         command.env("SteamAppId", "0").env("SteamGameId", "0");
     }
@@ -821,9 +843,10 @@ pub fn spawn_game(
     log: &Path,
     preferences: LaunchPreferences,
     pad: Option<&crate::platform::pad_link::Session>,
+    browser: Option<&browser::Session>,
 ) -> Result<GameProcess, String> {
     check_manual_login(game)?;
-    spawn_proton(runtime, game, prefix, log, preferences, pad)
+    spawn_proton(runtime, game, prefix, log, preferences, pad, browser)
 }
 
 fn spawn_proton(
@@ -833,9 +856,10 @@ fn spawn_proton(
     log: &Path,
     preferences: LaunchPreferences,
     pad: Option<&crate::platform::pad_link::Session>,
+    browser: Option<&browser::Session>,
 ) -> Result<GameProcess, String> {
     let launch = || -> io::Result<GameProcess> {
-        let mut command = proton_command(runtime, game, prefix, pad)?;
+        let mut command = proton_command(runtime, game, prefix, pad, browser)?;
         preferences.configure(&mut command, game);
         let state = log.parent().unwrap_or(Path::new("."));
         let (description, vela) = vela::configure(&mut command, preferences.vela, state);

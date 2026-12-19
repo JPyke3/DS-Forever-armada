@@ -22,6 +22,24 @@ use iced::{Background, Border, Color, Font, Radians, Task, Theme, font};
 pub(crate) const APP_TITLE: &str = "Respec: Forever";
 pub(crate) const APP_ID: &str = "io.github.JPyke3.Respec";
 pub(crate) const LOGO: &[u8] = include_bytes!("../io.github.JPyke3.Respec.png");
+
+pub(crate) fn idle_logo<Message: 'static>() -> iced::Element<'static, Message> {
+    use iced::widget::{Space, column, image};
+    use iced::{Fill, Length::FillPortion};
+
+    static MARK: LazyLock<image::Handle> = LazyLock::new(|| image::Handle::from_bytes(LOGO));
+    let padding = || Space::with_height(FillPortion(3));
+    let mark = image(MARK.clone())
+        .width(Fill)
+        .height(FillPortion(2))
+        .content_fit(iced::ContentFit::Contain)
+        .opacity(0.32_f32);
+    container(column![padding(), mark, padding()])
+        .center(Fill)
+        .style(|_| container::Style::default().background(Color::BLACK))
+        .into()
+}
+
 pub(crate) static WINDOW_ICON: LazyLock<iced::window::Icon> = LazyLock::new(|| {
     let icon = image::load_from_memory(LOGO)
         .expect("bundled Respec logo")
@@ -68,8 +86,7 @@ const CLASSIC: Palette = Palette {
     danger: rgb(186, 54, 42),
 };
 
-static CLASSIC_THEME: LazyLock<Theme> =
-    LazyLock::new(|| Theme::custom("Respec".into(), CLASSIC));
+static CLASSIC_THEME: LazyLock<Theme> = LazyLock::new(|| Theme::custom("Respec".into(), CLASSIC));
 
 pub fn classic_theme() -> Theme {
     CLASSIC_THEME.clone()

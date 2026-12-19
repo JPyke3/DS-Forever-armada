@@ -14,6 +14,7 @@ use super::{
     CHINA_SIGN_IN, Game, GameResolution, LaunchPreferences, Region, atomic_write, edit_profile,
     game_config,
 };
+use crate::dependencies::{Options, SPOKEN};
 use game_config::{ResolutionJournal, append};
 
 const CONFIG: &str = "WTF/Config.wtf";
@@ -55,7 +56,14 @@ pub(crate) fn prepare_for_launch(
             region,
             region_selected,
             preferences,
-            enhancements,
+            enhancements.then(|| {
+                Options::read(&profile_path.with_file_name("addon-options.json")).unwrap_or_else(
+                    |error| {
+                        eprintln!("Using default add-on options. {error}");
+                        Options::default()
+                    },
+                )
+            }),
         )?;
         let mut preferences = preferences;
         preferences.update_smart_frame_limit(
@@ -81,8 +89,9 @@ pub(super) fn prepare(
     region: &str,
     region_selected: bool,
     preferences: LaunchPreferences,
-    enhancements: bool,
+    options: Option<Options>,
 ) -> io::Result<()> {
+    let enhancements = options.is_some();
     let region = Region::parse(region).map_err(invalid)?;
     let manifest = bundled_manifest(assets)?;
     let managed = manifest
@@ -94,8 +103,17 @@ pub(super) fn prepare(
         })
         .map(|relative| relative.iter().next().unwrap().to_str().unwrap().to_owned())
         .collect();
-    let files = if enhancements {
-        Some(bundled_files(assets, manifest)?)
+    let files = if let Some(options) = options {
+        let mut files = bundled_files(assets, manifest)?;
+        if let Some((_, data)) = files
+            .iter_mut()
+            .find(|(name, _)| name == Path::new("WowCompanionInteract/SpokenOptions.lua"))
+        {
+            let close = options.get(&SPOKEN, &SPOKEN.options[0]);
+            let accept = options.get(&SPOKEN, &SPOKEN.options[1]);
+            *data = format!("local _, options = ...\noptions.spoken = {{ close = {close}, accept = {accept} }}\n").into_bytes();
+        }
+        Some(files)
     } else {
         None
     };

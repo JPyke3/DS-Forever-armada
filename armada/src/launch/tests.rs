@@ -333,7 +333,7 @@ fn runs_the_arm64_game_and_applies_launch_preferences() {
         .is_err()
     );
     let performance = LaunchPreferences::read(&profile, &game.root).unwrap();
-    let mut command = proton_command(&runtime, &game, &prefix, None).unwrap();
+    let mut command = proton_command(&runtime, &game, &prefix, None, None).unwrap();
     performance.configure(&mut command, &game);
     let environment: std::collections::BTreeMap<_, _> = command.get_envs().collect();
     assert_eq!(
@@ -391,7 +391,7 @@ fn unsupported_regions_leave_the_game_untouched_until_a_native_region_is_chosen(
             code,
             selected,
             LaunchPreferences::default(),
-            true,
+            Some(Default::default()),
         )
     };
     for code in ["cn", " CN ", "unknown"] {
@@ -439,7 +439,7 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
         "tw",
         false,
         LaunchPreferences::default(),
-        true,
+        Some(Default::default()),
     )
     .unwrap();
     let prepared = fs::read(&config).unwrap();
@@ -463,7 +463,7 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
         "tw",
         false,
         LaunchPreferences::default(),
-        true,
+        Some(Default::default()),
     )
     .unwrap();
     assert_eq!(fs::read(&config).unwrap(), prepared);
@@ -473,7 +473,7 @@ fn bundled_assets_preserve_custom_config_and_enable_only_managed_addons() {
         "eu",
         true,
         LaunchPreferences::default(),
-        true,
+        Some(Default::default()),
     )
     .unwrap();
     assert!(
@@ -503,7 +503,7 @@ fn bundled_assets_keep_existing_ui_scale_settings() {
             "us",
             false,
             LaunchPreferences::default(),
-            true,
+            Some(Default::default()),
         )
         .unwrap();
         let prepared = fs::read_to_string(&config).unwrap();
@@ -534,7 +534,15 @@ fn launch_config_preserves_selected_account_identity_and_restores_managed_textur
         low_memory_graphics: true,
         ..LaunchPreferences::default()
     };
-    addons::prepare(&assets, &game, "us", false, launch, true).unwrap();
+    addons::prepare(
+        &assets,
+        &game,
+        "us",
+        false,
+        launch,
+        Some(Default::default()),
+    )
+    .unwrap();
     let reduced = fs::read_to_string(&config).unwrap();
     assert!(reduced.starts_with("\u{feff}SET accountName \"fixture@example.invalid\"\r\n"));
     assert!(!reduced.contains("accountList"));
@@ -554,7 +562,7 @@ fn launch_config_preserves_selected_account_identity_and_restores_managed_textur
         "us",
         false,
         LaunchPreferences::default(),
-        true,
+        Some(Default::default()),
     )
     .unwrap();
     let restored = fs::read_to_string(&config).unwrap();
@@ -659,7 +667,7 @@ fn legacy_window_presets_recover_before_the_saved_render_scale_is_applied() {
         ..normal
     };
     let prepare =
-        |preferences| addons::prepare(&assets, &game, "us", false, preferences, false).unwrap();
+        |preferences| addons::prepare(&assets, &game, "us", false, preferences, None).unwrap();
     prepare(LaunchPreferences::default());
     let original = format!(
         "SET RenderScale \"0.7\"\n{}",
@@ -721,7 +729,7 @@ fn render_scale_presets_reapply_after_runtime_changes_and_preserve_edits() {
         ..normal
     };
     let prepare =
-        |preferences| addons::prepare(&assets, &game, "us", false, preferences, false).unwrap();
+        |preferences| addons::prepare(&assets, &game, "us", false, preferences, None).unwrap();
     prepare(normal);
     let original = fs::read_to_string(&config).unwrap();
     prepare(preset);
@@ -756,7 +764,7 @@ fn render_scale_recovers_from_a_pending_apply_with_or_without_the_config_write()
         ..normal
     };
     let prepare =
-        |preferences| addons::prepare(&assets, &game, "us", false, preferences, false).unwrap();
+        |preferences| addons::prepare(&assets, &game, "us", false, preferences, None).unwrap();
     prepare(normal);
     let original = fs::read_to_string(&config).unwrap();
     let active = format!("SET RenderScale \"0.666667\"\n{original}");
@@ -1006,14 +1014,14 @@ fn enhancements_park_bundled_and_owned_addons_until_reenabled() {
     let fixture = Fixture::new();
     let game = fixture.game();
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    let prepare = |enabled| {
+    let prepare = |enabled: bool| {
         addons::prepare(
             &assets,
             &game,
             "us",
             false,
             LaunchPreferences::default(),
-            enabled,
+            enabled.then(Default::default),
         )
     };
     prepare(true).unwrap();
@@ -1103,14 +1111,14 @@ fn enhancements_keep_conflicting_copies_and_resume_restoration() {
     let fixture = Fixture::new();
     let game = fixture.game();
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    let prepare = |enabled| {
+    let prepare = |enabled: bool| {
         addons::prepare(
             &assets,
             &game,
             "us",
             false,
             LaunchPreferences::default(),
-            enabled,
+            enabled.then(Default::default),
         )
     };
     prepare(true).unwrap();
@@ -1158,14 +1166,14 @@ fn enhancements_leave_linked_addon_folders_alone() {
     let fixture = Fixture::new();
     let game = fixture.game();
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
-    let prepare = |enabled| {
+    let prepare = |enabled: bool| {
         addons::prepare(
             &assets,
             &game,
             "us",
             false,
             LaunchPreferences::default(),
-            enabled,
+            enabled.then(Default::default),
         )
     };
     prepare(true).unwrap();
@@ -1257,4 +1265,34 @@ fn companion_receives_the_status_path_and_mode_only_for_a_managed_vela_request()
                 .any(|(key, _)| key.to_string_lossy().starts_with("VELA_"))
         );
     }
+}
+
+#[test]
+fn play_applies_spoken_options_before_loading_interact() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let profile = fixture.path().join("settings.json");
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let prepare = || prepare_for_launch(&assets, &game, "us", false, &profile, true).unwrap();
+    let installed = game.flavor().join("Interface/AddOns/WowCompanionInteract");
+    let options = installed.join("SpokenOptions.lua");
+    prepare();
+    let toc = fs::read_to_string(installed.join("WowCompanionInteract.toc")).unwrap();
+    assert!(toc.contains("SpokenOptions.lua\nInteract.lua"));
+    assert!(
+        fs::read_to_string(&options)
+            .unwrap()
+            .contains("close = true, accept = false")
+    );
+    fs::write(
+        profile.with_file_name("addon-options.json"),
+        br#"{"spoken.stop_close":false,"spoken.stop_accept":true}"#,
+    )
+    .unwrap();
+    prepare();
+    assert!(
+        fs::read_to_string(&options)
+            .unwrap()
+            .contains("close = false, accept = true")
+    );
 }

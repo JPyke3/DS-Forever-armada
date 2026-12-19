@@ -18,7 +18,9 @@ use std::time::Duration;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
-use crate::launch::{Game, Settings, game_at};
+#[cfg(test)]
+use crate::launch::game_at;
+use crate::launch::{Game, OptionalAddon, Settings};
 
 pub(crate) use archive::Manifest;
 use archive::{Archive, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES, MAX_UNPACKED_BYTES};
@@ -32,17 +34,6 @@ pub(crate) use updates::{Release, fetch_release};
 pub(crate) use updates::{pick_release, version_compare};
 
 const IMPORT_OWNER: &str = "imported";
-
-pub(crate) fn game_for_log(log: &Path) -> Result<Game, String> {
-    let missing = "Select a valid WoW installation in the Respec launcher before changing add-ons.";
-    let flavor = log.ancestors().nth(2).ok_or(missing)?;
-    let root = flavor.parent().ok_or(missing)?;
-    let game = game_at(root)?.ok_or(missing)?;
-    if flavor.file_name() != game.flavor().file_name() || flavor.is_symlink() {
-        return Err(missing.into());
-    }
-    Ok(game)
-}
 
 #[derive(Debug)]
 pub(crate) struct Imported {
@@ -62,6 +53,7 @@ pub(crate) enum PackageState {
 pub(crate) struct Inventory {
     pub imports: Vec<Imported>,
     packages: BTreeMap<&'static str, PackageState>,
+    parked: BTreeSet<String>,
 }
 
 /// Per-add-on settings (the player's own choices, one key per add-on option). Lives beside the
@@ -115,11 +107,14 @@ impl Options {
 
 impl Inventory {
     pub(crate) fn read(game: &Game) -> io::Result<Self> {
+        let mut inventory = Self {
+            parked: Directory::parked_names(game.flavor())?,
+            ..Self::default()
+        };
         let Some(directory) = open_existing(game.flavor())? else {
-            return Ok(Self::default());
+            return Ok(inventory);
         };
         let index = directory.index()?;
-        let mut inventory = Self::default();
         for (key, names) in &index {
             if names.len() != 1 {
                 continue;
@@ -154,6 +149,30 @@ impl Inventory {
             .copied()
             .unwrap_or(PackageState::Missing)
     }
+
+    pub(crate) fn is_parked(&self, package: &Package) -> bool {
+        is_parked(package, &self.parked)
+    }
+}
+
+fn is_parked(package: &Package, parked: &BTreeSet<String>) -> bool {
+    package
+        .folders
+        .iter()
+        .any(|name| parked.contains(&fold(name)))
+        || (std::ptr::eq(package, &SPOKEN)
+            && SPOKEN_MODULES
+                .iter()
+                .any(|module| is_parked(module, parked)))
+}
+
+fn check_parked(flavor: &Path, package: &Package) -> io::Result<()> {
+    if is_parked(package, &Directory::parked_names(flavor)?) {
+        return Err(io::Error::other(
+            "Enable Respec enhancements in Settings and play once to restore the parked add-on folders.",
+        ));
+    }
+    Ok(())
 }
 
 fn open_existing(flavor: &Path) -> io::Result<Option<Directory>> {
@@ -230,6 +249,7 @@ impl Review {
     pub(crate) fn read(game: &Game, paths: Vec<PathBuf>) -> io::Result<Self> {
         let directory = Directory::open(game.flavor(), true)?;
         let mut existing: BTreeSet<_> = directory.index()?.into_keys().collect();
+        existing.extend(Directory::parked_names(game.flavor())?);
         let mut review = Self {
             stage: directory.stage()?,
             candidates: Vec::new(),
@@ -283,6 +303,13 @@ impl Review {
             .collect();
         let directory = self.stage.current(game.flavor())?;
         directory.lock()?;
+        let parked = Directory::parked_names(game.flavor())?;
+        if folders.iter().any(|(name, _)| parked.contains(&fold(name))) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "A reviewed add-on now conflicts with a parked folder. Review the ZIPs again.",
+            ));
+        }
         self.stage.publish(&directory, &folders, IMPORT_OWNER)
     }
 }
@@ -416,8 +443,34 @@ pub(crate) enum Removal {
     Managed(&'static Package),
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct AddonChange {
+    pub message: String,
+    pub preference: Option<(OptionalAddon, bool)>,
+}
+
+impl AddonChange {
+    pub(crate) fn new(message: String) -> Self {
+        Self {
+            message,
+            preference: None,
+        }
+    }
+
+    fn remember(mut self, game: &Game, package: &Package, enabled: bool) -> Self {
+        if let Some(preference) = package.preference {
+            self.preference = Some((preference, enabled));
+            if let Err(error) = Settings::remember_addon(game, preference, enabled) {
+                self.message.push(' ');
+                self.message.push_str(&error);
+            }
+        }
+        self
+    }
+}
+
 impl Removal {
-    pub(crate) fn remove(&self, game: &Game) -> Result<String, String> {
+    pub(crate) fn remove(&self, game: &Game) -> Result<AddonChange, String> {
         let directory = Directory::open(game.flavor(), false).map_err(|error| error.to_string())?;
         directory.lock().map_err(|error| error.to_string())?;
         let index = directory.index().map_err(|error| error.to_string())?;
@@ -426,13 +479,12 @@ impl Removal {
                 if protected(&fold(name))
                     || index.get(&fold(name)).map(Vec::as_slice) != Some(std::slice::from_ref(name))
                 {
-                    return Err(
-                        "The add-on folder changed. Refresh the Add-ons tab and try again.".into(),
-                    );
+                    return Err("The add-on folder changed. Reopen Add-ons and try again.".into());
                 }
                 BTreeMap::from([(name.clone(), IMPORT_OWNER.to_owned())])
             }
             Self::Managed(package) => {
+                check_parked(game.flavor(), package).map_err(|error| error.to_string())?;
                 let mut owned = Installed::read(package, &directory, &index).owned;
                 if !owned.is_empty() && std::ptr::eq(*package, &SPOKEN) {
                     for module in SPOKEN_MODULES {
@@ -449,18 +501,16 @@ impl Removal {
             .backup(&removals)
             .map_err(|error| error.to_string())?;
         let cap = directory.cap_backups().err().map(|error| error.to_string());
-        let mut message =
-            format!("Moved to Interface/AddOns/{backup}. Restart WoW to unload the add-on.");
+        drop(directory);
+        let mut message = format!("Moved to Interface/AddOns/{backup}.");
         if let Some(error) = cap {
             message.push_str(&format!(" Backups not capped. {error}"));
         }
-        if let Self::Managed(package) = self
-            && let Some(preference) = package.preference
-            && let Err(error) = Settings::remember_addon(game, preference, false)
-        {
-            message.push_str(&format!(" {error}"));
-        }
-        Ok(message)
+        let change = AddonChange::new(message);
+        Ok(match self {
+            Self::Managed(package) => change.remember(game, package, false),
+            Self::Imported(_) => change,
+        })
     }
 }
 
@@ -497,23 +547,21 @@ pub(crate) fn install_managed(
     game: &Game,
     package: &Package,
     cancel: &AtomicBool,
-) -> Result<String, String> {
+) -> Result<AddonChange, String> {
     if game.product != "wowf" {
         return Err("These packages are pinned for WoW Forever.".into());
     }
     match install_package(game.flavor(), package, cancel, &|_| {}) {
         Ok(true) => {
-            let mut message = format!("{} installed. Restart WoW to load it.", package.title);
-            if let Some(preference) = package.preference
-                && let Err(error) = Settings::remember_addon(game, preference, true)
-            {
-                message.push_str(&format!(" {error}"));
-            }
-            Ok(message)
+            Ok(AddonChange::new(format!("Installed {}.", package.title))
+                .remember(game, package, true))
         }
-        Ok(false) => Ok(format!("Existing {} folders were kept.", package.title)),
+        Ok(false) => Ok(AddonChange::new(format!(
+            "Existing {} folders were kept.",
+            package.title
+        ))),
         Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-            Ok("Add-on installation cancelled.".into())
+            Ok(AddonChange::new("Add-on installation cancelled.".into()))
         }
         Err(error) => Err(error.to_string()),
     }
@@ -525,6 +573,7 @@ fn install_package(
     cancel: &AtomicBool,
     progress: &impl Fn(&str),
 ) -> io::Result<bool> {
+    check_parked(flavor, package)?;
     let directory = Directory::open(flavor, true)?;
     if !Installed::read(package, &directory, &directory.index()?).installable(package) {
         return Ok(false);
@@ -538,6 +587,7 @@ fn install_package(
     let directory = stage.current(flavor)?;
     directory.lock()?;
     check_cancel(cancel)?;
+    check_parked(flavor, package)?;
     let installed = Installed::read(package, &directory, &directory.index()?);
     if !installed.installable(package) {
         return Ok(false);

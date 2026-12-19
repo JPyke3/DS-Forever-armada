@@ -14,6 +14,9 @@ fi
 if [[ -n ${APPIMAGE_TOUCH_HELPER:-} ]]; then
     APPIMAGE_TOUCH_HELPER=$(realpath -e -- "$APPIMAGE_TOUCH_HELPER")
 fi
+if [[ -n ${APPIMAGE_SESSION_HELPER:-} ]]; then
+    APPIMAGE_SESSION_HELPER=$(realpath -e -- "$APPIMAGE_SESSION_HELPER")
+fi
 if [[ -n ${APPIMAGE_RUST_BINARY:-} ]]; then
     APPIMAGE_RUST_BINARY=$(realpath -m -- "$APPIMAGE_RUST_BINARY")
 fi
@@ -83,16 +86,25 @@ for package in metadata["packages"]:
             shutil.copyfile(file, destination / name / file.name)
 (destination / "crates.txt").write_text("\n".join(sorted(notices)) + "\n")
 PYTHON
-if [[ -n ${APPIMAGE_TOUCH_HELPER:-} ]]; then
-    python3 - "$APPIMAGE_TOUCH_HELPER" <<'PY'
+check_windows_arm64() {
+    python3 - "$1" <<'PY'
 import sys
 from pathlib import Path
 
 data = Path(sys.argv[1]).read_bytes()
 pe = int.from_bytes(data[60:64], "little")
 if data[:2] != b"MZ" or data[pe:pe + 6] != b"PE\0\0\x64\xaa" or data[pe + 24:pe + 26] != b"\x0b\x02":
-    sys.exit("APPIMAGE_TOUCH_HELPER must be an ARM64 Windows executable.")
+    sys.exit("Expected an ARM64 Windows executable.")
 PY
+}
+if [[ -n ${APPIMAGE_SESSION_HELPER:-} ]]; then
+    check_windows_arm64 "$APPIMAGE_SESSION_HELPER"
+    install -Dm644 "$APPIMAGE_SESSION_HELPER" "$app/armada/battlenet/wow-session-bridge.exe"
+    install -m644 armada/battlenet/{signin,browser,bgs,urls,wire}.py "$app/armada/battlenet/"
+    install -m644 armada/battlenet/bridge/LICENSE.scuffle "$app/notices/"
+fi
+if [[ -n ${APPIMAGE_TOUCH_HELPER:-} ]]; then
+    check_windows_arm64 "$APPIMAGE_TOUCH_HELPER"
     install -Dm644 "$APPIMAGE_TOUCH_HELPER" "$app/armada/touch/post.exe"
 fi
 if [[ -n ${APPIMAGE_CASC_HELPER:-} ]]; then

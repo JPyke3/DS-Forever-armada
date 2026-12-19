@@ -385,3 +385,40 @@ fn managed_repair_preserves_matching_external_folders() {
     assert!(Removal::Managed(package).remove(&game).is_err());
     assert!(path.is_dir());
 }
+
+#[test]
+fn managed_folders_remain_protected_until_play_restores_parked_addons() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = game(temp.path());
+    let interface = game.flavor().join("Interface");
+    let parked = interface.join(".dsf-disabled-addons/foreversmartgraphics");
+    let active = interface.join("AddOns/ForeverSmartGraphics");
+    fs::create_dir_all(&parked).unwrap();
+    fs::write(parked.join(".dsf-addon-owner"), "foreversmartgraphics").unwrap();
+    fs::write(parked.join("settings.lua"), "original").unwrap();
+
+    assert!(Inventory::read(&game).unwrap().is_parked(&SMART_GRAPHICS));
+    let retry = AtomicBool::new(false);
+    assert!(
+        install_package(game.flavor(), &SMART_GRAPHICS, &retry, &|_| {
+            panic!("the parked add-on must not reach download")
+        })
+        .is_err()
+    );
+    assert!(!active.exists());
+
+    fs::create_dir_all(&active).unwrap();
+    fs::write(active.join(".dsf-addon-owner"), "foreversmartgraphics").unwrap();
+    assert!(Removal::Managed(&SMART_GRAPHICS).remove(&game).is_err());
+    assert!(active.is_dir());
+    assert_eq!(
+        fs::read_to_string(parked.join("settings.lua")).unwrap(),
+        "original"
+    );
+
+    fs::remove_dir_all(&active).unwrap();
+    reconcile_launch_addons(game.flavor(), &BTreeSet::new(), true).unwrap();
+    let inventory = Inventory::read(&game).unwrap();
+    assert!(!inventory.is_parked(&SMART_GRAPHICS));
+    assert_eq!(inventory.package(&SMART_GRAPHICS), PackageState::Owned);
+}

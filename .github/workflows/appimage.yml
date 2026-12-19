@@ -18,6 +18,8 @@ jobs:
       - name: Test
         run: |
           /usr/bin/python3 -m unittest discover -s armada/harvest -p 'test_*.py' -v
+          python3 -B -m unittest discover -s armada/battlenet/tests
+          armada/battlenet/bridge/test.sh
           luajit armada/tests/spellbook-gesture.lua
           luajit armada/tests/spellbook-save.lua
           luajit armada/tests/macros.lua
@@ -51,6 +53,8 @@ jobs:
           fi
           armada/build-casc.sh "$RUNNER_TEMP/respec-casc-read"
           bash armada/touch/build-post.sh "$RUNNER_TEMP/post.exe"
+          armada/battlenet/build.sh "$RUNNER_TEMP/wow-session-bridge.exe"
+          APPIMAGE_SESSION_HELPER="$RUNNER_TEMP/wow-session-bridge.exe" \
           APPIMAGE_CASC_HELPER="$RUNNER_TEMP/respec-casc-read" APPIMAGE_TOUCH_HELPER="$RUNNER_TEMP/post.exe" \
             armada/build.sh dist/Respec-Forever-aarch64.AppImage
           version=$(APPIMAGE_EXTRACT_AND_RUN=1 dist/Respec-Forever-aarch64.AppImage --version)
