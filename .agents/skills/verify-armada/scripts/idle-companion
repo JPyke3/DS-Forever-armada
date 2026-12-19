@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${ARMADA_SURFACE:-} != companion || ${ARMADA_GAME_FLAVOR:-} != */verify-armada.*/game/_forever_ ]]; then
+    echo 'Run inside a disposable verify-armada companion session.' >&2
+    exit 2
+fi
+armada-ui doctor
+xdotool windowfocus "$(armada-ui window)"
+armada-ui resize 1240 1080
+log="$ARMADA_GAME_FLAVOR/Logs/General.log"
+fixture="$(realpath "$(dirname "$0")/../fixtures/world.log")"
+cd "$ARMADA_EVIDENCE"
+capture() {
+    sleep 1
+    armada-ui snapshot "$1"
+}
+capture idle
+xdotool key --delay 140 Down Return Home Escape
+capture idle-input
+compare -metric AE idle.png idle-input.png null: 2>/dev/null
+contrast=$(convert idle.png -crop 300x300+470+390 +repage -colorspace gray -format '%[fx:standard_deviation]' info:)
+LC_ALL=C awk -v value="$contrast" 'BEGIN {exit !(value > 0.025 && value < 0.21)}'
+await_screen() {
+    local shot=$1 header
+    for attempt in {1..6}; do
+        capture "$shot"
+        if [[ $shot == logout ]]; then
+            if compare -metric AE idle.png "$shot.png" null: 2>/dev/null; then return; fi
+        else
+            header=$(convert "$shot.png" -crop 325x110+0+0 +repage -colorspace gray -format '%[fx:standard_deviation]' info:)
+            if LC_ALL=C awk -v value="$header" 'BEGIN {exit !(value > 0.04)}'; then return; fi
+        fi
+    done
+    echo "Unexpected $shot image in $ARMADA_EVIDENCE" >&2
+    return 1
+}
+cat "$fixture" >> "$log"
+await_screen world
+printf '%s\n' '[N][Lua] WCB1|7|1/1|{"type":"bye"}' >> "$log"
+await_screen logout
+cat "$fixture" >> "$log"
+await_screen reentry
+echo 'The logo stayed still, returned on logout and cleared on both world entries.'

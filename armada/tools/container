@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+repo=$(pwd -P)
+name=${RESPEC_CONTAINER:-respec-pregame}
+if ! podman container exists "$name"; then
+    podman create --name "$name" --security-opt label=disable \
+        -v "$repo:/src" -w /src -e CARGO_TARGET_DIR=/build \
+        -e PATH=/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        docker.io/library/debian:bookworm-slim sleep infinity >/dev/null
+fi
+source_dir=$(podman inspect --type container --format '{{range .Mounts}}{{if eq .Destination "/src"}}{{.Source}}{{end}}{{end}}' "$name")
+if [[ $source_dir != "$repo" ]]; then
+    echo "$name uses a different checkout. Set RESPEC_CONTAINER to a new name." >&2
+    exit 1
+fi
+podman start "$name" >/dev/null
+if [[ ${1:-} == setup ]]; then shift; fi
+podman exec "$name" bash -ec '
+    exec 9>/var/lock/respec-build-setup
+    flock 9
+    if ! sha256sum --check --status /root/.respec-setup 2>/dev/null; then
+        armada/tools/container-setup
+        sha256sum armada/tools/container-setup >/root/.respec-setup
+    fi
+'
+case ${1:-} in
+    "") set -- rustc --version ;;
+    build) shift; set -- cargo build --locked --manifest-path armada/Cargo.toml "$@" ;;
+    test) shift; set -- bash -ec '
+        armada/battlenet/bridge/test.sh
+        python3 -B -m unittest discover -s armada/battlenet/tests
+        RUST_TEST_THREADS=1 cargo test --locked --manifest-path armada/Cargo.toml "$@"
+    ' test "$@" ;;
+    package) shift; set -- armada/tools/container-package "$@" ;;
+    verify-package) set -- bash -ec '
+        image=/src/dist/Respec-Forever-pregame-release-aarch64.AppImage
+        sha256sum -c "$image.sha256"
+        scratch=$(mktemp -d)
+        trap "rm -rf -- $scratch" EXIT
+        (cd "$scratch" && "$image" --appimage-extract >/dev/null)
+        export ICED_BACKEND=tiny-skia ARMADA_BINARY="$scratch/squashfs-root/AppRun"
+        export XDG_STATE_HOME=/src/dist/verification
+        export https_proxy=http://127.0.0.1:1 http_proxy=http://127.0.0.1:1
+        SteamGameId=1234 GAMESCOPE_WAYLAND_DISPLAY=fixture no_proxy= NO_PROXY= .agents/skills/verify-armada/scripts/session launcher-forever prelaunch offline
+        export no_proxy=blz-contentstack-images.akamaized.net,forge.akamaized.net,render.worldofwarcraft.com
+        .agents/skills/verify-armada/scripts/session launcher-forever prelaunch
+        .agents/skills/verify-armada/scripts/session companion idle-companion
+    ' ;;
+    verify) shift; set -- env ICED_BACKEND=tiny-skia ARMADA_BINARY=/build/debug/respec \
+        XDG_STATE_HOME=/src/dist/verification .agents/skills/verify-armada/scripts/session "$@" ;;
+esac
+flags=(-i)
+if [[ -t 0 && -t 1 ]]; then flags+=(-t); fi
+exec podman exec "${flags[@]}" -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-5}" "$name" "$@"

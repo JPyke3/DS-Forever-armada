@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $(uname -m) != aarch64 ]]; then
+    echo 'Run packaging on an AArch64 Linux host.' >&2
+    exit 1
+fi
+case ${1:-release} in
+    debug) profile=debug; options=() ;;
+    release) profile=release; options=(--release) ;;
+    *) echo 'Usage: armada/tools/container package [debug|release]' >&2; exit 2 ;;
+esac
+cargo build --locked --manifest-path armada/Cargo.toml "${options[@]}"
+export APPIMAGE_RUST_BINARY="/build/$profile/respec"
+export APPIMAGE_TOUCH_HELPER=/build/post.exe
+export APPIMAGE_SESSION_HELPER=/build/wow-session-bridge.exe
+export APPIMAGE_CASC_HELPER=/build/respec-casc-read
+export APPIMAGE_RUNTIME_AARCH64=/build/runtime-aarch64
+if ! sha256sum --check --status /build/casc.inputs 2>/dev/null || [[ ! -x $APPIMAGE_CASC_HELPER ]]; then
+    armada/build-casc.sh "$APPIMAGE_CASC_HELPER"
+    sha256sum armada/build-casc.sh armada/harvest/{build-native.sh,patch-casclib.py,casc-read.cpp} >/build/casc.inputs
+fi
+bash armada/touch/build-post.sh "$APPIMAGE_TOUCH_HELPER"
+armada/battlenet/build.sh "$APPIMAGE_SESSION_HELPER"
+if [[ ! -s $APPIMAGE_RUNTIME_AARCH64 || ! -s $APPIMAGE_RUNTIME_AARCH64.LICENSE ]]; then
+    curl -fsSL --retry 3 --proto '=https' -o "$APPIMAGE_RUNTIME_AARCH64.tmp" \
+        https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64
+    curl -fsSL --retry 3 --proto '=https' -o "$APPIMAGE_RUNTIME_AARCH64.LICENSE" \
+        https://raw.githubusercontent.com/AppImage/type2-runtime/dd6cebedcbddde9c82f89b011e8e1d40b6e43868/LICENSE
+    mv "$APPIMAGE_RUNTIME_AARCH64.tmp" "$APPIMAGE_RUNTIME_AARCH64"
+fi
+image=dist/Respec-Forever-pregame-$profile-aarch64.AppImage
+armada/build.sh "$image"
+APPIMAGE_EXTRACT_AND_RUN=1 "$image" --version
+sha256sum "$image" | tee "$image.sha256"
