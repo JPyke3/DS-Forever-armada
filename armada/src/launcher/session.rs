@@ -397,11 +397,12 @@ pub(super) fn setup(
             &paths.settings(),
             preparation.enhancements,
         )?;
-        if preparation.enhancements && game.product == "wowf" {
+        if game.product == "wowf" {
             if let Err(error) = crate::dependencies::install_dependencies(
                 game.flavor(),
                 settings.polestar,
                 settings.smart_graphics,
+                preparation.enhancements,
                 cancel,
                 &progress,
             ) {

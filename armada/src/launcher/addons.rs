@@ -10,7 +10,7 @@ use crate::dependencies::{
     AddonChange, Inventory, Options, PACKAGES, Package, PackageState, Release, Removal, Review,
     SPOKEN, SPOKEN_MODULES, fetch_release, install_managed,
 };
-use crate::launch::{EnhancementSlot, Game, OptionalAddon, Settings};
+use crate::launch::{Game, OptionalAddon, Settings};
 use crate::localization::tr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +115,6 @@ pub(super) struct Manager {
     pub(super) phase: Phase,
     pub(super) issue: Option<String>,
     pub(super) feedback: Option<String>,
-    pub(super) enhancements: bool,
     ticket: Ticket,
     preferred: Option<Command>,
     managed: bool,
@@ -130,7 +129,6 @@ impl Manager {
     pub(super) fn new(
         game: &Game,
         options_path: PathBuf,
-        enhancements: bool,
         launch_addons: LaunchAddons,
         session: u64,
         session_lock: Result<std::fs::File, String>,
@@ -151,7 +149,6 @@ impl Manager {
             },
             preferred: None,
             managed: game.product == "wowf",
-            enhancements,
             inventory: Inventory::default(),
             issue: None,
             feedback,
@@ -266,7 +263,7 @@ impl Manager {
                 let mut controls = Vec::new();
                 if let Some(package) = item.package() {
                     let status = self.inventory.package(package);
-                    if self.enhancements && !self.inventory.is_parked(package) {
+                    if !self.inventory.is_parked(package) {
                         if matches!(
                             status,
                             PackageState::Missing
@@ -397,9 +394,7 @@ impl Manager {
                     return format!("{} {}", tr("Update available"), release.version);
                 }
                 match state {
-                    PackageState::Missing
-                        if self.enhancements && self.launch_addons.scheduled(package) =>
-                    {
+                    PackageState::Missing if self.launch_addons.scheduled(package) => {
                         tr("Installs at launch").to_owned()
                     }
                     PackageState::Missing => size(package.size),
@@ -431,7 +426,7 @@ impl Manager {
             .filter(|_| complete(self.inventory.package(package)))
     }
 
-    pub(super) fn details(&self, item: Item, slot: EnhancementSlot) -> Vec<String> {
+    pub(super) fn details(&self, item: Item) -> Vec<String> {
         if let Some(package) = item.package() {
             let status = self.inventory.package(package);
             let installed = match status {
@@ -453,12 +448,7 @@ impl Manager {
                 details.push(release.notice(package));
             }
             if self.inventory.is_parked(package) {
-                details.push(tr(match slot {
-                    EnhancementSlot::Single => "Turn on Respec enhancements in Settings > Experimental and play once to restore parked add-ons.",
-                    EnhancementSlot::Dual => "Enable Respec enhancements in Settings and play once to restore parked add-ons.",
-                }).to_owned());
-            } else if !self.enhancements {
-                details.push(tr(slot.addon_hint()).to_owned());
+                details.push(tr("Play once to restore the parked add-on folders.").to_owned());
             }
             return details;
         }
@@ -827,7 +817,6 @@ mod tests {
         let manager = Manager::new(
             &game,
             temp.path().join("options.json"),
-            true,
             LaunchAddons::default(),
             1,
             Ok(tempfile::tempfile().unwrap()),
@@ -849,7 +838,6 @@ mod tests {
         let manager = Manager::new(
             &game,
             temp.path().join("options.json"),
-            true,
             LaunchAddons::default(),
             1,
             Ok(tempfile::tempfile().unwrap()),
@@ -891,7 +879,6 @@ mod tests {
         let mut manager = Manager::new(
             &game,
             temp.path().join("options.json"),
-            true,
             LaunchAddons::default(),
             1,
             Ok(tempfile::tempfile().unwrap()),
@@ -928,7 +915,6 @@ mod tests {
         let mut manager = Manager::new(
             &game,
             temp.path().join("options.json"),
-            true,
             LaunchAddons::default(),
             2,
             Ok(tempfile::tempfile().unwrap()),
@@ -966,7 +952,6 @@ mod tests {
         let mut manager = Manager::new(
             &game,
             temp.path().join("options.json"),
-            false,
             LaunchAddons::default(),
             1,
             Ok(tempfile::tempfile().unwrap()),
@@ -997,7 +982,6 @@ mod tests {
         let mut manager = Manager::new(
             &game,
             temp.path().join("options.json"),
-            true,
             LaunchAddons {
                 polestar: true,
                 smart_graphics: false,
@@ -1005,9 +989,13 @@ mod tests {
             1,
             Ok(tempfile::tempfile().unwrap()),
         );
-        let open = manager.controls().into_iter()
-            .find(|control| matches!(control.input.command, Command::Open(item) if item.package().is_some_and(|package| package.title == "Polestar")))
-            .unwrap().input;
+        let open = manager
+            .controls()
+            .into_iter()
+            .find(|control| control.label == "Polestar")
+            .unwrap();
+        assert_eq!(open.value.as_deref(), Some("Installs at launch"));
+        let open = open.input;
         let _ = manager.activate(open.command, &game);
         assert!(command(&manager, Command::Install).is_some());
         assert!(command(&manager, Command::SkipLaunchInstall).is_some());

@@ -265,20 +265,18 @@ pub(super) fn entries(launcher: &Launcher) -> Vec<Entry<'_>> {
                 })
                 .collect();
             if launcher.region.is_some() {
-                if launcher.enhancements {
-                    entries.extend([
-                        toggle(
-                            "Install the Polestar quest guide",
-                            Action::Polestar,
-                            launcher.polestar,
-                        ),
-                        toggle(
-                            "Install Forever Smart Graphics",
-                            Action::SmartGraphics,
-                            launcher.smart_graphics,
-                        ),
-                    ]);
-                }
+                entries.extend([
+                    toggle(
+                        "Install the Polestar quest guide",
+                        Action::Polestar,
+                        launcher.polestar,
+                    ),
+                    toggle(
+                        "Install Forever Smart Graphics",
+                        Action::SmartGraphics,
+                        launcher.smart_graphics,
+                    ),
+                ]);
                 entries.extend([entry(Action::Install), entry(Action::Choose)]);
             }
             entries.push(entry(Action::ExitLauncher));

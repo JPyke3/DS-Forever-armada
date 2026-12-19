@@ -307,25 +307,13 @@ fn vela_mode_defaults_off_and_survives_other_graphics_changes() {
         smart_graphics: false,
     };
     settings.write(&path).unwrap();
-    let read = || LaunchPreferences::read(&path, &game.root, EnhancementSlot::Dual).unwrap();
+    let read = || LaunchPreferences::read(&path, &game.root).unwrap();
     assert!(read().selected(LaunchChoice::Vela(vela::Mode::Off)));
     let proton = fixture.path().join("Selected Proton");
     Settings::set_proton_directory(&path, Some(&proton)).unwrap();
     for mode in [vela::Mode::Enhance, vela::Mode::Cunny, vela::Mode::Off] {
-        LaunchPreferences::update(
-            &path,
-            &game.root,
-            EnhancementSlot::Dual,
-            LaunchChoice::Vela(mode),
-        )
-        .unwrap();
-        LaunchPreferences::update(
-            &path,
-            &game.root,
-            EnhancementSlot::Dual,
-            LaunchChoice::RecommendedGraphics,
-        )
-        .unwrap();
+        LaunchPreferences::update(&path, &game.root, LaunchChoice::Vela(mode)).unwrap();
+        LaunchPreferences::update(&path, &game.root, LaunchChoice::RecommendedGraphics).unwrap();
         settings.write(&path).unwrap();
         assert!(read().selected(LaunchChoice::Vela(mode)));
         assert_eq!(read().frame_limit, Some(30));
@@ -370,17 +358,10 @@ fn runs_the_arm64_game_and_applies_launch_preferences() {
     }
     .write(&profile)
     .unwrap();
+    LaunchPreferences::update(&profile, &game.root, LaunchChoice::FrameLimit(Some(0))).unwrap();
     LaunchPreferences::update(
         &profile,
         &game.root,
-        EnhancementSlot::Dual,
-        LaunchChoice::FrameLimit(Some(0)),
-    )
-    .unwrap();
-    LaunchPreferences::update(
-        &profile,
-        &game.root,
-        EnhancementSlot::Dual,
         LaunchChoice::VideoMemoryLimit(Some(3072)),
     )
     .unwrap();
@@ -388,12 +369,11 @@ fn runs_the_arm64_game_and_applies_launch_preferences() {
         LaunchPreferences::update(
             &profile,
             Path::new("/other game"),
-            EnhancementSlot::Dual,
             LaunchChoice::FrameLimit(Some(60)),
         )
         .is_err()
     );
-    let performance = LaunchPreferences::read(&profile, &game.root, EnhancementSlot::Dual).unwrap();
+    let performance = LaunchPreferences::read(&profile, &game.root).unwrap();
     let mut command = proton_command(&runtime, &game, &prefix, None, None).unwrap();
     performance.configure(&mut command, &game);
     let environment: std::collections::BTreeMap<_, _> = command.get_envs().collect();
@@ -653,7 +633,6 @@ fn render_scale_presets_keep_the_native_window_and_restore_normalized_scales() {
         LaunchPreferences::update(
             &profile,
             &game.root,
-            EnhancementSlot::Dual,
             LaunchChoice::GameResolution(resolution),
         )
         .unwrap();
@@ -701,15 +680,9 @@ fn render_scale_presets_keep_the_native_window_and_restore_normalized_scales() {
     prepare();
     assert_eq!(fs::read(&config).unwrap(), original);
     assert!(!journal.exists());
-    LaunchPreferences::update(
-        &profile,
-        &game.root,
-        EnhancementSlot::Dual,
-        LaunchChoice::RecommendedGraphics,
-    )
-    .unwrap();
+    LaunchPreferences::update(&profile, &game.root, LaunchChoice::RecommendedGraphics).unwrap();
     assert_eq!(
-        LaunchPreferences::read(&profile, &game.root, EnhancementSlot::Dual)
+        LaunchPreferences::read(&profile, &game.root)
             .unwrap()
             .game_resolution,
         Some(GameResolution::Default)
@@ -900,13 +873,7 @@ fn smart_mode_sets_the_frame_limit_aside_without_forgetting_it() {
     }
     .write(&profile)
     .unwrap();
-    LaunchPreferences::update(
-        &profile,
-        &game.root,
-        EnhancementSlot::Dual,
-        LaunchChoice::FrameLimit(Some(40)),
-    )
-    .unwrap();
+    LaunchPreferences::update(&profile, &game.root, LaunchChoice::FrameLimit(Some(40))).unwrap();
     LaunchPreferences::note_smart_mode(&profile, &game.root, true).unwrap();
     let saved = fs::read(&profile).unwrap();
     assert_eq!(
@@ -914,7 +881,7 @@ fn smart_mode_sets_the_frame_limit_aside_without_forgetting_it() {
         false
     );
     assert_eq!(fs::read(&profile).unwrap(), saved);
-    let waiting = LaunchPreferences::read(&profile, &game.root, EnhancementSlot::Dual).unwrap();
+    let waiting = LaunchPreferences::read(&profile, &game.root).unwrap();
     assert!(!waiting.frame_limit_aside);
     assert_eq!(waiting.frame_limit, Some(40));
 
@@ -925,7 +892,7 @@ fn smart_mode_sets_the_frame_limit_aside_without_forgetting_it() {
         b"## Interface: 11507\n",
     )
     .unwrap();
-    let aside = LaunchPreferences::read(&profile, &game.root, EnhancementSlot::Dual).unwrap();
+    let aside = LaunchPreferences::read(&profile, &game.root).unwrap();
     assert!(aside.frame_limit_aside);
     let mut command = Command::new("true");
     aside.configure(&mut command, &game);
@@ -938,7 +905,7 @@ fn smart_mode_sets_the_frame_limit_aside_without_forgetting_it() {
         b"ForeverSmartGraphics: disabled\r\n",
     )
     .unwrap();
-    let limited = LaunchPreferences::read(&profile, &game.root, EnhancementSlot::Dual).unwrap();
+    let limited = LaunchPreferences::read(&profile, &game.root).unwrap();
     assert!(!limited.frame_limit_aside);
     let mut command = Command::new("true");
     limited.configure(&mut command, &game);
@@ -951,12 +918,12 @@ fn smart_mode_sets_the_frame_limit_aside_without_forgetting_it() {
     );
 
     LaunchPreferences::note_smart_mode(&profile, &game.root, false).unwrap();
-    let restored = LaunchPreferences::read(&profile, &game.root, EnhancementSlot::Dual).unwrap();
+    let restored = LaunchPreferences::read(&profile, &game.root).unwrap();
     assert!(!restored.frame_limit_aside);
     assert_eq!(restored.frame_limit, Some(40));
     assert!(LaunchPreferences::note_smart_mode(&profile, Path::new("/other game"), true).is_ok());
     assert_eq!(
-        LaunchPreferences::read(&profile, &game.root, EnhancementSlot::Dual)
+        LaunchPreferences::read(&profile, &game.root)
             .unwrap()
             .frame_limit,
         Some(40)
@@ -964,7 +931,7 @@ fn smart_mode_sets_the_frame_limit_aside_without_forgetting_it() {
 }
 
 #[test]
-fn display_preference_controls_addon_parking_and_the_smart_frame_limit() {
+fn launch_uses_the_smart_frame_limit_after_restoring_the_addon_with_enhancements_off() {
     let fixture = Fixture::new();
     let game = fixture.game();
     let path = fixture.path().join("settings.json");
@@ -972,7 +939,6 @@ fn display_preference_controls_addon_parking_and_the_smart_frame_limit() {
         &path,
         serde_json::json!({
             "game_root": game.root,
-            "enhancements": true,
             "frame_limit": 40,
             "smart_mode": true,
         })
@@ -981,52 +947,38 @@ fn display_preference_controls_addon_parking_and_the_smart_frame_limit() {
     .unwrap();
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
     let active = game.flavor().join("Interface/AddOns");
-    let addon = active.join("ForeverSmartGraphics");
-    fs::create_dir_all(&addon).unwrap();
-    fs::write(addon.join(".dsf-addon-owner"), "foreversmartgraphics").unwrap();
+    let parked = game
+        .flavor()
+        .join("Interface/.dsf-disabled-addons/foreversmartgraphics");
+    fs::create_dir_all(&parked).unwrap();
+    fs::write(parked.join(".dsf-addon-owner"), "foreversmartgraphics").unwrap();
     fs::write(
-        addon.join("ForeverSmartGraphics.toc"),
+        parked.join("ForeverSmartGraphics.toc"),
         "## Interface: 11507",
     )
     .unwrap();
 
-    let read = |slot| LaunchPreferences::read(&path, &game.root, slot).unwrap();
-    let prepare = |slot: EnhancementSlot| {
-        prepare_for_launch(&assets, &game, "us", false, &path, slot.read(&path)).unwrap()
-    };
-    let single = EnhancementSlot::Single;
-    let dual = EnhancementSlot::Dual;
-    assert_eq!(
-        read(dual).frame_limit_note(),
-        Some("Frame limit: set aside while smart mode is on")
-    );
-    assert_eq!(read(single).frame_limit_note(), None);
-    assert_eq!(prepare(single).frame_limit_note(), None);
-    assert!(!addon.exists());
-    assert!(!active.join("WowCompanion").exists());
-
-    single.save(&path, true).unwrap();
-    let preferences = prepare(single);
-    assert_eq!(
-        preferences.frame_limit_note(),
-        read(dual).frame_limit_note()
-    );
-    assert!(preferences.frame_limit_aside);
-    assert!(addon.is_dir());
-    assert!(active.join("WowCompanion").is_dir());
-
-    single.save(&path, false).unwrap();
-    assert!(prepare(dual).frame_limit_aside);
-    let preferences = prepare(single);
-    let mut command = Command::new("true");
-    preferences.configure(&mut command, &game);
-    assert!(
-        command
-            .get_envs()
-            .any(|(key, value)| { key == "DXVK_FRAME_RATE" && value == Some(OsStr::new("40")) })
-    );
-    assert!(!addon.exists());
-    assert!(!active.join("WowCompanion").exists());
+    let read = || LaunchPreferences::read(&path, &game.root).unwrap();
+    assert!(!read().frame_limit_aside);
+    for enhancements in [false, false, true, false] {
+        let preferences =
+            prepare_for_launch(&assets, &game, "us", false, &path, enhancements).unwrap();
+        assert_eq!(
+            preferences.frame_limit_note(),
+            Some("Frame limit: set aside while smart mode is on")
+        );
+        assert!(read().frame_limit_aside);
+        let mut command = Command::new("true");
+        preferences.configure(&mut command, &game);
+        assert!(command.get_envs().all(|(key, _)| key != "DXVK_FRAME_RATE"));
+        assert!(!parked.exists());
+        assert!(
+            active
+                .join("foreversmartgraphics/ForeverSmartGraphics.toc")
+                .is_file()
+        );
+        assert_eq!(active.join("WowCompanion").is_dir(), enhancements);
+    }
 }
 
 #[test]
@@ -1063,18 +1015,12 @@ fn recommended_graphics_keeps_the_cap_with_smart_mode_and_applies_config_once() 
     )
     .unwrap();
     assert!(
-        LaunchPreferences::read(&profile, &game.root, EnhancementSlot::Dual)
+        LaunchPreferences::read(&profile, &game.root)
             .unwrap()
             .frame_limit_aside
     );
 
-    LaunchPreferences::update(
-        &profile,
-        &game.root,
-        EnhancementSlot::Dual,
-        LaunchChoice::RecommendedGraphics,
-    )
-    .unwrap();
+    LaunchPreferences::update(&profile, &game.root, LaunchChoice::RecommendedGraphics).unwrap();
     assert!(prepare_for_launch(fixture.path(), &game, "eu", false, &profile, true).is_err());
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
     let launch = prepare_for_launch(&assets, &game, "eu", false, &profile, true).unwrap();
@@ -1107,13 +1053,9 @@ fn recommended_graphics_keeps_the_cap_with_smart_mode_and_applies_config_once() 
     assert!(next.frame_limit_with_smart);
     assert_eq!(fs::read_to_string(&config).unwrap(), manual_resample);
 
-    let manual = LaunchPreferences::update(
-        &profile,
-        &game.root,
-        EnhancementSlot::Dual,
-        LaunchChoice::FrameLimit(Some(60)),
-    )
-    .unwrap();
+    let manual =
+        LaunchPreferences::update(&profile, &game.root, LaunchChoice::FrameLimit(Some(60)))
+            .unwrap();
     assert!(manual.frame_limit_aside);
     assert!(manual.low_memory_graphics);
     assert_eq!(manual.video_memory_limit, Some(3072));
@@ -1136,13 +1078,8 @@ fn reticle_tooltip_defaults_on_and_tracks_the_saved_choice_at_launch() {
 
     for choice in [None, Some(false), Some(true)] {
         if let Some(on) = choice {
-            LaunchPreferences::update(
-                &profile,
-                &game.root,
-                EnhancementSlot::Dual,
-                LaunchChoice::ReticleTooltip(on),
-            )
-            .unwrap();
+            LaunchPreferences::update(&profile, &game.root, LaunchChoice::ReticleTooltip(on))
+                .unwrap();
         }
         let on = choice.unwrap_or(true);
         let launch = prepare_for_launch(&assets, &game, "us", false, &profile, true).unwrap();
@@ -1164,7 +1101,7 @@ fn reticle_tooltip_defaults_on_and_tracks_the_saved_choice_at_launch() {
 }
 
 #[test]
-fn enhancements_park_bundled_and_owned_addons_until_reenabled() {
+fn enhancements_park_only_bundled_addons_and_restore_legacy_catalog_folders() {
     let fixture = Fixture::new();
     let game = fixture.game();
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
@@ -1188,11 +1125,17 @@ fn enhancements_park_bundled_and_owned_addons_until_reenabled() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert!(bundled.iter().any(|name| name == "WowCompanion"));
-    let owned = ["QuestieDB", "ForeverSmartGraphics", "Polestar"];
-    for name in owned {
+    let owned = [
+        ("QuestieDB", "questiedb"),
+        ("ForeverSmartGraphics", "foreversmartgraphics"),
+        ("Polestar", "polestar"),
+        ("Spoken_Quests", "spoken"),
+        ("SpokenQuestsAudioShared", "spokenquestsaudioalliance"),
+    ];
+    for (name, owner) in owned {
         let path = active.join(name);
         fs::create_dir(&path).unwrap();
-        fs::write(path.join(".dsf-addon-owner"), name.to_ascii_lowercase()).unwrap();
+        fs::write(path.join(".dsf-addon-owner"), owner).unwrap();
         fs::write(path.join("keep.lua"), name).unwrap();
     }
     for (name, owner) in [("Polestar_Nav", None), ("UserAddon", Some("imported"))] {
@@ -1218,21 +1161,45 @@ fn enhancements_park_bundled_and_owned_addons_until_reenabled() {
     )
     .unwrap();
 
-    // A previous run stopped after moving only the first folder.
     fs::create_dir(&parked).unwrap();
-    fs::rename(active.join("WowCompanion"), parked.join("WowCompanion")).unwrap();
+    for name in [
+        "WowCompanion",
+        "Polestar",
+        "Spoken_Quests",
+        "SpokenQuestsAudioShared",
+        "QuestieDB",
+    ] {
+        fs::rename(active.join(name), parked.join(name)).unwrap();
+    }
+    let imported = parked.join("Manners");
+    fs::create_dir(&imported).unwrap();
+    fs::write(imported.join(".dsf-addon-owner"), "imported").unwrap();
+    let sparkles = parked.join("ForeverLootSparkles");
+    let marker = fixture.path().join("sparkles-owner");
+    fs::create_dir(&sparkles).unwrap();
+    fs::write(&marker, "foreverlootsparkles").unwrap();
+    symlink(marker, sparkles.join(".dsf-addon-owner")).unwrap();
+    fs::create_dir(parked.join("QuestTrail")).unwrap();
+    let linked = fixture.path().join("external");
+    fs::create_dir(&linked).unwrap();
+    fs::write(linked.join(".dsf-addon-owner"), "levelsmith").unwrap();
+    symlink(linked, parked.join("LevelSmith")).unwrap();
     for _ in 0..2 {
         prepare(false).unwrap();
         for name in &bundled {
             assert!(!active.join(name).exists());
             assert!(parked.join(name).is_dir());
         }
-        for name in owned {
-            assert!(!active.join(name).exists());
+        for (name, _) in owned {
+            assert!(!parked.join(name).exists());
             assert_eq!(
-                fs::read_to_string(parked.join(name).join("keep.lua")).unwrap(),
+                fs::read_to_string(active.join(name).join("keep.lua")).unwrap(),
                 name
             );
+        }
+        for name in ["Manners", "ForeverLootSparkles", "QuestTrail", "LevelSmith"] {
+            assert!(!active.join(name).exists());
+            assert!(parked.join(name).symlink_metadata().is_ok());
         }
         assert_eq!(fs::read_to_string(&list).unwrap(), disabled);
         assert_eq!(fs::read_to_string(&saved).unwrap(), "keep history");
@@ -1241,13 +1208,18 @@ fn enhancements_park_bundled_and_owned_addons_until_reenabled() {
         assert!(config.contains("SET RenderScale \"0.73\""));
     }
 
-    fs::rename(parked.join("QuestieDB"), active.join("QuestieDB")).unwrap();
+    for (name, _) in owned {
+        fs::rename(active.join(name), parked.join(name)).unwrap();
+    }
     prepare(true).unwrap();
-    assert!(fs::read_dir(&parked).unwrap().next().is_none());
     for name in bundled {
         assert!(active.join(name).is_dir());
     }
-    for name in owned.into_iter().chain(["Polestar_Nav", "UserAddon"]) {
+    for name in owned
+        .into_iter()
+        .map(|(name, _)| name)
+        .chain(["Polestar_Nav", "UserAddon"])
+    {
         assert_eq!(
             fs::read_to_string(active.join(name).join("keep.lua")).unwrap(),
             name
@@ -1295,7 +1267,22 @@ fn enhancements_keep_conflicting_copies_and_resume_restoration() {
     )
     .unwrap();
 
+    let polestar = parked.join("Polestar");
+    fs::create_dir(&polestar).unwrap();
+    fs::write(polestar.join(".dsf-addon-owner"), "polestar").unwrap();
+    fs::write(active.join("POLESTAR"), b"user's file").unwrap();
+    assert_eq!(
+        prepare(false).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(active.join("POLESTAR")).unwrap(), b"user's file");
+    assert!(polestar.is_dir());
+    assert!(active.join("WowCompanion/WowCompanion.toc").is_file());
+    assert!(!parked.join("WowCompanion").exists());
+    fs::remove_file(active.join("POLESTAR")).unwrap();
+
     prepare(false).unwrap();
+    assert!(active.join("Polestar").is_dir());
     fs::create_dir(active.join("wowcompanion")).unwrap();
     fs::write(active.join("wowcompanion/keep.lua"), b"user's copy").unwrap();
     assert!(prepare(true).is_err());

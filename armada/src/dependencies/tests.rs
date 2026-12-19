@@ -416,9 +416,33 @@ fn managed_folders_remain_protected_until_play_restores_parked_addons() {
         "original"
     );
 
-    fs::remove_dir_all(&active).unwrap();
-    reconcile_launch_addons(game.flavor(), &BTreeSet::new(), true).unwrap();
+    fs::remove_dir_all(active.parent().unwrap()).unwrap();
+    reconcile_launch_addons(game.flavor(), &BTreeSet::new(), false).unwrap();
     let inventory = Inventory::read(&game).unwrap();
     assert!(!inventory.is_parked(&SMART_GRAPHICS));
     assert_eq!(inventory.package(&SMART_GRAPHICS), PackageState::Owned);
+}
+
+#[test]
+fn first_run_handles_optional_install_preferences_without_addons() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = game(temp.path());
+    let cancelled = AtomicBool::new(true);
+    let progress = |_: &str| panic!("a cancelled launch must not download add-ons");
+
+    install_dependencies(game.flavor(), false, false, false, &cancelled, progress).unwrap();
+    for (polestar, smart_graphics) in [(true, false), (false, true)] {
+        assert_eq!(
+            install_dependencies(
+                game.flavor(),
+                polestar,
+                smart_graphics,
+                false,
+                &cancelled,
+                progress
+            ),
+            Err("Add-on download cancelled".to_owned())
+        );
+    }
+    assert!(!game.flavor().join("Interface").exists());
 }

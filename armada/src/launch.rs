@@ -641,17 +641,12 @@ impl LaunchPreferences {
         }
     }
 
-    pub fn read(path: &Path, root: &Path, slot: EnhancementSlot) -> Option<Self> {
+    pub fn read(path: &Path, root: &Path) -> Option<Self> {
         let profile = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-        Self::from_profile(&profile, root, slot.enabled(&profile))
+        Self::current(&profile, root)
     }
 
-    pub fn update(
-        path: &Path,
-        root: &Path,
-        slot: EnhancementSlot,
-        choice: LaunchChoice,
-    ) -> Result<Self, String> {
+    pub fn update(path: &Path, root: &Path, choice: LaunchChoice) -> Result<Self, String> {
         let limit = |value: Option<u32>, allowed: &[u32]| {
             if value.is_some_and(|value| !allowed.contains(&value)) {
                 Err("Choose an available performance setting.".to_owned())
@@ -692,8 +687,7 @@ impl LaunchPreferences {
                 profile.insert("frame_limit_with_smart".into(), true.into());
                 profile.insert("apply_fidelityfx".into(), true.into());
             }
-            Ok(Self::from_profile(profile, root, slot.enabled(profile))
-                .expect("launch options preserve the game root"))
+            Ok(Self::current(profile, root).expect("launch options preserve the game root"))
         })
         .map_err(|error| format!("Could not save game launch settings. {error}"))
     }
@@ -715,7 +709,15 @@ impl LaunchPreferences {
         }
     }
 
-    fn from_profile(profile: &Profile, root: &Path, enhancements: bool) -> Option<Self> {
+    fn current(profile: &Profile, root: &Path) -> Option<Self> {
+        let mut preferences = Self::from_profile(profile, root)?;
+        if let Ok(Some(game)) = game_at(root) {
+            preferences.update_smart_frame_limit(&game, profile);
+        }
+        Some(preferences)
+    }
+
+    fn from_profile(profile: &Profile, root: &Path) -> Option<Self> {
         if !matches_root(profile, root) {
             return None;
         }
@@ -727,7 +729,7 @@ impl LaunchPreferences {
         let frame_limit = limit("frame_limit", &FRAME_LIMITS);
         let frame_limit_with_smart = frame_limit == Some(RECOMMENDED_FRAME_LIMIT)
             && flag("frame_limit_with_smart") == Some(true);
-        let mut preferences = Self {
+        Some(Self {
             frame_limit,
             video_memory_limit: limit("video_memory_limit", &VIDEO_MEMORY_LIMITS),
             low_memory_graphics: flag("low_memory_graphics") == Some(true),
@@ -743,15 +745,16 @@ impl LaunchPreferences {
             frame_limit_aside: false,
             apply_fidelityfx: flag("apply_fidelityfx") == Some(true),
             reticle_tooltip: flag("reticle_tooltip"),
-        };
-        if enhancements && let Ok(Some(game)) = game_at(root) {
-            preferences.update_smart_frame_limit(&game, flag("smart_mode") == Some(true));
-        }
-        Some(preferences)
+        })
     }
 
-    fn update_smart_frame_limit(&mut self, game: &Game, smart_on: bool) {
-        self.frame_limit_aside = !self.frame_limit_with_smart
+    fn update_smart_frame_limit(&mut self, game: &Game, profile: &Profile) {
+        let smart_on = profile
+            .get("smart_mode")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        self.frame_limit_aside = self.frame_limit.is_some()
+            && !self.frame_limit_with_smart
             && smart_graphics::frame_limit_aside(game.flavor(), smart_on);
     }
 

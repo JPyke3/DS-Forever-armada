@@ -250,17 +250,6 @@ enum Setting {
     Region,
 }
 
-impl EnhancementSlot {
-    fn addon_hint(self) -> &'static str {
-        match self {
-            Self::Single => {
-                "Turn on Respec enhancements in Settings > Experimental to manage Respec add-ons."
-            }
-            Self::Dual => "Enable Respec enhancements in Settings to manage Respec add-ons.",
-        }
-    }
-}
-
 struct ProtonPicker {
     installed: Result<ProtonInstallations, String>,
     saved: Option<PathBuf>,
@@ -1064,13 +1053,10 @@ impl Launcher {
                 }),
             Action::Addon(input) => self.activate_addon(input),
             Action::Graphics => {
-                self.launch_preferences = self.ready_game.as_ref().and_then(|game| {
-                    LaunchPreferences::read(
-                        &self.paths.settings(),
-                        &game.root,
-                        self.displays.enhancement_slot(),
-                    )
-                });
+                self.launch_preferences = self
+                    .ready_game
+                    .as_ref()
+                    .and_then(|game| LaunchPreferences::read(&self.paths.settings(), &game.root));
                 self.show(Page::Settings(SettingsPage::Graphics));
                 self.vela_probe = self.page_epoch;
                 self.vela = None;
@@ -1160,12 +1146,7 @@ impl Launcher {
             }
             Action::LaunchChoice(choice) => {
                 if let Some(game) = &self.ready_game {
-                    match LaunchPreferences::update(
-                        &self.paths.settings(),
-                        &game.root,
-                        self.displays.enhancement_slot(),
-                        choice,
-                    ) {
+                    match LaunchPreferences::update(&self.paths.settings(), &game.root, choice) {
                         Ok(preferences) => {
                             self.launch_preferences = Some(preferences);
                             self.settings_error = None;
@@ -1207,7 +1188,6 @@ impl Launcher {
         let manager = addons::Manager::new(
             game,
             self.paths.config.join("addon-options.json"),
-            self.enhancements,
             addons::LaunchAddons {
                 polestar: self.polestar,
                 smart_graphics: self.smart_graphics,
@@ -1833,6 +1813,24 @@ mod tests {
     }
 
     #[test]
+    fn first_run_offers_optional_addons_with_enhancements_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready_with_displays(dir.path(), 1, None);
+        launcher.ready_game = None;
+        launcher.show(Page::Folder(String::new()));
+        assert!(!launcher.enhancements);
+        let actions = view::actions(&launcher);
+        assert!(actions.contains(&Action::Polestar));
+        assert!(actions.contains(&Action::SmartGraphics));
+        assert!(!launcher.polestar);
+        assert!(!launcher.smart_graphics);
+        let _ = launcher.activate(Action::Polestar);
+        let _ = launcher.activate(Action::SmartGraphics);
+        assert!(launcher.polestar);
+        assert!(launcher.smart_graphics);
+    }
+
+    #[test]
     fn browsing_each_graphics_picker_leaves_the_profile_alone_until_confirm() {
         let dir = tempfile::tempdir().unwrap();
         let mut launcher = ready(dir.path());
@@ -1888,7 +1886,7 @@ mod tests {
                 Action::Pick(setting)
             );
             assert!(
-                LaunchPreferences::read(&path, &root, EnhancementSlot::Dual)
+                LaunchPreferences::read(&path, &root)
                     .unwrap()
                     .selected(choice)
             );

@@ -161,9 +161,6 @@ fn hint(launcher: &Launcher) -> &str {
             if let Some(note) = manager.issue.as_deref().or(manager.feedback.as_deref()) {
                 return note;
             }
-            if !manager.enhancements {
-                return launcher.displays.enhancement_slot().addon_hint();
-            }
             match action {
                 Some(Action::Addon(input)) if input.command == Command::PickZip => {
                     "Select trusted ZIP files to review before importing."
@@ -244,7 +241,7 @@ fn menu_for(launcher: &Launcher, mode: ScreenMode) -> Option<Menu<'_>> {
             } else {
                 (Cow::Owned(manager.item_name(*item)), *item)
             };
-            let mut notes = manager.details(selected, launcher.displays.enhancement_slot());
+            let mut notes = manager.details(selected);
             if let Some(feedback) = &manager.feedback {
                 notes.insert(0, feedback.clone());
             }

@@ -200,13 +200,13 @@ fn contextual_help(launcher: &Launcher, page: &SettingsPage) -> String {
             return tr("Choose a Proton version for this client.").into();
         }
         (_, Some(Action::Experimental)) => {
-            return tr("Try the companion and add-ons on one screen.").into();
+            return tr("Try the companion on one screen.").into();
         }
         (_, Some(Action::Enhancements(false))) => {
-            return tr("Play without the companion or Respec add-ons.").into();
+            return tr("Only the companion and its add-ons stay off.").into();
         }
         (_, Some(Action::Enhancements(true))) => {
-            return tr("Play with the companion and Respec add-ons.").into();
+            return tr("Play with the companion and its add-ons.").into();
         }
         (_, Some(Action::LaunchChoice(LaunchChoice::RecommendedGraphics))) => {
             return tr(LaunchChoice::RECOMMENDED_SUMMARY).into();
@@ -217,7 +217,7 @@ fn contextual_help(launcher: &Launcher, page: &SettingsPage) -> String {
     };
     tr(match setting {
         Setting::Region => "Choose the region for this client.",
-        Setting::Enhancements => "Use the companion and Respec add-ons.",
+        Setting::Enhancements => "Control the companion and its bundled add-ons.",
         Setting::FrameLimit => launcher.launch_preferences
             .and_then(LaunchPreferences::frame_limit_note)
             .unwrap_or("Limit frames per second the next time you play."),

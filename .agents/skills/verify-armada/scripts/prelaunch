@@ -75,7 +75,8 @@ PY
     record "Verified single-screen enhancements are $1"
 }
 check_enhancements off
-step 01a-experimental Left Down Down Return
+step 01-polestar Right Return
+step 01a-experimental Escape Escape Left Down Down Return
 step 01b-off Return
 step 01c-enabled Down Return
 check_enhancements on
@@ -177,7 +178,7 @@ check_cursors() {
 }
 check_cursors 12-settings 01-play 02-addons 05-catalog 07-login 10-back 14c-region-back
 check_cursors 26a-compact-settings 18-compact 19-last-addon 26b-compact-login 34-exit-launcher
-check_cursors 13b-frame-focus 14-proton-focus 14b-region-focus 03-spoken 04-toggle
+check_cursors 13b-frame-focus 01-polestar 14-proton-focus 14b-region-focus 03-spoken 04-toggle
 check_cursors 28-compact-vela 30a-compact-proton-focus 32-compact-spoken
 
 check_text() {
