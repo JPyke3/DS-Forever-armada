@@ -49,7 +49,8 @@ pub(crate) fn prepare_for_launch(
     enhancements: bool,
 ) -> Result<LaunchPreferences, String> {
     edit_profile(profile_path, |profile| {
-        let preferences = LaunchPreferences::from_profile(profile, &game.root).unwrap_or_default();
+        let preferences =
+            LaunchPreferences::from_profile(profile, &game.root, false).unwrap_or_default();
         prepare(
             assets,
             game,

@@ -10,7 +10,7 @@ use crate::dependencies::{
     AddonChange, Inventory, Options, PACKAGES, Package, PackageState, Release, Removal, Review,
     SPOKEN, SPOKEN_MODULES, fetch_release, install_managed,
 };
-use crate::launch::{Game, OptionalAddon, Settings};
+use crate::launch::{EnhancementSlot, Game, OptionalAddon, Settings};
 use crate::localization::tr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -431,7 +431,7 @@ impl Manager {
             .filter(|_| complete(self.inventory.package(package)))
     }
 
-    pub(super) fn details(&self, item: Item) -> Vec<String> {
+    pub(super) fn details(&self, item: Item, slot: EnhancementSlot) -> Vec<String> {
         if let Some(package) = item.package() {
             let status = self.inventory.package(package);
             let installed = match status {
@@ -453,12 +453,12 @@ impl Manager {
                 details.push(release.notice(package));
             }
             if self.inventory.is_parked(package) {
-                details.push(tr("Enable Respec enhancements in Settings and play once to restore parked add-ons.").to_owned());
+                details.push(tr(match slot {
+                    EnhancementSlot::Single => "Turn on Respec enhancements in Settings > Experimental and play once to restore parked add-ons.",
+                    EnhancementSlot::Dual => "Enable Respec enhancements in Settings and play once to restore parked add-ons.",
+                }).to_owned());
             } else if !self.enhancements {
-                details.push(
-                    tr("Enable Respec enhancements in Settings to manage Respec add-ons.")
-                        .to_owned(),
-                );
+                details.push(tr(slot.addon_hint()).to_owned());
             }
             return details;
         }

@@ -98,7 +98,10 @@ pub(super) fn rows<'a>(launcher: &Launcher, page: &'a SettingsPage) -> Vec<Entry
             vec![
                 Entry::new("Graphics", Action::Graphics),
                 version,
-                picker(Setting::Enhancements),
+                match launcher.displays.enhancement_slot() {
+                    EnhancementSlot::Single => Entry::new("Experimental", Action::Experimental),
+                    EnhancementSlot::Dual => picker(Setting::Enhancements),
+                },
                 picker(Setting::Region),
             ]
         }
@@ -118,6 +121,7 @@ pub(super) fn rows<'a>(launcher: &Launcher, page: &'a SettingsPage) -> Vec<Entry
             }
             rows
         }
+        SettingsPage::Experimental => vec![picker(Setting::Enhancements)],
         SettingsPage::Picker(setting) => setting.choices(launcher),
         SettingsPage::Proton(picker) => {
             let mut rows = vec![
@@ -151,6 +155,7 @@ pub(super) fn title(page: &SettingsPage) -> Option<&'static str> {
     match page {
         SettingsPage::Root(_) => None,
         SettingsPage::Graphics => Some("Graphics"),
+        SettingsPage::Experimental => Some("Experimental"),
         SettingsPage::Picker(setting) => Some(setting.title()),
         SettingsPage::Proton(_) => Some(PROTON_VERSION),
     }
@@ -193,6 +198,15 @@ fn contextual_help(launcher: &Launcher, page: &SettingsPage) -> String {
         }
         (_, Some(Action::ProtonVersion)) => {
             return tr("Choose a Proton version for this client.").into();
+        }
+        (_, Some(Action::Experimental)) => {
+            return tr("Try the companion and add-ons on one screen.").into();
+        }
+        (_, Some(Action::Enhancements(false))) => {
+            return tr("Play without the companion or Respec add-ons.").into();
+        }
+        (_, Some(Action::Enhancements(true))) => {
+            return tr("Play with the companion and Respec add-ons.").into();
         }
         (_, Some(Action::LaunchChoice(LaunchChoice::RecommendedGraphics))) => {
             return tr(LaunchChoice::RECOMMENDED_SUMMARY).into();

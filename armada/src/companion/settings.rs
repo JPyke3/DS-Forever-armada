@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use super::{Companion, Display, Message, Page, Power, bottom, controller, focus};
 use crate::input_controls::professions::{Action, Intent};
 use crate::input_controls::{Choice, GameMenuAction, Group, PadPress};
-use crate::launch::{LaunchChoice, LaunchPreferences, Settings, vela};
+use crate::launch::{
+    EnhancementSlot, LaunchChoice, LaunchPreferences, Settings, StartupDisplays, vela,
+};
 use crate::localization::{Choice as LanguageChoice, tr, tr_format};
 use crate::platform::PadButton;
 use crate::skin::{self, ButtonArt};
@@ -275,6 +277,7 @@ pub(super) struct State {
     pub(super) prefs: Preferences,
     pub(super) bottom: bottom::State,
     path: PathBuf,
+    enhancement_slot: EnhancementSlot,
     launch_preferences: Option<LaunchPreferences>,
     vela: Option<VelaStatus>,
     reset_confirmation: Option<(Reset, Option<Intent>)>,
@@ -306,6 +309,7 @@ impl State {
             bottom,
             prefs,
             path,
+            enhancement_slot: StartupDisplays::detect().enhancement_slot(),
             launch_preferences: None,
             vela: vela_status.map(|file| VelaStatus {
                 file,
@@ -364,8 +368,9 @@ impl State {
         self.game_exit_confirmation = false;
         self.bottom.dismiss_confirmation();
         if matches!(tab, Tab::General | Tab::Controller | Tab::Performance) {
-            self.launch_preferences = game_root(log_path)
-                .and_then(|root| LaunchPreferences::read(&Settings::path(), &root));
+            self.launch_preferences = game_root(log_path).and_then(|root| {
+                LaunchPreferences::read(&Settings::path(), &root, self.enhancement_slot)
+            });
         }
         let tasks = vec![
             scrollable::snap_to(
@@ -582,7 +587,14 @@ impl Companion {
             Event::Launch(choice) => {
                 let result = game_root(&self.log_path)
                     .ok_or_else(|| tr("Set up this game in the Respec launcher first.").to_owned())
-                    .and_then(|root| LaunchPreferences::update(&Settings::path(), &root, choice));
+                    .and_then(|root| {
+                        LaunchPreferences::update(
+                            &Settings::path(),
+                            &root,
+                            self.settings.enhancement_slot,
+                            choice,
+                        )
+                    });
                 match result {
                     Ok(preferences) => {
                         self.settings.launch_preferences = Some(preferences);
@@ -1160,7 +1172,8 @@ impl State {
         let path = Settings::path();
         match LaunchPreferences::note_smart_mode(&path, &root, on) {
             Ok(true) => {
-                self.launch_preferences = LaunchPreferences::read(&path, &root);
+                self.launch_preferences =
+                    LaunchPreferences::read(&path, &root, self.enhancement_slot);
             }
             Ok(false) => {}
             Err(error) => {

@@ -16,6 +16,7 @@ use iced::{
 };
 
 use crate::companion::controller::Face;
+use crate::launch::EnhancementSlot;
 use crate::loading::Screen;
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, SERIF};

@@ -348,6 +348,7 @@ fn command(launcher: &Launcher, action: Action, enabled: bool) -> Entry<'static>
         Action::ForgetLogin => "Forget saved login",
         Action::Edit(_)
         | Action::Graphics
+        | Action::Experimental
         | Action::Pick(_)
         | Action::Enhancements(_)
         | Action::Polestar

@@ -162,7 +162,7 @@ fn hint(launcher: &Launcher) -> &str {
                 return note;
             }
             if !manager.enhancements {
-                return "Enable Respec enhancements in Settings to manage Respec add-ons.";
+                return launcher.displays.enhancement_slot().addon_hint();
             }
             match action {
                 Some(Action::Addon(input)) if input.command == Command::PickZip => {
@@ -244,7 +244,7 @@ fn menu_for(launcher: &Launcher, mode: ScreenMode) -> Option<Menu<'_>> {
             } else {
                 (Cow::Owned(manager.item_name(*item)), *item)
             };
-            let mut notes = manager.details(selected);
+            let mut notes = manager.details(selected, launcher.displays.enhancement_slot());
             if let Some(feedback) = &manager.feedback {
                 notes.insert(0, feedback.clone());
             }
@@ -472,6 +472,11 @@ mod tests {
             ),
             (
                 Page::Settings(SettingsPage::Graphics),
+                None,
+                Category::Settings,
+            ),
+            (
+                Page::Settings(SettingsPage::Experimental),
                 None,
                 Category::Settings,
             ),
