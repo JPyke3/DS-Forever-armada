@@ -1,127 +1,25 @@
 use std::{
-    ffi::OsStr,
     io,
     os::{
         fd::{FromRawFd, OwnedFd},
-        unix::{ffi::OsStrExt, net::UnixDatagram, process::CommandExt},
+        unix::{net::UnixDatagram, process::CommandExt},
     },
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
+use super::{Message, WINDOW_SIZE};
+use crate::{platform, skin};
 use iced::{Element, Size, Subscription, Task, event, time, window};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-
-use super::{Checks, Message, WINDOW_SIZE, view};
-use crate::{
-    appearance::{Appearance, Presentation},
-    loading::LoadingScene,
-    platform, skin,
-};
 
 pub(crate) const LOWER_STATUS_ARG: &str = "--lower-launcher-status";
-const PACKET_SIZE: usize = 32 * 1024;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-pub(super) enum SignIn {
-    InGame,
-    Saved,
-    Once,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-pub(super) enum Shortcut {
-    Play,
-    PlayAnyway,
-    BattleNet,
-    ChooseFolder,
-    Retry,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-pub(super) enum Context {
-    Checks,
-    Folder,
-    FolderEntry,
-    BattleNet { busy: bool },
-    Ready,
-    Opening,
-    Failed,
-    UpdateRequired,
-    UpdateCheckFailed,
-}
-
-impl Context {
-    pub(super) fn shortcuts(self) -> &'static [Shortcut] {
-        match self {
-            Self::Ready => &[Shortcut::Play, Shortcut::BattleNet],
-            Self::Folder => &[Shortcut::ChooseFolder],
-            Self::Failed => &[Shortcut::Retry],
-            Self::UpdateCheckFailed => &[Shortcut::Retry, Shortcut::PlayAnyway],
-            _ => &[],
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-pub(super) struct Status {
-    pub(super) context: Context,
-    pub(super) sign_in: Option<SignIn>,
-    pub(super) epoch: u64,
-}
-
-impl Status {
-    pub(super) fn accepts(self, press: Press) -> bool {
-        self.epoch == press.epoch && self.context.shortcuts().contains(&press.shortcut)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-pub(super) struct Press {
-    pub(super) epoch: u64,
-    pub(super) shortcut: Shortcut,
-}
-
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
-pub(super) struct Snapshot {
-    pub(super) status: Status,
-    pub(super) checks: Checks,
-    pub(super) art: Option<Vec<u8>>,
-}
-
-#[derive(Deserialize, PartialEq, Serialize)]
-enum Display {
-    Show(Snapshot),
-    Hide,
-}
-
-#[derive(Deserialize, Serialize)]
-enum Reply {
-    Opened,
-    Shortcut(Press),
-}
-
-fn send(socket: &UnixDatagram, value: &impl Serialize) -> io::Result<bool> {
-    let packet = serde_json::to_vec(value)?;
-    if packet.len() > PACKET_SIZE {
-        return Err(io::Error::other("Launcher status packet is too large"));
-    }
-    match socket.send(&packet) {
-        Ok(size) if size == packet.len() => Ok(true),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::WriteZero,
-            "Incomplete status packet",
-        )),
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-fn receive<T: DeserializeOwned>(socket: &UnixDatagram) -> io::Result<Option<T>> {
-    let mut buffer = [0; PACKET_SIZE];
-    match socket.recv(&mut buffer) {
-        Ok(size) => Ok(Some(serde_json::from_slice(&buffer[..size])?)),
+fn receive(socket: &UnixDatagram) -> io::Result<Option<bool>> {
+    let mut byte = [0];
+    match socket.recv(&mut byte) {
+        Ok(1) => Ok(Some(byte[0] != 0)),
+        Ok(_) => Err(io::Error::other("Empty lower-screen message")),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
         Err(error) => Err(error),
     }
@@ -132,7 +30,7 @@ fn receive<T: DeserializeOwned>(socket: &UnixDatagram) -> io::Result<Option<T>> 
 pub(super) struct LowerWindow {
     child: Child,
     socket: UnixDatagram,
-    sent: Option<Display>,
+    visible: bool,
     started: Instant,
     ready: bool,
 }
@@ -170,7 +68,7 @@ impl LowerWindow {
         Ok(Self {
             child: command.spawn()?,
             socket,
-            sent: None,
+            visible: false,
             started: Instant::now(),
             ready: false,
         })
@@ -180,16 +78,12 @@ impl LowerWindow {
         self.ready
     }
 
-    pub(super) fn poll(&mut self) -> io::Result<Vec<Press>> {
+    pub(super) fn poll(&mut self) -> io::Result<()> {
         if let Some(status) = self.child.try_wait()? {
             return Err(io::Error::other(format!("Status window exited ({status})")));
         }
-        let mut presses = Vec::new();
-        while let Some(reply) = receive(&self.socket)? {
-            match reply {
-                Reply::Opened => self.ready = true,
-                Reply::Shortcut(press) => presses.push(press),
-            }
+        while let Some(opened) = receive(&self.socket)? {
+            self.ready = opened;
         }
         if !self.ready && self.started.elapsed() > Duration::from_secs(30) {
             return Err(io::Error::new(
@@ -197,13 +91,16 @@ impl LowerWindow {
                 "Status window did not open",
             ));
         }
-        Ok(presses)
+        Ok(())
     }
 
-    pub(super) fn publish(&mut self, snapshot: Option<Snapshot>) -> io::Result<()> {
-        let display = snapshot.map_or(Display::Hide, Display::Show);
-        if self.sent.as_ref() != Some(&display) && send(&self.socket, &display)? {
-            self.sent = Some(display);
+    pub(super) fn set_visible(&mut self, visible: bool) -> io::Result<()> {
+        if self.visible != visible {
+            match self.socket.send(&[u8::from(visible)]) {
+                Ok(_) => self.visible = visible,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }
@@ -220,11 +117,8 @@ impl Drop for LowerWindow {
 
 struct Surface {
     socket: UnixDatagram,
-    appearance: Presentation,
-    scene: LoadingScene,
     size: Size,
     window: Option<window::Id>,
-    snapshot: Option<Snapshot>,
 }
 
 impl Surface {
@@ -235,24 +129,15 @@ impl Surface {
                 return platform::gamescope_bottom_window(id)
                     .map(move |placed| Message::LowerPlaced(id, placed));
             }
-            Message::LowerPlaced(id, true) => send(&self.socket, &Reply::Opened)
+            Message::LowerPlaced(id, true) => self
+                .socket
+                .send(&[1])
                 .map(|_| window::change_mode(id, window::Mode::Fullscreen)),
             Message::LowerPlaced(_, false) => {
                 eprintln!("The lower-screen status window needs a Wayland surface.");
                 return iced::exit();
             }
-            Message::WindowResized(_, size) => {
-                self.size = size;
-                return Task::none();
-            }
             Message::CloseRequested(id) if self.window == Some(id) => return iced::exit(),
-            Message::Shortcut(press) => {
-                send(&self.socket, &Reply::Shortcut(press)).map(|_| Task::none())
-            }
-            Message::Animate => {
-                self.scene.advance();
-                return Task::none();
-            }
             _ => return Task::none(),
         };
         result.unwrap_or_else(|error| {
@@ -269,79 +154,40 @@ impl Surface {
         let Some(display) = latest else {
             return Ok(Task::none());
         };
-        let mut task = Task::none();
-        match display {
-            Display::Show(snapshot) => {
-                if self
-                    .snapshot
-                    .as_ref()
-                    .and_then(|previous| previous.art.as_ref())
-                    != snapshot.art.as_ref()
-                {
-                    let pack = snapshot
-                        .art
-                        .as_deref()
-                        .map(OsStr::from_bytes)
-                        .map(Path::new);
-                    self.scene.set_art(pack);
-                    task = skin::load_fonts(pack);
-                }
-                self.snapshot = Some(snapshot);
-                if self.window.is_none() {
-                    let (id, open) = window::open(window::Settings {
-                        size: self.size,
-                        icon: Some(skin::WINDOW_ICON.clone()),
-                        decorations: false,
-                        exit_on_close_request: false,
-                        platform_specific: window::settings::PlatformSpecific {
-                            application_id: skin::APP_ID.into(),
-                            ..Default::default()
-                        },
-                        ..window::Settings::default()
-                    });
-                    self.window = Some(id);
-                    task = task.chain(open.map(Message::WindowOpened));
-                }
+        match (display, self.window) {
+            (true, None) => {
+                let (id, open) = window::open(window::Settings {
+                    size: self.size,
+                    icon: Some(skin::WINDOW_ICON.clone()),
+                    decorations: false,
+                    exit_on_close_request: false,
+                    platform_specific: window::settings::PlatformSpecific {
+                        application_id: skin::APP_ID.into(),
+                        ..Default::default()
+                    },
+                    ..window::Settings::default()
+                });
+                self.window = Some(id);
+                Ok(open.map(Message::WindowOpened))
             }
-            Display::Hide => {
-                if let Some(id) = self.window.take() {
-                    task = window::close(id);
-                }
+            (false, Some(id)) => {
+                self.window = None;
+                Ok(window::close(id))
             }
+            _ => Ok(Task::none()),
         }
-        Ok(task)
     }
 
     fn view(&self, _: window::Id) -> Element<'_, Message> {
-        if let Some(snapshot) = &self.snapshot {
-            view::lower(
-                &self.scene,
-                &self.appearance,
-                self.size,
-                &snapshot.checks,
-                snapshot.status,
-            )
-        } else {
-            self.scene
-                .view(crate::loading::Screen::Bottom, self.appearance.art_light)
-        }
+        skin::idle_logo()
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let frames = if self.window.is_some() {
-            self.scene.frames().map(|_| Message::Animate)
-        } else {
-            Subscription::none()
-        };
         Subscription::batch([
-            frames,
             time::every(Duration::from_millis(90)).map(|_| Message::Tick),
             event::listen_with(|event, _, id| match event {
                 iced::Event::Window(window::Event::CloseRequested) => {
                     Some(Message::CloseRequested(id))
-                }
-                iced::Event::Window(window::Event::Resized(size)) => {
-                    Some(Message::WindowResized(id, size))
                 }
                 _ => None,
             }),
@@ -349,7 +195,7 @@ impl Surface {
     }
 }
 
-pub(crate) fn run_lower_status(assets: PathBuf) -> Result<(), String> {
+pub(crate) fn run_lower_status() -> Result<(), String> {
     // The parent uses stdin to pass one socket, and this process is its sole owner.
     let fd = libc::STDIN_FILENO;
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
@@ -365,74 +211,16 @@ pub(crate) fn run_lower_status(assets: PathBuf) -> Result<(), String> {
         Surface::update,
         Surface::view,
     )
-    .theme(|surface: &Surface, _| surface.appearance.theme.clone())
     .subscription(Surface::subscription)
     .run_with(move || {
         (
             Surface {
                 socket,
-                appearance: Appearance::read().presentation(),
-                scene: LoadingScene::new(&assets),
                 size,
                 window: None,
-                snapshot: None,
             },
-            skin::load_fonts::<Message>(None),
+            Task::none(),
         )
     })
     .map_err(|error| error.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shortcut_packets_only_apply_to_the_screen_that_offered_them() {
-        let (upper, lower) = UnixDatagram::pair().unwrap();
-        upper.set_nonblocking(true).unwrap();
-        assert!(receive::<Reply>(&upper).unwrap().is_none());
-
-        let ready = Status {
-            epoch: 11,
-            context: Context::Ready,
-            sign_in: Some(SignIn::InGame),
-        };
-        let play = Press {
-            epoch: ready.epoch,
-            shortcut: Shortcut::Play,
-        };
-        assert!(send(&lower, &Reply::Shortcut(play)).unwrap());
-        let Some(Reply::Shortcut(press)) = receive(&upper).unwrap() else {
-            panic!("expected a Play shortcut");
-        };
-
-        assert!(ready.accepts(press));
-        let overlay = Status {
-            context: Context::BattleNet { busy: false },
-            ..ready
-        };
-        assert!(!overlay.accepts(press));
-        let later_ready = Status { epoch: 13, ..ready };
-        assert!(!later_ready.accepts(press));
-
-        let check_failed = Status {
-            context: Context::UpdateCheckFailed,
-            ..ready
-        };
-        let play_anyway = Press {
-            shortcut: Shortcut::PlayAnyway,
-            ..play
-        };
-        assert!(check_failed.accepts(play_anyway));
-        assert!(!check_failed.accepts(play));
-        assert!(!ready.accepts(play_anyway));
-        assert!(
-            !Status {
-                context: Context::UpdateRequired,
-                ..check_failed
-            }
-            .accepts(play_anyway)
-        );
-    }
 }

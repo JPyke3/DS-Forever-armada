@@ -234,7 +234,7 @@ impl LoginFile {
         }
         check_executable(game, &self.directory)?;
         self.used = true;
-        spawn_proton(runtime, game, prefix, log, preferences, pad)
+        spawn_proton(runtime, game, prefix, log, preferences, pad, None)
     }
 
     fn verify(&mut self) -> Result<(), String> {

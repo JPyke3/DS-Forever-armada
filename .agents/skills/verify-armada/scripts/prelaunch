@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${ARMADA_SURFACE:-} != launcher || ${ARMADA_GAME_FLAVOR:-} != */_forever_ || ${DSF_PROTON:-} != */fixture-proton ]]; then
+    echo 'Run inside a launcher-forever fixture.' >&2
+    exit 2
+fi
+armada-ui doctor
+window=$(armada-ui window)
+xdotool windowfocus "$window"
+record() { echo "$*" >> "$ARMADA_EVIDENCE/actions.log"; }
+step() {
+    local name=$1
+    shift
+    record "$name $*"
+    if (( $# )); then xdotool key --delay 200 "$@"; fi
+    sleep 1
+    armada-ui snapshot "$name"
+}
+sleep 2
+if [[ ${1:-} == offline ]]; then
+    armada-ui resize 1920 1080
+    step game
+    step battlenet Left Left
+    printf '#!/bin/sh\nsleep 5\nexit 125\n' > "$DSF_PROTON/proton"
+    step opening Escape Return
+    grep -q 'Starting World of Warcraft with Proton' "$ARMADA_EVIDENCE/app.log"
+    for tab in game battlenet opening; do
+        contrast=$(convert "$ARMADA_EVIDENCE/$tab.png" -crop 82x82+1063+175 +repage \
+            -colorspace gray -format '%[fx:standard_deviation]' info:)
+        if ! LC_ALL=C awk -v contrast="$contrast" 'BEGIN {exit !(contrast > 0.05)}'; then
+            echo "FAIL: $tab selected icon is blank" >&2
+            exit 1
+        fi
+        echo "PASS: $tab selected icon is visible"
+    done
+    exit 0
+fi
+step 01-play
+art="$XDG_CACHE_HOME/ds-forever-armada/launcher-v1"
+for asset in masthead.jpg inv_misc_book_07.jpg battlenet.svg trade_engineering.jpg world-of-warcraft-forever.svg; do
+    if [[ -s $art/$asset ]]; then
+        record "Cached $asset"
+    else
+        record "No cached $asset at first capture. Check the offline fallback."
+    fi
+done
+step 02-addons Right
+step 03-spoken Down Return
+step 04-toggle Down Return
+options="$XDG_CONFIG_HOME/ds-forever-armada/addon-options.json"
+python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["spoken.stop_close"] is False' "$options"
+record 'Verified stop on close is off in the disposable profile'
+step 05-catalog Escape
+step 06-ready Escape
+step 07-login Right Right
+step 08-browser Return
+step 09-password Right Right Down Down Return
+step 10-back Escape
+step 11-manual Up Return
+step 12-settings Left
+step 13-graphics Return
+step 13a-frame-limit Down Down Return
+step 13b-frame-focus Down
+step 13c-graphics-back Escape
+step 14-settings-back Escape
+step 14-proton Down Return
+step 14-proton-focus Down
+step 14-enhancements Escape Down Return
+step 14a-region Escape Down Return
+step 14b-region-focus Down
+step 14c-region-back Escape
+step 15-home Escape
+armada-ui resize 1920 1080
+step 16-fullscreen
+armada-ui resize 760 662
+step 17-narrow
+armada-ui resize 640 415
+step 18-compact
+step 19-last-addon Right Up
+step 20-return Escape
+step 21-folder Down Return
+step 21a-path-start Home
+step 22-folder-back Escape
+record 'Click the Add-ons icon at 640x415'
+xdotool mousemove --window "$window" 463 70 click 1
+step 23-icon
+step 24-icon-back Escape
+record 'Click the right category arrow at 640x415'
+xdotool mousemove --window "$window" 406 74 click 1
+step 25-arrow
+step 26-arrow-back Escape
+step 26a-compact-settings Left
+step 26b-compact-login Left
+step 27-compact-graphics Right Return
+step 28-compact-vela Return
+step 29-compact-graphics-back Escape
+step 30-compact-proton Escape Down Return
+step 30a-compact-proton-focus Down
+step 31-compact-password Escape Left Down Down Return
+step 32-compact-spoken Escape Left Down Return
+step 33-compact-home Escape Escape
+step 34-exit-launcher Escape Up
+xdotool key Return
+if ! timeout 10 tail --pid="$ARMADA_APP_PID" -f /dev/null; then
+    echo 'Exit launcher left the launcher running' >&2
+    exit 1
+fi
+record 'Exit launcher stopped the launcher process'
+test ! -e "$ARMADA_GAME_FLAVOR/login.txt"
+test ! -e "$XDG_STATE_HOME/ds-forever-armada/session.log"
+record 'No password file or game session created'
+
+# Compare the solid pointer shape. Ignore single-pixel differences at its antialiased tips.
+cursor() {
+    local file="$ARMADA_EVIDENCE/$1.png" width height lane gold signature
+    read -r width height < <(identify -format '%w %h\n' "$file")
+    lane="$((width/32))x$((height*36/100))+$((width*575/1000-width/64))+$((height*33/100))"
+    read -r gold signature < <(convert "$file" -crop "$lane" +repage -fuzz 4% -fill black +opaque '#ffd173' \
+        -threshold 10% -morphology Erode Diamond:1 -format '%[fx:mean*w*h] %#\n' info:)
+    if ! LC_ALL=C awk -v pixels="$gold" 'BEGIN {exit !(pixels > 24)}'; then
+        echo "Missing gold cursor in $file" >&2
+        exit 1
+    fi
+    echo "$signature"
+}
+check_cursors() {
+    local reference shot actual
+    reference=$(cursor "$1")
+    for shot in "${@:2}"; do
+        actual=$(cursor "$shot")
+        if [[ $actual != "$reference" ]]; then
+            echo "Cursor shape or position differs between $1 and $shot" >&2
+            exit 1
+        fi
+    done
+    record "Verified matching menu cursors in $*"
+}
+check_cursors 12-settings 01-play 02-addons 05-catalog 07-login 10-back 14c-region-back
+check_cursors 26a-compact-settings 18-compact 19-last-addon 26b-compact-login 34-exit-launcher
+check_cursors 13b-frame-focus 14-proton-focus 14b-region-focus 03-spoken 04-toggle
+check_cursors 28-compact-vela 30a-compact-proton-focus 32-compact-spoken
+
+check_text() {
+    local shot=$1 crop=$2 minimum=$3 label=$4 pixels
+    pixels=$(convert "$ARMADA_EVIDENCE/$shot.png" -crop "$crop" +repage \
+        -threshold 48% -format '%[fx:mean*w*h]' info:)
+    if ! LC_ALL=C awk -v pixels="$pixels" -v minimum="$minimum" 'BEGIN {exit !(pixels > minimum)}'; then
+        echo "Missing $label in $shot" >&2
+        exit 1
+    fi
+    record "Verified $label in $shot"
+}
+check_text 02-addons 106x34+818+264 30 "Polestar download size"
+check_text 05-catalog 106x34+818+264 30 "Spoken download size"
+check_text 19-last-addon 63x27+553+132 10 "download size above Import ZIPs"
+check_text 12-settings 106x34+818+317 30 "Proton version"
+check_text 14b-region-focus 86x34+631+257 50 "saved region marker above the cursor"

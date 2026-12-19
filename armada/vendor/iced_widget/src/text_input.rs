@@ -538,13 +538,13 @@ where
             (None, 0.0, false)
         };
 
-        let draw = |renderer: &mut Renderer, viewport| {
-            let paragraph = if text.is_empty() {
-                state.placeholder.raw()
-            } else {
-                state.value.raw()
-            };
+        let paragraph = if text.is_empty() {
+            state.placeholder.raw()
+        } else {
+            state.value.raw()
+        };
 
+        let draw = |renderer: &mut Renderer, viewport| {
             let alignment_offset = alignment_offset(
                 text_bounds.width,
                 paragraph.min_width(),
@@ -575,7 +575,7 @@ where
             );
         };
 
-        if is_selecting {
+        if is_selecting || offset > 0.0 || paragraph.min_width() > text_bounds.width {
             renderer
                 .with_layer(text_bounds, |renderer| draw(renderer, *viewport));
         } else {

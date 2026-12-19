@@ -32,6 +32,8 @@ Press **Start** out of combat to open the radial menu. Point the stick at a tool
 
 Respec can download WoW Forever or use your existing copy. The game runs locally through ARM64 Proton and requires a Battle.net account.
 
+From **Game**, press Right for **Add-ons**, Right twice for **Battle.net**, or Left for **Settings**. Use **Back** to return to **Play**. Press Up from **Play** to reach **Exit launcher**. [Launcher controls and sign-in](docs/guide.md#before-you-play) · [Reusable Thor build container](docs/thor-build.md)
+
 ## Credits
 
 Respec began as a fork of [DS Forever](https://github.com/Jreese702/DS-Forever) for Android. See the [third-party notices](THIRD_PARTY_NOTICES) for credits and licenses.

@@ -33,7 +33,31 @@ If you already use DS Forever Armada, keep the AppImage at the same path so your
 1. Download `Respec-Forever-aarch64.AppImage` from [Releases](https://github.com/JPyke3/DS-Forever-armada/releases).
 2. Make the AppImage executable in your file manager or run `chmod +x Respec-Forever-*.AppImage`. Open it.
 3. On first launch, select **US**, **EU**, **Korea**, or **Taiwan**. Choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
-4. When the checks finish, select **Play** and sign in in WoW. To sign in through Respec, select **Battle.net login**, enter your email and password, and choose **Save login** or **Use once**. Unlock the system wallet if prompted. Respec reuses a saved login for the same client.
+4. When the checks finish, **Game → Play** has focus. Press the button shown for **Select** to play or use the D-pad to configure this client first.
+
+### Before you play
+
+Press **Left** or **Right** to switch between **Game**, **Add-ons**, **Battle.net** and **Settings**. The row wraps, so one press left from Game opens Settings. Press **Up** or **Down** to move through commands and the button shown for **Select** to open one. The selected category slides between the two arrows. The gold pointer stays below the active icon as the list scrolls. Look to the right of a row for an add-on’s status or a saved setting. You can also tap a category or command.
+
+Press the button shown for **Back** or tap the prompt at the bottom to return one level. From another category, **Back** returns to **Game → Play**. Category switching pauses while a form, detail screen or install is open.
+
+To quit without starting WoW, select **Game → Exit launcher**. From **Play**, press **Up** once to reach it. Pressing **Back** on the Game menu keeps the launcher open. **Exit launcher** is also available during first-time setup and on game startup errors.
+
+Use **Game → Choose folder** to switch clients. **Update** appears here for managed installations. **Settings** contains graphics, Proton version, Respec enhancements and game region. Open a setting to see its choices. **Current** marks the saved choice. Follow the button hints at the bottom to confirm or go back without saving.
+
+The launcher fetches the WoW Forever background and icons from Blizzard. The WoW Forever crest marks **Game**. The spellbook opens **Add-ons** and the gear opens **Settings**. When you open a detail, its category stays lit and the arrows disappear until you return. Cached artwork works offline. If a download fails, the launcher shows a small gold-rimmed symbol in place of each missing icon. If the background is missing, the launcher looks for a painting in the local game files.
+
+During updates and startup, **Game** stays highlighted. A moving gold light means the launcher is waiting for the next status report. A percentage appears when the current step reports its progress.
+
+**Add-ons** opens the manager for the selected client. On WoW Forever, select a package to check its size and status, install or repair it, or change its options. Spoken has two speech controls and optional audio packs. Highlight a pack to see its version and download size or installation status below the list. Respec applies the speech controls at launch. To add your own packages, choose **Import ZIPs…**, select trusted archives in the system file picker, review the folders and confirm. The picker may need touch. Removal moves Respec-owned folders to a backup and leaves account and character data in place. **B** cancels a removal or returns to the previous selection. In the companion, **Settings → General → Polestar companion** only changes visibility.
+
+**Battle.net** offers three choices for WoW Forever.
+
+- **Sign in with Battle.net** selects experimental browser sign-in. Press **Play** to open Blizzard’s website in a private WebKit window. Check the displayed site before entering details. Use touch or the Steam keyboard for account entry and verification. Respec requests a fresh session using the Wine helper. This option does not save your password or remove an existing wallet login. The choice lasts for this launcher session. Close the window to cancel. If sign-in fails, choose **Battle.net → Use game sign-in**.
+- **Use game sign-in** leaves sign-in to WoW.
+- **Email and password** opens the existing **Use once** and **Save login** form. A saved login uses the system wallet for this client. To remove one, choose **Forget saved login** twice.
+
+Browser sign-in requires the packaged helper, a WoW Forever build number in `.build.info`, and host Python 3 with PyGObject, GTK 4 and WebKitGTK 6.0. The browser starts a new private session each time. Third-party challenges and authenticator flows may fail. The bridge stores a Windows-protected game credential in the Proton prefix during play and removes it on normal exit. A forced shutdown can leave that protected entry behind.
 
 On a normal launch, tagged AppImages check GitHub Releases for a newer Respec version, including previews. Respec compares SemVer precedence, so `preview.10` follows `preview.9`. Older releases and changes to build metadata alone never prompt an update.
 
@@ -43,9 +67,9 @@ If you use DS Forever Armada Preview 5 or earlier, install a release that includ
 
 **Mainland China (CN)** requires [NetEase sign-in in a browser](https://github.com/Jreese702/DS-Forever/blob/6439cef143ae0cc16a878c770fd930689c998a46/companion/app/src/main/java/com/jrees/wowcompanion/GameRegion.kt#L94-L99). WoW’s in-game password screen cannot complete that step. Respec can read CN patch tables, but it cannot launch a mainland China session. A saved CN region, a CN build, or an inherited CN portal stops setup. If you also play in a supported region, select it and confirm its game folder.
 
-The launcher installs the bundled add-ons, enables their game log, and starts WoW. A saved or one-use login uses a private, temporary `login.txt` beside the selected client. Save credentials only for a client you trust. On Thor, the companion takes over the lower display. The startup animation reveals art from your game files as it becomes available. Open **Menu** to change folders, replace or forget your login, or update an installation created by Respec. The launcher downloads QuestieDB from its publisher. Polestar is optional.
+The launcher installs the bundled add-ons, enables their game log, and starts WoW. A saved or one-use login uses a private, temporary `login.txt` beside the selected client. Save credentials only for a client you trust. On Thor, the companion takes over the lower display. The launcher downloads QuestieDB from its publisher. Polestar is optional.
 
-For a game-only session, open **Menu** and turn off **Respec enhancements**. On the next launch, Respec moves its bundled add-ons and the packages it manages to `Interface/.dsf-disabled-addons` and leaves the lower display available. Your other add-ons, saved variables, and optional install choices stay in place. Turn enhancements back on to restore the moved add-ons before you play.
+For a game-only session, open **Settings** and turn off **Respec enhancements**. On the next launch, Respec moves its bundled add-ons and the packages it manages to `Interface/.dsf-disabled-addons` and leaves the lower display available. Your other add-ons, saved variables, and optional install choices stay in place. Turn enhancements back on to restore the moved add-ons before you play.
 
 If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Respec-Forever-aarch64.AppImage`. The default download and Wine prefix are under `~/.local/share/ds-forever-armada/`. Proton output goes to `~/.local/state/ds-forever-armada/session.log`.
 
@@ -53,13 +77,13 @@ Set `DSF_RECLAIM_LOG_PADDING=1` when starting the launcher to free disk blocks u
 
 Game data and `WTF/` settings stay outside the AppImage.
 
-To add in-game graphics tuning, open **Menu** and select **Install Forever Smart Graphics**. Open `/fsg` in WoW to choose a target FPS and enable Smart mode. The launcher keeps any existing copy of the add-on. While Smart mode is on, the launcher’s frame limit steps aside for the next start and the saved choice stays. It applies again when Smart mode is off. Low-memory graphics still apply. The [fork catalogue](forever-forks.md) and [optimization review](fork-optimizations.md) record the upstream performance work.
+To add in-game graphics tuning, open **Add-ons → Smart Graphics → Install**. Open `/fsg` in WoW to choose a target FPS and enable Smart mode. The launcher keeps any existing copy of the add-on. While Smart mode is on, the launcher’s frame limit steps aside for the next start and the saved choice stays. It applies again when Smart mode is off. Low-memory graphics still apply. The [fork catalogue](forever-forks.md) and [optimization review](fork-optimizations.md) record the upstream performance work.
 
 ### Choose a Proton version
 
-Open **Menu**, then select **Proton version** below **Game region**. **Automatic (Armada default)** first looks for an executable `compatibilitytools.d/armada-proton/proton` in your Steam directory. Armada Store Proton can run without **Steam Linux Runtime 4 (ARM64)**. If Armada Store Proton is unavailable, Automatic tries the system ARM64 Proton. With **Steam Linux Runtime 4 (ARM64)** installed, Automatic then tries other Steam ARM64 builds, starting with the patched compatibility build when available.
+Open **Settings → Proton version**. **Automatic (Armada default)** first looks for an executable `compatibilitytools.d/armada-proton/proton` in your Steam directory. Armada Store Proton can run without **Steam Linux Runtime 4 (ARM64)**. If Armada Store Proton is unavailable, Automatic tries the system ARM64 Proton. With **Steam Linux Runtime 4 (ARM64)** installed, Automatic then tries other Steam ARM64 builds, starting with the patched compatibility build when available.
 
-Select a build to save it for future launches. If the saved version becomes unavailable, select **Proton version** on the error screen to choose an installed build or return to **Automatic (Armada default)**. Select **Back**, then **Try again**.
+Confirm a build to save it for future launches. If the saved version becomes unavailable, select **Proton version** on the error screen to choose an installed build or return to **Automatic (Armada default)**. On the error screen, select **Try again**.
 
 For a launch-specific override, set `DSF_PROTON=/path/to/arm64-proton` to a directory containing an executable `proton`. The override takes precedence over the saved choice.
 
@@ -69,7 +93,7 @@ For a launch-specific override, set `DSF_PROTON=/path/to/arm64-proton` to a dire
 2. In Steam, choose **Games → Add a Non-Steam Game to My Library → Browse** and select the AppImage. Name the shortcut **Respec: Forever**. Under **Compatibility**, leave **Force the use of a specific Steam Play compatibility tool** unchecked. The AppImage starts ARM64 Proton for WoW.
 3. Switch to Gaming Mode and launch **Respec: Forever** from your library. Under the shortcut’s **Controller** settings, enable Steam Input and start with the **Gamepad** layout. Add a **Show Virtual Keyboard** binding to type through the Steam overlay. [Steam Input bindings](https://partner.steamgames.com/doc/features/steam_controller/legacy_mode)
 
-In Thor Gaming Mode, the upper display shows setup, Battle.net entry, and the launcher controls. The lower display shows the checks and offers touch shortcuts, including **Play** and **Battle.net login** when the game is ready. The Steam overlay and virtual keyboard stay on the upper display. After you select **Play**, Gamescope runs WoW on the upper display and the companion on the lower display. The lower-screen shell returns when the launcher session ends. With one display, the launcher shows setup and checks together.
+In Thor Gaming Mode, use the upper display for setup, Battle.net sign-in and launch progress. Use Steam’s virtual keyboard to type before entering the world. With Respec enhancements enabled, the lower display shows a dim Respec logo until a character enters the world. The dashboard replaces the logo automatically. Logging out restores the logo. Exiting the launcher returns the lower display to Armada.
 
 On a single Steam display with X11 or XWayland, the companion appears over the game when you enter the world. Tap **Chat**, **Quests**, the map or **Bags** to open a room. In Chat, **Type** opens the companion keyboard. On the map, **Y** switches between the compact view and the larger map with buffs, debuffs and mail. Press **B** to close a detail or return to the game. Hold a party row to set focus. Starting Respec outside Steam on one display keeps the companion windowed.
 
@@ -122,9 +146,11 @@ Rumble is unavailable in this mode. If Steam disconnects the virtual pad, relaun
 
 ## Build the AppImage
 
-Run the build commands from the repository root.
+On a Thor with Podman, follow the [reusable container instructions](thor-build.md). For a native build, run the commands below from the repository root.
 
-Iced uses wgpu for the launcher and companion, preferring a hardware Vulkan adapter on Thor. If wgpu cannot initialize, Iced falls back to tiny-skia. On a Wayland desktop, the compositor chooses the companion's fullscreen output. In Gaming Mode on Thor, the companion uses the dedicated Gamescope bottom-screen socket.
+In Gaming Mode on Thor, the lower-screen logo window and companion use tiny-skia software rendering on the dedicated Gamescope socket. This avoids a Vulkan startup stall that can leave the lower screen blank. The upper launcher and WoW keep their usual rendering settings.
+
+On desktop and single-display setups, Iced prefers wgpu and falls back to tiny-skia if wgpu cannot initialize. On a Wayland desktop, the compositor chooses the companion's fullscreen output.
 
 To see which GPU and backend Iced selects, launch with `RUST_LOG=iced_wgpu::window::compositor=info`. Use `ICED_BACKEND=tiny-skia` to run the UI with software rendering.
 
@@ -135,6 +161,8 @@ cargo test --locked --manifest-path armada/Cargo.toml
 cargo build --locked --release --manifest-path armada/Cargo.toml
 armada/build-casc.sh dist/respec-casc-read
 bash armada/touch/build-post.sh "$PWD/dist/post.exe"
+armada/battlenet/build.sh dist/wow-session-bridge.exe
+APPIMAGE_SESSION_HELPER=dist/wow-session-bridge.exe \
 APPIMAGE_CASC_HELPER=dist/respec-casc-read APPIMAGE_TOUCH_HELPER=dist/post.exe \
     armada/build.sh dist/Respec-Forever-aarch64.AppImage
 ```

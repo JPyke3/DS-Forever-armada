@@ -4,7 +4,7 @@ use iced::{Element, Fill, Task};
 use crate::localization::tr;
 use crate::skin;
 
-use super::{Companion, Message, Page};
+use super::{Companion, Message};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Power {
@@ -25,9 +25,6 @@ impl Companion {
         match (&self.power, action) {
             (Power::Confirm | Power::Failed(_), PowerAction::Cancel) => {
                 self.power = Power::Idle;
-                if !self.log.world.in_world {
-                    return self.show(Page::Home);
-                }
             }
             (Power::Confirm, PowerAction::Close) if !self.managed => {
                 return self.begin_close();
@@ -89,7 +86,6 @@ impl Companion {
             self.red_action(
                 label,
                 Message::Power(action),
-                None,
                 125.0 * scale,
                 42.0 * scale,
                 18.0 * scale,

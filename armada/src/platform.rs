@@ -77,6 +77,8 @@ pub(crate) fn require_bottom_display() -> io::Result<PathBuf> {
 /// Route a companion command to Gamescope's secondary display and leave the overlay with WoW.
 pub(crate) fn bottom_environment(command: &mut Command, socket: &Path) {
     command.env("WAYLAND_DISPLAY", socket);
+    // Vulkan can stall before the first frame on Thor's secondary Gamescope server.
+    command.env("ICED_BACKEND", "tiny-skia");
     companion_environment(command);
 }
 
@@ -393,6 +395,7 @@ mod tests {
             Some(&Some(OsStr::new(":49")))
         );
         assert_eq!(env[OsStr::new(GAME_X11_DISPLAY)], Some(OsStr::new(":50")));
+        assert!(!env.contains_key(OsStr::new("ICED_BACKEND")));
     }
 
     #[test]
@@ -487,6 +490,10 @@ mod tests {
         assert_eq!(
             env[OsStr::new("WAYLAND_DISPLAY")],
             Some(OsStr::new("/run/user/1000/gamescope-secondary"))
+        );
+        assert_eq!(
+            env[OsStr::new("ICED_BACKEND")],
+            Some(OsStr::new("tiny-skia"))
         );
         assert_eq!(
             env[OsStr::new("LD_PRELOAD")],

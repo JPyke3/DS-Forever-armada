@@ -1,10 +1,10 @@
 # Read the companion dashboard
 
-The companion shows a waiting screen before game data arrives. The dashboard and its rooms update as the WoW add-ons write `Logs/General.log`.
+The companion shows a dim Respec logo on black before game data arrives. The dashboard and its rooms update as the WoW add-ons write `Logs/General.log`.
 
 ## Sub-features
 
-- `dashboard-wait` opens **Menu** and returns to the waiting screen.
+- `dashboard-wait` checks that navigation leaves the logo unchanged.
 - `dashboard-world` keeps a full-width map when party, chat and quest records arrive.
 - `dashboard-rooms` opens rooms from the Start ring and Calendar from the map header.
 - `dashboard-logout` clears the world view when the log reports logout.
@@ -12,13 +12,13 @@ The companion shows a waiting screen before game data arrives. The dashboard and
 ## How to get to it (user POV)
 
 - Open the companion with the launcher during play or use the AppImage's `--companion-only GAME_FLAVOR` mode.
-- Select **Menu** before entering the world. In-world, choose **Game Menu** from the Start ring.
+- In the world, choose **Game Menu** from the Start ring.
 - Open **Map** from the zone button. Open **Calendar** beside the zone button and **Chat** from the Start ring. Use `Alt+Right` for Map, `Alt+Left` for Chat, and `Alt+Down` for Home.
 - Use **Back to Home**, **Home**, or `Esc` to return. In a bag inspection or a Calendar event, the first `Esc` closes the detail view. On the dashboard, **Home** opens the pause wheel. Its pages and corner actions are covered in [input](input.md).
 
 ## Replay the game log
 
-1. Start a `session companion` from the fork root. Run `armada-ui doctor` and capture **Waiting for the world.** Open **Menu**, check **Game connection**, then select **Back to Home**.
+1. Start a `session companion` from the fork root. Run `armada-ui doctor` and capture the dim Respec logo. For an automated check of idle input, world entry, logout and reentry, run `.agents/skills/verify-armada/scripts/session companion idle-companion` in a separate session.
 2. Copy the world fixture into the companion's log directory.
 
    ```bash
@@ -36,7 +36,7 @@ The companion shows a waiting screen before game data arrives. The dashboard and
    cp "$log" "$ARMADA_EVIDENCE/General.log"
    ```
 
-7. Capture **Waiting for the world.** Open **Menu**, check **Game connection** for **Logged out. Waiting for a character.**, then select **Close companion** and check that the process exits.
+7. Capture the dim logo again. Check that the map, keyboard and menus have disappeared. Close the window.
 
 To check other rooms, replay records for the room and capture the populated rows. Use **Back to Home** after each room.
 
@@ -107,7 +107,7 @@ EOF
 )
 ```
 
-1. Run `armada-ui doctor`, capture the waiting screen and copy the world fixture as above. Append the dungeon records with `cat .agents/skills/verify-armada/fixtures/dungeon.log >> "$log"`.
+1. Run `armada-ui doctor`, capture the logo and copy the world fixture as above. Append the dungeon records with `cat .agents/skills/verify-armada/fixtures/dungeon.log >> "$log"`.
 2. Check that **Test Keep** opens automatically. Select the checked pin for Rethilgore and look for **Moonstone Band**. Floor 3 has no tile data. On **Quests**, check that **Find the Silver Key** appears once with **Keeper's Torch**. Open **Quest log** and **Show on map** in turn. Each should return to the same quest list with `Esc`.
 3. Open **All dungeons**. Check the credit and pins on **Old Capital**, **Ancient Hall**, **Marsh Dig** and **Sunken City**. Append `[N][Lua] WCB1|12|1/1|{"type":"dungeon","inst":0,"ev":"leave"}` as a new log line and check that Home returns.
 4. Repeat from **Quests** and **Map** using their Journal buttons. A regular companion session without the synthetic reader can replay the same log to check the Journal and portrait fallback without the atlas.

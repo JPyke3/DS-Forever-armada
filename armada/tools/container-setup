@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+rust=1.100.1
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y --no-install-recommends \
+    curl ca-certificates git build-essential pkg-config squashfs-tools zlib1g-dev \
+    python3-pil clang llvm lld luajit xz-utils libglib2.0-dev libxkbcommon-dev \
+    libgdk-pixbuf-2.0-dev libfontconfig1-dev xvfb xauth xdotool imagemagick \
+    dbus-x11 fonts-dejavu libx11-xcb1 libxkbcommon-x11-0 libxcursor1 libxi6 \
+    libxrandr2 libxinerama1 libgl1 libvulkan1
+if ! command -v rustup >/dev/null; then
+    curl --proto '=https' -fsSL --retry 3 https://sh.rustup.rs |
+        sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$rust"
+fi
+if [[ $(rustc --version) != "rustc $rust "* ]]; then
+    rustup toolchain install "$rust" --profile minimal
+    rustup default "$rust"
+fi
+rustup component add rustfmt
+mkdir -p /build

@@ -3,9 +3,9 @@ set -euo pipefail
 
 case ${1:-} in
     launcher|companion) surface=$1 ;;
-    launcher-ready) surface=launcher ;;
+    launcher-ready|launcher-forever) surface=launcher ;;
     *)
-        echo "Usage: session launcher|launcher-ready|companion [COMMAND [ARG ...]]" >&2
+        echo "Usage: session launcher|launcher-ready|launcher-forever|companion [COMMAND [ARG ...]]" >&2
         exit 2
         ;;
 esac
@@ -50,14 +50,21 @@ export XDG_RUNTIME_DIR="$scratch/runtime" XDG_DATA_HOME="$scratch/data"
 export XDG_CONFIG_HOME="$scratch/config" XDG_STATE_HOME="$scratch/state" XDG_CACHE_HOME="$scratch/cache"
 export HOME="$scratch/home" DSF_PROTON="$scratch/no-proton"
 mkdir -p "$XDG_RUNTIME_DIR" "$HOME"
-if [[ $scenario == launcher-ready ]]; then
+if [[ $scenario == launcher-ready || $scenario == launcher-forever ]]; then
     export DSF_PROTON="$scratch/fixture-proton"
     game="$XDG_DATA_HOME/ds-forever-armada/game"
-    export ARMADA_GAME_FLAVOR="$game/_classic_beta_"
     mkdir -p "$HOME/.local/share/Steam" "$DSF_PROTON" "$game/Data"
+    if [[ $scenario == launcher-forever ]]; then
+        export ARMADA_GAME_FLAVOR="$game/_forever_"
+        printf 'Product!STRING:0|Active!DEC:1|Version!STRING:0\nwowf|1|1.0.0.12345\n' > "$game/.build.info"
+        client=Wow-arm64.exe
+    else
+        export ARMADA_GAME_FLAVOR="$game/_classic_beta_"
+        printf 'Product!STRING:0\nwow_classic_beta\n' > "$game/.build.info"
+        client=WowB-ARM64.exe
+    fi
     mkdir -p "$ARMADA_GAME_FLAVOR/Logs"
-    printf 'Product!STRING:0\nwow_classic_beta\n' > "$game/.build.info"
-    touch "$ARMADA_GAME_FLAVOR/WowB-ARM64.exe"
+    touch "$ARMADA_GAME_FLAVOR/$client"
     printf '#!/bin/sh\nexit 125\n' > "$DSF_PROTON/proton"
     chmod 700 "$DSF_PROTON/proton"
 else

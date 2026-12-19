@@ -29,7 +29,7 @@ Xvfb runs without a window manager on a single `1920x1080` (`16:9`) screen by de
 | Target surface | Size | Aspect | Where it runs |
 | --- | --- | --- | --- |
 | Upper / desktop display | `1920x1080` | `16:9` | Launcher setup, Ready, game (`gxWindowedResolution`), and upper-screen companion |
-| Thor lower display | `1240x1080` | `31:27` | Lower-screen setup status, Gaming Mode (`--display gaming-mode`), and lower companion |
+| Thor lower display | `1240x1080` | `31:27` | Lower-screen logo, Gaming Mode (`--display gaming-mode`), and lower companion |
 | Windowed companion | `760x662` | `31:27` | Default windowed companion (`REFERENCE_LAYOUT_SIZE`, `ui_scale = 1.0`) |
 
 Xvfb exposes one RandR output (`Monitors: 1`), so dual-screen placement (`desktop_split` on X11, `gamescope-secondary` in Thor Gaming Mode, and **Upper** / **Lower** choices in **Companion display**) requires a physical dual-display or Thor run in [Play on the Thor displays](features/local-play.md). Scaling and layout fit at `1920x1080`, `1240x1080`, and `760x662` are verified directly in Xvfb.
@@ -51,7 +51,7 @@ After Doctor, check the first prompt. Use `armada-ui snapshot` to capture it.
 
 - `launcher` runs the startup check and shows **Where is WoW Forever?**
 - `launcher-ready` runs the startup checks and shows **Play WoW Forever**, with **Play** focused and **Battle.net login** available.
-- `companion` shows **Waiting for the world.**
+- `companion` shows a static, dim Respec logo until the first world record arrives
 
 ## Drive
 
