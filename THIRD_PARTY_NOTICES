@@ -47,6 +47,10 @@ GLib, GdkPixbuf, curl, and Proton come from the installed Armada system.
 The client installer downloads the game from Blizzard. World of Warcraft and
 Battle.net are their owners’ marks.
 
+The launcher requests the WoW Forever masthead and navigation icons from Blizzard
+at runtime. Blizzard owns this artwork. The AppImage contains no copies of these
+files. The masthead and logo URLs come from [ForeverGo’s artwork loader](https://github.com/racha/ForeverGo/blob/65bc32f013878e88c2be6d9a1446266b0f68331d/app/src/main/java/app/gamenative/wow/ui/components/Art.kt).
+
 ## Rust dependencies
 
 The Respec executable uses the Rust dependencies pinned in `armada/Cargo.lock`.
@@ -86,3 +90,13 @@ The setup option downloads HouseLegend’s MIT-licensed
 [Forever Smart Graphics v1.1.0](https://github.com/racha/forever-smart-graphics/releases/tag/v1.1.0).
 The add-on is distributed by its publisher. The launcher verifies the archive
 against its pinned SHA-256 and installs the author’s license with the add-on.
+
+## Battle.net browser sign-in
+
+The Wine session bridge in `armada/battlenet/bridge` comes from
+[ForeverGo at 65bc32f](https://github.com/racha/ForeverGo/tree/65bc32f013878e88c2be6d9a1446266b0f68331d/tools/wow-session-bridge)
+under GPL-3.0. The Linux browser host adapts the sign-in flow from that revision.
+The device ID implementation and authentication protocol also draw on
+[Scuffle at 5efccb4](https://github.com/nyrda/scuffle/tree/5efccb44777bba7e28e70ef782564b713e7373b5),
+copyright 2026 nyrda, MIT. See `armada/battlenet/bridge/LICENSE.scuffle`
+or `notices/LICENSE.scuffle` in builds that include the helper.
