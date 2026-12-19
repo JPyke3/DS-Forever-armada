@@ -71,11 +71,15 @@ A saved or one-use login uses a private, temporary `login.txt` beside the select
 
 ### Respec enhancements
 
-On an Odin or another single-screen device, **Play** starts WoW without the companion or Respec add-ons. This applies even if an earlier release saved enhancements as **On**. To try them, open **Settings → Experimental → Respec enhancements → On**. Choose **Off** in the same menu to switch back.
+On an Odin or another single-screen device, **Play** starts WoW without the companion or its bundled add-ons. This applies even if an earlier release saved enhancements as **On**. To try them, open **Settings → Experimental → Respec enhancements → On**. Choose **Off** in the same menu to switch back.
 
 With two displays, enhancements stay on by default. Use **Settings → Respec enhancements** to change that choice. Respec remembers the two choices separately.
 
-With enhancements on, Respec installs the bundled add-ons, enables their game log and downloads QuestieDB from its publisher. Polestar is optional. With enhancements off, the next launch moves bundled and Respec-managed add-ons to `Interface/.dsf-disabled-addons`. Your other add-ons, saved variables and install choices stay in place. Turn enhancements back on to restore the moved add-ons when you next play.
+**Polestar and other third-party add-ons work with enhancements off.** Choose **Add-ons → Polestar → Install** to use the quest guide on its own. You can also choose Polestar or Smart Graphics during setup.
+
+On **Play**, Respec moves only its bundled companion add-ons to `Interface/.dsf-disabled-addons` when enhancements are off. If an earlier version moved third-party packages there, play once to restore them. You can leave enhancements off. Respec keeps your saved variables and any add-ons you installed yourself.
+
+Turning enhancements on restores the bundled add-ons and enables their game log. Respec also downloads QuestieDB for the companion if it’s missing. An installed copy stays available when you turn enhancements off.
 
 ### Game files and logs
 
