@@ -43,7 +43,7 @@ Press the button shown for **Back** or tap the prompt at the bottom to return on
 
 To quit without starting WoW, select **Game → Exit launcher**. From **Play**, press **Up** once to reach it. Pressing **Back** on the Game menu keeps the launcher open. **Exit launcher** is also available during first-time setup and on game startup errors.
 
-Use **Game → Choose folder** to switch clients. **Update** appears here for managed installations. **Settings** contains graphics, Proton version, Respec enhancements and game region. Open a setting to see its choices. **Current** marks the saved choice. Follow the button hints at the bottom to confirm or go back without saving.
+Use **Game → Choose folder** to switch clients. **Update** appears here for managed installations. **Settings** contains graphics, Proton version, game region and the controls for Respec enhancements. Open a setting to see its choices. **Current** marks the saved choice. Follow the button hints at the bottom to confirm or go back without saving.
 
 The launcher fetches the WoW Forever background and icons from Blizzard. The WoW Forever crest marks **Game**. The spellbook opens **Add-ons** and the gear opens **Settings**. When you open a detail, its category stays lit and the arrows disappear until you return. Cached artwork works offline. If a download fails, the launcher shows a small gold-rimmed symbol in place of each missing icon. If the background is missing, the launcher looks for a painting in the local game files.
 
@@ -67,9 +67,21 @@ If you use DS Forever Armada Preview 5 or earlier, install a release that includ
 
 **Mainland China (CN)** requires [NetEase sign-in in a browser](https://github.com/Jreese702/DS-Forever/blob/6439cef143ae0cc16a878c770fd930689c998a46/companion/app/src/main/java/com/jrees/wowcompanion/GameRegion.kt#L94-L99). WoW’s in-game password screen cannot complete that step. Respec can read CN patch tables, but it cannot launch a mainland China session. A saved CN region, a CN build, or an inherited CN portal stops setup. If you also play in a supported region, select it and confirm its game folder.
 
-The launcher installs the bundled add-ons, enables their game log, and starts WoW. A saved or one-use login uses a private, temporary `login.txt` beside the selected client. Save credentials only for a client you trust. On Thor, the companion takes over the lower display. The launcher downloads QuestieDB from its publisher. Polestar is optional.
+A saved or one-use login uses a private, temporary `login.txt` beside the selected client. Save credentials only for a client you trust.
 
-For a game-only session, open **Settings** and turn off **Respec enhancements**. On the next launch, Respec moves its bundled add-ons and the packages it manages to `Interface/.dsf-disabled-addons` and leaves the lower display available. Your other add-ons, saved variables, and optional install choices stay in place. Turn enhancements back on to restore the moved add-ons before you play.
+### Respec enhancements
+
+On an Odin or another single-screen device, **Play** starts WoW without the companion or its bundled add-ons. This applies even if an earlier release saved enhancements as **On**. To try them, open **Settings → Experimental → Respec enhancements → On**. Choose **Off** in the same menu to switch back.
+
+With two displays, enhancements stay on by default. Use **Settings → Respec enhancements** to change that choice. Respec remembers the two choices separately.
+
+**Polestar and other third-party add-ons work with enhancements off.** Choose **Add-ons → Polestar → Install** to use the quest guide on its own. You can also choose Polestar or Smart Graphics during setup.
+
+On **Play**, Respec moves only its bundled companion add-ons to `Interface/.dsf-disabled-addons` when enhancements are off. If an earlier version moved third-party packages there, play once to restore them. You can leave enhancements off. Respec keeps your saved variables and any add-ons you installed yourself.
+
+Turning enhancements on restores the bundled add-ons and enables their game log. Respec also downloads QuestieDB for the companion if it’s missing. An installed copy stays available when you turn enhancements off.
+
+### Game files and logs
 
 If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Respec-Forever-aarch64.AppImage`. The default download and Wine prefix are under `~/.local/share/ds-forever-armada/`. Proton output goes to `~/.local/state/ds-forever-armada/session.log`.
 
@@ -95,7 +107,7 @@ For a launch-specific override, set `DSF_PROTON=/path/to/arm64-proton` to a dire
 
 In Thor Gaming Mode, use the upper display for setup, Battle.net sign-in and launch progress. Use Steam’s virtual keyboard to type before entering the world. With Respec enhancements enabled, the lower display shows a dim Respec logo until a character enters the world. The dashboard replaces the logo automatically. Logging out restores the logo. Exiting the launcher returns the lower display to Armada.
 
-On a single Steam display with X11 or XWayland, the companion appears over the game when you enter the world. Tap **Chat**, **Quests**, the map or **Bags** to open a room. In Chat, **Type** opens the companion keyboard. On the map, **Y** switches between the compact view and the larger map with buffs, debuffs and mail. Press **B** to close a detail or return to the game. Hold a party row to set focus. Starting Respec outside Steam on one display keeps the companion windowed.
+If you enable experimental enhancements on a single Steam display with X11 or XWayland, the companion appears over the game when you enter the world. Tap **Chat**, **Quests**, the map or **Bags** to open a room. In Chat, **Type** opens the companion keyboard. On the map, **Y** switches between the compact view and the larger map with buffs, debuffs and mail. Press **B** to close a detail or return to the game. Hold a party row to set focus. Outside Steam, the optional single-screen companion runs in a window.
 
 With standard controls in Desktop Mode or Gaming Mode, press **Start** while WoW has focus and you're out of combat to open the companion's ring. Aim at a room and let the stick return to center. Use the bumpers to change ring pages and the D-pad for the four shortcuts below the ring. To confirm with a button, choose the button under **Settings → Controller → Pause menu → Pick**.
 

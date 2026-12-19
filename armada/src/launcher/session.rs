@@ -201,6 +201,7 @@ pub(super) const MISSING_SAVED_FOLDER: &str =
     "The saved WoW Forever folder is unavailable. Choose its new location or install the game.";
 
 pub(super) struct Preparation {
+    pub(super) enhancements: bool,
     pub(super) checked_build: Option<CheckedBuild>,
     pub(super) harvest: Option<ArtHarvest>,
 }
@@ -303,7 +304,7 @@ pub(super) fn setup(
     request: &Request,
     mut settings: Settings,
     login: &Login,
-    monitor_count: u32,
+    display: PlayDisplay,
     preparation: Preparation,
     cancel: &AtomicBool,
     send: &impl Fn(Event),
@@ -383,7 +384,7 @@ pub(super) fn setup(
     let runtime =
         launch::runtime_at(&paths.home, &paths.settings()).map_err(SetupError::Runtime)?;
     let preferences = if request.play {
-        progress(if settings.enhancements {
+        progress(if preparation.enhancements {
             "Installing the Respec add-ons…"
         } else {
             "Preparing the game without Respec add-ons…"
@@ -394,13 +395,14 @@ pub(super) fn setup(
             &settings.region,
             settings.region_selected,
             &paths.settings(),
-            settings.enhancements,
+            preparation.enhancements,
         )?;
-        if settings.enhancements && game.product == "wowf" {
+        if game.product == "wowf" {
             if let Err(error) = crate::dependencies::install_dependencies(
                 game.flavor(),
                 settings.polestar,
                 settings.smart_graphics,
+                preparation.enhancements,
                 cancel,
                 &progress,
             ) {
@@ -454,7 +456,6 @@ pub(super) fn setup(
 
     progress("Starting World of Warcraft with Proton…");
     check_cancelled()?;
-    let display = PlayDisplay::detect(monitor_count);
     let (ready, opening) = mpsc::channel();
     send(Event::Opening(Opening {
         ready,
@@ -470,7 +471,7 @@ pub(super) fn setup(
         sign_in,
         display,
         pack.as_deref(),
-        settings.enhancements,
+        preparation.enhancements,
         preferences,
         send,
     )?;
@@ -733,13 +734,13 @@ mod tests {
                 root: request.root.clone(),
                 region: "us".into(),
                 region_selected: false,
-                enhancements: true,
                 polestar: false,
                 smart_graphics: false,
             },
             &Login::Manual,
-            1,
+            PlayDisplay::SteamSingle,
             Preparation {
+                enhancements: true,
                 checked_build: None,
                 harvest: None,
             },

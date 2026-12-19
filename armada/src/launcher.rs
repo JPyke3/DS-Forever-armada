@@ -22,8 +22,8 @@ use crate::appearance::{Appearance, Presentation};
 use crate::appimage::{self, AppImage, RestartNotice};
 use crate::companion::controller::Display as ControllerDisplay;
 use crate::launch::{
-    self, Game, LaunchChoice, LaunchPreferences, LoginCredentials, ProtonInstallations, Region,
-    Settings, vela,
+    self, EnhancementSlot, Game, LaunchChoice, LaunchPreferences, LoginCredentials, PlayDisplay,
+    ProtonInstallations, Region, Settings, StartupDisplays, vela,
 };
 use crate::loading::LoadingScene;
 use crate::localization::{tr, tr_format};
@@ -130,6 +130,7 @@ enum Action {
     PlayAnyway,
     Addon(addons::Input),
     Graphics,
+    Experimental,
     Pick(Setting),
     Region(Region),
     ProtonVersion,
@@ -233,6 +234,7 @@ impl Page {
 enum SettingsPage {
     Root(Option<PathBuf>),
     Graphics,
+    Experimental,
     Picker(Setting),
     Proton(ProtonPicker),
 }
@@ -337,7 +339,7 @@ struct Launcher {
     lower: Option<LowerWindow>,
     art: Option<PathBuf>,
     page_epoch: u64,
-    monitor_count: u32,
+    displays: StartupDisplays,
     quit_after_play: bool,
     input: Option<PadInput>,
     pad_display: ControllerDisplay,
@@ -387,7 +389,9 @@ impl Launcher {
             (None, None) => Ok(Region::default()),
         };
         let art = crate::art::cached_art(&paths.expand_root(&root));
-        let mut launcher = Self::from_profile(paths, &options, stored, region.ok(), art, restart);
+        let displays = StartupDisplays::detect();
+        let mut launcher =
+            Self::from_profile(paths, &options, stored, region.ok(), art, displays, restart);
         launcher.configure_lower_display();
         let windows = Task::batch([
             launcher.open_windows(),
@@ -427,11 +431,13 @@ impl Launcher {
         stored: Option<Settings>,
         region: Option<Region>,
         art: Option<PathBuf>,
+        displays: StartupDisplays,
         restart: mpsc::Sender<Child>,
     ) -> Self {
         let steam = launch::launched_by_steam();
         let mut scene = LoadingScene::new(&paths.assets);
         scene.set_art(art.as_deref());
+        let enhancements = displays.enhancement_slot().read(&paths.settings());
         Self {
             paths,
             appearance: Appearance::read().presentation(),
@@ -443,7 +449,7 @@ impl Launcher {
             desktop_split: false,
             lower: None,
             page_epoch: 0,
-            monitor_count: platform::monitor_count(),
+            displays,
             quit_after_play: steam
                 || options.game_root.is_some()
                 || options.download
@@ -461,11 +467,7 @@ impl Launcher {
                 || stored
                     .as_ref()
                     .is_some_and(|settings| settings.region_selected),
-            enhancements: stored
-                .as_ref()
-                .map_or_else(launch::enhancements_default, |settings| {
-                    settings.enhancements
-                }),
+            enhancements,
             settings_error: None,
             polestar: stored.as_ref().is_some_and(|settings| settings.polestar),
             smart_graphics: stored
@@ -502,11 +504,9 @@ impl Launcher {
             self.desktop_split = false;
             return;
         }
-        let bottom = launch::launched_by_steam()
-            .then(platform::bottom_display)
-            .flatten();
+        let bottom = self.displays.steam_bottom.as_deref();
         self.desktop_split = bottom.is_none() && platform::can_split_setup();
-        self.lower = bottom.as_deref().and_then(LowerWindow::open);
+        self.lower = bottom.and_then(LowerWindow::open);
     }
 
     fn window_settings(&self) -> window::Settings {
@@ -546,7 +546,11 @@ impl Launcher {
             self.return_from_settings();
             return Task::none();
         }
-        if let Err(error) = Settings::set_enhancements(&self.paths.settings(), enabled) {
+        if let Err(error) = self
+            .displays
+            .enhancement_slot()
+            .save(&self.paths.settings(), enabled)
+        {
             self.settings_error = Some(error);
             return Task::none();
         }
@@ -1066,6 +1070,10 @@ impl Launcher {
                     move |capabilities| Message::VelaDetected(probe, capabilities),
                 )
             }
+            Action::Experimental => {
+                self.show(Page::Settings(SettingsPage::Experimental));
+                Task::none()
+            }
             Action::Pick(setting) => {
                 self.show(Page::Settings(SettingsPage::Picker(setting)));
                 Task::none()
@@ -1180,7 +1188,6 @@ impl Launcher {
         let manager = addons::Manager::new(
             game,
             self.paths.config.join("addon-options.json"),
-            self.enhancements,
             addons::LaunchAddons {
                 polestar: self.polestar,
                 smart_graphics: self.smart_graphics,
@@ -1311,6 +1318,17 @@ impl Launcher {
     fn return_from_settings(&mut self) {
         let (destination, parent) = match &self.page {
             Page::Settings(SettingsPage::Graphics) => (self.settings_root(), Action::Graphics),
+            Page::Settings(SettingsPage::Experimental) => {
+                (self.settings_root(), Action::Experimental)
+            }
+            Page::Settings(SettingsPage::Picker(Setting::Enhancements))
+                if self.displays.enhancement_slot() == EnhancementSlot::Single =>
+            {
+                (
+                    Page::Settings(SettingsPage::Experimental),
+                    Action::Pick(Setting::Enhancements),
+                )
+            }
             Page::Settings(SettingsPage::Picker(
                 setting @ (Setting::Region | Setting::Enhancements),
             )) => (self.settings_root(), Action::Pick(*setting)),
@@ -1472,13 +1490,13 @@ impl Launcher {
             root: request.root.clone(),
             region: region.code().into(),
             region_selected: self.region_selected,
-            enhancements: self.enhancements,
             polestar: self.polestar,
             smart_graphics: self.smart_graphics,
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, events) = mpsc::channel();
         let mut preparation = Preparation {
+            enhancements: self.enhancements,
             checked_build: self.checked_build.take(),
             harvest: self.art_harvest.take(),
         };
@@ -1504,7 +1522,7 @@ impl Launcher {
         self.checks.status.clear();
         self.show(Page::Working);
 
-        let monitor_count = self.monitor_count;
+        let display = PlayDisplay::detect(&self.displays);
         let paths = self.paths.clone();
         let worker = thread::Builder::new()
             .name("respec-setup".into())
@@ -1517,7 +1535,7 @@ impl Launcher {
                     &request,
                     settings,
                     &login,
-                    monitor_count,
+                    display,
                     preparation,
                     &cancel,
                     &send,
@@ -1721,6 +1739,14 @@ mod tests {
     use std::fs;
 
     fn ready(directory: &Path) -> Launcher {
+        ready_with_displays(directory, 2, None)
+    }
+
+    fn ready_with_displays(
+        directory: &Path,
+        monitor_count: u32,
+        steam_bottom: Option<PathBuf>,
+    ) -> Launcher {
         let paths = Paths::for_test(directory);
         let root = directory.join("game");
         fs::create_dir_all(root.join("Data")).unwrap();
@@ -1732,7 +1758,6 @@ mod tests {
             root: game.root.clone(),
             region: "eu".into(),
             region_selected: true,
-            enhancements: true,
             polestar: false,
             smart_graphics: false,
         };
@@ -1750,6 +1775,10 @@ mod tests {
             Some(stored),
             Some(Region::Eu),
             None,
+            StartupDisplays {
+                monitor_count,
+                steam_bottom,
+            },
             mpsc::channel().0,
         );
         launcher.ready_game = Some(game);
@@ -1781,6 +1810,24 @@ mod tests {
             launcher.show(page);
             assert_eq!(navigate(&mut launcher, &[Up]), Action::ExitLauncher);
         }
+    }
+
+    #[test]
+    fn first_run_offers_optional_addons_with_enhancements_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready_with_displays(dir.path(), 1, None);
+        launcher.ready_game = None;
+        launcher.show(Page::Folder(String::new()));
+        assert!(!launcher.enhancements);
+        let actions = view::actions(&launcher);
+        assert!(actions.contains(&Action::Polestar));
+        assert!(actions.contains(&Action::SmartGraphics));
+        assert!(!launcher.polestar);
+        assert!(!launcher.smart_graphics);
+        let _ = launcher.activate(Action::Polestar);
+        let _ = launcher.activate(Action::SmartGraphics);
+        assert!(launcher.polestar);
+        assert!(launcher.smart_graphics);
     }
 
     #[test]
@@ -1880,15 +1927,82 @@ mod tests {
             navigate(&mut launcher, &[Up, Back]),
             Action::Pick(Setting::Enhancements)
         );
-        assert!(Settings::read(&path).unwrap().enhancements);
+        assert!(EnhancementSlot::Dual.read(&path));
         assert_eq!(
             navigate(&mut launcher, &[Accept, Up, Accept]),
             Action::Pick(Setting::Enhancements)
         );
         let saved = Settings::read(&path).unwrap();
-        assert!(!saved.enhancements);
+        assert!(!EnhancementSlot::Dual.read(&path));
         assert_eq!(saved.region, "kr");
         assert_eq!(navigate(&mut launcher, &[Back]), Action::Play);
+    }
+
+    #[test]
+    fn single_screen_enhancements_are_opt_in_and_restore_focus_after_back_or_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = ready_with_displays(dir.path(), 1, None);
+        let path = launcher.paths.settings();
+        EnhancementSlot::Dual.save(&path, true).unwrap();
+        let mut launcher = ready_with_displays(dir.path(), 1, None);
+        let before = fs::read(&path).unwrap();
+        let picker = Action::Pick(Setting::Enhancements);
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Down, Down]),
+            Action::Experimental
+        );
+        assert_eq!(navigate(&mut launcher, &[Accept]), picker);
+        assert_eq!(view::actions(&launcher), vec![picker]);
+        assert_eq!(
+            navigate(&mut launcher, &[Accept]),
+            Action::Enhancements(false)
+        );
+        assert_eq!(navigate(&mut launcher, &[Down, Back]), picker);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(navigate(&mut launcher, &[Accept, Down, Accept]), picker);
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::Experimental);
+        assert_eq!(
+            navigate(&mut launcher, &[Down]),
+            Action::Pick(Setting::Region)
+        );
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::Play);
+
+        let mut launcher = ready_with_displays(dir.path(), 1, None);
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Down, Down, Accept, Accept]),
+            Action::Enhancements(true)
+        );
+        assert_eq!(navigate(&mut launcher, &[Up, Accept]), picker);
+        assert_eq!(navigate(&mut launcher, &[Back, Back]), Action::Play);
+
+        let mut launcher = ready_with_displays(dir.path(), 1, None);
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Down, Down, Accept, Accept]),
+            Action::Enhancements(false)
+        );
+        let mut launcher = ready(dir.path());
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Down, Down, Accept]),
+            Action::Enhancements(true)
+        );
+    }
+
+    #[test]
+    fn steam_bottom_display_keeps_the_dual_picker_when_one_monitor_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher =
+            ready_with_displays(dir.path(), 1, Some(dir.path().join("gamescope-secondary")));
+        assert!(!launcher.desktop_split);
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Down, Down, Accept]),
+            Action::Enhancements(true)
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Up, Accept]),
+            Action::Pick(Setting::Enhancements)
+        );
+        assert!(!EnhancementSlot::Dual.read(&launcher.paths.settings()));
+        assert!(!EnhancementSlot::Single.read(&launcher.paths.settings()));
     }
 
     #[test]

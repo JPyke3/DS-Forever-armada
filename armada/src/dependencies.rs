@@ -169,7 +169,7 @@ fn is_parked(package: &Package, parked: &BTreeSet<String>) -> bool {
 fn check_parked(flavor: &Path, package: &Package) -> io::Result<()> {
     if is_parked(package, &Directory::parked_names(flavor)?) {
         return Err(io::Error::other(
-            "Enable Respec enhancements in Settings and play once to restore the parked add-on folders.",
+            "Play once to restore the parked add-on folders.",
         ));
     }
     Ok(())
@@ -518,15 +518,12 @@ pub fn install_dependencies(
     flavor: &Path,
     polestar: bool,
     smart_graphics: bool,
+    questiedb: bool,
     cancel: &AtomicBool,
     progress: impl Fn(&str),
 ) -> Result<(), String> {
-    if !open_existing(flavor).is_ok_and(|directory| directory.is_some()) {
-        return Ok(());
-    }
-
     let requested = [
-        Some(&QUESTIEDB),
+        questiedb.then_some(&QUESTIEDB),
         polestar.then_some(&POLESTAR),
         smart_graphics.then_some(&SMART_GRAPHICS),
     ];

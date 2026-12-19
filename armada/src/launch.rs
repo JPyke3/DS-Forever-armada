@@ -373,20 +373,57 @@ pub struct Settings {
     pub region: String,
     #[serde(default, deserialize_with = "literal_true")]
     pub region_selected: bool,
-    #[serde(default = "enhancements_default")]
-    pub enhancements: bool,
     #[serde(default, deserialize_with = "literal_true")]
     pub polestar: bool,
     #[serde(default, deserialize_with = "literal_true")]
     pub smart_graphics: bool,
 }
 
-pub(crate) fn enhancements_default() -> bool {
-    true
-}
-
 fn literal_true<'de, D: Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
     Ok(serde_json::Value::deserialize(value)?.as_bool() == Some(true))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EnhancementSlot {
+    Single,
+    Dual,
+}
+
+impl EnhancementSlot {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Single => "single_screen_enhancements",
+            Self::Dual => "enhancements",
+        }
+    }
+
+    fn enabled(self, profile: &Profile) -> bool {
+        profile
+            .get(self.key())
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(self == Self::Dual)
+    }
+
+    pub(crate) fn read(self, path: &Path) -> bool {
+        let profile = fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        self.enabled(&profile)
+    }
+
+    pub(crate) fn save(self, path: &Path, enabled: bool) -> Result<(), String> {
+        edit_profile(path, |profile| {
+            profile.insert(self.key().into(), enabled.into());
+            Ok(())
+        })
+        .map_err(|error| {
+            tr_format(
+                "Could not save Respec enhancements. {error}",
+                &[("error", &error)],
+            )
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -437,19 +474,6 @@ impl Settings {
         })
     }
 
-    pub(crate) fn set_enhancements(path: &Path, enabled: bool) -> Result<(), String> {
-        edit_profile(path, |profile| {
-            profile.insert("enhancements".into(), enabled.into());
-            Ok(())
-        })
-        .map_err(|error| {
-            crate::localization::tr_format(
-                "Could not save Respec enhancements. {error}",
-                &[("error", &error)],
-            )
-        })
-    }
-
     pub(crate) fn remember_addon(
         game: &Game,
         addon: OptionalAddon,
@@ -464,7 +488,7 @@ impl Settings {
             OptionalAddon::SmartGraphics => "smart_graphics",
         };
         edit_profile(&path, |profile| {
-            if LaunchPreferences::from_profile(profile, &game.root).is_some() {
+            if matches_root(profile, &game.root) {
                 profile.insert(key.into(), enabled.into());
             }
             Ok(())
@@ -485,6 +509,14 @@ impl Settings {
 }
 
 type Profile = serde_json::Map<String, serde_json::Value>;
+
+fn matches_root(profile: &Profile, root: &Path) -> bool {
+    profile
+        .get("game_root")
+        .and_then(serde_json::Value::as_str)
+        .map(Path::new)
+        == Some(root)
+}
 
 pub(crate) fn edit_profile<T>(
     path: &Path,
@@ -611,7 +643,7 @@ impl LaunchPreferences {
 
     pub fn read(path: &Path, root: &Path) -> Option<Self> {
         let profile = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-        Self::from_profile(&profile, root)
+        Self::current(&profile, root)
     }
 
     pub fn update(path: &Path, root: &Path, choice: LaunchChoice) -> Result<Self, String> {
@@ -639,7 +671,7 @@ impl LaunchPreferences {
             LaunchChoice::ReticleTooltip(enabled) => Some(("reticle_tooltip", enabled.into())),
         };
         edit_profile(path, |profile| {
-            if Self::from_profile(profile, root).is_none() {
+            if !matches_root(profile, root) {
                 return Err(io::Error::other(
                     "Set up this game in the Respec launcher first.",
                 ));
@@ -655,7 +687,7 @@ impl LaunchPreferences {
                 profile.insert("frame_limit_with_smart".into(), true.into());
                 profile.insert("apply_fidelityfx".into(), true.into());
             }
-            Ok(Self::from_profile(profile, root).expect("launch options preserve the game root"))
+            Ok(Self::current(profile, root).expect("launch options preserve the game root"))
         })
         .map_err(|error| format!("Could not save game launch settings. {error}"))
     }
@@ -677,9 +709,16 @@ impl LaunchPreferences {
         }
     }
 
+    fn current(profile: &Profile, root: &Path) -> Option<Self> {
+        let mut preferences = Self::from_profile(profile, root)?;
+        if let Ok(Some(game)) = game_at(root) {
+            preferences.update_smart_frame_limit(&game, profile);
+        }
+        Some(preferences)
+    }
+
     fn from_profile(profile: &Profile, root: &Path) -> Option<Self> {
-        let selected = Path::new(profile.get("game_root")?.as_str()?);
-        if selected != root {
+        if !matches_root(profile, root) {
             return None;
         }
         let limit = |key, allowed: &[u32]| {
@@ -690,7 +729,7 @@ impl LaunchPreferences {
         let frame_limit = limit("frame_limit", &FRAME_LIMITS);
         let frame_limit_with_smart = frame_limit == Some(RECOMMENDED_FRAME_LIMIT)
             && flag("frame_limit_with_smart") == Some(true);
-        let mut preferences = Self {
+        Some(Self {
             frame_limit,
             video_memory_limit: limit("video_memory_limit", &VIDEO_MEMORY_LIMITS),
             low_memory_graphics: flag("low_memory_graphics") == Some(true),
@@ -706,17 +745,16 @@ impl LaunchPreferences {
             frame_limit_aside: false,
             apply_fidelityfx: flag("apply_fidelityfx") == Some(true),
             reticle_tooltip: flag("reticle_tooltip"),
-        };
-        if flag("enhancements").unwrap_or_else(enhancements_default)
-            && let Ok(Some(game)) = game_at(root)
-        {
-            preferences.update_smart_frame_limit(&game, flag("smart_mode") == Some(true));
-        }
-        Some(preferences)
+        })
     }
 
-    fn update_smart_frame_limit(&mut self, game: &Game, smart_on: bool) {
-        self.frame_limit_aside = !self.frame_limit_with_smart
+    fn update_smart_frame_limit(&mut self, game: &Game, profile: &Profile) {
+        let smart_on = profile
+            .get("smart_mode")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
+        self.frame_limit_aside = self.frame_limit.is_some()
+            && !self.frame_limit_with_smart
             && smart_graphics::frame_limit_aside(game.flavor(), smart_on);
     }
 
@@ -730,7 +768,7 @@ impl LaunchPreferences {
         let Ok(profile) = serde_json::from_slice::<Profile>(&bytes) else {
             return Ok(false);
         };
-        if Self::from_profile(&profile, root).is_none()
+        if !matches_root(&profile, root)
             || profile
                 .get("smart_mode")
                 .and_then(serde_json::Value::as_bool)
@@ -894,6 +932,30 @@ fn spawn_proton(
 
 pub(crate) const COMPANION_POWER_EXIT: i32 = 42;
 
+pub(crate) struct StartupDisplays {
+    pub(crate) monitor_count: u32,
+    pub(crate) steam_bottom: Option<PathBuf>,
+}
+
+impl StartupDisplays {
+    pub(crate) fn detect() -> Self {
+        Self {
+            monitor_count: crate::platform::monitor_count(),
+            steam_bottom: launched_by_steam()
+                .then(crate::platform::bottom_display)
+                .flatten(),
+        }
+    }
+
+    pub(crate) fn enhancement_slot(&self) -> EnhancementSlot {
+        if self.monitor_count > 1 || self.steam_bottom.is_some() {
+            EnhancementSlot::Dual
+        } else {
+            EnhancementSlot::Single
+        }
+    }
+}
+
 pub(crate) enum PlayDisplay {
     SteamLower(PathBuf),
     Companion,
@@ -902,12 +964,12 @@ pub(crate) enum PlayDisplay {
 }
 
 impl PlayDisplay {
-    pub(crate) fn detect(monitor_count: u32) -> Self {
+    pub(crate) fn detect(displays: &StartupDisplays) -> Self {
         if !launched_by_steam() {
             Self::Companion
-        } else if let Some(bottom) = crate::platform::bottom_display() {
-            Self::SteamLower(bottom)
-        } else if monitor_count > 1 {
+        } else if let Some(bottom) = &displays.steam_bottom {
+            Self::SteamLower(bottom.clone())
+        } else if displays.monitor_count > 1 {
             Self::Companion
         } else if std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty())
         {

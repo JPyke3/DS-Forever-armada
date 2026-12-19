@@ -66,15 +66,7 @@ pub(crate) fn prepare_for_launch(
             }),
         )?;
         let mut preferences = preferences;
-        preferences.update_smart_frame_limit(
-            game,
-            enhancements
-                && preferences.frame_limit.is_some()
-                && profile
-                    .get("smart_mode")
-                    .and_then(serde_json::Value::as_bool)
-                    == Some(true),
-        );
+        preferences.update_smart_frame_limit(game, profile);
         if preferences.apply_fidelityfx {
             profile.remove("apply_fidelityfx");
         }

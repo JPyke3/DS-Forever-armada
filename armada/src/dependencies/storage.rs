@@ -84,81 +84,82 @@ impl Directory {
         else {
             return Ok(());
         };
-        let mut parked =
-            optional_directory(Self::child(&interface, PARKED_ADDONS, false))?.map(Self);
+        let active = match optional_directory(Self::child(&interface, "AddOns", false))? {
+            Some(active) => Self(active),
+            None => {
+                if optional_directory(Self::child(&interface, PARKED_ADDONS, false))?.is_none() {
+                    return Ok(());
+                }
+                Self(Self::child(&interface, "AddOns", true)?)
+            }
+        };
+        active.lock()?;
+        let parked = optional_directory(Self::child(&interface, PARKED_ADDONS, false))?.map(Self);
         if enabled && parked.is_none() {
             return Ok(());
         }
-        let Some(active) = optional_directory(Self::child(&interface, "AddOns", enabled))? else {
-            return Ok(());
-        };
-        let active = Self(active);
-        active.lock()?;
-        let source = if enabled {
-            parked.as_ref().unwrap()
-        } else {
-            &active
-        };
-        let mut names = Vec::new();
-        for (key, entries) in source.index()? {
-            for name in entries {
-                let path = source.path().join(&name);
-                let target_name = if let Some(&canonical) = bundled.get(&key) {
-                    validate_bundled_folder(&path, &name)?;
-                    if enabled {
-                        canonical.to_owned()
-                    } else {
-                        name.clone()
+        let active_index = active.index()?;
+        let parked_index = parked
+            .as_ref()
+            .map(Self::index)
+            .transpose()?
+            .unwrap_or_default();
+        let interface_path = flavor.join("Interface");
+        let mut park = Vec::new();
+        if !enabled {
+            for (key, names) in &active_index {
+                if bundled.contains_key(key) {
+                    for name in names {
+                        validate_bundled_folder(&active.path().join(name), name)?;
+                        park.push((name.as_str(), name.as_str()));
                     }
-                } else if owners.get(&key).is_some_and(|owner| owns(&path, owner)) {
-                    name.clone()
-                } else {
-                    continue;
-                };
-                names.push((key.clone(), name, target_name));
+                }
             }
         }
-        if names.is_empty() {
+        let mut restore = Vec::new();
+        if let Some(parked) = &parked {
+            for (key, names) in &parked_index {
+                for name in names {
+                    let path = parked.path().join(name);
+                    if let Some(&canonical) = bundled.get(key) {
+                        if enabled {
+                            validate_bundled_folder(&path, name)?;
+                            restore.push((name.as_str(), canonical));
+                        }
+                    } else if owners.get(key).is_some_and(|owner| owns(&path, owner)) {
+                        restore.push((name.as_str(), name.as_str()));
+                    }
+                }
+            }
+        }
+        let parking_path = interface_path.join(PARKED_ADDONS);
+        let active_path = interface_path.join("AddOns");
+        check_moves(&park, &parked_index, &parking_path)?;
+        check_moves(&restore, &active_index, &active_path)?;
+        if park.is_empty() && restore.is_empty() {
             return Ok(());
         }
-        if parked.is_none() {
-            let path = fd_path(&interface).join(PARKED_ADDONS);
-            match DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
+
+        let parked = match parked {
+            Some(parked) => parked,
+            None => {
+                let path = fd_path(&interface).join(PARKED_ADDONS);
+                DirBuilder::new().mode(0o700).create(&path)?;
+                Self(open_directory(&path)?)
             }
-            parked = Some(Self(open_directory(&path)?));
-        }
-        let parked = parked.unwrap();
-        let (source, target) = if enabled {
-            (&parked, &active)
-        } else {
-            (&active, &parked)
         };
-        let destination =
-            flavor
-                .join("Interface")
-                .join(if enabled { "AddOns" } else { PARKED_ADDONS });
-        let mut occupied: BTreeSet<_> = target.index()?.into_keys().collect();
-        for (key, _, name) in &names {
-            if !occupied.insert(key.clone()) {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!(
-                        "Conflicting add-on folders for {name}. Move the conflicting copy out of {} and try again.",
+        for (moves, source, target, destination) in [
+            (park, &active, &parked, &parking_path),
+            (restore, &parked, &active, &active_path),
+        ] {
+            for (source_name, name) in moves {
+                rename_new(&source.path().join(source_name), &target.path().join(name)).map_err(|error| {
+                    io::Error::other(format!(
+                        "Could not move {name} to {}. {error}. Check that both add-on directories are on the same filesystem and try again.",
                         destination.display()
-                    ),
-                ));
+                    ))
+                })?;
             }
-        }
-        for (_, source_name, name) in names {
-            rename_new(&source.path().join(source_name), &target.path().join(&name)).map_err(|error| {
-                io::Error::other(format!(
-                    "Could not move {name} to {}. {error}. Check that both add-on directories are on the same filesystem and try again.",
-                    destination.display()
-                ))
-            })?;
         }
         Ok(())
     }
@@ -347,6 +348,27 @@ fn optional_directory(result: io::Result<File>) -> io::Result<Option<File>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+fn check_moves(
+    moves: &[(&str, &str)],
+    index: &BTreeMap<String, Vec<String>>,
+    destination: &Path,
+) -> io::Result<()> {
+    let mut planned = BTreeSet::new();
+    for (_, name) in moves {
+        let key = fold(name);
+        if index.contains_key(&key) || !planned.insert(key) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "Conflicting add-on folders for {name}. Move the conflicting copy out of {} and try again.",
+                    destination.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_bundled_folder(path: &Path, name: &str) -> io::Result<()> {

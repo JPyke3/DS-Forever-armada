@@ -161,9 +161,6 @@ fn hint(launcher: &Launcher) -> &str {
             if let Some(note) = manager.issue.as_deref().or(manager.feedback.as_deref()) {
                 return note;
             }
-            if !manager.enhancements {
-                return "Enable Respec enhancements in Settings to manage Respec add-ons.";
-            }
             match action {
                 Some(Action::Addon(input)) if input.command == Command::PickZip => {
                     "Select trusted ZIP files to review before importing."
@@ -472,6 +469,11 @@ mod tests {
             ),
             (
                 Page::Settings(SettingsPage::Graphics),
+                None,
+                Category::Settings,
+            ),
+            (
+                Page::Settings(SettingsPage::Experimental),
                 None,
                 Category::Settings,
             ),

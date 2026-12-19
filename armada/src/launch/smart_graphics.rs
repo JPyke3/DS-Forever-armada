@@ -40,23 +40,23 @@ pub(crate) fn frame_limit_aside(flavor: &Path, smart_on: bool) -> bool {
 }
 
 fn present(flavor: &Path) -> bool {
-    let dir = flavor.join("Interface/AddOns").join(FOLDER);
-    if !dir.symlink_metadata().is_ok_and(|info| info.is_dir()) {
-        return false;
-    }
-    let Ok(entries) = dir.read_dir() else {
+    let addons = flavor.join("Interface/AddOns");
+    let Ok(folders) = addons.read_dir() else {
         return false;
     };
-    entries.flatten().any(|entry| {
-        entry
-            .file_name()
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .ends_with(".toc")
-            && entry
-                .path()
-                .symlink_metadata()
-                .is_ok_and(|info| info.is_file())
+    folders.flatten().any(|folder| {
+        folder.file_name().eq_ignore_ascii_case(FOLDER)
+            && folder.file_type().is_ok_and(|info| info.is_dir())
+            && folder.path().read_dir().is_ok_and(|entries| {
+                entries.flatten().any(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .ends_with(".toc")
+                        && entry.file_type().is_ok_and(|info| info.is_file())
+                })
+            })
     })
 }
 

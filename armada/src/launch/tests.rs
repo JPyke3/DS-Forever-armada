@@ -55,13 +55,13 @@ fn reads_python_settings_and_round_trips_flags() {
     let mut settings = Settings::read(&path).unwrap();
     assert_eq!(settings.root, Path::new("/WoW Forever"));
     assert!(!settings.polestar && !settings.smart_graphics);
-    assert!(settings.enhancements);
+    assert!(EnhancementSlot::Dual.read(&path));
     settings.smart_graphics = true;
     settings.polestar = true;
     settings.write(&path).unwrap();
-    Settings::set_enhancements(&path, false).unwrap();
+    EnhancementSlot::Dual.save(&path, false).unwrap();
     settings = Settings::read(&path).unwrap();
-    assert!(!settings.enhancements);
+    assert!(!EnhancementSlot::Dual.read(&path));
     assert!(settings.polestar && settings.smart_graphics);
     settings.write(&path).unwrap();
     assert_eq!(Settings::read(&path), Some(settings));
@@ -70,6 +70,49 @@ fn reads_python_settings_and_round_trips_flags() {
     assert_eq!(document["smart_graphics"], true);
     assert_eq!(document["frame_limit"], 40);
     assert_eq!(document["ask_game_account"], true);
+}
+
+#[test]
+fn enhancement_preferences_are_independent_and_survive_routine_saves() {
+    let fixture = Fixture::new();
+    let path = fixture.path().join("settings.json");
+    let single = EnhancementSlot::Single;
+    let dual = EnhancementSlot::Dual;
+    assert!(!single.read(&path));
+    assert!(dual.read(&path));
+
+    for invalid_opt_in in ["null", "1", "\"true\"", "false"] {
+        fs::write(
+            &path,
+            format!(r#"{{"enhancements":true,"single_screen_enhancements":{invalid_opt_in}}}"#),
+        )
+        .unwrap();
+        assert!(!single.read(&path));
+        assert!(dual.read(&path));
+    }
+    assert!(Settings::read(&path).is_none());
+
+    dual.save(&path, false).unwrap();
+    single.save(&path, true).unwrap();
+    Settings {
+        root: fixture.path().join("WoW Forever"),
+        region: "eu".into(),
+        region_selected: true,
+        polestar: true,
+        smart_graphics: true,
+    }
+    .write(&path)
+    .unwrap();
+    Settings::set_proton_directory(&path, Some(Path::new("/proton"))).unwrap();
+    assert!(single.read(&path));
+    assert!(!dual.read(&path));
+
+    let settings = Settings::read(&path).unwrap();
+    single.save(&path, false).unwrap();
+    dual.save(&path, true).unwrap();
+    settings.write(&path).unwrap();
+    assert!(!single.read(&path));
+    assert!(dual.read(&path));
 }
 
 #[test]
@@ -260,7 +303,6 @@ fn vela_mode_defaults_off_and_survives_other_graphics_changes() {
         root: game.root.clone(),
         region: "us".into(),
         region_selected: false,
-        enhancements: true,
         polestar: false,
         smart_graphics: false,
     };
@@ -311,7 +353,6 @@ fn runs_the_arm64_game_and_applies_launch_preferences() {
         root: game.root.clone(),
         region: "us".into(),
         region_selected: false,
-        enhancements: true,
         polestar: false,
         smart_graphics: false,
     }
@@ -827,7 +868,6 @@ fn smart_mode_sets_the_frame_limit_aside_without_forgetting_it() {
         root: game.root.clone(),
         region: "us".into(),
         region_selected: false,
-        enhancements: true,
         polestar: false,
         smart_graphics: true,
     }
@@ -888,6 +928,57 @@ fn smart_mode_sets_the_frame_limit_aside_without_forgetting_it() {
             .frame_limit,
         Some(40)
     );
+}
+
+#[test]
+fn launch_uses_the_smart_frame_limit_after_restoring_the_addon_with_enhancements_off() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let path = fixture.path().join("settings.json");
+    fs::write(
+        &path,
+        serde_json::json!({
+            "game_root": game.root,
+            "frame_limit": 40,
+            "smart_mode": true,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let active = game.flavor().join("Interface/AddOns");
+    let parked = game
+        .flavor()
+        .join("Interface/.dsf-disabled-addons/foreversmartgraphics");
+    fs::create_dir_all(&parked).unwrap();
+    fs::write(parked.join(".dsf-addon-owner"), "foreversmartgraphics").unwrap();
+    fs::write(
+        parked.join("ForeverSmartGraphics.toc"),
+        "## Interface: 11507",
+    )
+    .unwrap();
+
+    let read = || LaunchPreferences::read(&path, &game.root).unwrap();
+    assert!(!read().frame_limit_aside);
+    for enhancements in [false, false, true, false] {
+        let preferences =
+            prepare_for_launch(&assets, &game, "us", false, &path, enhancements).unwrap();
+        assert_eq!(
+            preferences.frame_limit_note(),
+            Some("Frame limit: set aside while smart mode is on")
+        );
+        assert!(read().frame_limit_aside);
+        let mut command = Command::new("true");
+        preferences.configure(&mut command, &game);
+        assert!(command.get_envs().all(|(key, _)| key != "DXVK_FRAME_RATE"));
+        assert!(!parked.exists());
+        assert!(
+            active
+                .join("foreversmartgraphics/ForeverSmartGraphics.toc")
+                .is_file()
+        );
+        assert_eq!(active.join("WowCompanion").is_dir(), enhancements);
+    }
 }
 
 #[test]
@@ -1010,7 +1101,7 @@ fn reticle_tooltip_defaults_on_and_tracks_the_saved_choice_at_launch() {
 }
 
 #[test]
-fn enhancements_park_bundled_and_owned_addons_until_reenabled() {
+fn enhancements_park_only_bundled_addons_and_restore_legacy_catalog_folders() {
     let fixture = Fixture::new();
     let game = fixture.game();
     let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
@@ -1034,11 +1125,17 @@ fn enhancements_park_bundled_and_owned_addons_until_reenabled() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert!(bundled.iter().any(|name| name == "WowCompanion"));
-    let owned = ["QuestieDB", "ForeverSmartGraphics", "Polestar"];
-    for name in owned {
+    let owned = [
+        ("QuestieDB", "questiedb"),
+        ("ForeverSmartGraphics", "foreversmartgraphics"),
+        ("Polestar", "polestar"),
+        ("Spoken_Quests", "spoken"),
+        ("SpokenQuestsAudioShared", "spokenquestsaudioalliance"),
+    ];
+    for (name, owner) in owned {
         let path = active.join(name);
         fs::create_dir(&path).unwrap();
-        fs::write(path.join(".dsf-addon-owner"), name.to_ascii_lowercase()).unwrap();
+        fs::write(path.join(".dsf-addon-owner"), owner).unwrap();
         fs::write(path.join("keep.lua"), name).unwrap();
     }
     for (name, owner) in [("Polestar_Nav", None), ("UserAddon", Some("imported"))] {
@@ -1064,21 +1161,45 @@ fn enhancements_park_bundled_and_owned_addons_until_reenabled() {
     )
     .unwrap();
 
-    // A previous run stopped after moving only the first folder.
     fs::create_dir(&parked).unwrap();
-    fs::rename(active.join("WowCompanion"), parked.join("WowCompanion")).unwrap();
+    for name in [
+        "WowCompanion",
+        "Polestar",
+        "Spoken_Quests",
+        "SpokenQuestsAudioShared",
+        "QuestieDB",
+    ] {
+        fs::rename(active.join(name), parked.join(name)).unwrap();
+    }
+    let imported = parked.join("Manners");
+    fs::create_dir(&imported).unwrap();
+    fs::write(imported.join(".dsf-addon-owner"), "imported").unwrap();
+    let sparkles = parked.join("ForeverLootSparkles");
+    let marker = fixture.path().join("sparkles-owner");
+    fs::create_dir(&sparkles).unwrap();
+    fs::write(&marker, "foreverlootsparkles").unwrap();
+    symlink(marker, sparkles.join(".dsf-addon-owner")).unwrap();
+    fs::create_dir(parked.join("QuestTrail")).unwrap();
+    let linked = fixture.path().join("external");
+    fs::create_dir(&linked).unwrap();
+    fs::write(linked.join(".dsf-addon-owner"), "levelsmith").unwrap();
+    symlink(linked, parked.join("LevelSmith")).unwrap();
     for _ in 0..2 {
         prepare(false).unwrap();
         for name in &bundled {
             assert!(!active.join(name).exists());
             assert!(parked.join(name).is_dir());
         }
-        for name in owned {
-            assert!(!active.join(name).exists());
+        for (name, _) in owned {
+            assert!(!parked.join(name).exists());
             assert_eq!(
-                fs::read_to_string(parked.join(name).join("keep.lua")).unwrap(),
+                fs::read_to_string(active.join(name).join("keep.lua")).unwrap(),
                 name
             );
+        }
+        for name in ["Manners", "ForeverLootSparkles", "QuestTrail", "LevelSmith"] {
+            assert!(!active.join(name).exists());
+            assert!(parked.join(name).symlink_metadata().is_ok());
         }
         assert_eq!(fs::read_to_string(&list).unwrap(), disabled);
         assert_eq!(fs::read_to_string(&saved).unwrap(), "keep history");
@@ -1087,13 +1208,18 @@ fn enhancements_park_bundled_and_owned_addons_until_reenabled() {
         assert!(config.contains("SET RenderScale \"0.73\""));
     }
 
-    fs::rename(parked.join("QuestieDB"), active.join("QuestieDB")).unwrap();
+    for (name, _) in owned {
+        fs::rename(active.join(name), parked.join(name)).unwrap();
+    }
     prepare(true).unwrap();
-    assert!(fs::read_dir(&parked).unwrap().next().is_none());
     for name in bundled {
         assert!(active.join(name).is_dir());
     }
-    for name in owned.into_iter().chain(["Polestar_Nav", "UserAddon"]) {
+    for name in owned
+        .into_iter()
+        .map(|(name, _)| name)
+        .chain(["Polestar_Nav", "UserAddon"])
+    {
         assert_eq!(
             fs::read_to_string(active.join(name).join("keep.lua")).unwrap(),
             name
@@ -1141,7 +1267,22 @@ fn enhancements_keep_conflicting_copies_and_resume_restoration() {
     )
     .unwrap();
 
+    let polestar = parked.join("Polestar");
+    fs::create_dir(&polestar).unwrap();
+    fs::write(polestar.join(".dsf-addon-owner"), "polestar").unwrap();
+    fs::write(active.join("POLESTAR"), b"user's file").unwrap();
+    assert_eq!(
+        prepare(false).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(active.join("POLESTAR")).unwrap(), b"user's file");
+    assert!(polestar.is_dir());
+    assert!(active.join("WowCompanion/WowCompanion.toc").is_file());
+    assert!(!parked.join("WowCompanion").exists());
+    fs::remove_file(active.join("POLESTAR")).unwrap();
+
     prepare(false).unwrap();
+    assert!(active.join("Polestar").is_dir());
     fs::create_dir(active.join("wowcompanion")).unwrap();
     fs::write(active.join("wowcompanion/keep.lua"), b"user's copy").unwrap();
     assert!(prepare(true).is_err());

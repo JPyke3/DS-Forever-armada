@@ -21,9 +21,29 @@ if [[ ${1:-} == offline ]]; then
     armada-ui resize 1920 1080
     step game
     step battlenet Left Left
+    interface="$ARMADA_GAME_FLAVOR/Interface"
+    mkdir -p "$interface/AddOns/"{WowCompanionInteract,Unmanaged,Polestar} \
+        "$interface/.dsf-disabled-addons/Polestar_Nav"
+    for package in "$interface/AddOns/Polestar" "$interface/.dsf-disabled-addons/Polestar_Nav"; do
+        printf %s polestar > "$package/.dsf-addon-owner"
+        touch "$package/keep"
+    done
+    echo "## Author: DS Forever" > "$interface/AddOns/WowCompanionInteract/WowCompanionInteract.toc"
+    touch "$interface/AddOns/Unmanaged/keep"
     printf '#!/bin/sh\nsleep 5\nexit 125\n' > "$DSF_PROTON/proton"
     step opening Escape Return
     grep -q 'Starting World of Warcraft with Proton' "$ARMADA_EVIDENCE/app.log"
+    test -f "$interface/.dsf-disabled-addons/WowCompanionInteract/WowCompanionInteract.toc"
+    test -f "$interface/AddOns/Unmanaged/keep"
+    test -z "$(find "$interface/AddOns" -maxdepth 1 -iname 'WowCompanion*' -print)"
+    for package in Polestar Polestar_Nav; do
+        if [[ ! -f $interface/AddOns/$package/keep ]]; then
+            echo "FAIL $package was disabled" >&2
+            exit 1
+        fi
+    done
+    echo 'PASS Polestar and Polestar_Nav are active without the companion'
+    record 'Single-screen Play parked the companion, kept Polestar and restored its parked module'
     for tab in game battlenet opening; do
         contrast=$(convert "$ARMADA_EVIDENCE/$tab.png" -crop 82x82+1063+175 +repage \
             -colorspace gray -format '%[fx:standard_deviation]' info:)
@@ -44,7 +64,24 @@ for asset in masthead.jpg inv_misc_book_07.jpg battlenet.svg trade_engineering.j
         record "No cached $asset at first capture. Check the offline fallback."
     fi
 done
-step 02-addons Right
+settings="$XDG_CONFIG_HOME/ds-forever-armada/settings.json"
+check_enhancements() {
+    python3 - "$settings" "$1" <<'PY'
+import json, sys
+with open(sys.argv[1]) as profile:
+    saved = json.load(profile).get("single_screen_enhancements", False)
+assert saved is (sys.argv[2] == "on"), saved
+PY
+    record "Verified single-screen enhancements are $1"
+}
+check_enhancements off
+step 01-polestar Right Return
+step 01a-experimental Escape Escape Left Down Down Return
+step 01b-off Return
+step 01c-enabled Down Return
+check_enhancements on
+step 01d-settings Escape
+step 02-addons Escape Right
 step 03-spoken Down Return
 step 04-toggle Down Return
 options="$XDG_CONFIG_HOME/ds-forever-armada/addon-options.json"
@@ -65,8 +102,9 @@ step 13c-graphics-back Escape
 step 14-settings-back Escape
 step 14-proton Down Return
 step 14-proton-focus Down
-step 14-enhancements Escape Down Return
-step 14a-region Escape Down Return
+step 14-experimental Escape Down Return
+step 14-enhancements Return
+step 14a-region Escape Escape Down Return
 step 14b-region-focus Down
 step 14c-region-back Escape
 step 15-home Escape
@@ -99,7 +137,10 @@ step 30a-compact-proton-focus Down
 step 31-compact-password Escape Left Down Down Return
 step 32-compact-spoken Escape Left Down Return
 step 33-compact-home Escape Escape
-step 34-exit-launcher Escape Up
+step 33a-compact-enhancements Escape Left Down Down Return Return
+step 33b-disabled Up Return
+check_enhancements off
+step 34-exit-launcher Escape Escape Up
 xdotool key Return
 if ! timeout 10 tail --pid="$ARMADA_APP_PID" -f /dev/null; then
     echo 'Exit launcher left the launcher running' >&2
@@ -137,7 +178,7 @@ check_cursors() {
 }
 check_cursors 12-settings 01-play 02-addons 05-catalog 07-login 10-back 14c-region-back
 check_cursors 26a-compact-settings 18-compact 19-last-addon 26b-compact-login 34-exit-launcher
-check_cursors 13b-frame-focus 14-proton-focus 14b-region-focus 03-spoken 04-toggle
+check_cursors 13b-frame-focus 01-polestar 14-proton-focus 14b-region-focus 03-spoken 04-toggle
 check_cursors 28-compact-vela 30a-compact-proton-focus 32-compact-spoken
 
 check_text() {
